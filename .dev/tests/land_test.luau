@@ -40,7 +40,7 @@ touch '@dir@/runs.jsonl'
 echo "$1" >>'@dir@/calls'
 if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then
 echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"
-echo 'dev: the hub is draining and takes no new work'
+if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi
 exit 1
 fi
 if [ "$1" = lint ] && [ -e '@dir@/lock-on-lint' ]; then
@@ -1348,6 +1348,33 @@ t.test("land should retry a gate refused by a drain", function()
     eq_list(lines(fix, "calls"), { "lint", "lint", "test" })
     t.eq(#lines(fix, "pushes"), 1)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
+t.test("land should retry a gate refused by a target drain", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_SLEEP)
+    assert(fs.write(fix.dir .. "/drain-lint", "1"))
+    assert(
+        fs.write(
+            fix.dir .. "/drain-text",
+            "Target linux is draining since 1m ago by agent:ci: image swap. Running jobs finish and nothing new starts on it until `ci fleet drain off linux`.\n"
+        )
+    )
+    local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
+    local out, code, err = land(fix, cand, env)
+    t.ok(code == 0, err)
+    t.ok(
+        out:find(
+            "The dev lint --remote run waits 1 seconds because the ci hub is draining.",
+            1,
+            true
+        ),
+        out
+    )
+    eq_list(lines(fix, "calls"), { "lint", "lint", "test" })
+    t.eq(#lines(fix, "pushes"), 1)
     done(fix)
 end)
 

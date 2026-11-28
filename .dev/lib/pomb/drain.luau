@@ -5,7 +5,7 @@ local json = require("@dev/json")
 ---@class pomb.drain
 local M = {}
 
-local DRAIN_TEXT = "the hub is draining"
+local DRAIN_TEXT = "is draining since"
 local INTERVAL_SECS = 60
 local BOUND_SECS = 3600
 
