@@ -114,6 +114,31 @@ pub const BIN_PERMANENT_DELETE_KEY: &str = "bin_permanent_delete";
 /// column that has no WIP limit and no Column sum of its own.
 pub const SHOW_CARD_COUNTS_KEY: &str = "show_card_counts";
 
+/// Key in a board's config bag of how column and group limits are enforced.
+pub const LIMIT_MODE_KEY: &str = "limit_mode";
+
+/// How a board enforces its column and group limits.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitMode {
+    /// A move over a limit goes through and warns.
+    #[default]
+    Warn,
+    /// A move over a limit is refused unless it passes force.
+    Refuse,
+}
+
+impl LimitMode {
+    /// Returns the name the mode has in JSON.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Refuse => "refuse",
+        }
+    }
+}
+
 /// Key in a board's config bag of the member new tasks start with.
 pub const DEFAULT_MEMBER_KEY: &str = "default_member";
 
@@ -602,6 +627,16 @@ impl ReportBookmark {
 }
 
 impl BoardRow {
+    /// Returns how the board enforces its limits, which is warn unless the board chose refuse.
+    #[must_use]
+    pub fn limit_mode(&self) -> LimitMode {
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
+            .ok()
+            .and_then(|m| m.get(LIMIT_MODE_KEY).cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
     /// Returns the board's default member as its wire name: `none`, `creator` or a user id.
     pub fn default_member(&self) -> String {
         serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)

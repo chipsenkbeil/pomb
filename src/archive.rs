@@ -1735,6 +1735,36 @@ mod tests {
     }
 
     #[test]
+    fn export_should_keep_the_limit_mode_through_import() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let updates = json!({"limit_mode": "refuse"})
+            .as_object()
+            .cloned()
+            .expect("object");
+        seeded
+            .db
+            .set_board_config(&seeded.board, &updates)
+            .expect("limit mode");
+        let exported = document(&archive_of(&seeded));
+        assert_eq!(exported["board"]["settings"]["limit_mode"], "refuse");
+
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            activities: &[],
+        };
+        let import = read_board(&archive_bytes(&seeded), &importer, &spool)
+            .expect("import")
+            .0;
+        assert_eq!(import.settings["limit_mode"], "refuse");
+    }
+
+    #[test]
     fn column_stage_should_survive_an_export_and_import_round_trip() {
         let dir = tempfile::tempdir().expect("tempdir");
         let seeded = seed(dir.path());

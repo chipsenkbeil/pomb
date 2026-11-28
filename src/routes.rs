@@ -22882,6 +22882,10 @@ struct BoardConfigInput {
     /// Show card counts: true shows the card count in the header of every column that has no WIP
     /// limit and no Column sum, false (the default) leaves those headers without a count.
     show_card_counts: Option<bool>,
+    /// How the board enforces its column and group limits: `warn` (the default) lets a move over a
+    /// limit through with a warning, `refuse` refuses it unless it passes force. Any other value
+    /// answers 400.
+    limit_mode: Option<LimitMode>,
     /// The member new tasks start with: `none` (the default), `creator` for the account that
     /// creates the task, or the user id of one member from `GET /api/members`.
     default_member: Option<String>,
@@ -23061,6 +23065,8 @@ struct BoardConfigView {
     bin_permanent_delete: bool,
     /// Whether columns with no WIP limit and no Column sum show their card count.
     show_card_counts: bool,
+    /// How the board enforces its column and group limits: `warn` or `refuse`.
+    limit_mode: LimitMode,
     /// The member new tasks start with: `none`, `creator` or a user id.
     default_member: String,
     /// Whether the default member also becomes responsible.
@@ -23087,7 +23093,7 @@ struct BoardConfigView {
     request_body = BoardConfigInput,
     responses(
         (status = 200, description = "Current board config", body = BoardConfigView),
-        (status = 400, description = "A blank or over-100-character name, invalid due_time, unknown default_member, a blocked_column_id that is not a column of the board, an invalid commit_url_template, or archiving the last unarchived board"),
+        (status = 400, description = "A blank or over-100-character name, invalid due_time, a limit_mode other than warn or refuse, unknown default_member, a blocked_column_id that is not a column of the board, an invalid commit_url_template, or archiving the last unarchived board"),
         (status = 404, description = "Board not found"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -23138,6 +23144,12 @@ async fn update_board_config(
         updates.insert(
             SHOW_CARD_COUNTS_KEY.to_string(),
             serde_json::Value::Bool(shown),
+        );
+    }
+    if let Some(mode) = input.limit_mode {
+        updates.insert(
+            LIMIT_MODE_KEY.to_string(),
+            serde_json::Value::String(mode.as_str().to_string()),
         );
     }
     if let Some(member) = input.default_member.as_deref() {
@@ -23238,6 +23250,7 @@ async fn update_board_config(
         due_time: board.row().due_time().format("%H:%M").to_string(),
         bin_permanent_delete: board.row().config_bool(BIN_PERMANENT_DELETE_KEY),
         show_card_counts: board.row().config_bool(SHOW_CARD_COUNTS_KEY),
+        limit_mode: board.row().limit_mode(),
         default_member: board.row().default_member(),
         default_member_responsible: board.row().default_member_responsible(),
         blocked_column_id: board.row().blocked_column_id(),
@@ -31851,7 +31864,7 @@ mod tests {
     use crate::models::{
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
         AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnRow, EntryKind, FeedTask,
-        FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitUnit, MAX_BOARD_FEEDS,
+        FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit, MAX_BOARD_FEEDS,
         MAX_REPORT_BOOKMARKS, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow,
         TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart,
     };
@@ -39484,6 +39497,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn board_config_should_default_the_limit_mode_to_warn() {
+        let (_dir, fx) = kf221_fixture();
+        let uri = format!("/api/boards/{}/config", fx.board_id);
+        let (status, text) = send(&fx, "PUT", &uri, Some(serde_json::json!({}))).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        let view: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(view["limit_mode"], "warn");
+        let board = fx.db.board(&fx.board_id).expect("read").expect("board");
+        assert_eq!(board.limit_mode(), LimitMode::Warn);
+    }
+
+    #[tokio::test]
+    async fn board_config_should_set_and_validate_the_limit_mode() {
+        let (_dir, fx) = kf221_fixture();
+        let uri = format!("/api/boards/{}/config", fx.board_id);
+        for (mode, expected) in [("refuse", LimitMode::Refuse), ("warn", LimitMode::Warn)] {
+            let (status, text) = send(
+                &fx,
+                "PUT",
+                &uri,
+                Some(serde_json::json!({"limit_mode": mode})),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            let view: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(view["limit_mode"], mode);
+            let board = fx.db.board(&fx.board_id).expect("read").expect("board");
+            assert_eq!(board.limit_mode(), expected);
+        }
+
+        let (status, _) = send(
+            &fx,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({"limit_mode": "refuse"})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        for bad in [
+            serde_json::json!("strict"),
+            serde_json::json!(""),
+            serde_json::json!(true),
+        ] {
+            let (status, text) = send(
+                &fx,
+                "PUT",
+                &uri,
+                Some(serde_json::json!({"limit_mode": bad})),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}: {text}");
+            let board = fx.db.board(&fx.board_id).expect("read").expect("board");
+            assert_eq!(board.limit_mode(), LimitMode::Refuse, "{bad}");
+        }
+    }
+
+    #[tokio::test]
     async fn board_config_should_refuse_a_bad_commit_url_template() {
         let (_dir, fx) = kf221_fixture();
         let uri = format!("/api/boards/{}/config", fx.board_id);
@@ -39537,6 +39607,7 @@ mod tests {
                 "estimate_in_points",
                 "lane_names_folded",
                 "legend_visible",
+                "limit_mode",
                 "name",
                 "new_tasks_at_top",
                 "numbering",
