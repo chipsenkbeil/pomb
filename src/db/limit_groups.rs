@@ -33,7 +33,7 @@ pub enum ColumnMove {
 }
 
 /// Returns the ids of a board's columns in board order.
-pub(crate) fn txn_column_order(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
+fn txn_column_order(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
     let mut columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
     columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
     Ok(columns.into_iter().map(|column| column.id).collect())

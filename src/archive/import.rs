@@ -606,11 +606,12 @@ impl Builder<'_> {
         let order: Vec<&str> = ordered.iter().map(|column| column.id.as_str()).collect();
         let mut rows: Vec<LimitGroup> = Vec::with_capacity(groups.len());
         for group in groups {
-            let column_ids = group
+            let mut column_ids = group
                 .column_ids
                 .iter()
                 .map(|old| resolve(&self.columns, old, "the column of a limit group"))
                 .collect::<Result<Vec<_>, _>>()?;
+            column_ids.sort_by_key(|id| order.iter().position(|known| *known == id.as_str()));
             LimitGroup::check(&order, &rows, &column_ids, group.limit)
                 .map_err(|why| ImportError::invalid(format!("a limit group: {why}")))?;
             rows.push(LimitGroup {
@@ -3868,7 +3869,23 @@ mod tests {
         assert_eq!(import.limit_groups[0].limit, 2);
         assert_eq!(
             import.limit_groups[0].column_ids,
-            vec![import.columns[1].id.clone(), import.columns[0].id.clone()]
+            vec![import.columns[0].id.clone(), import.columns[1].id.clone()]
+        );
+    }
+
+    #[test]
+    fn read_board_should_sort_limit_group_columns_into_board_order() {
+        let mut document = three_columns();
+        document["limit_groups"] =
+            json!([{"id": "g1", "column_ids": ["c3", "c2", "c1"], "limit": 3}]);
+        let (import, _) = read(&document).expect("a board");
+        assert_eq!(
+            import.limit_groups[0].column_ids,
+            vec![
+                import.columns[0].id.clone(),
+                import.columns[1].id.clone(),
+                import.columns[2].id.clone()
+            ]
         );
     }
 
