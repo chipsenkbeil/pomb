@@ -14,6 +14,7 @@ local dev_command = require("@dev/command")
 local ATTEMPTS = 3
 local MAIN_MOVED_STATUS = 3
 local QUIET = { stderr = "null" }
+local STANDALONE_LABEL = "standalone-ok"
 local WAIT_INTERVAL_SECS = 30
 local WAIT_BOUND_SECS = 21600
 
@@ -115,21 +116,15 @@ end
 
 local function card_labels(repo, card)
     local failure = ("Could not read the labels of card %s, so nothing landed."):format(card)
-    local out = capture({ "dev", "board", "show", card }, { cwd = repo, stderr = "null" }, failure)
-    local cells = {}
-    for cell in ((lines(out)[1] or "") .. "  "):gmatch("(.-)%s%s+") do
-        cells[#cells + 1] = cell
-    end
-    if #cells < 4 then
-        die(failure)
-    end
-    local labels = {}
-    if cells[4] ~= "-" then
-        for label in (cells[4] .. ","):gmatch("(.-),") do
-            labels[#labels + 1] = label
+    local argv = { "dev", "board", "ls", "--label", STANDALONE_LABEL }
+    local out = capture(argv, { cwd = repo, stderr = "null" }, failure)
+    for _, row in ipairs(lines(out)) do
+        local id = row:match("^(%S+)")
+        if id and (card:sub(1, #id) == id or id:sub(1, #card) == card) then
+            return { STANDALONE_LABEL }
         end
     end
-    return labels
+    return {}
 end
 
 local function main_repo_of(root)

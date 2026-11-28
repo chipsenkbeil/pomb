@@ -33,7 +33,8 @@ local VERBS = {
 local STUB_DEV = [[
 case "$1" in -l) exec '@dev@' "$@";; esac
 [ "$1" != --remote ] || shift
-if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  %s  name\n' "$(cat '@dir@/labels' 2>/dev/null || echo -)"; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
+if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
+if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
 if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi
 if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi
 touch '@dir@/runs.jsonl'
@@ -222,12 +223,12 @@ local function fixture()
     git(work, "commit", "-q", "-m", "base")
     git(work, "push", "-q", "origin", "main")
     assert(fs.mkdir(dir .. "/bin"))
-    stub(dir, "dev", STUB_DEV)
     stub(dir, "ci", STUB_CI)
     stub(dir, "jj", STUB_JJ)
     stub(dir, "jj-git-guard", STUB_GUARD)
     local fix = { dir = dir, work = work, remote = dir .. "/remote.git", name = "origin" }
     make_board(fix)
+    stub(dir, "dev", STUB_DEV)
     fix.mirror = true
     return fix
 end
@@ -742,6 +743,17 @@ end)
 t.test("land lets a standalone script through with the standalone-ok label", function()
     local fix = fixture()
     assert(fs.write(fix.dir .. "/labels", "docs,standalone-ok"))
+    local cand =
+        candidate(fix, { [".dev/standalone/x.sh"] = "#!/bin/sh\n" }, "add a standalone script")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.eq(show(fix, "refs/heads/main:.dev/standalone/x.sh"), "#!/bin/sh")
+    done(fix)
+end)
+
+t.test("land should read the standalone label from board ls", function()
+    local fix = fixture()
+    assert(fs.write(fix.dir .. "/labels", "standalone-ok"))
     local cand =
         candidate(fix, { [".dev/standalone/x.sh"] = "#!/bin/sh\n" }, "add a standalone script")
     local _, code, err = land(fix, cand)
