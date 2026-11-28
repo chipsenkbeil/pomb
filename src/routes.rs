@@ -901,7 +901,7 @@ async fn security_headers(State(state): State<AppState>, req: Request, next: Nex
 
 /// What a route reaches, which decides the data handle its handler takes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum RouteClass {
+pub(crate) enum RouteClass {
     /// One board, named in the path, resolved to an owned board.
     Board,
     /// One task, named in the path, resolved to an owned task.
