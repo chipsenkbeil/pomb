@@ -503,6 +503,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::support::drop_seeded_roles;
 
     #[test]
     fn ensure_standard_roles_should_leave_a_custom_role_with_a_standard_name_alone() {
@@ -510,10 +511,7 @@ mod tests {
         let path = dir.path().join("test.redb");
         let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let account = db.create_user("owner").expect("account");
-        for role in db.list_agent_roles(account.as_str()).expect("roles") {
-            db.delete_agent_role(account.as_str(), &role.id)
-                .expect("delete");
-        }
+        drop_seeded_roles(&db, &account);
         let held = BTreeSet::from([Permission::TasksRead, Permission::TasksEdit]);
         let custom = db
             .create_agent_role(account.as_str(), "reviewer", held.clone())

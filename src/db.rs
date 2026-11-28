@@ -14960,6 +14960,7 @@ mod schema_version_tests {
 
     use super::*;
     use crate::auth::new_api_token_record;
+    use crate::db::support::drop_seeded_roles;
     use crate::models::{AgentRoleRow, FieldKind, FieldOwner};
     use crate::permissions::Preset;
 
@@ -15581,13 +15582,6 @@ mod schema_version_tests {
                 .is_empty()
         );
         txn.commit().expect("commit");
-    }
-
-    fn drop_seeded_roles(db: &Db, account: &AccountId) {
-        for role in db.list_agent_roles(account.as_str()).expect("roles") {
-            db.delete_agent_role(account.as_str(), &role.id)
-                .expect("delete");
-        }
     }
 
     fn role_names(db: &Db, account: &AccountId) -> Vec<String> {

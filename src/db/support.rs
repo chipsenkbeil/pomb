@@ -1,7 +1,8 @@
 use redb::Database;
 
 use super::{
-    API_TOKENS, ApiTokenRecord, BOARD_ACTIVITY, Db, DbResult, META, SCHEMA_VERSION_KEY, rows_in,
+    API_TOKENS, AccountId, ApiTokenRecord, BOARD_ACTIVITY, Db, DbResult, META, SCHEMA_VERSION_KEY,
+    rows_in,
 };
 
 pub(crate) fn stamp_schema_version(path: &str, version: u64) {
@@ -12,6 +13,13 @@ pub(crate) fn stamp_schema_version(path: &str, version: u64) {
         .insert(SCHEMA_VERSION_KEY, version)
         .expect("stamp");
     txn.commit().expect("commit");
+}
+
+pub(crate) fn drop_seeded_roles(db: &Db, account: &AccountId) {
+    for role in db.list_agent_roles(account.as_str()).expect("roles") {
+        db.delete_agent_role(account.as_str(), &role.id)
+            .expect("delete");
+    }
 }
 
 impl Db {
