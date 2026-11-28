@@ -177,7 +177,7 @@ async fn card_face_should_show_owner_and_busy_seat_circles() {
     assert_eq!(circles(&html, "card-circle-seat"), 1, "{html}");
     assert!(
         html.contains(
-            "card-circle-seat card-circle-agent\" title=\"rev-bot\" style=\"\">RE</span>"
+            "card-circle-seat card-circle-agent\" title=\"rev-bot\" style=\"\">RE<svg class=\"card-circle-bot\""
         )
     );
 
@@ -209,7 +209,7 @@ async fn card_face_should_use_role_initials_and_mark_for_an_agent_owner() {
     let html = fx.face(&task).await;
     assert!(
         html.contains(
-            "card-circle-owner card-circle-agent\" title=\"ship-it\" style=\"\">IM</span>"
+            "card-circle-owner card-circle-agent\" title=\"ship-it\" style=\"\">IM<svg class=\"card-circle-bot\""
         ),
         "{html}"
     );
@@ -419,7 +419,7 @@ async fn card_face_should_use_the_role_an_agent_sent_for_its_initials() {
     let html = fx.face(&task).await;
     assert!(
         html.contains(
-            "card-circle-owner card-circle-agent\" title=\"pomb/runner/12345\" style=\"\">RU</span>"
+            "card-circle-owner card-circle-agent\" title=\"pomb/runner/12345\" style=\"\">RU<svg class=\"card-circle-bot\""
         ),
         "{html}"
     );
@@ -437,10 +437,45 @@ async fn card_face_should_keep_the_name_initials_for_a_grab_without_a_role() {
     let html = fx.face(&task).await;
     assert!(
         html.contains(
-            "card-circle-owner card-circle-agent\" title=\"ship-it\" style=\"\">SI</span>"
+            "card-circle-owner card-circle-agent\" title=\"ship-it\" style=\"\">SI<svg class=\"card-circle-bot\""
         ),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn agent_circle_should_carry_a_robot_glyph_and_a_person_circle_none() {
+    let fx = Fixture::new();
+    let agent_card = fx.task().await;
+    let builder = fx.token(None);
+    let grab = format!("/api/tasks/{agent_card}/owner");
+    fx.agent(
+        &builder,
+        &grab,
+        json!({"name": "ship-it", "ttl_seconds": 600}),
+    )
+    .await;
+    let take = format!("/api/tasks/{agent_card}/seats/take");
+    let seat = json!({"seat": "code", "name": "rev-bot", "ttl_seconds": 600});
+    let reviewer = fx.token(None);
+    fx.agent(&reviewer, &take, seat).await;
+    let html = fx.face(&agent_card).await;
+    assert_eq!(html.matches("card-circle-bot").count(), 2, "{html}");
+    for circle in html.split("<span class=\"card-circle ").skip(1) {
+        let circle = circle.split("</span>").next().expect("circle");
+        assert_eq!(circle.matches("card-circle-bot").count(), 1, "{circle}");
+    }
+
+    let person_card = fx.task().await;
+    fx.browse(
+        "POST",
+        &format!("/api/tasks/{person_card}/owner"),
+        Some(json!({})),
+    )
+    .await;
+    let html = fx.face(&person_card).await;
+    assert_eq!(circles(&html, "card-circle-owner"), 1, "{html}");
+    assert!(!html.contains("card-circle-bot"), "{html}");
 }
 
 #[tokio::test]

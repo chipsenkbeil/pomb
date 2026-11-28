@@ -1930,7 +1930,7 @@ body.dark .task-list::-webkit-scrollbar-thumb { background-color: #777777; }
 }
 .card-ico-links.card-links-blocked { color: var(--red-ink-strong); }
 /* Owner and busy reviewer circles: two letters on a disc, an agent's circle carries a
-   small square mark at its bottom-right, and a lapsed owner is grey. */
+   small robot glyph at its bottom-right, and a lapsed owner is grey. */
 .card-circle {
   position: relative;
   width: 22px;
@@ -1949,17 +1949,17 @@ body.dark .task-list::-webkit-scrollbar-thumb { background-color: #777777; }
 }
 .card-circle-seat { border-style: dashed; }
 .card-circle-idle { background: var(--kf-rule); border-color: var(--card-idle-border); color: var(--card-glyph); }
-.card-circle-agent::after {
-  content: '';
+.card-circle-bot {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--text-strong);
-  border: 1px solid var(--surface-white);
+  right: -4px;
+  bottom: -4px;
+  width: 11px;
+  height: 11px;
+  color: var(--text-strong);
+  background: var(--surface-white);
+  border-radius: 3px;
 }
+.card-circle-bot circle { fill: var(--surface-white); }
 .card-circle img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .card-ico-time svg { color: var(--card-glyph); }
 /* The disc's centre sits 19px in from the card's right edge, 2px
