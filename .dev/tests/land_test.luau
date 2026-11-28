@@ -35,9 +35,10 @@ case "$1" in -l) exec '@dev@' "$@";; esac
 [ "$1" != --remote ] || shift
 if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  %s  name\n' "$(cat '@dir@/labels' 2>/dev/null || echo -)"; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
 if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi
-if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; exit 0; fi
+if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi
 touch '@dir@/runs.jsonl'
 echo "$1" >>'@dir@/calls'
+echo "$1 ${DEV_CI_PRIORITY:-unset}" >>'@dir@/priority'
 if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then
 echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"
 if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi
@@ -1326,6 +1327,27 @@ t.test("land should carry one change id after a moved main retry on gerrit", fun
     t.ok(code == 0, err)
     t.eq(#lines(fix, "pushes"), 2)
     t.eq(#change_ids(fix), 1)
+    done(fix)
+end)
+
+t.test("land should run gates with ci priority", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    eq_list(lines(fix, "priority"), { "lint 1", "test 1" })
+    done(fix)
+end)
+
+t.test("land should not prioritise other remote runs", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.ok(#lines(fix, "board-priority") > 0)
+    for _, line in ipairs(lines(fix, "board-priority")) do
+        t.eq(line, "unset")
+    end
     done(fix)
 end)
 

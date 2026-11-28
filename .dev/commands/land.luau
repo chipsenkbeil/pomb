@@ -554,7 +554,7 @@ local function gates(opts)
             run = function()
                 return devos.capture({ "dev", "-l", helper(root, "gate"), wt, gate, log }, {
                     cwd = wt,
-                    env = { DEV_AGENT = "pomb/land/" .. card },
+                    env = { DEV_AGENT = "pomb/land/" .. card, DEV_CI_PRIORITY = "1" },
                     stderr = logs .. "/" .. gate .. ".err",
                 })
             end,
