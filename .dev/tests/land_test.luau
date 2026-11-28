@@ -344,14 +344,18 @@ local function advance_remote_main(fix, name)
     git(other, "push", "-q", "origin", "HEAD:refs/heads/main")
 end
 
-local function land(fix, commit, env)
+local function land_in(fix, dir, argv, env)
     local vars = home_env(fix.dir)
     vars.TMPDIR = fix.dir
     vars.PATH = fix.dir .. "/bin:" .. devos.getenv("PATH")
     for name, value in pairs(env or {}) do
         vars[name] = value
     end
-    return testenv.command(fix.work, { "land", commit, "--card", CARD }, { env = vars })
+    return testenv.command(dir, argv, { env = vars })
+end
+
+local function land(fix, commit, env)
+    return land_in(fix, fix.work, { "land", commit, "--card", CARD }, env)
 end
 
 local STUB_SLEEP = [=[
@@ -1512,6 +1516,47 @@ t.test("land should land when a recheck covers the changed patch", function()
     t.ok(code == 0, err)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "changed")
     eq_list(lines(fix, "calls"), { "lint", "test" })
+    t.ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+local function bare_land(fix)
+    local worktree = card_worktree(fix, fix.card, "card")
+    local _, code, err = land_in(fix, worktree, { "land" })
+    return code, err
+end
+
+t.test("land should find the card from the workspace name", function()
+    local fix = fixture()
+    candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local code, err = bare_land(fix)
+    t.ok(code == 0, err)
+    t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    t.ok(not fs.exists(land_lock_path(fix)))
+    local notes = lines(fix, "notes")
+    t.ok(notes[1]:find("board note " .. CARD .. " landed ", 1, true), table.concat(notes, "|"))
+    done(fix)
+end)
+
+t.test("land should move the card to release once", function()
+    local fix = fixture()
+    candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local code, err = bare_land(fix)
+    t.ok(code == 0, err)
+    t.eq(#lines(fix, "notes"), 1)
+    local found, card = board_card(fix)
+    t.eq(card.card.column, found:release_column())
+    done(fix)
+end)
+
+t.test("land should refuse a bare land from a workspace that is not a card", function()
+    local fix = fixture()
+    candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local before = remote_main(fix)
+    local _, code = land_in(fix, fix.work, { "land" })
+    t.ok(code ~= 0)
+    t.eq(remote_main(fix), before)
+    t.eq(#lines(fix, "pushes"), 0)
     t.ok(not fs.exists(land_lock_path(fix)))
     done(fix)
 end)

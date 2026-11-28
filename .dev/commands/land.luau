@@ -238,6 +238,15 @@ local function card_in(dir, card)
     return found:find_card(card)
 end
 
+local function workspace_card(root)
+    local name = scm.workspace(root):name()
+    local found, message = card_in(root, name)
+    if not found then
+        die(("Cannot land the workspace %s as a card. %s"):format(name, message))
+    end
+    return found.card.id:sub(1, dev_board.MIN_PREFIX)
+end
+
 local function move_to_release(repo, card, state)
     local found, message = card_in(repo, card)
     local moved, reason
@@ -588,12 +597,17 @@ return dev_command({
     summary = "Apply a verified commit onto the remote's main and push it once lint and test pass on ci, and nixcheck too for a change under tests/ or .dev/ or to a Cargo file.",
     positional = true,
     flags = {
-        { name = "card", kind = "string", required = true, help = "the card the commit lands for" },
+        {
+            name = "card",
+            kind = "string",
+            help = "the card the commit lands for, by default the card named like the workspace",
+        },
     },
     args = {
-        { name = "commit", required = true, help = "the verified commit" },
+        { name = "commit", help = "the verified commit, by default the head of the workspace" },
     },
     long = [[
+Two calls land a card. A bare dev land, run from a card's workspace, lands that workspace's head for the card named like the workspace. dev land COMMIT --card ID lands the given commit for the given card from any checkout. Giving only one of the two takes the missing half from the workspace.
 Steps, any failure aborts before the push:
 1. Fetch the remote of record. Refuse a commit that is not exactly one commit past its merge-base with <remote>/main, or that changes the package version in Cargo.toml or the pomb entry of Cargo.lock: only dev release bumps the version. Refuse a commit that adds a file under .dev/standalone unless the card has the standalone-ok label.
 2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Wait for it while a live land holds it, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) up to POMB_LAND_WAIT_BOUND seconds (default 21600) and saying who holds it, and take over a lock whose pid is gone. Drop it after the push, after a push refused because main moved, after a refusal and on every other exit. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none.
@@ -609,13 +623,21 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         if commit == "" or card == "" then
             dev_command.usage_error(
                 ctx,
-                "Pass a verified commit and --card ID, as in dev land COMMIT --card ID."
+                "Pass a verified commit and --card ID, as in dev land COMMIT --card ID, or neither from a card's workspace."
             )
         end
+        local root = ctx.root
+        if not commit then
+            local head, head_code = read_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+            if head_code ~= 0 then
+                die("The workspace has no head commit to land.")
+            end
+            commit = head
+        end
+        card = card or workspace_card(root)
         if card:find("[^A-Za-z0-9]") then
             die(("The --card value must be letters and digits, got '%s'."):format(card))
         end
-        local root = ctx.root
         local repo = main_repo_of(root)
         local remote, rerr = forge.remote(repo)
         if not remote then
