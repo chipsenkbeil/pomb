@@ -13767,7 +13767,7 @@ async fn reorder_subtasks(
     responses(
         (status = 200, description = "The updated subtask", body = SubtaskDetail),
         (status = 400, description = "An unknown member id"),
-        (status = 403, description = "`permission_denied`: the token lacks `subtasks.check` for `done` or `subtasks.edit` for another field, or lacks `outcomes.edit_locked` to rename a subtask in a column that locks its outcomes"),
+        (status = 403, description = "`permission_denied`: the token lacks `subtasks.check` for `done` or `subtasks.edit` for another field, or lacks `outcomes.edit_locked` to rename a subtask in a column that locks its outcomes. Only a rename needs `outcomes.edit_locked`: the due date and member edits do not"),
         (status = 404, description = "Task or subtask not found"),
         (status = 401, description = "Missing or invalid credentials"),
     ),

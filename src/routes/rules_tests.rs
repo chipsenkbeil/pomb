@@ -2393,6 +2393,39 @@ mod outcomes_lock {
     }
 
     #[tokio::test]
+    async fn outcomes_lock_should_leave_subtask_due_date_and_members_open() {
+        let fx = Fixture::new();
+        let (id, sub) = locked_card(&fx).await;
+        let uri = format!("/api/tasks/{id}/subtasks/{sub}");
+        let (status, text) = fx
+            .json(
+                Who::Lead,
+                "PATCH",
+                &uri,
+                json!({"due_at": "2030-01-01T10:00:00Z"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = fx
+            .json(Who::Lead, "PATCH", &uri, json!({"member_ids": []}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (_, text) = fx
+            .call(
+                Who::Session,
+                "GET",
+                &format!("/api/tasks/{id}"),
+                Body::Empty,
+            )
+            .await;
+        let due = parse(&text)["subtasks"][0]["due_at"]
+            .as_str()
+            .expect("due date")
+            .to_string();
+        assert!(due.starts_with("2030-01-01T10:00:00"), "{due}");
+    }
+
+    #[tokio::test]
     async fn outcomes_lock_should_save_per_column_and_be_served_with_the_rules() {
         let fx = Fixture::new();
         let _ = locked_card(&fx).await;
