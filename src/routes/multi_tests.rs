@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Instance, Pair, Reply, SoftAuthenticator, add_passkey, call, dump, enroll, finish, held_disk,
-    mint_invite, mint_token, pair, recovery_code, register, seed, session_of, set_up_admin,
-    sign_in, start,
+    Instance, Pair, Reply, SoftAuthenticator, add_passkey, admin_settings, call, dump, enroll,
+    finish, held_disk, mint_invite, mint_token, pair, recovery_code, register, seed, session_of,
+    set_up_admin, sign_in, start,
 };
 use super::{ROUTE_ACCESS, RouteClass, router};
 use crate::AppState;
@@ -17,9 +17,8 @@ use crate::db::{
     AccountAction, AdminActionOutcome, Db, DeviceGrant, MAX_PASSKEYS_PER_ACCOUNT, NewTimeEntry,
 };
 use crate::models::{
-    AccountId, AccountStatus, AuthScope, BoardAccess, BoardRole, DiskLimits, EntryKind, Hours,
-    InstanceSettings, InviteRow, ParentToken, PruneSettings, Quotas, RateLimits, SECONDS_PER_DAY,
-    Settings,
+    AccountId, AccountStatus, AuthScope, BoardAccess, BoardRole, EntryKind, Hours,
+    InstanceSettings, InviteRow, ParentToken, Quotas, SECONDS_PER_DAY, Settings,
 };
 
 /// Days since its last use for a board well past the default inactivity limit.
@@ -1224,21 +1223,6 @@ async fn single_mode_should_keep_the_multi_user_routes_closed() {
     let html = settings.body.as_str().expect("html");
     assert!(html.contains("id=\"backups\""));
     assert!(!html.contains("id=\"recovery\"") && !html.contains("id=\"invites\""));
-}
-
-/// Returns a full `PUT /api/v1/admin/settings` body with registration mode `mode`, pending-account
-/// cap `cap` and the default quotas and limits.
-#[must_use]
-pub(crate) fn admin_settings(mode: &str, cap: u32) -> Value {
-    json!({
-        "registration": mode,
-        "pending_cap": cap,
-        "quotas": Quotas::default(),
-        "limits": RateLimits::default(),
-        "disk": DiskLimits::default(),
-        "prune": PruneSettings::default(),
-        "disable_tips": false,
-    })
 }
 
 /// Sets the instance's registration mode to `mode` with the default pending-account cap, with

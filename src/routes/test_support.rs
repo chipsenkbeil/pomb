@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
-use super::multi_tests::admin_settings;
 use super::server::{TEST_PUBLIC_URL, passkey_mode, unthrottled_limits};
 use super::{RouteClass, router};
 use crate::api_error::ErrorCode;
@@ -28,8 +27,9 @@ use crate::db::{
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, FieldDefRow, FieldKind, FieldOwner, InstanceMode,
-    LinkKind, ReportBookmark, Seat, SeatSlot, SubtaskTemplate, TaskKind, WebhookEvent,
+    AccountId, Actor, ActorKind, AuthScope, DiskLimits, FieldDefRow, FieldKind, FieldOwner,
+    InstanceMode, LinkKind, PruneSettings, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
+    SubtaskTemplate, TaskKind, WebhookEvent,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -352,6 +352,21 @@ pub(crate) struct Fixture {
     pub(crate) db: Db,
     pub(crate) admin: AccountId,
     token: String,
+}
+
+/// Returns a full `PUT /api/v1/admin/settings` body with registration mode `mode`, pending-account
+/// cap `cap` and the default quotas and limits.
+#[must_use]
+pub(crate) fn admin_settings(mode: &str, cap: u32) -> Value {
+    json!({
+        "registration": mode,
+        "pending_cap": cap,
+        "quotas": Quotas::default(),
+        "limits": RateLimits::default(),
+        "disk": DiskLimits::default(),
+        "prune": PruneSettings::default(),
+        "disable_tips": false,
+    })
 }
 
 /// Returns a disk guard over `db` whose clock never moves, so its measurement never goes stale.

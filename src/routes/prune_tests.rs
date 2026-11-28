@@ -4,10 +4,9 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::multi_tests::admin_settings;
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, TEST_TODO_COLUMN, call, held_disk};
+use super::test_support::{Reply, TEST_TODO_COLUMN, admin_settings, call, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
