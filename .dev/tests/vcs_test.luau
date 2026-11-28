@@ -144,6 +144,45 @@ case("resolve is nil for a revision that names no commit", function(fix)
     t.eq(vcs.resolve(fix.work, "nowhere"), nil)
 end)
 
+case("repo_root names the main checkout", function(fix)
+    t.eq(vcs.repo_root(fix.work), fix.work)
+end)
+
+case("repo_root names the main checkout from a linked worktree", function(fix)
+    local linked = fix.work:match("^(.*)/work$") .. "/linked"
+    git(fix.work, "worktree", "add", "-q", "--detach", linked, fix.base)
+    t.eq(vcs.repo_root(linked), fix.work)
+end)
+
+t.test("repo_root is nil outside a repository", function()
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    t.eq(vcs.repo_root(dir), nil)
+end)
+
+case("last_tag names the nearest tag matching the glob", function(fix, kind)
+    git(fix.work, "tag", "-a", "v1", "-m", "first", fix.base)
+    git(fix.work, "tag", "-a", "batch-1", "-m", "batch", fix.base)
+    git(fix.work, "tag", "-a", "batch-2", "-m", "batch", fix.moved)
+    t.eq(vcs.last_tag(fix.work, fix.moved, "v*"), "v1")
+    t.eq(jj_calls(fix):find('tags(glob:"v*")', 1, true) ~= nil, kind == Kind.JJ)
+end)
+
+case("last_tag is nil when no tag matches", function(fix)
+    git(fix.work, "tag", "-a", "batch-1", "-m", "batch", fix.moved)
+    t.eq(vcs.last_tag(fix.work, fix.moved, "v*"), nil)
+end)
+
+case("count_between counts the commits past the exclusive side", function(fix, kind)
+    git(fix.work, "tag", "-a", "v1", "-m", "first", fix.base)
+    t.eq(vcs.count_between(fix.work, "v1", fix.moved), 1)
+    t.eq(vcs.count_between(fix.work, fix.moved, fix.moved), 0)
+    t.eq(jj_calls(fix):find("-r v1..", 1, true) ~= nil, kind == Kind.JJ)
+end)
+
+case("count_between is nil for a revision that names no commit", function(fix)
+    t.eq(vcs.count_between(fix.work, "nowhere", fix.moved), nil)
+end)
+
 case("export writes the files of REV under the prefix", function(fix, kind)
     local tree = assert(fs.realpath(testenv.tempdir()))
     t.eq(vcs.export(fix.work, fix.moved, tree, "base/"), 0)

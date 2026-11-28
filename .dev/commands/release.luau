@@ -3,6 +3,7 @@ local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local forge = require("@lib/pomb/forge")
 local lock = require("@lib/pomb/lock")
+local vcs = require("@lib/pomb/vcs")
 
 local QUIET = { stderr = "null" }
 local GATES = { "lint", "test", "nixcheck", "build" }
@@ -121,14 +122,6 @@ local function request_block(found, sha, hash)
     say("===========================\n")
 end
 
-local function main_repo_of(root)
-    local out, code = read_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if code ~= 0 then
-        devos.exit(1)
-    end
-    return (out:gsub("/%.git$", ""))
-end
-
 return dev_command({
     summary = "Cut a release from the remote's main as it stands and print the homelab request.",
     remote = false,
@@ -165,7 +158,10 @@ Repeat --env to list pomb.service environment changes in the request.
     run = function(opts, _, ctx)
         -- Read the options
         local found = parse(opts, ctx)
-        local repo = main_repo_of(ctx.root)
+        local repo = vcs.repo_root(ctx.root)
+        if not repo then
+            devos.exit(1)
+        end
 
         -- Reprint the request block for a pushed sha
         if found.hash_only ~= "" then
@@ -177,7 +173,7 @@ Repeat --env to list pomb.service environment changes in the request.
                 dev_command.note(err)
                 return 1
             end
-            if devos.run(git(repo, "fetch", "-q", remote, "main")) ~= 0 then
+            if vcs.fetch(repo, remote) ~= 0 then
                 die("The fetch of main failed.")
             end
             local hash = nix_hash(repo, found.hash_only)
@@ -199,19 +195,25 @@ Repeat --env to list pomb.service environment changes in the request.
             dev_command.note(rerr)
             return 1
         end
-        local fetched = devos.run(git(repo, "fetch", "-q", remote))
+        local fetched = vcs.fetch(repo, remote)
         if fetched ~= 0 then
-            return fetched or 1
+            return fetched
         end
-        local base = read_git(repo, "rev-parse", remote .. "/main")
+        local base = vcs.resolve(repo, remote .. "/main")
+        if not base then
+            die(("Cannot resolve %s/main."):format(remote))
+        end
 
         -- Refuse when main has no commit since the last tag
-        local last_tag, code =
-            read_git(repo, "describe", "--tags", "--match", "v*", "--abbrev=0", base)
-        if code ~= 0 then
+        local last_tag = vcs.last_tag(repo, base, "v*")
+        if not last_tag then
             die(("No v* tag is in the history of %s/main."):format(remote))
         end
-        if read_git(repo, "rev-list", "--count", last_tag .. ".." .. base) == "0" then
+        local ahead = vcs.count_between(repo, last_tag, base)
+        if not ahead then
+            die(("Cannot count the commits of %s/main since %s."):format(remote, last_tag))
+        end
+        if ahead == 0 then
             die(
                 ("The %s/main (%s) has no commit since %s. Nothing to release."):format(
                     remote,
@@ -233,7 +235,7 @@ Repeat --env to list pomb.service environment changes in the request.
         then
             die(("The git worktree add failed for %s."):format(rel))
         end
-        local bumped
+        local bumped, code
         bumped, code = devos.capture({ "dev", "-l", helper(ctx, "bump_version"), wt }, { cwd = wt })
         if code ~= 0 then
             die(("The version bump failed. The worktree is left at %s."):format(wt))
@@ -402,10 +404,10 @@ Repeat --env to list pomb.service environment changes in the request.
         then
             die(("The attribution check failed. The worktree is left at %s."):format(wt))
         end
-        if devos.run(git(repo, "fetch", "-q", remote)) ~= 0 then
+        if vcs.fetch(repo, remote) ~= 0 then
             die(("The fetch of %s failed."):format(remote))
         end
-        if read_git(repo, "rev-parse", remote .. "/main") ~= base then
+        if vcs.resolve(repo, remote .. "/main") ~= base then
             die(
                 ("The %s/main branch moved past %s while the gates ran. Rerun dev release. The worktree is left at %s."):format(
                     remote,

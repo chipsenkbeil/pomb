@@ -36,11 +36,20 @@ file)
     *) exec '@git@' ls-files --cached --others --exclude-standard ;;
     esac
     ;;
+tag)
+    x=${4#'heads(::'}
+    x=${x%%' & tags('*}
+    g=${4#*'tags(glob:"'}
+    g=${g%'"))'}
+    found=$('@git@' describe --tags --match "$g" --abbrev=0 "$x") || exit 1
+    exec '@git@' tag --points-at "$found^{commit}"
+    ;;
 log) ;;
 *) exit 0 ;;
 esac
 rev="$4"
 case "$rev" in
+*..*) exec '@git@' rev-list "$rev" ;;
 '@-') exec '@git@' rev-parse HEAD ;;
 'heads(::@- & ::'*')')
     x=${rev#'heads(::@- & ::'}

@@ -4,6 +4,7 @@ local runtime = require("@dev/runtime")
 local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
 local gitenv = require("@lib/pomb/gitenv")
+local jjenv = require("@lib/pomb/jjenv")
 local testkit = require("@lib/pomb/testkit")
 
 local ROOT = testkit.root
@@ -86,7 +87,7 @@ local function commit_card(repo, name)
     git(repo, "commit", "-q", "-m", "Add " .. name)
 end
 
-local function fixture(tagged, current, cards)
+local function fixture(tagged, current, cards, kind)
     local dir = assert(fs.realpath(testenv.tempdir()))
     local repo = dir .. "/repo"
     git(dir, "init", "-q", "--bare", "-b", "main", "remote.git")
@@ -115,11 +116,19 @@ local function fixture(tagged, current, cards)
     stub(dir, "ci", STUB_CI)
     stub(dir, "jj-git-guard", STUB_GUARD)
     stub(dir, "nix", "echo sha256-stubhash\n")
-    return { dir = dir, repo = repo, remote = dir .. "/remote.git" }
+    if kind == jjenv.Kind.JJ then
+        git(repo, "remote", "rename", "origin", "gerrit")
+        jjenv.install(repo)
+    end
+    return { dir = dir, repo = repo, remote = dir .. "/remote.git", kind = kind }
 end
 
 local function release(fix, args, env)
-    local vars = { TMPDIR = fix.dir, PATH = fix.dir .. "/bin:" .. devos.getenv("PATH") }
+    local path = fix.dir .. "/bin:" .. devos.getenv("PATH")
+    if fix.kind == jjenv.Kind.JJ then
+        path = fix.repo .. "/bin:" .. path
+    end
+    local vars = { TMPDIR = fix.dir, PATH = path }
     for name, value in pairs(env or {}) do
         vars[name] = value
     end
@@ -186,8 +195,8 @@ local function dead_pid()
     return tonumber(out)
 end
 
-t.test("release should commit only the version bump on the remote main", function()
-    local fix = fixture("0.5.85", "0.5.85", 2)
+jjenv.case("release should commit only the version bump on the remote main", function(kind)
+    local fix = fixture("0.5.85", "0.5.85", 2, kind)
     local card_head = remote_ref(fix, "main")
     local out, code, err = release(fix, RELEASE)
     t.eq(code, 0, err)
@@ -199,11 +208,13 @@ t.test("release should commit only the version bump on the remote main", functio
     t.eq(gates(fix), ALL_GATES)
     t.ok(out:find("Pomb sha: " .. head, 1, true), out)
     t.ok(out:find("sha256-stubhash", 1, true), out)
+    local calls = table.concat(testenv.calls(fix.repo, "jj"), "\n")
+    t.eq(calls:find("tag list", 1, true) ~= nil, kind == jjenv.Kind.JJ)
     done(fix)
 end)
 
-t.test("release should refuse when main has no commit since the last tag", function()
-    local fix = fixture("0.5.85", "0.5.85", 0)
+jjenv.case("release should refuse when main has no commit since the last tag", function(kind)
+    local fix = fixture("0.5.85", "0.5.85", 0, kind)
     local before = remote_ref(fix, "main")
     local _, code, err = release(fix, RELEASE)
     t.ok(code ~= 0)
@@ -213,8 +224,8 @@ t.test("release should refuse when main has no commit since the last tag", funct
     done(fix)
 end)
 
-t.test("release should refuse a version equal to the last tag", function()
-    local fix = fixture("0.5.85", "0.5.84", 1)
+jjenv.case("release should refuse a version equal to the last tag", function(kind)
+    local fix = fixture("0.5.85", "0.5.84", 1, kind)
     local before = remote_ref(fix, "main")
     local _, code, err = release(fix, RELEASE)
     t.ok(code ~= 0)
@@ -284,23 +295,26 @@ t.test("release should abort naming the drain when it outlasts the wait bound", 
     done(fix)
 end)
 
-t.test("release dry run should skip the push and hash only should print the block", function()
-    local fix = fixture("0.5.85", "0.5.85", 1)
-    local before = remote_ref(fix, "main")
-    local dry, code, err = release(fix, with(RELEASE, "--dry-run"))
-    t.eq(code, 0, err)
-    t.ok(dry:find("Dry run, not pushed.", 1, true), dry)
-    t.ok(not dry:find("homelab request", 1, true))
-    t.eq(gates(fix), ALL_GATES)
-    t.eq(remote_ref(fix, "main"), before)
-    local out
-    out, code, err = release(fix, { "release", "--hash-only", before, "--env", "KEY=VALUE" })
-    t.eq(code, 0, err)
-    t.ok(out:find("Pomb sha: " .. before, 1, true), out)
-    t.ok(out:find("nix hash:     sha256-stubhash", 1, true), out)
-    t.ok(out:find("  KEY=VALUE", 1, true), out)
-    done(fix)
-end)
+jjenv.case(
+    "release dry run should skip the push and hash only should print the block",
+    function(kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local before = remote_ref(fix, "main")
+        local dry, code, err = release(fix, with(RELEASE, "--dry-run"))
+        t.eq(code, 0, err)
+        t.ok(dry:find("Dry run, not pushed.", 1, true), dry)
+        t.ok(not dry:find("homelab request", 1, true))
+        t.eq(gates(fix), ALL_GATES)
+        t.eq(remote_ref(fix, "main"), before)
+        local out
+        out, code, err = release(fix, { "release", "--hash-only", before, "--env", "KEY=VALUE" })
+        t.eq(code, 0, err)
+        t.ok(out:find("Pomb sha: " .. before, 1, true), out)
+        t.ok(out:find("nix hash:     sha256-stubhash", 1, true), out)
+        t.ok(out:find("  KEY=VALUE", 1, true), out)
+        done(fix)
+    end
+)
 
 t.test("release should exit 2 for a commit argument", function()
     local fix = fixture("0.5.85", "0.5.85", 1)
