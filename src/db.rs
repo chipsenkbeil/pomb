@@ -5099,24 +5099,33 @@ fn txn_delete_token_rows(txn: &WriteTransaction, account: &str, id: &str) -> DbR
     Ok(u64::from(live.is_some()))
 }
 
-/// Returns the ids of the tokens of `account`, live or suspended, that token `parent` issued,
-/// inside an open write transaction.
-fn txn_child_tokens(txn: &WriteTransaction, account: &str, parent: &str) -> DbResult<Vec<String>> {
-    Ok(txn_account_tokens(txn, account)?
-        .into_iter()
-        .filter(|token| token.parent_id.as_deref() == Some(parent))
-        .map(|token| token.id)
-        .collect())
+/// Deletes each token of `ids` and the tokens `tokens` holds beneath it, inside an open write
+/// transaction, skipping an id an earlier subtree already deleted, and returns how many live
+/// tokens it deleted.
+fn txn_remove_subtrees(
+    txn: &WriteTransaction,
+    account: &str,
+    tokens: &[ApiTokenRecord],
+    ids: &[String],
+) -> DbResult<u64> {
+    let mut gone: HashSet<String> = HashSet::new();
+    let mut removed = 0;
+    for id in ids {
+        if gone.contains(id) {
+            continue;
+        }
+        removed += txn_remove_token_from(txn, account, tokens, id)?;
+        gone.extend(token_subtree_ids(tokens, id));
+    }
+    Ok(removed)
 }
 
 /// Deletes every token of `account`, live or suspended, from [`API_TOKENS`], [`SUSPENDED_TOKENS`]
 /// and the index, inside an open write transaction, and returns how many live ones it deleted.
 fn txn_remove_tokens_of(txn: &WriteTransaction, account: &str) -> DbResult<u64> {
-    let mut removed = 0;
-    for id in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)? {
-        removed += txn_remove_token(txn, account, &id)?;
-    }
-    Ok(removed)
+    let tokens = txn_account_tokens(txn, account)?;
+    let ids = txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)?;
+    txn_remove_subtrees(txn, account, &tokens, &ids)
 }
 
 /// Ends every session of `user` except the one under the key `keep`, inside an open write
@@ -7498,12 +7507,14 @@ impl Db {
         only: Option<&str>,
     ) -> DbResult<u64> {
         let txn = self.db.begin_write()?;
-        let mut removed = 0;
-        for child in txn_child_tokens(&txn, account.as_str(), parent)? {
-            if only.is_none_or(|id| id == child) {
-                removed += txn_remove_token(&txn, account.as_str(), &child)?;
-            }
-        }
+        let tokens = txn_account_tokens(&txn, account.as_str())?;
+        let wanted: Vec<String> = tokens
+            .iter()
+            .filter(|token| token.parent_id.as_deref() == Some(parent))
+            .map(|token| token.id.clone())
+            .filter(|child| only.is_none_or(|id| id == child))
+            .collect();
+        let removed = txn_remove_subtrees(&txn, account.as_str(), &tokens, &wanted)?;
         txn.commit()?;
         Ok(removed)
     }
@@ -15498,6 +15509,69 @@ mod schema_version_tests {
         assert!(tokens.iter().all(|record| record.id != issued.id));
         assert!(tokens.iter().all(|record| record.id != child.id));
         assert!(tokens.iter().any(|record| record.id == unrelated.id));
+    }
+
+    #[test]
+    fn deleting_child_tokens_should_count_each_live_token_once() {
+        let (_dir, path) = temp_path();
+        let db = Db::connect(&path).expect("connect");
+        let owner = db.create_user("alice").expect("account");
+        let (parent, _) = new_api_token_record(&owner, "parent", AuthScope::Work, None);
+        let (mut first, _) = new_api_token_record(&owner, "first", AuthScope::Work, None);
+        first.parent_id = Some(parent.id.clone());
+        let (mut second, _) = new_api_token_record(&owner, "second", AuthScope::Work, None);
+        second.parent_id = Some(parent.id.clone());
+        let (mut grandchild, _) = new_api_token_record(&owner, "grandchild", AuthScope::Work, None);
+        grandchild.parent_id = Some(first.id.clone());
+        for record in [&parent, &first, &second, &grandchild] {
+            db.create_api_token(record).expect("token");
+        }
+
+        assert_eq!(
+            db.delete_child_api_tokens(&owner, &parent.id, None)
+                .expect("delete"),
+            3
+        );
+        let tokens = db.list_account_api_tokens(&owner).expect("tokens");
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].id, parent.id);
+    }
+
+    #[test]
+    fn removing_every_token_of_an_account_should_delete_the_tree_and_count_each_live_token_once() {
+        let (_dir, path) = temp_path();
+        let db = Db::connect(&path).expect("connect");
+        let owner = db.create_user("alice").expect("account");
+        let named = |name: &str, id: &str, parent: Option<&str>| {
+            let (mut record, _) = new_api_token_record(&owner, name, AuthScope::Work, None);
+            record.id = id.to_string();
+            record.parent_id = parent.map(str::to_string);
+            record
+        };
+        let parent = named("parent", "b-parent", None);
+        let child = named("child", "a-child", Some("b-parent"));
+        let grandchild = named("grandchild", "c-grandchild", Some("a-child"));
+        let flat = named("flat", "e-flat", None);
+        let suspended = named("suspended", "d-suspended", Some("b-parent"));
+        for record in [&parent, &child, &grandchild, &flat] {
+            db.create_api_token(record).expect("token");
+        }
+        let txn = db.db.begin_write().expect("write");
+        write_one(&txn, SUSPENDED_TOKENS, &suspended.id, &suspended).expect("suspended");
+        mmap_insert(&txn, TOKENS_BY_ACCOUNT, owner.as_str(), &suspended.id).expect("index");
+        let removed = txn_remove_tokens_of(&txn, owner.as_str()).expect("remove");
+        assert_eq!(removed, 4);
+        assert!(
+            txn_account_tokens(&txn, owner.as_str())
+                .expect("tokens")
+                .is_empty()
+        );
+        assert!(
+            txn_mmap_get(&txn, TOKENS_BY_ACCOUNT, owner.as_str())
+                .expect("index")
+                .is_empty()
+        );
+        txn.commit().expect("commit");
     }
 
     fn drop_seeded_roles(db: &Db, account: &AccountId) {
