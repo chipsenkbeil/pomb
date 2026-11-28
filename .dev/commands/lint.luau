@@ -457,6 +457,7 @@ return dev_command({
         -- --- project-specific checks below ---
 
         local json = require("@dev/json")
+        local trackerids = require("@lib/pomb/trackerids")
 
         local SCRIPTS = {
             "static/pure.js",
@@ -538,6 +539,13 @@ return dev_command({
                 lint:fail(name, "rg failed with exit " .. tostring(code))
             end
         end
+
+        lint:step("template tracker ids")
+        script_hits(
+            "template tracker ids",
+            "Remove the GM or KF tracker id from this template comment and keep what the comment says.",
+            trackerids.argv({ "templates" })
+        )
 
         local function check_inline_scripts()
             local name = "no inline scripts"
