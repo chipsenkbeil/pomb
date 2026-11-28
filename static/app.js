@@ -2681,8 +2681,8 @@
     editColumnId = id;
     document.getElementById('ec-name').value = th.dataset.columnName || '';
     document.getElementById('ec-description').value = th.dataset.columnDescription || '';
-    document.getElementById('ec-wip').value = th.dataset.wipLimit || '';
-    document.getElementById('ec-wip-type').value = th.dataset.wipUnit === 'hours' ? 'hours' : 'count';
+    document.getElementById('ec-wip').value = th.dataset.storedWipLimit || '';
+    document.getElementById('ec-wip-type').value = columnConfigBag(th).wip_limit_type === 'hours' ? 'hours' : 'count';
     document.getElementById('ec-collapsed').checked = th.dataset.collapsed === '1';
     document.getElementById('ec-blocked').checked = th.dataset.isBlocked === '1';
     document.getElementById('ec-clears-blockers').checked = th.dataset.clearsBlockers === '1';

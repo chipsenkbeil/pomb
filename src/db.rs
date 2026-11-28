@@ -131,16 +131,16 @@ use crate::models::{
     ApiTokenRecord, AttachmentVersion, AuthScope, BLOCKED_COLUMN_KEY, BLOCKED_KIND, BackupSettings,
     BackupStatus, BinRow, BoardAccess, BoardFeed, BoardRole, BoardRow, BoardTemplateRow, ColorRow,
     ColumnRow, ColumnStage, CommentQuestion, CommentReaction, CoverChange, DeviceAuthRow,
-    DeviceAuthStatus, EntryKind, EscalationTier, EventChange, FieldDefRow, HistoryKind, Hours,
-    InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LinkKind, MAX_BOARD_FEEDS,
-    MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER, MAX_NUMBERING_PREFIX_CHARS,
-    MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL, NUMBERING_KEY, Numbering, Owner,
-    OwnerHolder, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota, Quotas, RateLimits,
-    RecoveryCodeRow, ReportBookmark, Responsible, SECONDS_PER_HOUR, Seat, SeatSlot, SessionRow,
-    Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead,
-    TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow,
-    column_work_tasks, custom_color_hexes, custom_color_value, format_minutes, is_custom_color,
-    lighter_hex, normalize_hex, standard_color, text_contrast,
+    DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier, EventChange, FieldDefRow,
+    HistoryKind, Hours, InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LinkKind,
+    MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
+    MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
+    NUMBERING_KEY, Numbering, Owner, OwnerHolder, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota,
+    Quotas, RateLimits, RecoveryCodeRow, ReportBookmark, Responsible, SECONDS_PER_HOUR, Seat,
+    SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment,
+    TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
+    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
+    is_custom_color, lighter_hex, normalize_hex, standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -5759,7 +5759,11 @@ fn txn_wip_refusal(
     if !task.is_work() || from == Some(target.id.as_str()) {
         return Ok(None);
     }
-    if let Some(limit) = target.wip_limit {
+    let points_board = txn_read_one::<BoardRow>(txn, BOARDS, &target.board_id)?
+        .is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY));
+    if let Some(limit) = target.wip_limit
+        && target.wip_limit_applies(points_board)
+    {
         if target.wip_limit_in_hours() {
             let minutes =
                 |task: &TaskRow| (task.estimate_hours.unwrap_or(0.0) * 60.0).round() as i64;
@@ -5801,10 +5805,15 @@ fn txn_wip_refusal(
 /// limit, read inside an open write transaction.
 fn txn_board_over_wip(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<WipRefused>> {
     let columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
+    let points_board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
+        .is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY));
     for column in columns {
         let Some(limit) = column.wip_limit else {
             continue;
         };
+        if !column.wip_limit_applies(points_board) {
+            continue;
+        }
         let held = txn_wip_cards(txn, &column.id)?;
         if column.wip_limit_in_hours() {
             let minutes: i64 = held

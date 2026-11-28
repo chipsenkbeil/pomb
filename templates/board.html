@@ -477,6 +477,7 @@
             data-estimate-minutes="{{ col.estimate_minutes }}"
             data-wip-limit="{% if let Some(lim) = col.wip_limit %}{{ lim }}{% endif %}"
             data-wip-unit="{{ col.limit_unit.as_str() }}"
+            data-stored-wip-limit="{% if let Some(lim) = col.stored_wip_limit %}{{ lim }}{% endif %}"
             {% if let Some(group) = col.group %}data-group-id="{{ group.id }}" data-group-limit="{{ group.limit }}"{% endif %}
             data-is-done="{% if col.is_done %}1{% else %}0{% endif %}"
             data-clears-blockers="{% if col.clears_blockers %}1{% else %}0{% endif %}"
@@ -918,6 +919,7 @@
         </select>
       </label>
     </div>
+    <p class="dlg-hint">An hours limit pauses while the board estimates in points, and returns when it estimates in hours again.</p>
     <div class="dlg-row">
       <label class="dlg-field">
         <span>Task sorting</span>

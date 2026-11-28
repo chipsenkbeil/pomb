@@ -3872,9 +3872,6 @@ fn task_color_view(
 /// Longest commit URL template, in characters.
 const MAX_COMMIT_URL_TEMPLATE_CHARS: usize = 300;
 
-/// Config key of the board setting that estimates in points instead of hours.
-const ESTIMATE_IN_POINTS_KEY: &str = "estimate_in_points";
-
 /// What a board estimates its tasks in.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 enum EstimateUnit {
@@ -5104,6 +5101,9 @@ struct ColumnHead {
     description: String,
     collapsed: bool,
     wip_limit: Option<i64>,
+    /// The limit the column stores, which the Edit column dialog shows while an hours limit
+    /// pauses on a points board.
+    stored_wip_limit: Option<i64>,
     /// What the WIP limit counts, tasks or their estimated hours.
     limit_unit: LimitUnit,
     /// The header's "used / limit" text, empty without a WIP limit.
@@ -6223,15 +6223,22 @@ fn board_template(
 
             // The warning is a *violation*, so it fires only when the used amount exceeds the
             // limit and not when it merely reaches it
-            let limit_unit = col.wip_limit_unit();
-            let over_limit = col.wip_limit.is_some_and(|limit| {
+            // An hours limit pauses on a points board and keeps its stored value
+            let paused = !col.wip_limit_applies(unit.is_points());
+            let wip_limit = col.wip_limit.filter(|_| !paused);
+            let limit_unit = if paused {
+                LimitUnit::Count
+            } else {
+                col.wip_limit_unit()
+            };
+            let over_limit = wip_limit.is_some_and(|limit| {
                 if limit_unit == LimitUnit::Hours {
                     estimate_total > limit * 60
                 } else {
                     count as i64 > limit
                 }
             });
-            let limit_label = match col.wip_limit {
+            let limit_label = match wip_limit {
                 Some(limit) if limit_unit == LimitUnit::Hours => {
                     format!("{} / {limit}h", format_column_hours(estimate_total))
                 }
@@ -6243,7 +6250,8 @@ fn board_template(
                 name: col.name.clone(),
                 description: col.description.clone(),
                 collapsed: col.collapsed,
-                wip_limit: col.wip_limit,
+                wip_limit,
+                stored_wip_limit: col.wip_limit,
                 limit_unit,
                 limit_label,
                 count,
@@ -34511,6 +34519,7 @@ mod tests {
                 description: String::new(),
                 collapsed: collapsed.contains(&i),
                 wip_limit: None,
+                stored_wip_limit: None,
                 limit_unit: LimitUnit::Count,
                 limit_label: String::new(),
                 count: 0,

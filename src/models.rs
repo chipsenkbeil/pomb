@@ -50,6 +50,9 @@ pub const MAIN_SWIMLANE_KEY: &str = "main_swimlane_id";
 /// Board config key set while the board shows its swimlane names folded.
 pub const LANE_NAMES_FOLDED_KEY: &str = "lane_names_folded";
 
+/// Config key of the board setting that estimates in points instead of hours.
+pub const ESTIMATE_IN_POINTS_KEY: &str = "estimate_in_points";
+
 /// Key in a board's config bag of the id of its Blocked column, where a posted question moves a
 /// card.
 pub const BLOCKED_COLUMN_KEY: &str = "blocked_column_id";
@@ -931,6 +934,13 @@ impl ColumnRow {
     pub fn wip_limit_in_hours(&self) -> bool {
         let bag: serde_json::Value = serde_json::from_str(&self.config_json).unwrap_or_default();
         bag["wip_limit_type"] == "hours"
+    }
+
+    /// Returns whether the column's WIP limit is enforced and shown on a board that estimates in
+    /// points when `points_board` is set, where an hours limit pauses and keeps its stored value.
+    #[must_use]
+    pub fn wip_limit_applies(&self, points_board: bool) -> bool {
+        !(points_board && self.wip_limit_in_hours())
     }
 
     /// Returns what the WIP limit counts, tasks or their estimated hours.
