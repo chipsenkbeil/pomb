@@ -6,7 +6,7 @@ use utoipa::OpenApi;
 
 use super::docs::{one_line, operations as all_operations, render_api_reference};
 use super::slot::{QUEUE_WAIT_SECS, SEND_SECS};
-use super::test_support::call;
+use super::test_support::{call, held_disk};
 use super::{ApiDoc, DEFAULT_WAIT_SECS, MAX_EVENTS_PER_REPLY, MAX_WAIT_SECS, router};
 use crate::archive::MAX_ARCHIVE_BYTES;
 use crate::db::{Db, MAX_API_TOKENS_PER_ACCOUNT, MAX_EVENTS_PER_BOARD};
@@ -885,7 +885,7 @@ async fn backup_routes_should_document_the_permission_they_enforce() {
         None,
     )
     .expect("none mode");
-    let app = router(AppState::new(db, None, sign_in));
+    let app = router(AppState::new(db.clone(), None, sign_in).with_disk(held_disk(&db)));
     let spec = spec();
     let bearer = format!("Bearer {raw}");
     let settings = serde_json::json!({"enabled": true, "interval_hours": 24, "keep": 7});

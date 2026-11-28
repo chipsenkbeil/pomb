@@ -208,11 +208,15 @@ impl InstanceDb {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
     use axum::http::Request;
 
     use super::*;
     use crate::auth::{AuthChoice, AuthMode, SignIn, user_for_token};
     use crate::db::PublicDb;
+    use crate::disk::{DiskGuard, DiskProbe};
 
     #[tokio::test]
     async fn instance_should_save_backup_settings_through_the_extractor_handle() {
@@ -223,7 +227,9 @@ mod tests {
         let session = db.create_session(&admin, "").expect("session");
         let sign_in =
             SignIn::new(AuthChoice::Chosen(AuthMode::None), "127.0.0.1", None).expect("none mode");
-        let state = AppState::new(db.clone(), None, sign_in);
+        let born = Instant::now();
+        let disk = DiskGuard::with_clock(DiskProbe::of(&db), dir.path(), Arc::new(move || born));
+        let state = AppState::new(db.clone(), None, sign_in).with_disk(disk);
         let user = user_for_token(&PublicDb::new(db.clone()), &session).expect("admin session");
         let (mut parts, _) = Request::new(()).into_parts();
         parts.extensions.insert(user);

@@ -31730,7 +31730,7 @@ mod notifications_tests;
 mod passkey_tests;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod prune_tests;
@@ -31841,7 +31841,7 @@ mod tests {
     use super::local_time::{LocalTime, Shape};
     use super::server::passkey_mode;
     use super::test_support::{
-        TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES,
+        TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES, held_disk,
     };
     use super::{
         ApiDoc, AvatarView, BandView, BoardDeleteTemplate, BoardLayout, BoardTemplate, Build,
@@ -32168,7 +32168,8 @@ mod tests {
                 .expect("utf8 path"),
         )
         .expect("connect");
-        let state = crate::AppState::new(db, None, passkey_mode());
+        let state =
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db));
         let info = version_info(axum::extract::State(state)).await.0;
         assert_eq!(info.version, build.version);
         assert_eq!(info.build_sha, build.sha.unwrap_or("unknown"));
@@ -32814,7 +32815,9 @@ mod tests {
                 .expect("utf8 path"),
         )
         .expect("connect");
-        let app = super::router(crate::AppState::new(db, None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
 
         let response = app
             .oneshot(
@@ -32855,7 +32858,9 @@ mod tests {
             db.create_task(&column, None, &format!("Task number {n}"), 1, None)
                 .expect("task");
         }
-        let app = super::router(crate::AppState::new(db, None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
         let uri = format!("/api/boards/{board}/export-data");
         let fetch = |encoding: Option<&'static str>| {
             let app = app.clone();
@@ -32991,6 +32996,7 @@ mod tests {
         db.set_column_done(&col_done, true).expect("set done");
         let app = super::router(
             crate::AppState::new(db.clone(), None, passkey_mode())
+                .with_disk(held_disk(&db))
                 .with_limits(super::server::unthrottled_limits()),
         );
         let fixture = Kf221Fixture {
@@ -33328,7 +33334,9 @@ mod tests {
             db.create_session(&user_id, "").expect("session")
         );
         let board_id = db.create_board(&user_id, "Fixture board").expect("board");
-        let app = super::router(crate::AppState::new(db.clone(), None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
         Kf420Fixture {
             _dir: dir,
             path,
@@ -33876,7 +33884,9 @@ mod tests {
         );
         let board_id = db.create_board(&user_id, "Fixture board").expect("board");
         let column_id = db.create_column(&board_id, "Wip", Some(3)).expect("column");
-        let app = super::router(crate::AppState::new(db.clone(), None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
         let stored = || serde_json::to_value(db.column(&column_id).expect("get")).expect("json");
         let patch = |body: &'static str| {
             axum::http::Request::builder()
@@ -36174,7 +36184,9 @@ mod tests {
         let task_id = db
             .create_task(&column_id, None, "Task", 1, None)
             .expect("task");
-        let app = super::router(crate::AppState::new(db.clone(), None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
         let statistics = |app: axum::Router| {
             let cookie = cookie.clone();
             async move {
@@ -36559,11 +36571,14 @@ mod tests {
         )
         .expect("connect");
         assert_eq!(db.user_count().expect("count"), 0, "setup not done");
-        let app = super::router(crate::AppState::new(
-            db,
-            crate::db::BootstrapToken::new(ENV_TOKEN),
-            passkey_mode(),
-        ));
+        let app = super::router(
+            crate::AppState::new(
+                db.clone(),
+                crate::db::BootstrapToken::new(ENV_TOKEN),
+                passkey_mode(),
+            )
+            .with_disk(held_disk(&db)),
+        );
         let request = |method: &str, uri: &str, token: Option<&str>| {
             let mut builder = axum::http::Request::builder()
                 .method(method)
@@ -36844,7 +36859,9 @@ mod tests {
         let z = db
             .create_task(&from_col, Some(&from_lane), "Z", 1, None)
             .expect("task");
-        let app = super::router(crate::AppState::new(db.clone(), None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
 
         // On screen: Today [X], older [Y]; drop Z below X (index 1)
         let response = app
@@ -36899,7 +36916,9 @@ mod tests {
         db.set_task_due(&task, Some("2020-01-01T09:00:00Z"), None)
             .expect("due");
         db.set_column_collapsed(&col, true).expect("collapse");
-        let app = super::router(crate::AppState::new(db, None, passkey_mode()));
+        let app = super::router(
+            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
+        );
 
         let response = app
             .oneshot(
@@ -39836,11 +39855,14 @@ mod tests {
         assert_eq!(writer_view["scope"], "admin");
         assert_eq!(writer_view["expires_at"], serde_json::Value::Null);
 
-        let bootstrap_app = router(AppState::new(
-            fx.db.clone(),
-            BootstrapToken::new(ENV_TOKEN),
-            passkey_mode(),
-        ));
+        let bootstrap_app = router(
+            AppState::new(
+                fx.db.clone(),
+                BootstrapToken::new(ENV_TOKEN),
+                passkey_mode(),
+            )
+            .with_disk(held_disk(&fx.db)),
+        );
         let (status, text) = send_bearer(&bootstrap_app, "GET", uri, ENV_TOKEN).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{text}");
         let bootstrap_view: serde_json::Value = serde_json::from_str(&text).expect("json");
