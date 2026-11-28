@@ -35,12 +35,14 @@ local function jj_commit(dir, revset)
 end
 
 ---Copy the tracked and new unignored files of the working copy at `root` into `tree`.
+---
+---Leave a git checkout of the head commit with a clean status in `tree`.
 ---@param root string absolute path of the repository, a jj one when `.jj` exists there
 ---@param tree string existing directory that receives the files
 ---@return integer code exit status of the copy
 function M.stage(root, tree)
     local lister = is_jj(root) and STAGE.jj or STAGE.git
-    return devos.run({
+    local copied = devos.run({
         "bash",
         "-o",
         "pipefail",
@@ -52,6 +54,36 @@ function M.stage(root, tree)
         "bash",
         tree,
     }, { cwd = root }) or 1
+    if copied ~= 0 then
+        return copied
+    end
+    local sha = M.head(root)
+    local store: string?
+    if is_jj(root) then
+        store = devos.capture({ "jj", "--no-pager", "git", "root" }, quiet(root))
+    else
+        store = devos.capture(
+            { "git", "rev-parse", "--path-format=absolute", "--git-common-dir" },
+            quiet(root)
+        )
+    end
+    store = store and store:gsub("%s+$", "")
+    if not sha or not store or store == "" then
+        return 1
+    end
+    return devos.run({
+        "bash",
+        "-o",
+        "pipefail",
+        "-c",
+        'git init -q "$1" && printf "%s/objects\\n" "$2" >"$1/.git/objects/info/alternates" '
+            .. '&& git -C "$1" update-ref HEAD "$3" && git -C "$1" reset -q '
+            .. '&& git -C "$1" config status.showUntrackedFiles no',
+        "bash",
+        tree,
+        store,
+        sha,
+    }) or 1
 end
 
 ---Write the files of commit `rev` under `tree/prefix`.

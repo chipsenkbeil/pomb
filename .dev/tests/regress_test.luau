@@ -18,6 +18,8 @@ pwd -P >'@dir@/where'
 cat marker >'@dir@/staged_marker'
 cat extra >'@dir@/staged_extra'
 if [ -e ignored ]; then echo yes >'@dir@/staged_ignored'; fi
+git status --porcelain >'@dir@/staged_status'
+git log -1 --format=%H >'@dir@/staged_head'
 git -C '@work@' status --porcelain >'@dir@/status_during'
 if [ -e '@dir@/fail' ]; then exit 1; fi
 exit 0
@@ -112,6 +114,17 @@ case("regress ships the baseline inside the staged tree", function(kind)
     t.eq(fs.read(fix.dir .. "/staged_marker"), "card\n")
     t.eq(fs.read(fix.dir .. "/staged_extra"), "extra\n")
     t.ok(not fs.exists(fix.dir .. "/staged_ignored"))
+end)
+
+case("regress should hand ci the staged tree", function(kind)
+    local fix = fixture(kind)
+    local card = git(fix.work, "rev-parse", "HEAD")
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    t.eq(code, 0, err)
+    t.eq(seen(fix), "base\n")
+    t.eq((fs.read(fix.dir .. "/staged_head"):gsub("%s+$", "")), card)
+    t.eq(fs.read(fix.dir .. "/staged_status"), "")
+    t.eq(fs.read(fix.dir .. "/staged_extra"), "extra\n")
 end)
 
 case("regress removes the staged tree after a passing run", function(kind)
