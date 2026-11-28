@@ -1,5 +1,6 @@
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
+local json = require("@dev/json")
 
 ---@class pomb.drain
 local M = {}
@@ -52,6 +53,50 @@ function M.run(opts)
         ran, code = opts.run()
     end
     return ran, code
+end
+
+---@class pomb.drain.HoldOpts
+---@field run fun(): string?, integer? runs ci fleet drain --json and returns its output and exit code
+---@field say fun(text: string) prints a progress line
+---@field warn fun(text: string) prints a warning
+
+local function hub_draining(opts)
+    local out, code = opts.run()
+    local doc = code == 0 and out and json.decode(out) or nil
+    if type(doc) ~= "table" or type(doc.hub) ~= "table" then
+        opts.warn("The ci hub drain answer could not be read, so the push is not held.\n")
+        return false
+    end
+    return doc.hub.draining == true
+end
+
+---Hold a push while the ci hub drains, checking again after each wait.
+---POMB_DRAIN_INTERVAL sets the seconds between checks.
+---POMB_DRAIN_BOUND sets the seconds a drain may last.
+---@param opts pomb.drain.HoldOpts
+---@return boolean? ok nil when the drain outlasted the bound
+---@return integer? bound the bound in seconds when ok is nil
+function M.hold(opts)
+    local interval = positive_env("POMB_DRAIN_INTERVAL", INTERVAL_SECS)
+    local bound = positive_env("POMB_DRAIN_BOUND", BOUND_SECS)
+    local waited = 0
+    local said = false
+    while hub_draining(opts) do
+        if waited >= bound then
+            return nil, bound
+        end
+        if not said then
+            opts.say(
+                ("The push is held for the drain: the ci hub is draining, so it checks again every %s seconds.\n"):format(
+                    interval
+                )
+            )
+            said = true
+        end
+        devos.run({ "sleep", tostring(interval) })
+        waited = waited + interval
+    end
+    return true
 end
 
 return M

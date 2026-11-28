@@ -61,6 +61,18 @@ exit $code
 ]]
 
 local STUB_CI = [[
+if [ "$1 $2 $3" = 'fleet drain --json' ]; then
+echo drain >>'@dir@/drain-asks'
+[ ! -e '@dir@/drain-unreadable' ] || { echo 'not json'; exit 0; }
+n=$(cat '@dir@/hub-drain' 2>/dev/null || echo 0)
+if [ "$n" -gt 0 ]; then
+echo $((n - 1)) >'@dir@/hub-drain'
+echo '{"hub":{"draining":true},"targets":[]}'
+else
+echo '{"hub":{"draining":false},"targets":[]}'
+fi
+exit 0
+fi
 touch '@dir@/runs.jsonl'
 jq -s '{runs: .}' '@dir@/runs.jsonl'
 ]]
@@ -1352,6 +1364,50 @@ t.test("land should abort naming the drain when it outlasts the bound", function
     eq_list(lines(fix, "calls"), { "lint", "lint", "lint" })
     t.eq(#lines(fix, "pushes"), 0)
     t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
+t.test("land should hold its push while the hub drains", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_SLEEP)
+    assert(fs.write(fix.dir .. "/hub-drain", "2"))
+    local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
+    local out, code, err = land(fix, cand, env)
+    t.ok(code == 0, err)
+    local _, held = out:gsub("held for the drain", "")
+    t.eq(held, 1)
+    t.eq(#lines(fix, "drain-asks"), 3)
+    t.eq(#lines(fix, "sleeps"), 2)
+    t.eq(#lines(fix, "pushes"), 1)
+    t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
+t.test("land should refuse without a push when the drain outlasts the bound", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_SLEEP)
+    assert(fs.write(fix.dir .. "/hub-drain", "99"))
+    local before = remote_main(fix)
+    local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "2" }
+    local _, code, err = land(fix, cand, env)
+    t.ok(code ~= 0)
+    t.ok(err:find("still draining after 2 seconds, so the push was held", 1, true), err)
+    t.eq(#lines(fix, "pushes"), 0)
+    t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
+t.test("land should warn once and push when the drain answer is unreadable", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(fix.dir .. "/drain-unreadable", ""))
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    local _, warned = err:gsub("drain answer could not be read", "")
+    t.eq(warned, 1)
+    t.eq(#lines(fix, "pushes"), 1)
     done(fix)
 end)
 

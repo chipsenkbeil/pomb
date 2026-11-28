@@ -344,7 +344,9 @@ skips the ci runs when the card's latest `dev-check` note passed `dev --remote
 lint` and `dev --remote test` on the same patch. Otherwise it runs `dev
 --remote lint` and then `dev --remote test`, and a run refused while the ci hub is
 draining repeats every `POMB_DRAIN_INTERVAL` seconds (default 60) up to
-`POMB_DRAIN_BOUND` (default 3600).
+`POMB_DRAIN_BOUND` (default 3600). Right before the push it also holds while
+`ci fleet drain --json` says the hub is draining, on the same interval and
+bound, and refuses with no push when the drain outlasts the bound.
 
 A push refused after main moved is applied again on the new main, 3
 attempts in all, and never forced. On success the card moves to Release and
