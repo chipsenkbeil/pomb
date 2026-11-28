@@ -144,6 +144,21 @@ case("resolve is nil for a revision that names no commit", function(fix)
     t.eq(vcs.resolve(fix.work, "nowhere"), nil)
 end)
 
+case("show reads a file at a commit", function(fix, kind)
+    t.eq(vcs.show(fix.work, fix.head, "tracked"), "card\n")
+    t.eq(vcs.show(fix.work, fix.base, "tracked"), "tracked\n")
+    t.eq(vcs.show(fix.work, fix.moved, "other"), "other\n")
+    t.eq(
+        jj_calls(fix):find("file show -r " .. fix.head .. " tracked", 1, true) ~= nil,
+        kind == Kind.JJ
+    )
+end)
+
+case("show is nil for a missing file or commit", function(fix)
+    t.eq(vcs.show(fix.work, fix.base, "other"), nil)
+    t.eq(vcs.show(fix.work, "nowhere", "tracked"), nil)
+end)
+
 case("repo_root names the main checkout", function(fix)
     t.eq(vcs.repo_root(fix.work), fix.work)
 end)

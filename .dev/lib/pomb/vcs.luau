@@ -171,6 +171,18 @@ function M.resolve(root, rev)
     return code == 0 and out:match("^%x+") or nil
 end
 
+---Read the file at `path` in commit `rev`.
+---@param root string absolute path of the repository, a jj one when `.jj` exists there
+---@param rev string full commit id
+---@param path string path of the file from the repository root
+---@return string? content file content, nil when the commit or the file is missing
+function M.show(root, rev, path)
+    local argv = is_jj(root) and { "jj", "--no-pager", "file", "show", "-r", rev, path }
+        or { "git", "show", rev .. ":" .. path }
+    local out, code = devos.capture(argv, quiet(root))
+    return code == 0 and out or nil
+end
+
 ---Find the main checkout of the repository that holds `dir`, even from a linked worktree or workspace.
 ---@param dir string absolute path inside the repository, a jj one when `.jj` exists there
 ---@return string? root absolute path of the main checkout, nil when `dir` is in no repository

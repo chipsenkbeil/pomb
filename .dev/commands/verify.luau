@@ -1,8 +1,8 @@
 local backup = require("@lib/pomb/backup")
 local devos = require("@dev/os")
 local forge = require("@lib/pomb/forge")
-local fs = require("@dev/fs")
 local json = require("@dev/json")
+local vcs = require("@lib/pomb/vcs")
 local dev_command = require("@dev/command")
 
 local HOST = "green-box"
@@ -50,18 +50,6 @@ end
 
 local function or_none(value)
     return value ~= "" and value or "none"
-end
-
-local function main_repo(root)
-    local common = devos.capture({
-        "git",
-        "-C",
-        root,
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-common-dir",
-    }, QUIET)
-    return fs.dirname(trim(common))
 end
 
 local function login_case(public, location)
@@ -201,21 +189,19 @@ The --cleanup flag removes the named .dev/worktrees/* and deletes their branches
                 dev_command.die(why)
             end
         end
-        local repo = main_repo(ctx.root)
+        local repo = vcs.repo_root(ctx.root) or ctx.root
         local remote_name, why = forge.remote(repo)
         if not remote_name then
             dev_command.note(("Dev verify cannot run, because %s."):format(why))
             return 1
         end
-        if devos.run(git(repo, { "fetch", "-q", remote_name })) ~= 0 then
+        if vcs.fetch(repo, remote_name) ~= 0 then
             return 1
         end
-        local resolved, code =
-            devos.capture(git(repo, { "rev-parse", "--verify", sha_arg .. "^{commit}" }), QUIET)
-        if code ~= 0 then
+        local sha = vcs.resolve(repo, sha_arg)
+        if not sha then
             dev_command.die(("No commit %s exists."):format(sha_arg))
         end
-        local sha = trim(resolved)
 
         -- Count the failed checks
         local failures = 0
@@ -237,8 +223,9 @@ The --cleanup flag removes the named .dev/worktrees/* and deletes their branches
         local prod_js = remote("curl -s localhost:3000/static/app.js | shasum -a 256"):match(
             "^(%S+)"
         ) or ""
-        local app, shown = devos.capture(git(repo, { "show", sha .. ":static/app.js" }))
-        if shown ~= 0 then
+        local app = vcs.show(repo, sha, "static/app.js")
+        if not app then
+            dev_command.note(("Dev verify cannot read static/app.js at %s."):format(sha))
             return 1
         end
         local tree_js = sha256(app)

@@ -4,6 +4,7 @@ local fs = require("@dev/fs")
 local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
 local gitenv = require("@lib/pomb/gitenv")
+local jjenv = require("@lib/pomb/jjenv")
 local testkit = require("@lib/pomb/testkit")
 
 local ROOT = testkit.root
@@ -11,10 +12,12 @@ local ROOT = testkit.root
 devos.defaults.env = gitenv.env
 
 local git = gitenv.git
+local case = jjenv.case
+local Kind = jjenv.Kind
 
 local STUB_HASH = "0123456789abcdef"
 
-local function release_fixture()
+local function release_fixture(kind)
     local dir = assert(fs.realpath(testenv.tempdir()))
     local work = dir .. "/work"
     git(dir, "init", "-q", "--bare", "remote.git")
@@ -33,6 +36,9 @@ local function release_fixture()
     git(work, "add", "static/app.js")
     git(work, "commit", "-q", "-m", "release")
     git(work, "push", "-q", "gerrit", "main")
+    if kind == Kind.JJ then
+        jjenv.install(work)
+    end
     return dir, work
 end
 
@@ -83,8 +89,8 @@ local function passing_ssh_body(sha)
         .. "esac\n"
 end
 
-local function verify_on_release_fixture(args, ssh_for, setup)
-    local dir, work = release_fixture()
+local function verify_on_release_fixture(kind, args, ssh_for, setup)
+    local dir, work = release_fixture(kind)
     if setup then
         setup(work)
     end
@@ -95,16 +101,21 @@ local function verify_on_release_fixture(args, ssh_for, setup)
         argv[#argv + 1] = word
     end
     local both = dir .. "/both.txt"
+    local path = bin .. ":" .. devos.getenv("PATH")
+    if kind == Kind.JJ then
+        path = work .. "/bin:" .. path
+    end
     local code = devos.run(argv, {
         cwd = work,
-        env = { PATH = bin .. ":" .. devos.getenv("PATH") },
+        env = { PATH = path },
         stdout = both,
         stderr = "stdout",
     })
     local text = assert(fs.read(both))
     local curl = fs.read(dir .. "/curl.log")
+    local jj = kind == Kind.JJ and table.concat(testenv.calls(work, "jj"), "\n") or ""
     fs.remove(dir, { recursive = true })
-    return code, text, curl
+    return code, text, curl, jj
 end
 
 t.test("backup resolves a bare file name under the backup directory", function()
@@ -151,14 +162,14 @@ t.test("bare_backup_usage refuses a --backup with no value before any ssh check"
     end
 end)
 
-t.test("the verify login probe uses the curl on path", function()
-    local code, text, curl = verify_on_release_fixture()
+case("the verify login probe uses the curl on path", function(kind)
+    local code, text, curl = verify_on_release_fixture(kind)
     t.eq(code, 1)
     t.ok(curl ~= nil and curl:find("https://pomb.chip.network/login", 1, true) ~= nil, text)
 end)
 
-t.test("the verify summary follows every check line in one file", function()
-    local code, text = verify_on_release_fixture()
+case("the verify summary follows every check line in one file", function(kind)
+    local code, text = verify_on_release_fixture(kind)
     local lines = {}
     for line in text:gmatch("[^\n]+") do
         lines[#lines + 1] = line
@@ -189,13 +200,13 @@ local function assert_every_line_is_a_sentence(text)
     end
 end
 
-t.test("verify messages are full sentences on every printed line", function()
-    local _, text = verify_on_release_fixture()
+case("verify messages are full sentences on every printed line", function(kind)
+    local _, text = verify_on_release_fixture(kind)
     assert_every_line_is_a_sentence(text)
 end)
 
-t.test("verify messages are full sentences when every check passes", function()
-    local code, text = verify_on_release_fixture({
+case("verify messages are full sentences when every check passes", function(kind)
+    local code, text, _, jj = verify_on_release_fixture(kind, {
         "HEAD",
         "--backup",
         "pomb-1.redb",
@@ -203,15 +214,17 @@ t.test("verify messages are full sentences when every check passes", function()
         ".dev/worktrees/absent",
         "/elsewhere/x",
     }, passing_ssh_body)
-    t.eq(code, 0)
+    t.eq(code, 0, text)
+    t.eq(jj:find("file show -r", 1, true) ~= nil, kind == Kind.JJ)
+    t.eq(jj:find("git fetch --remote gerrit", 1, true) ~= nil, kind == Kind.JJ)
     t.ok(text:find("All checks passed.", 1, true) ~= nil, text)
     t.ok(text:find("Skipped .dev/worktrees/absent", 1, true) ~= nil, text)
     t.ok(text:find("Skipped /elsewhere/x", 1, true) ~= nil, text)
     assert_every_line_is_a_sentence(text)
 end)
 
-t.test("verify messages are full sentences when the commit is missing", function()
-    local code, text = verify_on_release_fixture({ "nope" })
+case("verify messages are full sentences when the commit is missing", function(kind)
+    local code, text = verify_on_release_fixture(kind, { "nope" })
     t.eq(code, 1)
     t.ok(text:find("No commit nope exists.", 1, true) ~= nil, text)
     assert_every_line_is_a_sentence(text)
@@ -225,8 +238,8 @@ local function add_worktrees(work)
     git(work .. "/.dev/worktrees/forced", "commit", "-q", "--allow-empty", "-m", "forced")
 end
 
-t.test("verify messages are full sentences when a real worktree is cleaned up", function()
-    local code, text = verify_on_release_fixture({
+case("verify messages are full sentences when a real worktree is cleaned up", function(kind)
+    local code, text = verify_on_release_fixture(kind, {
         "HEAD",
         "--cleanup",
         ".dev/worktrees/merged",
@@ -250,15 +263,15 @@ t.test("verify messages are full sentences when a real worktree is cleaned up", 
     assert_every_line_is_a_sentence(text)
 end)
 
-t.test("verify messages are full sentences when the backup is refused", function()
-    local code, text = verify_on_release_fixture({ "HEAD", "--backup", "/etc/passwd" })
+case("verify messages are full sentences when the backup is refused", function(kind)
+    local code, text = verify_on_release_fixture(kind, { "HEAD", "--backup", "/etc/passwd" })
     t.eq(code, 1)
     t.ok(text:find("The --backup argument must be a file name", 1, true) ~= nil, text)
     assert_every_line_is_a_sentence(text)
 end)
 
-t.test("verify messages are full sentences when it cannot run", function()
-    local code, text = verify_on_release_fixture({ "HEAD" }, nil, function(work)
+case("verify messages are full sentences when it cannot run", function(kind)
+    local code, text = verify_on_release_fixture(kind, { "HEAD" }, nil, function(work)
         git(work, "config", "forge.remote", "nosuch")
     end)
     t.eq(code, 1)
@@ -266,7 +279,7 @@ t.test("verify messages are full sentences when it cannot run", function()
     assert_every_line_is_a_sentence(text)
 end)
 
-t.test("verify messages are full sentences for every login answer", function()
+case("verify messages are full sentences for every login answer", function(kind)
     local replies = {
         { "HTTP/2 303\\r\\nlocation: /\\r\\n\\r\\n", 0, "redirected to /, with no sign-in" },
         { "HTTP/2 303\\r\\nlocation: /setup\\r\\n\\r\\n", 0, "redirected to /setup" },
@@ -274,7 +287,7 @@ t.test("verify messages are full sentences for every login answer", function()
     }
     for _, reply in ipairs(replies) do
         login_reply = reply[1]
-        local code, text = verify_on_release_fixture({ "HEAD" }, passing_ssh_body)
+        local code, text = verify_on_release_fixture(kind, { "HEAD" }, passing_ssh_body)
         t.eq(code, reply[2])
         t.ok(text:find(reply[3], 1, true) ~= nil, text)
         assert_every_line_is_a_sentence(text)
@@ -282,11 +295,12 @@ t.test("verify messages are full sentences for every login answer", function()
     login_reply = "HTTP/2 200\\r\\n\\r\\n"
 end)
 
-t.test("verify messages are full sentences when the backup is missing", function()
+case("verify messages are full sentences when the backup is missing", function(kind)
     local missing = function(sha)
         return (passing_ssh_body(sha):gsub("exit 0", "exit 1"))
     end
-    local code, text = verify_on_release_fixture({ "HEAD", "--backup", "pomb-1.redb" }, missing)
+    local code, text =
+        verify_on_release_fixture(kind, { "HEAD", "--backup", "pomb-1.redb" }, missing)
     t.eq(code, 1)
     t.ok(text:find("is missing from the host.", 1, true) ~= nil, text)
     assert_every_line_is_a_sentence(text)
