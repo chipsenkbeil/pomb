@@ -2,12 +2,11 @@ use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use super::access_tests::seed;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     Instance, Pair, Reply, SoftAuthenticator, add_passkey, call, dump, enroll, finish, held_disk,
-    mint_invite, mint_token, pair, recovery_code, register, session_of, set_up_admin, sign_in,
-    start,
+    mint_invite, mint_token, pair, recovery_code, register, seed, session_of, set_up_admin,
+    sign_in, start,
 };
 use super::{ROUTE_ACCESS, RouteClass, router};
 use crate::AppState;
