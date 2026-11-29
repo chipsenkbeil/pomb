@@ -10,7 +10,8 @@ use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_sessio
 use crate::AppState;
 use crate::db::{Db, MAX_ENTRIES_PER_DAY, NewTimeEntry};
 use crate::models::{
-    AccountId, ActiveTimer, Actor, EntryKind, HistoryKind, InstanceMode, TimeEntryRow, TimerMode,
+    AccountId, ActiveTimer, Actor, BoardRole, EntryKind, HistoryKind, InstanceMode, TimeEntryRow,
+    TimerMode,
 };
 
 struct Fixture {
@@ -1056,6 +1057,107 @@ async fn epic_children_in_the_task_api_should_carry_their_board_name() {
         .find(|child| child["id"] == json!(near))
         .expect("near child");
     assert_eq!(near_child["board_name"], json!("Epics"), "{detail}");
+}
+
+#[tokio::test]
+async fn the_epics_list_should_name_other_board_children_for_an_owner_and_a_member() {
+    let (_dir, fx) = fixture();
+    let epic = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Epic", "kind": "epic"}),
+    )
+    .await;
+    let near = create(&fx, json!({"column_id": fx.col_todo, "name": "Near card"})).await;
+    adopt(&fx, &near, &epic).await;
+    let other = fx.db.create_board(&fx.user_id, "Elsewhere").expect("board");
+    let shipped = fx
+        .db
+        .create_column(&other, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
+    let (status, done) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/columns/{shipped}"),
+        Some(json!({"is_done": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let waiting = fx
+        .db
+        .create_column(&other, "Waiting", None)
+        .expect("column");
+
+    // Adopt a done and an open card from the other board
+    let mut far_ids = Vec::new();
+    for (name, column) in [("Far one", &shipped), ("Far two", &waiting)] {
+        let far = fx
+            .db
+            .create_task(column, None, name, 1, None)
+            .expect("task");
+        adopt(&fx, &far, &epic).await;
+        far_ids.push(far);
+    }
+
+    // Read the epic as the owner, a member of both boards and a member of one
+    let carol = viewer_of(&fx, "carol", &[&fx.board_id, &other]);
+    let dave = viewer_of(&fx, "dave", &[&fx.board_id]);
+
+    let owner_view = epic_entry(&fx, &epic).await;
+    let member_view = epic_entry(&carol, &epic).await;
+    let restricted_view = epic_entry(&dave, &epic).await;
+    assert_eq!(owner_view["children_total"], json!(3), "{owner_view}");
+    let listed = owner_view["other_board_children"]
+        .as_array()
+        .expect("other board children");
+    let listed_ids: Vec<&str> = listed
+        .iter()
+        .map(|child| child["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(listed_ids, far_ids, "{owner_view}");
+    for child in listed {
+        assert_eq!(child["board_id"], json!(other), "{child}");
+        assert_eq!(child["board_name"], json!("Elsewhere"), "{child}");
+    }
+    assert_eq!(listed[0]["column_name"], json!(TEST_SHIPPED_COLUMN));
+    assert_eq!(listed[0]["done"], json!(true), "{listed:?}");
+    assert_eq!(listed[1]["column_name"], json!("Waiting"));
+    assert_eq!(listed[1]["done"], json!(false), "{listed:?}");
+    assert_eq!(
+        member_view["other_board_children"], owner_view["other_board_children"],
+        "{member_view}"
+    );
+    assert_eq!(
+        restricted_view["children_total"],
+        json!(1),
+        "{restricted_view}"
+    );
+    assert_eq!(
+        restricted_view["other_board_children"],
+        json!([]),
+        "{restricted_view}"
+    );
+}
+
+fn viewer_of(fx: &Fixture, handle: &str, boards: &[&str]) -> Fixture {
+    let account = fx.db.create_user(handle).expect("member");
+    for board in boards {
+        fx.db
+            .set_board_member(board, handle, BoardRole::Member)
+            .expect("join");
+    }
+    let session = fx.db.create_session(&account, "").expect("session");
+    Fixture {
+        app: fx.app.clone(),
+        db: fx.db.clone(),
+        user_id: account,
+        cookie: format!("session={session}"),
+        board_id: fx.board_id.clone(),
+        col_todo: fx.col_todo.clone(),
+        col_limited: fx.col_limited.clone(),
+        col_moves: fx.col_moves.clone(),
+        lane_a: fx.lane_a.clone(),
+        lane_b: fx.lane_b.clone(),
+    }
 }
 
 #[tokio::test]

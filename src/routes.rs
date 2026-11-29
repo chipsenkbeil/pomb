@@ -12665,7 +12665,7 @@ struct UmbrellaPartDetail {
 }
 
 /// A task that is part of an umbrella.
-#[derive(serde::Serialize, ToSchema)]
+#[derive(Clone, Debug, serde::Serialize, ToSchema)]
 struct ChildDetail {
     /// The child's id.
     id: String,
@@ -21287,6 +21287,9 @@ struct EpicProgress {
     children_done: usize,
     /// True when the epic sits in a done column, is not closed and has a child that is not done.
     open_work: bool,
+    /// The children on other boards that the caller can reach, in link order, each with the name
+    /// of its board. Children on this board are not repeated here.
+    other_board_children: Vec<ChildDetail>,
     /// The board's highlighted labels the epic carries, in the board's order, each with its color.
     flags: Vec<EpicFlag>,
 }
@@ -21303,7 +21306,7 @@ struct EpicFlag {
 /// Lists the epics on a board with their progress: open epics by name, then closed ones by name.
 /// Only direct children count, wherever they sit, and a child is done when its column is a done
 /// column at the time of the request. Children on boards the caller cannot reach are left out of
-/// both counts.
+/// both counts. Each epic also lists its children on other boards by name.
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/epics",
@@ -21348,6 +21351,12 @@ async fn list_board_epics(
             .unwrap_or_default();
         let column_done = column.is_some_and(|column| column.row().is_done);
         let children_done = children.iter().filter(|child| child.done).count();
+        let children_total = children.len();
+        let other_board_children = children
+            .into_iter()
+            .filter(|child| child.board_id.as_deref() != Some(id.as_str()))
+            .map(ChildDetail::from)
+            .collect();
         let flags = label_settings
             .highlights
             .iter()
@@ -21364,9 +21373,10 @@ async fn list_board_epics(
             parent_id,
             column_id: head.column_id,
             column_name,
-            children_total: children.len(),
+            children_total,
             children_done,
-            open_work: !head.closed && column_done && children_done < children.len(),
+            open_work: !head.closed && column_done && children_done < children_total,
+            other_board_children,
             flags,
         });
     }
