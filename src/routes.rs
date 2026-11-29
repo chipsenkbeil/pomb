@@ -10852,6 +10852,12 @@ struct MoveTaskInput {
 /// board also gives the task that board's color of the same value, else its default. It needs
 /// `tasks.move` and no delete permission: the task and everything on it survive. Moving an epic
 /// into or out of a Done column closes or reopens it, which also needs `epics.manage`.
+///
+/// A move that would put the task past the target column's limit or its limit group's follows the
+/// board's `limit_mode`. On `warn`, the default, the task moves and the answer holds `wip_warning`
+/// with the `kind` of limit (`column` or `group`), what it held before the move and the limit.
+/// On `refuse` the move is refused with 409 `wip_limit_reached`. `force=true` moves the task on
+/// either mode and carries no `wip_warning`.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/move",
@@ -10865,11 +10871,11 @@ struct MoveTaskInput {
     ),
     request_body = MoveTaskInput,
     responses(
-        (status = 200, description = "Moved task detail", body = TaskDetail),
+        (status = 200, description = "Moved task detail, with `wip_warning` when the move went over a limit on a board whose limit mode is `warn`", body = TaskDetail),
         (status = 400, description = "Unknown column"),
         (status = 403, description = "`role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into this one. `permission_denied`: the task is an epic, the move crosses a Done column boundary and the token lacks `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the move stays in the task's column and swimlane"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live claim holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. Without a code: the target board's numbering has no number left"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`, only on a board whose limit mode is `refuse`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live claim holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. Without a code: the target board's numbering has no number left"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -11013,7 +11019,7 @@ async fn move_task(
         batch: &[],
         skip_epic_guard: false,
     };
-    match db
+    let wip_warning = match db
         .move_task_logged(
             &before,
             &to_column,
@@ -11024,7 +11030,8 @@ async fn move_task(
         )
         .map_err(AppError::from)?
     {
-        MoveOutcome::Moved => {}
+        MoveOutcome::Moved => None,
+        MoveOutcome::MovedOver(over) => Some(WipWarning::from(over)),
         MoveOutcome::NotFound => return Err(AppError::not_found("task not found")),
         MoveOutcome::StaleFence => return Err(stale_fence()),
         MoveOutcome::OpenChildren { count } => return Err(epic_has_open_children(count)),
@@ -11032,13 +11039,15 @@ async fn move_task(
         MoveOutcome::GroupLimit { count, limit } => {
             return Err(WipRefused::Group { count, limit }.into());
         }
-    }
+    };
 
     // Return the refreshed card so the Done stamp changes without a reload
     // The client reloads when a move crosses the Done boundary, to regroup dates
     let task = found(db.task(&id), "task not found")?;
     if wants_json(&headers, &user) {
-        return Ok(Json(TaskDetail::load(db, task.into_row())?).into_response());
+        let mut detail = TaskDetail::load(db, task.into_row())?;
+        detail.wip_warning = wip_warning;
+        return Ok(Json(detail).into_response());
     }
     let view = TaskView::from_row_in_board(db, task.board_id(), task.row(), &user.handle)?;
     Ok(TaskCardTemplate { task: view }.into_response())
@@ -11160,7 +11169,8 @@ struct BulkTasksInput {
     /// `relations`: relations to add to each task.
     add_links: Option<Vec<BulkLink>>,
     /// `move`: true moves the tasks even into a column or limit group at its WIP limit. Absent or
-    /// false refuses the whole request with 409 `wip_limit_reached`.
+    /// false refuses the whole request with 409 `wip_limit_reached` on a board whose limit mode is
+    /// `refuse`, and moves the tasks on `warn` without naming the limit.
     #[serde(default)]
     force: bool,
 }
@@ -11194,8 +11204,9 @@ struct BulkTasksResult {
 /// `due_dates` write one history event per changed field on every task. `move` keeps the order of
 /// `task_ids`, logs the same history event a single move does, stamps and clears the Done time
 /// like it, and refuses with 409 `wip_limit_reached` when a task would pass the target column's or
-/// limit group's WIP limit, unless `force` is true. `relations` removes and adds task links as
-/// the link endpoints do, and `delete` moves the tasks to the recycle bin as
+/// limit group's WIP limit on a board whose limit mode is `refuse`, unless `force` is true. On
+/// `warn` the tasks move and the answer does not name the limit. `relations` removes and adds task
+/// links as the link endpoints do, and `delete` moves the tasks to the recycle bin as
 /// `DELETE /api/tasks/{id}` does. Every changed task queues the webhook events a single change
 /// queues.
 /// With `dry_run` the request runs every check and write of a real one, commits nothing and lists
@@ -11218,7 +11229,7 @@ struct BulkTasksResult {
         (status = 400, description = "Invalid input: no tasks, too many, a repeated id, a task of another board, an unknown column or swimlane, a `color` without a known `color_id`, a `labels` change with no labels, a `members` change with no ids or an id that is not the account, a `subtasks` change with no names, a `due_dates` change without a mode or a date or with a target column of another board, a `relations` change with no links, an unknown kind, a target among the tasks, a link the tasks cannot hold or a `parent` or `child` link whose umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`permission_denied`: the token lacks the permission the action needs, or lacks `links.delete` and removes a link it did not create. `card_locked`: a task carries a locking label, or a task it links to carries one and the link is not `blocked_by` or `related`, and the token lacks `tasks.edit_locked`. `role_move_forbidden`: a `move` by a token issued as a role that the board's column rules do not let move one of the tasks out of its column into the target. `permission_denied` also covers a `move` of an epic across a Done column boundary without `epics.manage`, which refuses the whole batch"),
         (status = 404, description = "Board or task not found, or a task is in the recycle bin"),
-        (status = 409, description = "`lane_archived`: a task, or a task a relation touches, sits in an archived swimlane, or a `move` names one, which refuses the whole batch. `stale_fence`: a named task has a live claim or owner lease holding another fence, which refuses the whole batch before any write, and so does a task whose fence went stale before the write. `epic_has_open_children`: a `move` of an epic with a child that is not Done into a WIP-limited or Done column. `wip_limit_reached`: a `move` would put a task past the target column's or limit group's WIP limit and `force` is not true, and no task moves"),
+        (status = 409, description = "`lane_archived`: a task, or a task a relation touches, sits in an archived swimlane, or a `move` names one, which refuses the whole batch. `stale_fence`: a named task has a live claim or owner lease holding another fence, which refuses the whole batch before any write, and so does a task whose fence went stale before the write. `epic_has_open_children`: a `move` of an epic with a child that is not Done into a WIP-limited or Done column. `wip_limit_reached`: a `move` would put a task past the target column's or limit group's WIP limit on a board whose limit mode is `refuse` and `force` is not true, and no task moves"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -11676,7 +11687,7 @@ fn run_bulk_move(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
         )
         .map_err(AppError::from)?
     {
-        MoveOutcome::Moved => {}
+        MoveOutcome::Moved | MoveOutcome::MovedOver(_) => {}
         MoveOutcome::NotFound => return Err(AppError::not_found("task not found")),
         MoveOutcome::OpenChildren { count } => return Err(epic_has_open_children(count)),
         MoveOutcome::WipLimit { held, limit } => {
@@ -12565,6 +12576,68 @@ struct TaskDetail {
     /// Custom field values by key.
     #[schema(value_type = Object)]
     fields: serde_json::Map<String, serde_json::Value>,
+    /// Present only in the answer of a move that went over a limit its board only warns about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wip_warning: Option<WipWarning>,
+}
+
+/// The limit a move went over on a board whose limit mode is `warn`.
+#[derive(serde::Serialize, ToSchema)]
+struct WipWarning {
+    /// `column` when the target column's own limit was over, `group` when its limit group's was.
+    kind: WipWarningKind,
+    /// Tasks the column or group held before the move. Null for a column with an hours limit.
+    count: Option<usize>,
+    /// Estimated minutes the column held before the move, for a column with an hours limit. Null
+    /// otherwise.
+    minutes: Option<i64>,
+    /// The limit, in tasks, or in hours for a column with an hours limit.
+    limit: i64,
+    /// The same sentence the 409 `wip_limit_reached` message of a refused move holds.
+    message: String,
+}
+
+/// Which limit a move went over.
+#[derive(Copy, Clone, serde::Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum WipWarningKind {
+    Column,
+    Group,
+}
+
+impl From<WipRefused> for WipWarning {
+    fn from(over: WipRefused) -> Self {
+        let message = over.to_string();
+        match over {
+            WipRefused::Column {
+                held: WipHeld::Tasks(count),
+                limit,
+            } => Self {
+                kind: WipWarningKind::Column,
+                count: Some(count),
+                minutes: None,
+                limit,
+                message,
+            },
+            WipRefused::Column {
+                held: WipHeld::Minutes(minutes),
+                limit,
+            } => Self {
+                kind: WipWarningKind::Column,
+                count: None,
+                minutes: Some(minutes),
+                limit,
+                message,
+            },
+            WipRefused::Group { count, limit } => Self {
+                kind: WipWarningKind::Group,
+                count: Some(count),
+                minutes: None,
+                limit,
+                message,
+            },
+        }
+    }
 }
 
 /// The umbrella a task is part of.
@@ -12701,6 +12774,7 @@ impl TaskDetail {
             blocked,
             fields: task.fields,
             seats: task.seats,
+            wip_warning: None,
         })
     }
 }
@@ -15017,7 +15091,7 @@ async fn list_comments(
         (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, or a kind other than `question`"),
         (status = 403, description = "`card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`. A question passes when the task's newest comment is the owner's, meaning one written from the browser session, and it does not move the task. Any other comment is refused"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question on a card without a locking label: the board has no Blocked column, `wip_limit_reached`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -15342,7 +15416,7 @@ struct AnswerInput {
         (status = 400, description = "Neither choice nor other, both together, a blank or too long other, a choice number the question lacks, a token without a non-empty quote, a quote that is too long, or the comment is not a question"),
         (status = 403, description = "`permission_denied`: the task is an epic, the choice's column crosses a Done column boundary and the token lacks `epics.manage`. `role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into the choice's column. `card_locked`: the task carries a locking label other than `needs:human` and the token lacks `tasks.edit_locked`"),
         (status = 404, description = "Task or comment not found"),
-        (status = 409, description = "The question is answered already, its column is gone, `wip_limit_reached`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
+        (status = 409, description = "The question is answered already, its column is gone, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]

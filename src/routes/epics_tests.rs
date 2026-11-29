@@ -4,7 +4,7 @@ use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk, make_plain, move_to,
+    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk, make_plain, move_to, refuse_over_limits,
 };
 use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_session, router};
 use crate::AppState;
@@ -267,6 +267,7 @@ async fn the_board_page_should_count_no_epic_in_lane_cells_limits_or_lane_totals
 #[tokio::test]
 async fn a_move_should_ignore_an_epic_in_the_target_columns_wip_count() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     create(
         &fx,
         json!({"column_id": fx.col_moves, "name": "Epic", "kind": "epic"}),
@@ -307,6 +308,7 @@ async fn a_move_should_ignore_an_epic_in_the_target_columns_wip_count() {
 #[tokio::test]
 async fn every_column_count_should_ignore_an_epic_in_the_column() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let extra = fx
         .db
         .create_column(&fx.board_id, "Extra", Some(1))
@@ -561,6 +563,7 @@ async fn ready_listing_should_omit_an_epic_while_the_plain_listing_keeps_it() {
 #[tokio::test]
 async fn an_hours_limited_column_should_not_count_an_epics_estimate() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limit = json!({"wip_limit": 3, "config_json": "{\"wip_limit_type\":\"hours\"}"});
     let (status, patched) = call(
         &fx,

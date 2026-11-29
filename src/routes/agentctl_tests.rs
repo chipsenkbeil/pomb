@@ -10,7 +10,7 @@ use utoipa::OpenApi;
 use super::server::passkey_mode;
 use super::test_support::{
     TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, drop_seeded_roles, held_disk,
-    make_epic, make_plain, named_standard_role,
+    make_epic, make_plain, named_standard_role, refuse_over_limits,
 };
 use super::{ApiDoc, DeviceApproveForm, ErrorCode, child_refusal, device_grant, router};
 use crate::auth::new_api_token_record;
@@ -3833,6 +3833,7 @@ async fn device_pairing_should_limit_pending_requests_wrong_codes_and_clean_up()
 #[tokio::test]
 async fn moves_into_a_full_column_should_get_409_unless_forced() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limited = fx
         .db
         .create_column(&fx.board_id, "Review", Some(2))
@@ -13755,6 +13756,7 @@ async fn board_epics_should_leave_out_children_on_boards_a_restricted_token_cann
 #[tokio::test]
 async fn an_epic_should_not_count_against_a_column_wip_limit() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limited = fx
         .db
         .create_column(&fx.board_id, "Review", Some(2))
@@ -14142,6 +14144,7 @@ async fn a_column_holding_work_beside_an_epic_should_refuse_deletion_counting_on
 #[tokio::test]
 async fn an_epic_should_not_count_against_an_hours_wip_limit() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limited = fx
         .db
         .create_column(&fx.board_id, "Review", None)
@@ -15480,6 +15483,7 @@ async fn implementer_set_should_claim_and_move_but_neither_edit_nor_tick() {
 #[tokio::test]
 async fn move_should_name_held_and_limit_time_with_units_when_an_hours_column_is_full() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limited = fx
         .db
         .create_column(&fx.board_id, "Review", None)
@@ -15523,6 +15527,7 @@ async fn move_should_name_held_and_limit_time_with_units_when_an_hours_column_is
 #[tokio::test]
 async fn move_should_keep_the_count_message_for_a_count_column() {
     let (_dir, fx) = fixture();
+    refuse_over_limits(&fx.db, &fx.board_id);
     let limited = fx
         .db
         .create_column(&fx.board_id, "Review", Some(1))

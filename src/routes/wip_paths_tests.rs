@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, call, call_bearer, held_disk};
+use super::test_support::{
+    Reply, call, call_bearer, held_disk, refuse_over_limits, warn_over_limits,
+};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -33,6 +35,7 @@ impl Fixture {
                 .with_limits(unthrottled_limits()),
         );
         let board = db.create_board(&admin, "Plans").expect("board");
+        refuse_over_limits(&db, &board);
         db.create_swimlane(&board, "Lane").expect("lane");
         let columns = ["Todo", "Doing", "Review"]
             .iter()
@@ -255,6 +258,38 @@ async fn bulk_move_should_be_refused_into_a_full_column_and_move_nothing() {
 }
 
 #[tokio::test]
+async fn bulk_move_should_succeed_into_a_full_column_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.full_doing().await;
+    let a = fx.task(&fx.columns[0], "a").await;
+    let b = fx.task(&fx.columns[0], "b").await;
+
+    let body = json!({"task_ids": [a, b], "action": "move", "column_id": fx.columns[1]});
+    let reply = bulk(&fx, body).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.held(0), 0);
+    assert_eq!(fx.held(1), 3);
+}
+
+#[tokio::test]
+async fn bulk_move_should_succeed_into_a_full_limit_group_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
+    fx.db.add_limit_group(&fx.board, columns, 1).expect("group");
+    fx.task(&fx.columns[1], "held").await;
+    let a = fx.task(&fx.columns[0], "a").await;
+
+    let body = json!({"task_ids": [a], "action": "move", "column_id": fx.columns[2]});
+    let reply = bulk(&fx, body).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.held(2), 1);
+}
+
+#[tokio::test]
 async fn bulk_move_should_refuse_when_only_the_last_task_passes_the_limit() {
     let fx = Fixture::new();
     fx.limit(1, 2);
@@ -321,7 +356,9 @@ async fn bulk_move_should_be_refused_into_a_full_limit_group_unless_forced() {
 #[tokio::test]
 async fn bulk_move_to_another_board_should_be_refused_when_its_column_is_full() {
     let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
     let other = fx.db.create_board(&fx.admin, "Ops").expect("board");
+    refuse_over_limits(&fx.db, &other);
     fx.db.create_swimlane(&other, "Lane").expect("lane");
     let queue = fx.db.create_column(&other, "Queue", None).expect("column");
     fx.db.set_column_wip(&queue, Some(1)).expect("limit");
@@ -341,7 +378,9 @@ async fn bulk_move_to_another_board_should_be_refused_when_its_column_is_full() 
 #[tokio::test]
 async fn move_to_another_board_should_be_refused_when_its_column_is_full_unless_forced() {
     let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
     let other = fx.db.create_board(&fx.admin, "Ops").expect("board");
+    refuse_over_limits(&fx.db, &other);
     fx.db.create_swimlane(&other, "Lane").expect("lane");
     let queue = fx.db.create_column(&other, "Queue", None).expect("column");
     fx.db.set_column_wip(&queue, Some(1)).expect("limit");
@@ -483,6 +522,7 @@ async fn inbound_mail_should_succeed_into_a_column_with_room() {
 async fn move_to_another_board_should_succeed_into_a_column_with_room() {
     let fx = Fixture::new();
     let other = fx.db.create_board(&fx.admin, "Ops").expect("board");
+    refuse_over_limits(&fx.db, &other);
     fx.db.create_swimlane(&other, "Lane").expect("lane");
     let queue = fx.db.create_column(&other, "Queue", None).expect("column");
     fx.db.set_column_wip(&queue, Some(2)).expect("limit");

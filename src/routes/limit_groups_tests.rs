@@ -7,7 +7,7 @@ use super::test_support::{Reply, call, call_bearer, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::AuthScope;
+use crate::models::{AuthScope, LimitMode};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -73,6 +73,14 @@ impl Fixture {
         let uri = format!("/api/tasks/{task}/move?force={forced}");
         let body = json!({"column_id": self.columns[column]});
         self.send("POST", &uri, Some(body)).await
+    }
+
+    async fn limit_mode(&self, mode: LimitMode) {
+        let uri = format!("/api/boards/{}/config", self.board);
+        let set = self
+            .send("PUT", &uri, Some(json!({"limit_mode": mode.as_str()})))
+            .await;
+        assert_eq!(set.status, StatusCode::OK, "{}", set.body);
     }
 
     async fn page(&self, uri: &str) -> String {
@@ -147,6 +155,7 @@ async fn move_should_be_refused_over_the_group_limit_even_when_the_column_limit_
         .set_column_wip(&fx.columns[1], Some(5))
         .expect("limit");
     fx.group(&[0, 1], 1).await;
+    fx.limit_mode(LimitMode::Refuse).await;
     fx.task(0).await;
     let mover = fx.task(3).await;
 
@@ -168,12 +177,101 @@ async fn move_should_be_refused_over_the_column_limit_even_when_the_group_limit_
         .set_column_wip(&fx.columns[1], Some(1))
         .expect("limit");
     fx.group(&[0, 1], 5).await;
+    fx.limit_mode(LimitMode::Refuse).await;
     fx.task(1).await;
     let mover = fx.task(3).await;
 
     let refused = fx.move_to(&mover, 1, false).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert_eq!(refused.body["code"], "wip_limit_reached");
+}
+
+#[tokio::test]
+async fn move_over_a_column_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    fx.db
+        .set_column_wip(&fx.columns[1], Some(1))
+        .expect("limit");
+    fx.task(1).await;
+    let mover = fx.task(3).await;
+
+    let moved = fx.move_to(&mover, 1, false).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["column_id"], json!(fx.columns[1]));
+    let warning = &moved.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", moved.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+
+    let inside = fx.task(3).await;
+    let plain = fx.move_to(&inside, 2, false).await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    assert!(plain.body.get("wip_warning").is_none(), "{}", plain.body);
+}
+
+#[tokio::test]
+async fn move_over_an_hours_limit_should_warn_in_minutes_on_a_warn_board() {
+    let fx = Fixture::new();
+    let uri = format!("/api/columns/{}", fx.columns[1]);
+    let limit = json!({"wip_limit": 2, "config_json": "{\"wip_limit_type\":\"hours\"}"});
+    let set = fx.send("PATCH", &uri, Some(limit)).await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let held = json!({"column_id": fx.columns[1], "name": "Held", "estimate_hours": 1.5});
+    let made = fx.send("POST", "/api/tasks", Some(held)).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let body = json!({"column_id": fx.columns[3], "name": "Mover", "estimate_hours": 1});
+    let mover = fx.send("POST", "/api/tasks", Some(body)).await;
+    let mover = mover.body["id"].as_str().expect("id").to_string();
+
+    let moved = fx.move_to(&mover, 1, false).await;
+
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    let warning = &moved.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", moved.body);
+    assert_eq!(warning["minutes"], 90);
+    assert!(warning["count"].is_null(), "{}", moved.body);
+    assert_eq!(warning["limit"], 2);
+}
+
+#[tokio::test]
+async fn move_over_a_group_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    fx.group(&[0, 1], 1).await;
+    fx.task(0).await;
+    let mover = fx.task(3).await;
+
+    let moved = fx.move_to(&mover, 1, false).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["column_id"], json!(fx.columns[1]));
+    let warning = &moved.body["wip_warning"];
+    assert_eq!(warning["kind"], "group", "{}", moved.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+}
+
+#[tokio::test]
+async fn move_over_a_limit_should_be_refused_on_a_refuse_board() {
+    let fx = Fixture::new();
+    fx.db
+        .set_column_wip(&fx.columns[1], Some(1))
+        .expect("limit");
+    fx.group(&[2, 3], 1).await;
+    fx.limit_mode(LimitMode::Refuse).await;
+    fx.task(1).await;
+    fx.task(2).await;
+    let mover = fx.task(0).await;
+
+    let column = fx.move_to(&mover, 1, false).await;
+    assert_eq!(column.status, StatusCode::CONFLICT, "{}", column.body);
+    assert_eq!(column.body["code"], "wip_limit_reached");
+    let group = fx.move_to(&mover, 3, false).await;
+    assert_eq!(group.status, StatusCode::CONFLICT, "{}", group.body);
+    assert_eq!(group.body["code"], "wip_limit_reached");
+
+    let forced = fx.move_to(&mover, 1, true).await;
+    assert_eq!(forced.status, StatusCode::OK, "{}", forced.body);
+    assert_eq!(forced.body["column_id"], json!(fx.columns[1]));
+    assert!(forced.body.get("wip_warning").is_none(), "{}", forced.body);
 }
 
 #[tokio::test]

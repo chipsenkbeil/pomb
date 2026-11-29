@@ -4,11 +4,13 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk};
+use super::test_support::{
+    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
+};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::{ColumnKind, Db, NewTaskPlacement};
-use crate::models::{AccountId, AuthScope, HistoryKind, NEEDS_HUMAN_LABEL, TaskRow};
+use crate::models::{AccountId, AuthScope, HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, TaskRow};
 
 const REVIEW_COLUMN: &str = "Review";
 const PARKED_COLUMN: &str = "Parked";
@@ -423,7 +425,7 @@ async fn a_question_into_a_full_blocked_column_should_write_nothing() {
         Caller::Browser,
         "PUT",
         &format!("/api/boards/{}/config", fx.board_id),
-        Some(json!({"blocked_column_id": limited})),
+        Some(json!({"blocked_column_id": limited, "limit_mode": LimitMode::Refuse.as_str()})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");
@@ -714,6 +716,7 @@ async fn an_answer_should_log_the_same_labels_event_as_a_label_update() {
 async fn an_answer_into_a_full_column_should_leave_the_question_open() {
     let fx = fixture();
     mark_blocked(&fx).await;
+    refuse_over_limits(&fx.db, &fx.board_id);
     let full = fx
         .db
         .create_column(&fx.board_id, "Tight", Some(1))
@@ -744,6 +747,37 @@ async fn an_answer_into_a_full_column_should_leave_the_question_open() {
         comments(&fx, &task).await[0]["question"]["answer"],
         Value::Null
     );
+}
+
+#[tokio::test]
+async fn an_answer_into_a_full_column_should_move_the_card_on_a_warn_board() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let full = fx
+        .db
+        .create_column(&fx.board_id, "Tight", Some(1))
+        .expect("column");
+    let (status, filler) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": full, "name": "Filler"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{filler}");
+    let task = card(&fx, json!({})).await;
+    let mut asked = question(&fx);
+    asked["choices"][0]["column_id"] = json!(full);
+    let (_, posted) = ask(&fx, &task, asked).await;
+    let comment = posted["id"].as_str().expect("id");
+
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 1})).await;
+
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let moved = detail(&fx, &task).await;
+    assert_eq!(moved["column_id"], json!(full), "{moved}");
 }
 
 fn question_without_columns(fx: &Fixture) -> Value {
@@ -1068,7 +1102,7 @@ async fn question_should_name_held_and_limit_time_with_units_when_an_hours_colum
         Caller::Browser,
         "PUT",
         &format!("/api/boards/{}/config", fx.board_id),
-        Some(json!({"blocked_column_id": limited})),
+        Some(json!({"blocked_column_id": limited, "limit_mode": LimitMode::Refuse.as_str()})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");

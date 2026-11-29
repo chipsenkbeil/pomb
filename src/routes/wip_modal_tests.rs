@@ -1,12 +1,13 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use super::test_support::{Fixture, TEST_DOING_COLUMN, TEST_TODO_COLUMN};
+use super::test_support::{Fixture, TEST_DOING_COLUMN, TEST_TODO_COLUMN, refuse_over_limits};
 
 #[tokio::test]
 async fn bulk_move_should_pass_a_wip_limit_only_when_forced() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
+    refuse_over_limits(&fx.db, &board);
     fx.db.set_column_wip(&columns[1], Some(1)).expect("limit");
     fx.task(&columns[1], "d").await;
     let a = fx.task(&columns[0], "a").await;
@@ -67,6 +68,7 @@ async fn modal_of_a_task_with_a_label_should_not_be_bare() {
 async fn estimated_hours_limit_should_refuse_a_move_past_the_hours_and_show_in_the_header() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
+    refuse_over_limits(&fx.db, &board);
     let limit = json!({"wip_limit": 3, "config_json": "{\"wip_limit_type\":\"hours\"}"});
     let reply = fx
         .send(
@@ -166,6 +168,7 @@ async fn points_board_should_show_no_hours_limit_in_the_header() {
 async fn points_board_should_not_refuse_a_move_on_an_hours_limit() {
     let fx = Fixture::new();
     let (board, columns) = hours_limited_board(&fx, 3).await;
+    refuse_over_limits(&fx.db, &board);
     sized_task(&fx, &columns[1], "held", 2.0).await;
     let big = sized_task(&fx, &columns[0], "big", 2.0).await;
     let to_doing = json!({"column_id": columns[1], "position": 0});
@@ -185,6 +188,7 @@ async fn points_board_should_not_refuse_a_move_on_an_hours_limit() {
 async fn points_board_should_restore_the_hours_limit_when_switched_back() {
     let fx = Fixture::new();
     let (board, columns) = hours_limited_board(&fx, 3).await;
+    refuse_over_limits(&fx.db, &board);
     sized_task(&fx, &columns[1], "held", 2.0).await;
     let big = sized_task(&fx, &columns[0], "big", 2.0).await;
     estimate_in_points(&fx, &board, true).await;

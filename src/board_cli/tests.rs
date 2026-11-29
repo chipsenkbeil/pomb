@@ -22,7 +22,7 @@ use crate::client::Client;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits};
-use crate::routes::test_support::held_disk;
+use crate::routes::test_support::{held_disk, refuse_over_limits};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Verb, routes};
 
 const BOARD: &str = "Pomb";
@@ -1106,6 +1106,7 @@ async fn board_move_should_print_the_servers_reason_when_it_refuses() {
         .db
         .set_column_wip(&server.shipped, Some(1))
         .expect("wip");
+    refuse_over_limits(&server.db, &server.board_id);
     let (code, text) = failure(server.write(move_to(short(&ids.docs), "Shipped")).await);
     assert_eq!(code, 1);
     assert!(text.contains("409") && text.contains("WIP"), "{text}");

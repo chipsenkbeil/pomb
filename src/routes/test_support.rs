@@ -28,8 +28,8 @@ use crate::db::{
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, DiskLimits, FieldDefRow, FieldKind, FieldOwner,
-    InstanceMode, LinkKind, PruneSettings, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
-    SubtaskTemplate, TaskKind, WebhookEvent,
+    InstanceMode, LimitMode, LinkKind, PruneSettings, Quotas, RateLimits, ReportBookmark, Seat,
+    SeatSlot, SubtaskTemplate, TaskKind, WebhookEvent,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -380,6 +380,20 @@ pub(crate) fn held_disk(db: &Db) -> DiskGuard {
 pub(crate) fn unique_token_name(db: &Db, account: &AccountId, prefix: &str) -> String {
     let issued = db.list_account_api_tokens(account).expect("tokens").len();
     format!("{prefix}-{issued}")
+}
+
+/// Sets the limit mode of `board` to refuse, so a move over a limit gets 409.
+pub(crate) fn refuse_over_limits(db: &Db, board: &str) {
+    let refuse = json!({"limit_mode": LimitMode::Refuse.as_str()});
+    db.set_board_config(board, refuse.as_object().expect("object"))
+        .expect("mode");
+}
+
+/// Sets the limit mode of `board` to warn, so a move over a limit goes through.
+pub(crate) fn warn_over_limits(db: &Db, board: &str) {
+    let warn = json!({"limit_mode": LimitMode::Warn.as_str()});
+    db.set_board_config(board, warn.as_object().expect("object"))
+        .expect("mode");
 }
 
 #[must_use]

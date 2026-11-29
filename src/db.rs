@@ -132,8 +132,8 @@ use crate::models::{
     BackupStatus, BinRow, BoardAccess, BoardFeed, BoardRole, BoardRow, BoardTemplateRow, ColorRow,
     ColumnRow, ColumnStage, CommentQuestion, CommentReaction, CoverChange, DeviceAuthRow,
     DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier, EventChange, FieldDefRow,
-    HistoryKind, Hours, InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LinkKind,
-    MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
+    HistoryKind, Hours, InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LimitMode,
+    LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota,
     Quotas, RateLimits, RecoveryCodeRow, ReportBookmark, Responsible, SECONDS_PER_HOUR, Seat,
@@ -832,6 +832,8 @@ pub enum WipHeld {
 pub enum MoveOutcome {
     /// The task moved.
     Moved,
+    /// The task moved past a limit the board only warns about, which [`WipRefused`] names.
+    MovedOver(WipRefused),
     /// When the task does not exist.
     NotFound,
     /// When a live claim holds a different fence.
@@ -889,6 +891,14 @@ impl fmt::Display for WipRefused {
 }
 
 impl Error for WipRefused {}
+
+impl MoveOutcome {
+    /// Returns whether the task moved, past a limit or not.
+    #[must_use]
+    fn moved(self) -> bool {
+        matches!(self, Self::Moved | Self::MovedOver(_))
+    }
+}
 
 impl From<WipRefused> for MoveOutcome {
     fn from(refusal: WipRefused) -> Self {
@@ -966,7 +976,7 @@ impl QuestionWrite {
         comment: TaskComment,
     ) -> DbResult<Self> {
         let refusal = match moved {
-            MoveOutcome::Moved => {
+            MoveOutcome::Moved | MoveOutcome::MovedOver(_) => {
                 txn.commit()?;
                 return Ok(Self::Done(Box::new(comment)));
             }
@@ -5833,6 +5843,12 @@ fn txn_wip_refusal(
     Ok(group.map(|(count, limit)| WipRefused::Group { count, limit }))
 }
 
+/// Returns how board `board_id` enforces its limits, read inside an open write transaction.
+fn txn_limit_mode(txn: &WriteTransaction, board_id: &str) -> DbResult<LimitMode> {
+    let board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?;
+    Ok(board.map_or_else(LimitMode::default, |board| board.limit_mode()))
+}
+
 /// Returns the refusal for the first column of board `board_id` that holds more work than its
 /// limit, read inside an open write transaction.
 fn txn_board_over_wip(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<WipRefused>> {
@@ -8401,7 +8417,7 @@ impl Db {
                     guards,
                     Actor::SYSTEM,
                 )?;
-                if outcome != MoveOutcome::Moved {
+                if !outcome.moved() {
                     return Err(format!("epic did not move: {}", epic.id).into());
                 }
             }
@@ -12583,7 +12599,7 @@ impl Db {
     ) -> DbResult<()> {
         let guards = MoveGuards::default();
         match self.move_task_logged(id, column_id, swimlane_id, position, guards, Actor::SYSTEM)? {
-            MoveOutcome::Moved => Ok(()),
+            MoveOutcome::Moved | MoveOutcome::MovedOver(_) => Ok(()),
             MoveOutcome::NotFound => Err(format!("task not found: {id}").into()),
             outcome => Err(format!("move refused: {outcome:?}").into()),
         }
@@ -12610,7 +12626,7 @@ impl Db {
     ) -> DbResult<MoveOutcome> {
         let txn = self.db.begin_write()?;
         let outcome = Self::move_in(&txn, id, column_id, swimlane_id, position, guards, actor)?;
-        if outcome == MoveOutcome::Moved {
+        if outcome.moved() {
             txn.commit()?;
         }
         Ok(outcome)
@@ -12654,7 +12670,7 @@ impl Db {
             };
             let at = position + offset as f64;
             let outcome = Self::move_in(&txn, id, column_id, swimlane_id, at, guards, actor)?;
-            if outcome != MoveOutcome::Moved {
+            if !outcome.moved() {
                 return Ok(outcome);
             }
         }
@@ -12663,7 +12679,7 @@ impl Db {
     }
 
     /// Moves one task inside the caller's write transaction, which the caller commits when the
-    /// outcome is [`MoveOutcome::Moved`] and drops otherwise.
+    /// outcome is [`MoveOutcome::Moved`] or [`MoveOutcome::MovedOver`] and drops otherwise.
     fn move_in(
         txn: &WriteTransaction,
         id: &str,
@@ -12695,8 +12711,13 @@ impl Db {
         let old_column_id = task.column_id.clone();
         let old_swimlane_id = task.swimlane_id.clone();
 
-        if guards.enforce_wip
-            && let Some(refusal) = txn_wip_refusal(txn, &task, &target, Some(&old_column_id))?
+        let over = if guards.enforce_wip {
+            txn_wip_refusal(txn, &task, &target, Some(&old_column_id))?
+        } else {
+            None
+        };
+        if let Some(refusal) = over
+            && txn_limit_mode(txn, &target.board_id)? == LimitMode::Refuse
         {
             return Ok(refusal.into());
         }
@@ -12934,7 +12955,7 @@ impl Db {
             txn_renumber_cell(txn, &old_column_id, old_swimlane_id.as_deref())?;
         }
         bump_flipped(txn, &before)?;
-        Ok(MoveOutcome::Moved)
+        Ok(over.map_or(MoveOutcome::Moved, MoveOutcome::MovedOver))
     }
 
     /// Rewrite positions in one column x swimlane cell as dense 0..n ordering.
