@@ -250,7 +250,9 @@
     var pickerBox = document.getElementById('device-picker');
     var requested = pickerBox.dataset.requested.split(',');
     var boardPicker = mountBoardPicker(document.getElementById('device-boards'));
-    var expiryMenu = mountChoiceMenu(document.getElementById('device-expiry'), Number(pickerBox.dataset.expiryHours), TokenForm.deviceExpiryChoices(Number(pickerBox.dataset.requestedHours)));
+    const defaultHours = Number(pickerBox.dataset.expiryHours);
+    const maxHours = Number(pickerBox.dataset.maxHours);
+    const expiryMenu = mountChoiceMenu(document.getElementById('device-expiry'), defaultHours, TokenForm.deviceExpiryChoices(Number(pickerBox.dataset.requestedHours), defaultHours, maxHours));
     var catalog = [];
     var picker = null;
     loadJson('/api/v1/agent-roles')
@@ -681,22 +683,23 @@
         };
       });
     },
-    deviceHoursLabel: function (hours) {
-      if (hours === 8760) return '1 year';
+    deviceHoursLabel: (hours, maxHours) => {
+      if (hours === maxHours) return '1 year';
       if (hours % 24 === 0) return hours / 24 + (hours === 24 ? ' day' : ' days');
       return hours + (hours === 1 ? ' hour' : ' hours');
     },
-    deviceExpiryChoices: function (requestedHours) {
-      return function (now) {
-        var named = requestedHours > 0;
-        var limit = named ? requestedHours : 8760;
-        var hours = [1, 8, 24, 720, 2160, 8760].filter(function (value) { return value <= limit; });
+    deviceExpiryChoices: (requestedHours, defaultHours, maxHours) => {
+      return (now) => {
+        const named = requestedHours > 0;
+        const limit = named ? requestedHours : maxHours;
+        const steps = Array.from(new Set([1, 8, 24, 720, defaultHours, maxHours]));
+        const hours = steps.filter((value) => value <= limit);
         if (hours.indexOf(limit) < 0) hours.push(limit);
-        hours.sort(function (a, b) { return a - b; });
-        var choices = hours.map(function (value) {
+        hours.sort((a, b) => a - b);
+        const choices = hours.map((value) => {
           return {
             value: value,
-            label: TokenForm.deviceHoursLabel(value),
+            label: TokenForm.deviceHoursLabel(value, maxHours),
             ends: 'Ends ' + new Date(now + value * 3600000).toISOString().slice(0, 10) + ' UTC',
           };
         });

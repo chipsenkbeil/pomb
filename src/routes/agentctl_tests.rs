@@ -3530,6 +3530,19 @@ async fn device_approval_page_should_preselect_the_named_role() {
 }
 
 #[tokio::test]
+async fn device_page_should_carry_max_hours() {
+    let (_dir, fx) = fixture();
+    let (status, started) =
+        start_device(&fx, json!({"client_name": "agentctl", "scopes": ["read"]})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user code");
+    let (status, page) =
+        form_post(&fx, As::Admin, "/device", &format!("user_code={user_code}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("data-max-hours=\"8760\""), "{page}");
+}
+
+#[tokio::test]
 async fn device_approval_page_should_fall_back_without_the_role() {
     let (_dir, fx) = fixture();
     let (status, started) =

@@ -27313,6 +27313,8 @@ struct DeviceTemplate {
     role_name: String,
     /// Hours of the expiry the picker selects first.
     default_hours: i64,
+    /// The most hours the server accepts for an expiry, which caps the picker's choices.
+    max_hours: i64,
     /// The hours the request asks for, or 0 when it names none, which caps the picker's choices.
     requested_hours: i64,
     /// The reason the client gave, which nobody verified.
@@ -27400,6 +27402,7 @@ impl DeviceTemplate {
             requested_names: String::new(),
             role_name: String::new(),
             default_hours: 0,
+            max_hours: MAX_DEVICE_HOURS,
             requested_hours: 0,
             reason: None,
             requested_role: None,
@@ -27434,6 +27437,7 @@ impl DeviceTemplate {
                 .collect::<Vec<_>>()
                 .join(","),
             default_hours,
+            max_hours: MAX_DEVICE_HOURS,
             requested_hours: row.requested_hours.unwrap_or(0),
             reason: row.reason.clone(),
             requested_role: row.requested_role.clone(),

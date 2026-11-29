@@ -197,11 +197,9 @@ check('the device fields post never for zero hours',
 check('the device fields post no boards for all boards and no role id for no role',
   TokenForm.deviceFields(catalog, { userCode: 'X', ticked: [], boards: null, roleId: null, expiryHours: 24 }),
   [['user_code', 'X'], ['permissions_listed', '1'], ['expires_in_hours', '24']]);
-var deviceChoices = function (requested) {
-  return TokenForm.deviceExpiryChoices(requested)(day).map(function (choice) {
-    return [choice.value, choice.label, choice.ends];
-  });
-};
+const deviceChoices = (requested, defaultHours = 2160, maxHours = 8760) => TokenForm
+  .deviceExpiryChoices(requested, defaultHours, maxHours)(day)
+  .map((choice) => [choice.value, choice.label, choice.ends]);
 check('the device menu offers 1 hour, 8 hours, 1 day, 30 days, 90 days, 365 days and never for a request naming no hours',
   deviceChoices(0),
   [[1, '1 hour', 'Ends 2026-11-04 UTC'], [8, '8 hours', 'Ends 2026-11-04 UTC'],
@@ -214,6 +212,9 @@ check('a request for 1 hour offers only 1 hour',
   deviceChoices(1).map(function (choice) { return choice[0]; }), [1]);
 check('a request for 48 hours offers the shorter choices and the 48 hours',
   deviceChoices(48).map(function (choice) { return choice[0]; }), [1, 8, 24, 48]);
+check('a smaller maxHours caps the menu, labels the cap a year and adds the default step',
+  deviceChoices(0, 48, 100).map((choice) => [choice[0], choice[1]]),
+  [[1, '1 hour'], [8, '8 hours'], [24, '1 day'], [48, '2 days'], [100, '1 year'], [0, 'Never']]);
 check('every device choice stays within the request',
   deviceChoices(1000).every(function (choice) { return choice[0] <= 1000; }), true);
 check('the Settings choices stay without a one day choice',
