@@ -66,11 +66,11 @@ pub struct BackupFile {
 /// Why a backup did not start.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunError {
-    /// Another backup is still running.
+    /// When another backup is still running.
     Busy,
-    /// The stored settings or status could not be read.
+    /// When the stored settings or status could not be read.
     Settings(String),
-    /// The task that runs the backup failed before it finished.
+    /// When the task that runs the backup failed before it finished.
     Task(String),
 }
 

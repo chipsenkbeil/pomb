@@ -5490,8 +5490,11 @@ pub struct ActiveTimer {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceAuthStatus {
+    /// The request waits for the owner.
     Pending,
+    /// The owner approved the request.
     Approved,
+    /// When the owner denied the request.
     Denied,
     /// The token was handed to the device; the code cannot be used again.
     Issued,

@@ -88,27 +88,28 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
 /// Why the disk guard refuses a write or a backup.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DiskFull {
-    /// The database holds its limit, in MiB.
+    /// When the database holds its limit, in MiB.
     Database {
         /// The limit in MiB.
         max_mib: u32,
     },
-    /// Less than the floor of free disk space is left, in MiB.
+    /// When less than the floor of free disk space is left, in MiB.
     FreeSpace {
         /// The floor in MiB.
         min_mib: u32,
     },
-    /// A backup would leave less than the floor of free disk space, in MiB.
+    /// When a backup would leave less than the floor of free disk space, in MiB.
     BackupRoom {
         /// The floor in MiB.
         min_mib: u32,
     },
-    /// The files of a board import would leave less than the floor of free disk space, in MiB.
+    /// When the files of a board import would leave less than the floor of free disk space, in
+    /// MiB.
     ImportRoom {
         /// The floor in MiB.
         min_mib: u32,
     },
-    /// No measurement succeeded within [`DiskGuard::STALE_AFTER`].
+    /// When no measurement succeeded within [`DiskGuard::STALE_AFTER`].
     Unmeasured,
 }
 

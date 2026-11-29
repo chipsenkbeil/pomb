@@ -35,13 +35,13 @@ pub struct BoardMember {
 pub enum MemberSet {
     /// The account joined the board with its role, or holds it now.
     Set(BoardMember),
-    /// Refused: the board does not exist.
+    /// When the board does not exist.
     NoBoard,
-    /// Refused: no active account has the handle.
+    /// When no active account has the handle.
     NoAccount,
-    /// Refused: the account owns the board, and its role does not change.
+    /// When the account owns the board, and its role does not change.
     IsOwner,
-    /// Refused: only the board's owner holds the owner role.
+    /// When the role asked for is owner, which only the board's owner holds.
     OwnerRole,
 }
 
@@ -50,13 +50,13 @@ pub enum MemberSet {
 pub enum OwnerChange {
     /// The account owns the board now, and the previous owner is a member.
     Changed(BoardMember),
-    /// Refused: the board does not exist.
+    /// When the board does not exist.
     NoBoard,
-    /// Refused: no active account has the handle.
+    /// When no active account has the handle.
     NoAccount,
-    /// Refused: the account owns the board already.
+    /// When the account owns the board already.
     IsOwner,
-    /// Refused: the account holds no role on the board, and only a member may take it over.
+    /// When the account holds no role on the board, and only a member may take it over.
     NotMember,
 }
 

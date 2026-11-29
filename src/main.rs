@@ -195,13 +195,21 @@ struct ArchiveArgs {
 /// What is wrong with a public URL.
 #[derive(Debug, PartialEq, Eq)]
 enum PublicUrlProblem {
+    /// When the URL does not start with http:// or https://.
     Scheme,
+    /// When the URL has an empty host.
     EmptyHost,
+    /// When the URL has an IPv6 host without brackets.
     UnbracketedIpv6,
+    /// When the URL contains user information.
     Userinfo,
+    /// When the URL has a path, query or fragment.
     Path,
+    /// When the URL contains whitespace.
     Whitespace,
+    /// When the host is not a valid DNS name or IP address.
     BadHost(String),
+    /// When the port is not a number from 1 to 65535.
     BadPort(String),
 }
 

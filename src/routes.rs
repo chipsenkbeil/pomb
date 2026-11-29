@@ -2033,13 +2033,17 @@ async fn no_cache_static(req: Request, next: Next) -> Response {
 /// The body an [`AppError`] sends.
 #[derive(Debug, PartialEq, Eq)]
 enum ResponseKind {
+    /// The generic body.
     Plain,
+    /// When the token lacks `permission` entirely.
     PermissionDenied(Permission),
+    /// When the token holds `permission` but not the board `board_id`.
     BoardDenied {
         board_id: String,
         permission: Permission,
     },
-    /// The limiter refusal to answer with 429 and `Retry-After` in place of the generic body.
+    /// When the limiter refused the request, so the reply is a 429 with `Retry-After` in place of
+    /// the generic body.
     RateLimited(Refusal),
 }
 
@@ -3411,7 +3415,7 @@ enum PanelSeatState {
     Working,
     /// The holder waits for the owner to ask again.
     Waiting,
-    /// The holder's lease lapsed before an answer.
+    /// When the holder's lease lapsed before an answer.
     Lapsed,
     /// The holder approved.
     Approved,
@@ -3439,8 +3443,11 @@ const PANEL_NO_LEASE: &str = "No lease, stays until released";
 /// How long the owner's lease lasts.
 #[derive(Clone, Debug)]
 enum PanelLease {
+    /// When the lease ended before an answer.
     Lapsed,
+    /// The lease ends at this time.
     Until(LocalTime),
+    /// The lease never ends.
     Open,
 }
 
@@ -8841,9 +8848,9 @@ async fn request_signup_page(
 /// Why the registration page shows no form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SignupRefusal {
-    /// The invite link is used, revoked or expired.
+    /// When the invite link is used, revoked or expired.
     InviteGone,
-    /// The instance takes new accounts by invite link only.
+    /// When the instance takes new accounts by invite link only.
     RegistrationClosed,
 }
 
@@ -14117,11 +14124,11 @@ fn undo_conversion(
 enum ConvertRemoval {
     /// The subtask was removed.
     Removed,
-    /// The parent has no such subtask.
+    /// When the parent has no such subtask.
     Missing,
-    /// The subtask's name or due date changed since the new task was made from it.
+    /// When the subtask's name or due date changed since the new task was made from it.
     Changed,
-    /// The column rule of the parent refuses it without the subtask.
+    /// When the column rule of the parent refuses it without the subtask.
     Refused(AppError),
 }
 
@@ -14129,7 +14136,7 @@ enum ConvertRemoval {
 enum SubtaskDelete {
     /// The subtask was removed.
     Deleted,
-    /// The task has no such subtask.
+    /// When the task has no such subtask.
     Missing,
 }
 
@@ -15688,9 +15695,9 @@ impl UploadResult {
 
 /// Why one file part was not stored.
 enum PartFailure {
-    /// The body cannot be read any further, which ends the upload.
+    /// When the body cannot be read any further, which ends the upload.
     Body(multipart::MultipartError),
-    /// Only this file is refused.
+    /// When the file is refused but the rest of the upload can continue.
     File(UploadRefusal),
 }
 

@@ -33,11 +33,11 @@ type StartResult = Result<(String, serde_json::Value), Box<dyn std::error::Error
 /// Why a ceremony could not finish.
 #[derive(Debug)]
 pub enum PasskeyError {
-    /// The ceremony id is unknown, already used, expired, or of another kind.
+    /// When the ceremony id is unknown, already used, expired, or of another kind.
     UnknownCeremony,
-    /// The credential names no stored passkey of the user it claims.
+    /// When the credential names no stored passkey of the user it claims.
     UnknownCredential,
-    /// The relying party rejected the credential.
+    /// When the relying party rejected the credential.
     Rejected(WebauthnError),
 }
 
@@ -368,9 +368,9 @@ fn require_discoverable(
 enum Guess {
     /// The live code.
     Right,
-    /// Not the live code, or no code is live.
+    /// When the guess is not the live code, or no code is live.
     Wrong,
-    /// Wrong, and the last of the guesses the code allows.
+    /// When the guess is wrong and the last of the guesses the code allows.
     Exhausted,
 }
 

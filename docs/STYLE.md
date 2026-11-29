@@ -189,8 +189,11 @@ imperative.
 Rust docs follow std's third person even though Lua doc summaries are
 imperative.
 
-A failure variant's doc opens with a noun phrase saying what failed, as std
-does ("The socket closed before..."), never with a "When" clause.
+A failing variant's doc opens with a When clause and a trailing period, in any
+enum that reports a failing condition, whether or not it is an error type
+("When the path holds neither a jj nor a git repo."). In a mixed enum, an
+ordinary outcome variant keeps the noun phrase. Display text stays a lowercase
+phrase with no period.
 
 A const or field doc is a noun phrase ("Maximum size of ..."), never a verb
 phrase such as "Sets the ..." or "Represents the ...".

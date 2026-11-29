@@ -215,10 +215,11 @@ pub enum ColumnKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ColumnDeleteOutcome {
     Deleted,
+    /// When no column has this id.
     NotFound,
-    /// Refused: a board keeps at least one column.
+    /// When the delete would leave the board no column.
     RefusedLast,
-    /// Refused: this many tasks still sit in the column.
+    /// When this many tasks still sit in the column.
     RefusedHasTasks(usize),
 }
 
@@ -227,9 +228,9 @@ pub enum ColumnDeleteOutcome {
 pub enum SwimlaneDeleteOutcome {
     /// Deleted, with its tasks moved into a neighboring lane.
     Deleted,
-    /// No swimlane has this id.
+    /// When no swimlane has this id.
     NotFound,
-    /// Refused: a board keeps at least one swimlane.
+    /// When the delete would leave the board no swimlane.
     RefusedLast,
 }
 
@@ -238,13 +239,13 @@ pub enum SwimlaneDeleteOutcome {
 pub enum SwimlaneUpdateOutcome {
     /// Updated, with every field set in the patch stored.
     Updated,
-    /// No swimlane has this id.
+    /// When no swimlane has this id.
     NotFound,
-    /// Refused: a limit names a column that is not on the lane's board.
+    /// When a limit names a column that is not on the lane's board.
     UnknownColumn,
-    /// Refused: archiving the lane would leave the board no unarchived lane.
+    /// When archiving the lane would leave the board no unarchived lane.
     LastUnarchived,
-    /// Refused: a timer runs on the named card of the lane being archived.
+    /// When a timer runs on the named card of the lane being archived.
     TimerRunning(String),
 }
 
@@ -253,9 +254,9 @@ pub enum SwimlaneUpdateOutcome {
 pub enum SwimlaneMergeOutcome {
     /// Merged: `swimlanes` lanes deleted and `tasks` tasks moved into the main lane.
     Merged { swimlanes: usize, tasks: usize },
-    /// No board has this id.
+    /// When no board has this id.
     NotFound,
-    /// Refused: the board has one swimlane, so there is nothing to merge.
+    /// When the board has one swimlane, so there is nothing to merge.
     RefusedSingle,
 }
 
@@ -264,12 +265,13 @@ pub enum SwimlaneMergeOutcome {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ColorDeleteOutcome {
     Deleted,
+    /// When no such color exists.
     NotFound,
-    /// Refused: cannot delete the board's default color.
+    /// When the color is the board's default, which cannot be deleted.
     RefusedDefault,
-    /// Refused: this many tasks still use the color.
+    /// When this many tasks still use the color.
     RefusedInUse(usize),
-    /// Refused: a custom color can be disabled but not deleted.
+    /// When the color is a custom one, which can be disabled but not deleted.
     RefusedCustom,
 }
 
@@ -278,7 +280,9 @@ pub enum ColorDeleteOutcome {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TemplateDeleteOutcome {
     Deleted,
+    /// When no template has this id.
     NotFound,
+    /// When the template is built in, which cannot be deleted.
     RefusedBuiltIn,
 }
 
@@ -459,8 +463,9 @@ pub enum LinkAddOutcome {
     /// The new link, or the identical one that already existed, as seen
     /// from the requesting task.
     Added(TaskLink),
+    /// When the task or the other task does not exist.
     NotFound,
-    /// The link was refused for the given reason.
+    /// When a [`LinkRefusal`] rule refuses the link.
     Refused(LinkRefusal),
 }
 
@@ -480,17 +485,17 @@ pub struct LinkEdit<'a> {
 /// Why a link change was refused.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkRefusal {
-    /// The `blocked_by` chain would loop back to the task.
+    /// When the `blocked_by` chain would loop back to the task.
     Cycle,
-    /// The two tasks already have a relation of another type.
+    /// When the two tasks already have a relation of another type.
     Duplicate,
-    /// The child already has an umbrella.
+    /// When the child already has an umbrella.
     HasParent,
-    /// The umbrella sits under the child.
+    /// When the umbrella sits under the child.
     ParentCycle,
-    /// The umbrella is not an epic.
+    /// When the umbrella is not an epic.
     NotEpic,
-    /// A link to remove was not created by the API token the removal is limited to.
+    /// When a link to remove was not created by the API token the removal is limited to.
     NotOwner,
 }
 
@@ -498,9 +503,9 @@ pub enum LinkRefusal {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkDeleteOutcome {
     Deleted,
-    /// The task or the link does not exist.
+    /// When the task or the link does not exist.
     NotFound,
-    /// Refused: the link was not created by the API token the delete is limited to.
+    /// When the link was not created by the API token the delete is limited to.
     NotOwner,
 }
 
@@ -515,12 +520,13 @@ fn link_is_by(link: &TaskLink, owner: Option<&str>) -> bool {
 pub enum UmbrellaChange {
     /// The task's `parent` link now names the target, or already did.
     Changed(TaskLink),
+    /// When the task or the umbrella does not exist.
     NotFound,
-    /// Refused: the task has no umbrella to replace.
+    /// When the task has no umbrella to replace.
     NoUmbrella,
-    /// Refused: the new umbrella sits under the task, so the change would close a parent cycle.
+    /// When the new umbrella sits under the task, so the change would close a parent cycle.
     ParentCycle,
-    /// Refused: the new umbrella is not an epic.
+    /// When the new umbrella is not an epic.
     NotEpic,
 }
 
@@ -529,9 +535,9 @@ pub enum UmbrellaChange {
 pub enum CommentWrite<T> {
     /// The comment was changed, carrying the result.
     Done(T),
-    /// The task or the comment does not exist.
+    /// When the task or the comment does not exist.
     NotFound,
-    /// Refused: the comment was not written by the API token the change is limited to.
+    /// When the comment was not written by the API token the change is limited to.
     NotOwner,
 }
 
@@ -549,8 +555,9 @@ fn comment_is_by(comment: &TaskComment, owner: Option<&str>) -> bool {
 #[derive(Clone, Debug)]
 pub enum FencedWrite<T> {
     Written(T),
+    /// When the task does not exist.
     NotFound,
-    /// Refused: a live claim holds a different fence; nothing written.
+    /// When a live claim holds a different fence, so nothing is written.
     StaleFence,
 }
 
@@ -577,12 +584,13 @@ pub enum ClaimOutcome {
     Granted(TaskClaim),
     /// Released, or already released by that fence.
     Released,
+    /// When the task does not exist.
     NotFound,
-    /// Refused: another live claim holds the task.
+    /// When another live claim holds the task.
     Held(TaskClaim),
-    /// Refused: another holder's live owner lease holds the task.
+    /// When another holder's live owner lease holds the task.
     OwnerHeld(Owner),
-    /// Refused: the fence does not match a live claim.
+    /// When the fence does not match a live claim.
     FenceMismatch,
 }
 
@@ -606,11 +614,11 @@ pub enum OwnerOutcome {
     Granted(Owner, u64),
     /// The lease ended, or had already ended.
     Released,
-    /// The task does not exist.
+    /// When the task does not exist.
     NotFound,
-    /// Refused: another holder's live lease holds the task.
+    /// When another holder's live lease holds the task.
     Held(Owner),
-    /// Refused: the fence is not the task's latest, or the lease lapsed.
+    /// When the fence is not the task's latest, or the lease lapsed.
     StaleFence,
 }
 
@@ -621,9 +629,9 @@ pub enum EpicCloseOutcome {
     Changed,
     /// The epic already had the requested state, so nothing was written.
     Unchanged,
-    /// The task is not an epic.
+    /// When the task is not an epic.
     NotEpic,
-    /// The task does not exist.
+    /// When the task does not exist.
     NotFound,
 }
 
@@ -802,11 +810,11 @@ impl Commit {
 pub enum ChangeOutcome<E> {
     /// Every task changed and the write committed.
     Changed,
-    /// The change refused a task with this error, and no task changed.
+    /// When a check of the change returns this error for a task, and no task changed.
     Refused(E),
-    /// A task is missing, and no task changed.
+    /// When a task is missing, and no task changed.
     NotFound,
-    /// A task's claim or owner fence is no longer the one given, and no task changed.
+    /// When a task's claim or owner fence is no longer the one given, and no task changed.
     StaleFence,
 }
 
@@ -822,36 +830,33 @@ pub enum WipHeld {
 /// Typed outcome for [`Db::move_task_logged`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MoveOutcome {
+    /// The task moved.
     Moved,
+    /// When the task does not exist.
     NotFound,
+    /// When a live claim holds a different fence.
     StaleFence,
-    /// Refused: the epic holds `count` children that are not Done, and the target column has a
-    /// WIP limit or is a Done column.
-    OpenChildren {
-        count: usize,
-    },
-    /// Refused: the target column holds `held` against `limit`.
-    WipLimit {
-        held: WipHeld,
-        limit: i64,
-    },
-    /// Refused: the limit group of the target column holds `count` tasks against `limit`.
-    GroupLimit {
-        count: usize,
-        limit: i64,
-    },
+    /// When the epic holds `count` children that are not Done, and the target column has a WIP
+    /// limit or is a Done column.
+    OpenChildren { count: usize },
+    /// When the target column holds `held` against `limit`.
+    WipLimit { held: WipHeld, limit: i64 },
+    /// When the limit group of the target column holds `count` tasks against `limit`.
+    GroupLimit { count: usize, limit: i64 },
 }
 
 /// Refusal of a write that would put a task into a column, or into a column's limit group, past
 /// its WIP limit.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WipRefused {
+    /// When the column holds `held` against its limit.
     Column {
         /// What the column holds.
         held: WipHeld,
         /// The column's limit, in tasks or hours.
         limit: i64,
     },
+    /// When the limit group holds `count` tasks against its limit.
     Group {
         /// What the group holds.
         count: usize,
@@ -918,37 +923,37 @@ pub struct QuestionGuard {
 pub enum QuestionWrite {
     /// Written, carrying the question comment as stored.
     Done(Box<TaskComment>),
-    /// Refused: the task or the comment does not exist.
+    /// When the task or the comment does not exist.
     NotFound,
-    /// Refused: a live claim holds another fence.
+    /// When a live claim holds another fence.
     StaleFence,
-    /// Refused: the guard asked for the owner's comment to be the newest and it is not.
+    /// When the guard asked for the owner's comment to be the newest and it is not.
     Locked,
-    /// Refused: the epic holds `count` children that are not Done, and the target column has a
-    /// WIP limit or is a Done column.
+    /// When the epic holds `count` children that are not Done, and the target column has a WIP
+    /// limit or is a Done column.
     OpenChildren {
         /// Children that are not Done.
         count: usize,
     },
-    /// Refused: the target column holds `held` against `limit`.
+    /// When the target column holds `held` against `limit`.
     WipLimit {
         /// What the column holds.
         held: WipHeld,
         /// The column's limit.
         limit: i64,
     },
-    /// Refused: the limit group of the target column holds `count` tasks against `limit`.
+    /// When the limit group of the target column holds `count` tasks against `limit`.
     GroupLimit {
         /// Tasks the group holds.
         count: usize,
         /// The group's limit.
         limit: i64,
     },
-    /// Refused: the comment is not a question.
+    /// When the comment is not a question.
     NoQuestion,
-    /// Refused: the question has its answer already.
+    /// When the question has its answer already.
     AlreadyAnswered,
-    /// Refused: the question has no choice with that number.
+    /// When the question has no choice with that number.
     BadChoice,
 }
 
@@ -1032,9 +1037,9 @@ fn set_tier_label(task: &mut TaskRow, tier: EscalationTier, actor: Actor<'_>) {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DeviceAuthCreateOutcome {
     Created,
-    /// Refused: too many requests are pending already.
+    /// When too many requests are pending already.
     TooManyPending,
-    /// Refused: a live request already uses this user code.
+    /// When a live request already uses this user code.
     UserCodeTaken,
 }
 
@@ -1044,14 +1049,16 @@ pub enum DevicePoll {
     /// Approved: this token record was stored and the code is spent.
     Issued(Box<ApiTokenRecord>),
     Pending,
+    /// When the owner denied the pairing.
     Denied,
+    /// When the device code expired.
     Expired,
-    /// Polled sooner than the interval allows.
+    /// When the poll came sooner than the interval allows.
     SlowDown,
-    /// Approved, but the approving account already holds its most API tokens, so no token was
-    /// stored and the request stays approved for a later poll.
+    /// When the request is approved but the approving account already holds its most API tokens,
+    /// so no token was stored and the request stays approved for a later poll.
     TooManyTokens(QuotaExceeded),
-    /// Unknown, or already exchanged for a token.
+    /// When the request is unknown, or already exchanged for a token.
     Invalid,
 }
 
@@ -1076,7 +1083,7 @@ pub struct DeviceGrant {
 pub enum FirstPasskeyOutcome {
     /// The passkey is stored, and the user was created if it did not exist.
     Claimed,
-    /// Refused: a passkey exists already, or another user owns the instance.
+    /// When a passkey exists already, or another user owns the instance.
     Taken,
 }
 
@@ -1085,7 +1092,7 @@ pub enum FirstPasskeyOutcome {
 pub enum PasskeyAddOutcome {
     /// The passkey is stored.
     Added,
-    /// Refused: a passkey with this credential id is registered already.
+    /// When a passkey with this credential id is registered already.
     Duplicate,
 }
 
@@ -1094,9 +1101,9 @@ pub enum PasskeyAddOutcome {
 pub enum PasskeyDeleteOutcome {
     /// The passkey is gone.
     Deleted,
-    /// No passkey has that id.
+    /// When no passkey has that id.
     NotFound,
-    /// Refused: the owner keeps at least one passkey.
+    /// When the delete would leave the owner no passkey.
     RefusedLast,
 }
 
@@ -1104,7 +1111,7 @@ pub enum PasskeyDeleteOutcome {
 #[derive(Clone, Debug)]
 pub enum FieldCreateOutcome {
     Created(Box<FieldDefRow>),
-    /// Refused: the board already has a field with this key.
+    /// When the board already has a field with this key.
     KeyExists,
 }
 
@@ -2732,9 +2739,9 @@ const FEED_TOKENS: TableDefinition<'_, &str, &str> = TableDefinition::new("feed_
 pub enum FeedAdd {
     /// The board holds the feed now.
     Added(BoardFeed),
-    /// The board already holds [`MAX_BOARD_FEEDS`].
+    /// When the board already holds [`MAX_BOARD_FEEDS`].
     Full,
-    /// No board has that id.
+    /// When no board has that id.
     NoBoard,
 }
 
@@ -2743,9 +2750,9 @@ pub enum FeedAdd {
 pub enum BookmarkAdd {
     /// The board holds the bookmark now.
     Added(ReportBookmark),
-    /// The board already holds [`MAX_REPORT_BOOKMARKS`].
+    /// When the board already holds [`MAX_REPORT_BOOKMARKS`].
     Full,
-    /// No board has that id.
+    /// When no board has that id.
     NoBoard,
 }
 
@@ -5529,15 +5536,15 @@ pub struct TokenEdit {
 /// Why a child token was not stored.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ChildTokenRefusal {
-    /// The issuing token was revoked or never existed on the account.
+    /// When the issuing token was revoked or never existed on the account.
     ParentGone,
-    /// The issuing token has passed its expiry.
+    /// When the issuing token has passed its expiry.
     ParentExpired,
-    /// Another token of the account has the name, whatever its letter case.
+    /// When another token of the account has the name, whatever its letter case.
     NameTaken,
-    /// The issuing token was itself issued, so its child may not hold `tokens.issue`.
+    /// When the issuing token was itself issued, so its child may not hold `tokens.issue`.
     IssuerIsIssued,
-    /// The child would live longer than the issuing token allows its children.
+    /// When the child would live longer than the issuing token allows its children.
     LifetimeTooLong {
         /// Most hours a child of the issuing token may live.
         allowed_hours: Hours,
@@ -5547,9 +5554,9 @@ pub enum ChildTokenRefusal {
 /// Why a token was not stored as a child issued as an agent role.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RoleTokenRefusal {
-    /// The account holds no such role.
+    /// When the account holds no such role.
     UnknownRole,
-    /// A check every child token passes refused it.
+    /// When a check every child token passes refused it.
     Child(ChildTokenRefusal),
 }
 
@@ -5649,9 +5656,9 @@ pub struct SessionListing {
 pub enum SessionEndOutcome {
     /// The session ended.
     Ended,
-    /// The account has no such session.
+    /// When the account has no such session.
     NotFound,
-    /// It is the session asking, which stays.
+    /// When it is the session asking, which stays.
     Current,
 }
 

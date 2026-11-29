@@ -156,16 +156,16 @@ enum Sending {
     },
     /// Every byte went out.
     Done,
-    /// [`SEND_SECS`] passed first, so the rest was dropped and the slot freed.
+    /// When [`SEND_SECS`] passed first, so the rest was dropped and the slot freed.
     TimedOut,
 }
 
 /// Why a slotted response stopped before its last byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SendFailed {
-    /// The response took longer than [`SEND_SECS`].
+    /// When the response took longer than [`SEND_SECS`].
     TimedOut,
-    /// The file the response streams could not be read to its end.
+    /// When the file the response streams could not be read to its end.
     Unreadable,
 }
 

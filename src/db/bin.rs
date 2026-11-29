@@ -27,9 +27,9 @@ const BIN_PURGE_KEY: &str = "bin_purge";
 pub enum PurgeOutcome {
     /// The task, its time entries and its files are gone.
     Purged,
-    /// No such task is in the bin.
+    /// When no such task is in the bin.
     NotFound,
-    /// The board does not allow deleting from its bin.
+    /// When the board does not allow deleting from its bin.
     Refused,
 }
 
@@ -41,9 +41,9 @@ pub enum RestoreOutcome {
         column_id: String,
         column_name: String,
     },
-    /// No such task is in the bin.
+    /// When no such task is in the bin.
     NotFound,
-    /// The task waited longer than the retention period, so only the cleanup can remove it.
+    /// When the task waited longer than the retention period, so only the cleanup can remove it.
     Expired,
 }
 

@@ -34,7 +34,7 @@ pub enum ModeSwitch {
         /// The mode stored before.
         from: InstanceMode,
     },
-    /// Refused: single mode serves one account, and `accounts` exist.
+    /// When single mode is asked to serve one account while `accounts` exist.
     Refused {
         /// How many accounts exist.
         accounts: u64,
@@ -62,15 +62,15 @@ pub enum RegisterOutcome {
     /// The account, its passkey and its recovery code are stored with this status, and the invite
     /// is used up: active through an invite, pending for a request.
     Registered(AccountStatus),
-    /// Refused: the invite is used, revoked, expired or unknown.
+    /// When the invite is used, revoked, expired or unknown.
     InviteGone,
-    /// Refused: the instance takes no requests to join, only invites.
+    /// When the instance takes no requests to join, only invites.
     RegistrationClosed,
-    /// Refused: as many accounts as the instance's cap already wait for approval.
+    /// When as many accounts as the instance's cap already wait for approval.
     PendingFull,
-    /// Refused: another account has the handle.
+    /// When another account has the handle.
     HandleTaken,
-    /// Refused: a passkey with this credential id is registered already.
+    /// When a passkey with this credential id is registered already.
     DuplicatePasskey,
 }
 
@@ -91,11 +91,11 @@ pub enum RecoverOutcome {
     /// The new passkey and code are stored, and the account's tokens, other passkeys and sessions
     /// are gone.
     Recovered(Revoked),
-    /// Refused: the recovery code changed since the ceremony started.
+    /// When the recovery code changed since the ceremony started.
     StaleCode,
-    /// Refused: the admin suspended the account since the ceremony started.
+    /// When the admin suspended the account since the ceremony started.
     Suspended,
-    /// Refused: a passkey with this credential id is registered already.
+    /// When a passkey with this credential id is registered already.
     DuplicatePasskey,
 }
 
@@ -107,9 +107,9 @@ pub enum AccountDeleteOutcome {
         /// How many accounts are left.
         remaining: u64,
     },
-    /// No account has that id.
+    /// When no account has that id.
     NotFound,
-    /// Refused: the admin's account goes last.
+    /// When the admin's account is deleted while other accounts exist.
     AdminHasAccounts,
 }
 
@@ -141,11 +141,11 @@ impl AccountAction {
 pub enum AdminActionOutcome {
     /// The account changed, or was deleted with everything it owned.
     Done(UserRow),
-    /// No account has that id.
+    /// When no account has that id.
     NotFound,
-    /// Refused: the admin's own account is out of reach of these actions.
+    /// When the action targets the admin's own account.
     RefusedAdmin,
-    /// Refused: the action does not apply to an account with this status.
+    /// When the action does not apply to an account with this status.
     WrongStatus(AccountStatus),
 }
 

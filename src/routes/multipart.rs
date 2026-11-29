@@ -15,13 +15,13 @@ const MAX_BOUNDARY_BYTES: usize = 200;
 /// Why a multipart body could not be read.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MultipartError {
-    /// The request has no multipart content type or no boundary.
+    /// When the request has no multipart content type or no boundary.
     NoBoundary,
-    /// The boundary is longer than [`MAX_BOUNDARY_BYTES`].
+    /// When the boundary is longer than [`MAX_BOUNDARY_BYTES`].
     LongBoundary,
-    /// The body ended or broke the format before the closing boundary.
+    /// When the body ended or broke the format before the closing boundary.
     Malformed(&'static str),
-    /// The connection broke while the body was being read.
+    /// When the connection broke while the body was being read.
     Interrupted,
 }
 

@@ -80,17 +80,17 @@ pub enum SignIn {
 /// Why the server cannot start in the chosen sign-in mode.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SignInProblem {
-    /// `--auth none` asked to listen on this address, which is not loopback.
+    /// When `--auth none` asked to listen on this address, which is not loopback.
     NotLoopback(String),
-    /// `--auth passkey` without a public URL.
+    /// When `--auth passkey` has no public URL.
     MissingPublicUrl,
-    /// The public URL cannot be the passkey relying party.
+    /// When the public URL cannot be the passkey relying party.
     RelyingParty(String),
-    /// No `--auth` was given while this public URL, whose host is not loopback, was set.
+    /// When no `--auth` was given while this public URL, whose host is not loopback, was set.
     ImplicitNone(String),
-    /// `--mode multi` without `--auth passkey`.
+    /// When `--mode multi` has no `--auth passkey`.
     MultiNeedsPasskey,
-    /// `--auth none` behind the proxy this `--trust-proxy` names.
+    /// When `--auth none` runs behind the proxy this `--trust-proxy` names.
     ProxiedNone(TrustProxy),
 }
 
@@ -689,13 +689,14 @@ struct Bearer {
 /// Why a Bearer token gets no user.
 #[derive(Debug)]
 enum BearerRefusal {
-    /// The token is malformed, unknown, revoked, expired or for an account that does not exist.
+    /// When the token is malformed, unknown, revoked, expired or for an account that does not
+    /// exist.
     Invalid(ErrorCode),
-    /// The token belongs to an account the admin suspended.
+    /// When the token belongs to an account the admin suspended.
     Suspended,
-    /// The token belongs to an account that waits for approval.
+    /// When the token belongs to an account that waits for approval.
     Pending,
-    /// The database could not be read.
+    /// When the database could not be read.
     Internal(String),
 }
 
@@ -2149,21 +2150,21 @@ pub(crate) const PENDING_ROUTES: [&str; 2] = ["/pending", "/logout"];
 /// Why a browser request without a Bearer token gets no user.
 #[derive(Debug)]
 enum BrowserRefusal {
-    /// `--auth none` got a `Host` that is neither loopback nor the public URL's host.
+    /// When `--auth none` got a `Host` that is neither loopback nor the public URL's host.
     ForeignHost,
-    /// The owner could not be loaded.
+    /// When the owner could not be loaded.
     Internal(String),
-    /// An API route without a session.
+    /// When an API route has no session.
     Unauthenticated,
-    /// A page route before the first passkey exists.
+    /// When a page route is asked before the first passkey exists.
     Setup,
-    /// A page route without a session.
+    /// When a page route has no session.
     SignIn,
-    /// An API route for an account that waits for approval.
+    /// When an API route is asked for an account that waits for approval.
     Pending,
-    /// A page route for an account that waits for approval.
+    /// When a page route is asked for an account that waits for approval.
     AwaitingApproval,
-    /// An API route for a suspended account.
+    /// When an API route is asked for a suspended account.
     Suspended,
 }
 

@@ -13,11 +13,11 @@ use crate::models::{BoardRow, ColumnRow, LimitGroup, MAX_LIMIT_GROUPS};
 pub enum GroupWrite {
     /// Stored, carrying the group as stored.
     Saved(LimitGroup),
-    /// The board does not exist.
+    /// When the board does not exist.
     NoBoard,
-    /// The board has no such group.
+    /// When the board has no such group.
     NoGroup,
-    /// Refused, with why.
+    /// When a limit group rule refuses the write, with the reason as text.
     Refused(String),
 }
 
@@ -26,9 +26,9 @@ pub enum GroupWrite {
 pub enum ColumnMove {
     /// The column moved and the columns are renumbered.
     Moved,
-    /// The column does not exist.
+    /// When the column does not exist.
     NotFound,
-    /// Refused: the move would split a limit group's columns apart.
+    /// When the move would split a limit group's columns apart.
     BreaksGroup,
 }
 

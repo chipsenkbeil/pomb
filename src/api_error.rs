@@ -30,133 +30,136 @@ const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// The request is malformed or fails validation (400).
+    /// When the request is malformed or fails validation (400).
     InvalidRequest,
-    /// A column or swimlane create names no board (400).
+    /// When a column or swimlane create names no board (400).
     BoardIdRequired,
-    /// The device code is unknown or already used (400).
+    /// When the device code is unknown or already used (400).
     InvalidGrant,
-    /// The handle, or the recovery code sent with it, matches no account (400).
+    /// When the handle, or the recovery code sent with it, matches no account (400).
     InvalidRecovery,
-    /// A parent link names a task that is not an epic, and only an epic holds children (400).
+    /// When a parent link names a task that is not an epic, and only an epic holds children (400).
     NotEpic,
-    /// No credential was sent (401).
+    /// When no credential was sent (401).
     Unauthenticated,
-    /// The API token is unknown or revoked (401).
+    /// When the API token is unknown or revoked (401).
     TokenInvalid,
-    /// The API token is past its expiry (401).
+    /// When the API token is past its expiry (401).
     TokenExpired,
-    /// The admin suspended the account, so it cannot sign in and its tokens stopped working (401).
+    /// When the admin suspended the account, so it cannot sign in and its tokens stopped working
+    /// (401).
     AccountSuspended,
-    /// The credential is valid but not allowed this action (403).
+    /// When the credential is valid but not allowed this action (403).
     Forbidden,
-    /// The token lacks a permission the request needs (403). The body names it as `permission`
-    /// and carries `board_id`: null when the token lacks the permission entirely, and set when it
-    /// holds the permission but is not assigned to that board.
+    /// When the token lacks a permission the request needs (403). The body names it as
+    /// `permission` and carries `board_id`: null when the token lacks the permission entirely, and
+    /// set when it holds the permission but is not assigned to that board.
     PermissionDenied,
-    /// The request asks for a board the token does not hold (403). The message names it.
+    /// When the request asks for a board the token does not hold (403). The message names it.
     ExceedsGrant,
-    /// The endpoint needs the browser session, not an API token (403).
+    /// When the endpoint needs the browser session, not an API token (403).
     SessionRequired,
-    /// The task carries a locking label, which only a credential holding `tasks.edit_locked` may
-    /// write around (403).
+    /// When the task carries a locking label, which only a credential holding `tasks.edit_locked`
+    /// may write around (403).
     CardLocked,
-    /// The board's column rules do not let the agent role of the token move a task out of its
+    /// When the board's column rules do not let the agent role of the token move a task out of its
     /// column into the one asked for (403).
     RoleMoveForbidden,
-    /// The action needs a passkey check within the last 5 minutes (403).
+    /// When the action needs a passkey check within the last 5 minutes (403).
     ReauthRequired,
-    /// The device pairing was denied (403).
+    /// When the device pairing was denied (403).
     AccessDenied,
-    /// The account waits for the admin to approve it, and reaches nothing until then (403).
+    /// When the account waits for the admin to approve it, and reaches nothing until then (403).
     AccountPending,
-    /// The instance takes no requests to join: only an invite link registers an account (403).
+    /// When the instance takes no requests to join: only an invite link registers an account
+    /// (403).
     RegistrationClosed,
-    /// The resource does not exist (404).
+    /// When the resource does not exist (404).
     NotFound,
-    /// The path matches no API route (404).
+    /// When the path matches no API route (404).
     RouteNotFound,
-    /// The path exists but not for this HTTP method (405).
+    /// When the path exists but not for this HTTP method (405).
     MethodNotAllowed,
-    /// The request conflicts with current state (409).
+    /// When the request conflicts with current state (409).
     Conflict,
-    /// A live claim by another holder blocks the request (409).
+    /// When a live claim by another holder blocks the request (409).
     ClaimHeld,
-    /// Another holder's live owner lease blocks the request (409).
+    /// When another holder's live owner lease blocks the request (409).
     OwnerHeld,
-    /// Another holder's seat, or one that holds a verdict, blocks the request (409).
+    /// When another holder's seat, or one that holds a verdict, blocks the request (409).
     SeatHeld,
-    /// The caller does not hold the seat, or its lease lapsed, so it cannot answer for it (409).
+    /// When the caller does not hold the seat, or its lease lapsed, so it cannot answer for it
+    /// (409).
     SeatNotHeld,
-    /// The caller is not the task's live owner, which the request needs (409).
+    /// When the caller is not the task's live owner, which the request needs (409).
     NotOwner,
-    /// The task's live owner cannot take a seat on its own task (409).
+    /// When the task's live owner tries to take a seat on its own task (409).
     OwnerSeat,
-    /// The claim fence is stale, mismatched or expired (409).
+    /// When the claim fence is stale, mismatched or expired (409).
     StaleFence,
-    /// The target column is at its WIP limit (409).
+    /// When the target column is at its WIP limit (409).
     WipLimitReached,
-    /// The board already has a field with that key (409).
+    /// When the board already has a field with that key (409).
     FieldKeyExists,
-    /// Another account already has that handle (409).
+    /// When another account already has that handle (409).
     HandleTaken,
-    /// The admin cannot delete its account while other accounts exist (409).
+    /// When the admin deletes its account while other accounts exist (409).
     AdminHasAccounts,
-    /// The write would take the account past one of the quotas the admin set (409).
+    /// When the write would take the account past one of the quotas the admin set (409).
     QuotaExceeded,
-    /// The resource is gone for good (410).
+    /// When the resource is gone for good (410).
     Gone,
-    /// The cursor is older than the board events kept, or newer than any written (410).
+    /// When the cursor is older than the board events kept, or newer than any written (410).
     CursorExpired,
-    /// The device code expired (410).
+    /// When the device code expired (410).
     DeviceCodeExpired,
-    /// The request body is too large (413).
+    /// When the request body is too large (413).
     PayloadTooLarge,
-    /// The Content-Type is not supported (415).
+    /// When the Content-Type is not supported (415).
     UnsupportedMediaType,
-    /// The body parsed but its content is unacceptable (422).
+    /// When the body parsed but its content is unacceptable (422).
     UnprocessableEntity,
-    /// The task breaks the entry rule of the column it would sit in (422). The message names each
-    /// missing section, outcome count or field.
+    /// When the task breaks the entry rule of the column it would sit in (422). The message names
+    /// each missing section, outcome count or field.
     ColumnRule,
-    /// The request needs a precondition it did not send (428).
+    /// When the request needs a precondition it did not send (428).
     PreconditionRequired,
-    /// The device pairing is not approved yet (428).
+    /// When the device pairing is not approved yet (428).
     AuthorizationPending,
-    /// Too many requests (429).
+    /// When a rate limiter refuses the request as one of too many (429).
     RateLimited,
-    /// As many accounts as the instance's cap already wait for approval, so a request to join is
-    /// refused (429).
+    /// When as many accounts as the instance's cap already wait for approval, so a request to join
+    /// is refused (429).
     PendingFull,
-    /// The device is polling too fast (429).
+    /// When the device is polling too fast (429).
     SlowDown,
-    /// The API token or the account already holds as many open waits for board events as it may
-    /// (429).
+    /// When the API token or the account already holds as many open waits for board events as it
+    /// may (429).
     TooManyWaits,
-    /// The server holds as many of these requests as it takes at once: passkey ceremonies (429)
-    /// or attachment uploads (503). Retry later.
+    /// When the server holds as many of these requests as it takes at once: passkey ceremonies
+    /// (429) or attachment uploads (503). Retry later.
     Busy,
-    /// The request took longer than the server allows (408).
+    /// When the request took longer than the server allows (408).
     RequestTimeout,
-    /// The database or its disk is full, so writes that grow it stop until the admin makes room
-    /// (507).
+    /// When the database or its disk is full, so writes that grow it stop until the admin makes
+    /// room (507).
     StorageFull,
-    /// The task already holds an attachment with this name or these bytes (409).
+    /// When the task already holds an attachment with this name or these bytes (409).
     DuplicateAttachment,
-    /// The epic has children, so it cannot become a plain task unless the request unlinks them
-    /// (409).
+    /// When the epic has children, so it cannot become a plain task unless the request unlinks
+    /// them (409).
     EpicHasChildren,
-    /// The epic has children that are not Done, so it cannot enter a WIP-limited or Done column
-    /// (409).
+    /// When the epic has children that are not Done, so it cannot enter a WIP-limited or Done
+    /// column (409).
     EpicHasOpenChildren,
-    /// An epic has a child that is not done yet, so nobody can claim it (409).
+    /// When an epic has a child that is not done yet, so nobody can claim it (409).
     EpicNotClaimable,
-    /// The task sits in, or the write would put it into, an archived swimlane, whose cards take no
-    /// writes until the lane is unarchived (409).
+    /// When the task sits in, or the write would put it into, an archived swimlane, whose cards
+    /// take no writes until the lane is unarchived (409).
     LaneArchived,
-    /// The account has no agent role with that id (404).
+    /// When the account has no agent role with that id (404).
     UnknownRole,
-    /// The server failed (5xx).
+    /// When the server failed (5xx).
     InternalError,
 }
 

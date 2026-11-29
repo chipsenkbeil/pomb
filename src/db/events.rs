@@ -23,7 +23,7 @@ const SEQ_DIGITS: usize = 20;
 pub enum EventRead {
     /// The events after the cursor, and the cursor to resume from.
     Page(EventPage),
-    /// The cursor is older than the events kept, or newer than any written. `oldest` is the
+    /// When the cursor is older than the events kept, or newer than any written. `oldest` is the
     /// oldest cursor that still resumes with no event missing.
     Expired { oldest: u64 },
 }

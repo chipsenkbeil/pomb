@@ -503,7 +503,7 @@ pub fn config_without_field(config_json: &str, field_key: &str) -> Option<String
 /// How a description holds one section.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Section {
-    /// No heading carries the section's name.
+    /// When no heading carries the section's name.
     Missing,
     /// The heading is there with nothing under it.
     Empty,

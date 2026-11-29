@@ -313,9 +313,9 @@ impl Resolver for Vetting {
 enum Outcome {
     /// The callback answered with a 2xx status.
     Delivered,
-    /// The callback could not be reached or answered with anything else.
+    /// When the callback could not be reached or answered with anything else.
     Failed,
-    /// The policy refused the callback's address, so no request was sent.
+    /// When the policy refused the callback's address, so no request was sent.
     Refused,
 }
 
@@ -405,22 +405,22 @@ fn send(agent: &Agent, delivery: &Delivery) -> Outcome {
 pub enum HostCheck {
     /// The host resolves and every address passes the policy.
     Resolves,
-    /// The host does not resolve.
+    /// When the host does not resolve.
     NotFound,
-    /// The host resolves and at least one address fails the policy.
+    /// When the host resolves and at least one address fails the policy.
     NotPublic,
 }
 
 /// Why a test got no answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ProbeError {
-    /// Both slots for tests are taken.
+    /// When both slots for tests are taken.
     Busy,
-    /// The policy refused the callback's address, so no request was sent.
+    /// When the policy refused the callback's address, so no request was sent.
     Refused,
-    /// The callback did not answer in time.
+    /// When the callback did not answer in time.
     TimedOut,
-    /// The callback could not be reached.
+    /// When the callback could not be reached.
     Unreachable,
 }
 

@@ -55,14 +55,15 @@ const IMPORTED_ASSIGNEES_KEY: &str = "imported_assignees";
 /// Why an archive was refused on import.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportError {
-    /// The archive is not a board archive: it is not a gzipped tar, a path or an entry is outside
-    /// the format, `board.json` does not parse, or an id or value in it is not valid.
+    /// When the archive is not a board archive: it is not a gzipped tar, a path or an entry is
+    /// outside the format, `board.json` does not parse, or an id or value in it is not valid.
     Invalid(String),
-    /// The archive is over a cap on its size, its unpacked size, its files or what a board holds.
+    /// When the archive is over a cap on its size, its unpacked size, its files or what a board
+    /// holds.
     TooLarge(String),
-    /// The server could not store the archive's files while it read them.
+    /// When the server could not store the archive's files while it read them.
     Storage(String),
-    /// The disk has no room left for the archive's files while they are read.
+    /// When the disk has no room left for the archive's files while they are read.
     StorageFull(String),
 }
 

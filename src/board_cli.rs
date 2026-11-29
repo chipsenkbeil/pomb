@@ -361,9 +361,9 @@ pub struct ShowArgs {
 /// Why a board command failed.
 #[derive(Debug)]
 pub enum Error {
-    /// The command line asks for something the board does not hold.
+    /// When the command line asks for something the board does not hold.
     Usage(String),
-    /// The command could not be carried out.
+    /// When the command could not be carried out.
     Failed(String),
 }
 
