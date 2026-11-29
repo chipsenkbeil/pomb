@@ -416,6 +416,10 @@ drive Playwright through node, so run them where it is installed (set
 - `dev parity run --state FILE [--manifest FILE] [--out FILE] [--only ID,ID]
   [--debug-dir DIR]`: replay the parity manifest and compare it with the
   goldens
+- `dev parity fetchgoldens --out DIR [--manifest FILE]`: put the styles file of
+  each golden under DIR, from the card attachment when the entry names a
+  `card` and from the goldens folder otherwise, and print `source path` per
+  golden
 - `dev parity regress --candidate FILE --baseline FILE --out DIR [--manifest
   FILE] [--only ID,ID] [--max-diff N] [--fuzz PCT%]`: diff the screenshots of
   two running builds entry by entry (`--max-diff`: differing pixels allowed,

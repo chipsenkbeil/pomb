@@ -9,7 +9,21 @@ Pomb builds against each other.
 
 The goldens (PNGs and `*.styles.json`) come from the owner's KanbanFlow
 account and never enter this repo. They live in `~/Pictures/chipflow-goldens/`.
-Set `POMB_GOLDENS` to use another folder. `manifest.json` and `entries/`
+Set `POMB_GOLDENS` to use another folder.
+
+`dev parity fetchgoldens --out DIR [--manifest FILE]` fills `DIR` with the
+styles file of every golden the manifest reads and prints one `source path`
+line each. An entry may carry a `card` field, the id of the kf-parity card whose
+attachments hold its styles file (named like the golden's whole path with the slashes turned into dashes, plus
+`.styles.json`, so `dark/board/02-x` is `dark-board-02-x.styles.json`). The verb downloads the file from that card with
+`dev board download`, and the source reads `attachment`. When the entry names
+no card, or the card holds no such file (any other download failure stops the
+verb with its reason), the verb copies the file from the
+goldens folder above, which is the fallback, and the source reads `folder`. A
+golden found in neither place reads `missing` and the verb exits 1. Run
+`dev parity run` with `POMB_GOLDENS=DIR` afterwards.
+
+`manifest.json` and `entries/`
 hold only element keys, selectors, property names and tolerances, never golden
 values, except literal numbers read from a golden PNG when its styles file has no
 box (marked in the entry note).
