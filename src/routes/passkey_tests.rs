@@ -72,6 +72,27 @@ async fn whoami(app: &axum::Router, headers: &[(&str, &str)]) -> Reply {
     call(app, "GET", "/api/v1/auth/whoami", headers, None).await
 }
 
+#[test]
+fn auth_page_templates_should_draw_the_brand_mark_as_an_image_not_an_emoji() {
+    let pages = [
+        ("setup", include_str!("../../templates/setup.html")),
+        ("signup", include_str!("../../templates/signup.html")),
+        ("login", include_str!("../../templates/login.html")),
+        ("pending", include_str!("../../templates/pending.html")),
+        ("recover", include_str!("../../templates/recover.html")),
+    ];
+    for (name, source) in pages {
+        assert!(
+            !source.contains("&#127813;"),
+            "{name} still holds the tomato entity"
+        );
+        assert!(
+            source.contains(r#"src="/static/favicon.svg""#),
+            "{name} does not draw the brand mark image"
+        );
+    }
+}
+
 #[tokio::test]
 async fn passkey_setup_should_claim_the_instance_and_sign_in_with_the_same_passkey() {
     let (_dir, db) = open_db();

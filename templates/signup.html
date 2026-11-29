@@ -3,7 +3,7 @@
 {% block content %}
 <main class="login-page">
   <div class="login-card">
-    <h1>&#127813; Pomb</h1>
+    <h1><img class="login-mark" src="/static/favicon.svg" alt="" width="24" height="24">Pomb</h1>
     {% if let Some(refusal) = refusal %}
     <p class="login-error">{% match refusal %}{% when SignupRefusal::InviteGone %}This invite link is used, revoked or expired. Ask the admin for a new one.{% when SignupRefusal::RegistrationClosed %}Registration is closed: this instance takes new accounts by invite link only.{% endmatch %}</p>
     {% else %}
