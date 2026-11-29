@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 local fs = require("@dev/fs")
 local t = require("@dev/testing")
 local testenv = require("@dev/testenv")

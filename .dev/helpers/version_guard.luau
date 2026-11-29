@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Refuse a release whose version was not bumped past the base or whose Cargo.lock disagrees.
 ---Usage: dev -l version_guard.luau <base Cargo.toml> <candidate Cargo.toml> <candidate Cargo.lock>.
 local cargo = require("@lib/pomb/cargo")

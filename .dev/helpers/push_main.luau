@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Refuse attribution trailers, then push HEAD to main on the remote of record.
 ---Usage: dev -l push_main.luau <worktree> [--check]. --check stops after the attribution check. A detached release worktree has no branch for dev push, so the push goes through jj-git-guard. Exit 3 means the remote refused the push as non-fast-forward.
 local dev_command = require("@dev/command")

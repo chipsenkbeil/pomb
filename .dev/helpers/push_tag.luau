@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Tag a released commit and push the tag to the remote of record.
 ---Usage: dev -l push_tag.luau <tag> <sha>. Refuses a tag that already exists here or on the remote, and a commit that is not on its main, so a tag only ever names something that shipped.
 local dev_command = require("@dev/command")

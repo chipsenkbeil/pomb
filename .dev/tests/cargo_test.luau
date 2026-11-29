@@ -1,3 +1,4 @@
+--!strict
 local cargo = require("@lib/pomb/cargo")
 local t = require("@dev/testing")
 

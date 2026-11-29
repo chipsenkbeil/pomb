@@ -1,3 +1,4 @@
+--!strict
 local dev_command = require("@dev/command")
 local site = require("@lib/pomb/site")
 

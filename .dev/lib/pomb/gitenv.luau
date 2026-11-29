@@ -1,3 +1,4 @@
+--!strict
 local devos = require("@dev/os")
 
 ---@class pomb.gitenv

@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Run one dev gate on ci and fail unless ci tested the worktree.
 ---Usage: dev -l gate.luau <worktree> <verb> <log>. Exactly one new ci run must appear whose source is local@ plus the first 12 characters of the worktree's HEAD and, when DEV_AGENT is set, whose creator is that agent, and it must have passed.
 local dev_command = require("@dev/command")

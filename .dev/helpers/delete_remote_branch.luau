@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Delete branches on the remote of record that the owner named as done.
 ---Usage: dev -l delete_remote_branch.luau <branch>... Prints each branch tip before deleting it, so a mistaken delete can be restored by pushing that sha back to the branch.
 local dev_command = require("@dev/command")

@@ -1,3 +1,5 @@
+--!nonstrict
+-- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Run one release gate with its own drain retry.
 ---Usage: dev -l release_gate.luau <worktree> <gate> <logs>. Writes <logs>/<gate>.log, <logs>/<gate>.err and <logs>/<gate>.ran. Exits 0 when the gate passed, 1 when it failed, 3 when a drain outlasted the bound, and then .ran holds the bound in seconds.
 local dev_command = require("@dev/command")
