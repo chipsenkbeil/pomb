@@ -3,12 +3,14 @@
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
 
----@class pomb.lock
 local M = {}
 
----@class pomb.lock.Holder
----@field batch string the release batch that took the lock
----@field pid integer? process id of the release, nil when the lock text is unparsable
+export type Holder = {
+    ---the release batch that took the lock
+    batch: string,
+    ---process id of the release, nil when the lock text is unparsable
+    pid: number?,
+}
 
 ---Name the lock file in the main checkout at `repo`.
 ---@param repo string absolute path of the main checkout
@@ -19,7 +21,7 @@ end
 
 ---Read who holds the lock.
 ---@param repo string absolute path of the main checkout
----@return pomb.lock.Holder? holder nil when no lock is held
+---@return holder nil when no lock is held
 function M.holder(repo)
     local text = fs.read(M.path(repo))
     if not text then
@@ -30,8 +32,8 @@ function M.holder(repo)
 end
 
 ---Report whether the process of `holder` is still running.
----@param holder pomb.lock.Holder
----@return boolean alive
+---@param holder the holder read from the lock
+---@return alive
 function M.alive(holder)
     if holder.pid == nil then
         return false
@@ -64,10 +66,14 @@ function M.clear(repo)
     fs.remove(M.path(repo))
 end
 
----@class pomb.lock.LandHolder
----@field card string the card whose land took the lock
----@field pid integer? process id of the land, nil when the lock text is unparsable
----@field gate string? the gate the land is running, nil when the lock text names none
+export type LandHolder = {
+    ---the card whose land took the lock
+    card: string,
+    ---process id of the land, nil when the lock text is unparsable
+    pid: number?,
+    ---the gate the land is running, nil when the lock text names none
+    gate: string?,
+}
 
 ---Hold one land at a time.
 M.land = {}
@@ -81,7 +87,7 @@ end
 
 ---Read who holds the land lock.
 ---@param repo string absolute path of the main checkout
----@return pomb.lock.LandHolder? holder nil when no lock is held
+---@return holder nil when no lock is held
 function M.land.holder(repo)
     local text = fs.read(M.land.path(repo))
     if not text then
@@ -92,8 +98,8 @@ function M.land.holder(repo)
 end
 
 ---Report whether the process of `holder` is still running.
----@param holder pomb.lock.LandHolder
----@return boolean alive
+---@param holder the holder read from the land lock
+---@return alive
 function M.land.alive(holder)
     return M.alive(holder)
 end
@@ -136,7 +142,7 @@ end
 
 ---Remove the land lock when it still names the process of `stale`.
 ---@param repo string absolute path of the main checkout
----@param stale pomb.lock.LandHolder the holder read earlier
+---@param stale the holder read earlier
 function M.land.clear(repo, stale)
     local holder = M.land.holder(repo)
     if holder and holder.pid == stale.pid and holder.card == stale.card then

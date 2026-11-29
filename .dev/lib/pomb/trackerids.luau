@@ -1,6 +1,5 @@
 --!nonstrict
 -- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
----@class pomb.trackerids
 local M = {}
 
 M.PATTERN = [[\b(GM|KF)-[0-9]+\b]]

@@ -1,6 +1,5 @@
 --!nonstrict
 -- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
----@class pomb.argv
 local M = {}
 
 ---Append each of `words` to `argv` in place.

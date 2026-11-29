@@ -4,7 +4,6 @@ local dev_command = require("@dev/command")
 local devos = require("@dev/os")
 local forge = require("@dev/forge")
 
----@class pomb.forge
 local M = {}
 
 local QUIET = { stderr = "null" }

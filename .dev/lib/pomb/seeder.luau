@@ -4,15 +4,18 @@ local dev_command = require("@dev/command")
 local devos = require("@dev/os")
 local json = require("@dev/json")
 
----@class pomb.seeder
 local M = {}
 
 local Refused = {}
 
----@class pomb.seeder.Client
----@field api fun(method: string, path: string, body: string?): string request that returns the response body or raises when curl refuses
----@field get fun(path: string): any decoded JSON of a GET response
----@field mk fun(fields: table<string, any>): string id of the task created from fields
+export type Client = {
+    ---request that returns the response body or raises when curl refuses
+    api: (method: string, path: string, body: string?) -> string,
+    ---decoded JSON of a GET response
+    get: (path: string) -> any,
+    ---id of the task created from fields
+    mk: (fields: { [string]: any }) -> string,
+}
 
 local function client(base, jar, order)
     -- Make the client table
@@ -53,9 +56,9 @@ end
 ---Run a parity seeder: run `seed` and print the board id it returns.
 ---@param args table<string, string> the command's arguments, `base_url` and `cookie_jar`
 ---@param order string[] key order `mk` encodes a task with
----@param seed fun(client: pomb.seeder.Client): string builds the board and returns its id
----@return integer code 0, or curl's exit code when a request was refused
-function M.run(args, order, seed)
+---@param seed builds the board and returns its id
+---@return code 0, or curl's exit code when a request was refused
+function M.run(args: { [string]: string }, order: { string }, seed: (Client) -> string)
     local ok, result = pcall(seed, client(args.base_url, args.cookie_jar, order))
     if ok then
         dev_command.say(result)

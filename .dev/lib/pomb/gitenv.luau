@@ -1,10 +1,8 @@
 --!strict
 local devos = require("@dev/os")
 
----@class pomb.gitenv
 local M = {}
 
----@type table<string, string>
 M.env = {
     GIT_CONFIG_GLOBAL = "/dev/null",
     GIT_CONFIG_NOSYSTEM = "1",

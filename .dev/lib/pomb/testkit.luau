@@ -3,11 +3,9 @@
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
 
----@class pomb.testkit
 local M = {}
 
 ---Absolute path of the checkout that holds this module.
----@type string
 M.root = require("@dev/project").root()
 
 ---Write an executable `#!/bin/sh` script.

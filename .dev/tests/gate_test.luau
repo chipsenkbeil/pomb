@@ -28,15 +28,20 @@ local function doc(rows)
     return '{"protocol":48,"runs":[' .. table.concat(rows, ",") .. "]}"
 end
 
----@class gate_test.Opts
----@field before string[] run rows before the gate runs
----@field after string[] run rows the dev stub leaves behind
----@field dev_exit integer exit code of the dev stub
----@field narrow? string[] rows a listing under 2000 runs returns after the dev stub, default after
----@field kind? string repository kind of the worktree
+type Opts = {
+    ---run rows before the gate runs
+    before: { string },
+    ---run rows the dev stub leaves behind
+    after: { string },
+    ---exit code of the dev stub
+    dev_exit: number,
+    ---rows a listing under 2000 runs returns after the dev stub, default after
+    narrow: { string }?,
+    ---repository kind of the worktree
+    kind: string?,
+}
 
----@param opts gate_test.Opts
-local function gate(opts)
+local function gate(opts: Opts)
     local before, after, dev_exit, kind = opts.before, opts.after, opts.dev_exit, opts.kind
     local root = assert(fs.realpath(testenv.tempdir()))
     assert(fs.mkdir(root .. "/bin"))

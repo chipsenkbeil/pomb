@@ -3,7 +3,6 @@
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
 
----@class pomb.vcs
 local M = {}
 
 local function quiet(dir)

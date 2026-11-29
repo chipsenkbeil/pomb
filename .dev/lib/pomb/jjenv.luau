@@ -4,16 +4,17 @@ local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local t = require("@dev/testing")
 
----@class pomb.jjenv
 local M = {}
 
----@enum pomb.jjenv.Kind
-M.Kind = { GIT = "git", JJ = "jj" }
+export type Kind = "git" | "jj"
+
+-- The casts narrow each value to the Kind literal type that a bare string would widen
+M.Kind = { GIT = "git" :: Kind, JJ = "jj" :: Kind }
 
 ---Register one test per checkout kind, named after `name` and the kind.
----@param name string test name
----@param body fun(kind: pomb.jjenv.Kind) the test, given the kind it runs in
-function M.case(name, body)
+---@param name test name
+---@param body the test, given the kind it runs in
+function M.case(name: string, body: (kind: Kind) -> ())
     for _, kind in ipairs({ M.Kind.GIT, M.Kind.JJ }) do
         t.test(name .. " in a " .. kind .. " checkout", function()
             body(kind)

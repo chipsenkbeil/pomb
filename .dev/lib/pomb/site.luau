@@ -4,18 +4,17 @@ local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local dev_command = require("@dev/command")
 
----@class pomb.site
----@field HOST_ENTRY string pass entry whose user part names the ssh user
----@field TUNNEL_HOST string name the box answers on through the Cloudflare tunnel
----@field ADMIN_IP_ENTRY string pass entry holding the admin address
----@field CHANNEL table<string, string> release channel words by name
----@field USAGE integer exit code of a usage error
 local M = {}
 
+---Pass entry whose user part names the ssh user.
 M.HOST_ENTRY = "Agents/Linode/pomb.app-host"
+---Name the box answers on through the Cloudflare tunnel.
 M.TUNNEL_HOST = "ssh.pomb.app"
+---Pass entry holding the admin address.
 M.ADMIN_IP_ENTRY = "Agents/Linode/pomb.app-admin-ip"
+---Release channel words by name.
 M.CHANNEL = { STABLE = "stable", NIGHTLY = "nightly" }
+---Exit code of a usage error.
 M.USAGE = 2
 
 local cached_host
