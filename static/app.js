@@ -16990,9 +16990,61 @@
       });
     }
 
+    const formValues = () => ({
+      period: qs('mc-period').value,
+      from: qs('mc-from').value,
+      to: qs('mc-to').value,
+      target: qs('mc-target-column').value,
+      user: qs('mc-user').value,
+      color: qs('mc-color').value,
+      label: qs('mc-label').value,
+      start: qs('mc-start-date').value,
+      mode: countMode,
+      count: qs('mc-count-fixed').value,
+      countColumn: qs('mc-count-column').value,
+      countUser: qs('mc-count-user').value,
+      countColor: qs('mc-count-color').value,
+      countLabel: qs('mc-count-label').value,
+    });
+
+    const setControl = (id, value) => {
+      const el = qs(id);
+      if (typeof value !== 'string') return;
+      if (el.options && !Array.from(el.options).some((o) => o.value === value)) return;
+      el.value = value;
+    };
+
+    const restoreForm = (values) => {
+      const controls = {
+        period: 'mc-period', from: 'mc-from', to: 'mc-to', target: 'mc-target-column',
+        user: 'mc-user', color: 'mc-color', label: 'mc-label', count: 'mc-count-fixed',
+        countColumn: 'mc-count-column', countUser: 'mc-count-user',
+        countColor: 'mc-count-color', countLabel: 'mc-count-label',
+      };
+      Object.keys(controls).forEach((key) => setControl(controls[key], values[key]));
+      if (qs('mc-user').value || qs('mc-color').value || qs('mc-label').value) {
+        qs('mc-more').checked = true;
+        qs('mc-more-wrap').hidden = false;
+      }
+      qs('mc-custom').hidden = qs('mc-period').value !== 'custom';
+      if (typeof values.start === 'string') {
+        const start = qs('mc-start-date');
+        const isDay = /^\d{4}-\d{2}-\d{2}$/.test(values.start);
+        start.type = isDay ? 'date' : 'text';
+        start.value = isDay ? values.start : TODAY;
+      }
+      if (values.mode === COUNT_MODE.BOARD || values.mode === COUNT_MODE.FIXED) countMode = values.mode;
+      qs('mc-count-mode-board').checked = countMode === COUNT_MODE.BOARD;
+      qs('mc-count-mode-fixed').checked = countMode === COUNT_MODE.FIXED;
+      const n = parseInt(qs('mc-count-fixed').value, 10);
+      fixedCount = isNaN(n) ? null : n;
+      showCount();
+    };
+
     function init(boardId, doneColumnId) {
       if (initialized) return;
       initialized = true;
+      let pending = null;
       bindStartDate(qs('mc-start-date'));
       bindCountPopover();
       qs('mc-run').addEventListener('click', runForecast);
@@ -17016,7 +17068,15 @@
       qs('mc-export-xlsx').addEventListener('click', exportXlsx);
       ReportTools.mount({
         report: 'monte-carlo', title: 'Forecast', boardId: boardId, chartId: 'mc-chart',
-        getFilters: function () { return {}; }, applyFilters: function () {},
+        getFilters: formValues,
+        applyFilters: (values) => {
+          if (!lastData) {
+            pending = values;
+            return;
+          }
+          restoreForm(values);
+          runForecast();
+        },
         rows: function () { return lastForecast ? forecastRows(lastForecast) : []; },
       });
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
@@ -17033,6 +17093,12 @@
         ReportBreakdown.fillFilters(data, 'mc-count-');
         fillColumns(qs('mc-count-column'), cols);
         showCount();
+        if (pending) {
+          const values = pending;
+          pending = null;
+          restoreForm(values);
+          runForecast();
+        }
       }).catch(function (err) {
         loadFailed = true;
         setStatus('Could not load forecast data: ' + err.message);
