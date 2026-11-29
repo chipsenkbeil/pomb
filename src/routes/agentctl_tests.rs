@@ -10997,6 +10997,93 @@ async fn time_spent_should_show_the_stored_name_of_a_deleted_role() {
     );
 }
 
+#[tokio::test]
+async fn time_spent_should_label_a_deleted_role_by_its_newest_entry() {
+    let (_dir, fx) = fixture();
+    let role = role_of(&fx, "reviewer", &["tasks.read", "time.write"]);
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Timed"})).await;
+    let uri = format!("/api/tasks/{id}/time");
+    let hours_ago = |hours| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+
+    // Log the newest entry under the old name
+    let before = role_token(&fx, &role, "before-rename");
+    log_minutes_at(&fx, &before, &uri, hours_ago(1)).await;
+
+    // Rename the role and log older entries under the new name
+    fx.db
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None)
+        .expect("rename")
+        .expect("role");
+    let after = role_token(&fx, &role, "after-rename");
+    for hours in [2, 3, 4, 5] {
+        log_minutes_at(&fx, &after, &uri, hours_ago(hours)).await;
+    }
+
+    // Delete the role and read the report
+    fx.db
+        .delete_agent_role(fx.user_id.as_str(), &role.id)
+        .expect("delete")
+        .expect("role");
+    let (status, report) = call(&fx, "GET", "/api/timer/time-spent", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        report["roles"],
+        json!([{"role": "reviewer", "role_id": role.id, "minutes": 50, "seconds": 3000}])
+    );
+}
+
+#[tokio::test]
+async fn time_spent_should_break_a_tie_between_equal_start_times_on_the_greater_entry_id() {
+    let (_dir, fx) = fixture();
+    let role = role_of(&fx, "reviewer", &["tasks.read", "time.write"]);
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Timed"})).await;
+    let uri = format!("/api/tasks/{id}/time");
+    let started = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+
+    // Log two entries with one start time under two names
+    let before = role_token(&fx, &role, "before-rename");
+    log_minutes_at(&fx, &before, &uri, started.clone()).await;
+    fx.db
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None)
+        .expect("rename")
+        .expect("role");
+    let after = role_token(&fx, &role, "after-rename");
+    log_minutes_at(&fx, &after, &uri, started).await;
+    fx.db
+        .delete_agent_role(fx.user_id.as_str(), &role.id)
+        .expect("delete")
+        .expect("role");
+
+    // Expect the name stored on the entry with the greater id
+    let (status, entries) = call(&fx, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let greater = entries
+        .as_array()
+        .expect("entries")
+        .iter()
+        .max_by_key(|entry| entry["id"].as_str().expect("id").to_string())
+        .expect("entry");
+    let (status, report) = call(&fx, "GET", "/api/timer/time-spent", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        report["roles"],
+        json!([{"role": greater["role"], "role_id": role.id, "minutes": 20, "seconds": 1200}])
+    );
+}
+
+async fn log_minutes_at(fx: &Fixture, token: &str, uri: &str, started_at: String) {
+    let (status, reply) = request(
+        fx,
+        As::Bearer(token),
+        "POST",
+        uri,
+        Some(json!({"minutes": 10, "started_at": started_at})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
 #[test]
 fn time_entries_from_before_roles_should_read_back_without_them() {
     let old = json!({

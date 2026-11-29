@@ -2731,12 +2731,25 @@ struct RoleTime {
 
 /// One role's minutes while the Time spent report is built, with the name stored on its entries.
 struct RoleSpent {
-    /// The name stored on the role's entries, used when the role is gone.
+    /// The name stored on the role's newest entry, used when the role is gone.
     stored: Option<String>,
+    /// The `started_at` of the entry that `stored` came from.
+    newest: String,
+    /// The id of the entry that `stored` came from, which breaks a tie between equal `newest`.
+    newest_id: String,
     /// Minutes logged under the role.
     minutes: i64,
     /// The exact seconds behind `minutes`.
     seconds: i64,
+}
+
+/// What groups an entry in the Time spent report's roles: its role id, or else its stored name.
+#[derive(PartialEq, Eq, Hash)]
+enum RoleKey {
+    /// An entry logged under a role id.
+    Id(String),
+    /// An entry logged with no role id, under a stored name or none.
+    Name(Option<String>),
 }
 
 /// Daily time totals for the Time spent report.
@@ -18393,7 +18406,7 @@ async fn api_time_spent(
     let mut task_totals: HashMap<String, i64> = HashMap::new();
     let mut break_totals: HashMap<String, i64> = HashMap::new();
     let mut per_day: HashMap<String, HashMap<String, i64>> = HashMap::new();
-    let mut per_role: HashMap<(Option<String>, Option<String>), RoleSpent> = HashMap::new();
+    let mut per_role: HashMap<RoleKey, RoleSpent> = HashMap::new();
     for e in entries {
         if let Some(day) = local_day(&e.started_at) {
             let date = day.as_str();
@@ -18425,14 +18438,23 @@ async fn api_time_spent(
             }
             *totals.entry(date.to_string()).or_insert(0) += e.minutes;
             let key = match &e.role_id {
-                Some(role_id) => (Some(role_id.clone()), None),
-                None => (None, e.role.clone()),
+                Some(role_id) => RoleKey::Id(role_id.clone()),
+                None => RoleKey::Name(e.role.clone()),
             };
+            let stored = e.role_name.clone().or_else(|| e.role.clone());
             let spent = per_role.entry(key).or_insert_with(|| RoleSpent {
-                stored: e.role_name.clone().or_else(|| e.role.clone()),
+                stored: stored.clone(),
+                newest: e.started_at.clone(),
+                newest_id: e.id.clone(),
                 minutes: 0,
                 seconds: 0,
             });
+            let instant = |started_at: &str| chrono::DateTime::parse_from_rfc3339(started_at).ok();
+            if (instant(&e.started_at), &e.id) > (instant(&spent.newest), &spent.newest_id) {
+                spent.stored = stored;
+                spent.newest = e.started_at.clone();
+                spent.newest_id = e.id.clone();
+            }
             spent.minutes += e.minutes;
             spent.seconds += e.duration_seconds();
             if is_break {
@@ -18486,10 +18508,10 @@ async fn api_time_spent(
     let total_break_minutes: i64 = days.iter().map(|d| d.break_minutes).sum();
     let mut roles: Vec<RoleTime> = per_role
         .into_iter()
-        .map(|((role_id, name), spent)| {
-            let role = match &role_id {
-                Some(id) => role_names.get(id).cloned().or(spent.stored),
-                None => name,
+        .map(|(key, spent)| {
+            let (role, role_id) = match key {
+                RoleKey::Id(id) => (role_names.get(&id).cloned().or(spent.stored), Some(id)),
+                RoleKey::Name(name) => (name, None),
             };
             RoleTime {
                 role,
