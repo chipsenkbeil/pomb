@@ -1020,6 +1020,42 @@ async fn an_epics_cards_should_list_each_with_its_column_a_done_mark_and_a_forei
 }
 
 #[tokio::test]
+async fn epic_children_in_the_task_api_should_carry_their_board_name() {
+    let (_dir, fx) = fixture();
+    let epic = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Epic", "kind": "epic"}),
+    )
+    .await;
+    let near = create(&fx, json!({"column_id": fx.col_todo, "name": "Near card"})).await;
+    adopt(&fx, &near, &epic).await;
+    let other = fx.db.create_board(&fx.user_id, "Elsewhere").expect("board");
+    let shipped = fx
+        .db
+        .create_column(&other, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
+    let far = fx
+        .db
+        .create_task(&shipped, None, "Far card", 1, None)
+        .expect("task");
+    adopt(&fx, &far, &epic).await;
+
+    let (status, detail) = call(&fx, "GET", &format!("/api/tasks/{epic}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let children = detail["children"].as_array().expect("children");
+    let far_child = children
+        .iter()
+        .find(|child| child["id"] == json!(far))
+        .expect("far child");
+    assert_eq!(far_child["board_name"], json!("Elsewhere"), "{detail}");
+    let near_child = children
+        .iter()
+        .find(|child| child["id"] == json!(near))
+        .expect("near child");
+    assert_eq!(near_child["board_name"], json!("Epics"), "{detail}");
+}
+
+#[tokio::test]
 async fn an_empty_epic_should_still_show_its_cards_with_an_empty_note() {
     let (_dir, fx) = fixture();
     let epic = create(

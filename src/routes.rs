@@ -12593,6 +12593,8 @@ struct ChildDetail {
     name: String,
     /// The board the child sits on.
     board_id: Option<String>,
+    /// The name of the board the child sits on.
+    board_name: Option<String>,
     /// The name of the column the child sits in.
     column_name: String,
     /// True when the child sits in a done column.
@@ -12630,6 +12632,7 @@ impl From<ChildRef> for ChildDetail {
             id: child.id,
             name: child.name,
             board_id: child.board_id,
+            board_name: child.board_name,
             column_name: child.column_name,
             done: child.done,
         }
