@@ -30,7 +30,7 @@
       <button type="button" class="tm-tab" role="tab" id="tm-tab-comments" data-tm-tab="comments" aria-controls="tm-panel-comments" aria-selected="false" tabindex="-1">Comments &middot; {{ task.comments.len() }}</button>
       {% if !is_epic %}<button type="button" class="tm-tab" role="tab" id="tm-tab-subtasks" data-tm-tab="subtasks" aria-controls="tm-panel-subtasks" aria-selected="false" tabindex="-1">Subtasks &middot; <span id="modal-subtask-tabcount">{{ task.subtasks.len() }}</span></button>{% endif %}
       <button type="button" class="tm-tab" role="tab" id="tm-tab-relations" data-tm-tab="relations" aria-controls="tm-panel-relations" aria-selected="false" tabindex="-1">Relations &middot; {{ relation_count }}</button>
-      <button type="button" class="tm-tab" role="tab" id="tm-tab-files" data-tm-tab="files" aria-controls="tm-panel-files" aria-selected="false" tabindex="-1">Files &middot; {{ task.attachments.len() }}</button>
+      <button type="button" class="tm-tab" role="tab" id="tm-tab-attachments" data-tm-tab="attachments" aria-controls="tm-panel-attachments" aria-selected="false" tabindex="-1">Attachments &middot; {{ task.attachments.len() }}</button>
       <button type="button" class="tm-tab" role="tab" id="tm-tab-history" data-tm-tab="history" aria-controls="tm-panel-history" aria-selected="false" tabindex="-1">History</button>
     </div>
 
@@ -187,7 +187,7 @@
         {% endif %}
       </section>
 
-      <section class="tm-panel" id="tm-panel-files" role="tabpanel" aria-labelledby="tm-tab-files" hidden>
+      <section class="tm-panel" id="tm-panel-attachments" role="tabpanel" aria-labelledby="tm-tab-attachments" hidden>
         {% if !task.attachments.is_empty() %}
         <div class="tm-attach-sect" id="modal-attachments-wrap">
           <div class="tm-panel-head">
@@ -231,7 +231,7 @@
           </div>
         </div>
         {% else %}
-        <p class="empty-note">No files yet.</p>
+        <p class="empty-note">No attachments yet.</p>
         {% endif %}
         <div class="tm-attach-addrow">
           <button type="button" class="tm-attach-add" data-tm-act="upload-attachment">Add attachment</button>

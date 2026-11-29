@@ -485,7 +485,7 @@
       outcomes: 'Edit the outcomes of a column that locks them.',
       links: 'Create and delete task links.',
       comments: 'Read and write comments, edit or delete anyone\'s.',
-      attachments: 'Download, upload, rename and delete files.',
+      attachments: 'Download, upload, rename and delete attachments.',
       time: 'Read, log, edit and delete time and run the timer.',
       settings: 'Read and change the account settings.',
       feeds: 'Manage a board\'s calendar feeds.',

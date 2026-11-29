@@ -3282,7 +3282,7 @@
 
   var modalSubviewOpen = false;
 
-  var MODAL_TABS = ['description', 'children', 'comments', 'subtasks', 'relations', 'files', 'history'];
+  const MODAL_TABS = ['description', 'children', 'comments', 'subtasks', 'relations', 'attachments', 'history'];
   var modalTab = 'description';
 
   function selectModalTab(name) {
@@ -5585,18 +5585,18 @@
       var commentInput = document.getElementById('modal-comment-input');
       if (commentInput) { commentInput.focus(); commentInput.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     } else if (act === 'add-attachment') {
-      if (showModalTab('files')) return;
+      if (showModalTab('attachments')) return;
       var attachMenu = document.getElementById('tm-attach-menu');
       if (attachMenu) attachMenu.hidden = false;
     } else if (act === 'upload-attachment') {
-      if (showModalTab('files')) return;
+      if (showModalTab('attachments')) return;
       var fileInput = document.getElementById('modal-attachment-file');
       if (fileInput) fileInput.click();
     } else if (act === 'new-document') {
-      if (showModalTab('files')) return;
+      if (showModalTab('attachments')) return;
       newDocument();
     } else if (act === 'attach-link') {
-      if (showModalTab('files')) return;
+      if (showModalTab('attachments')) return;
       openAttachmentLink();
     } else if (act === 'add-relation') {
       if (showModalTab('relations')) return;
@@ -10550,7 +10550,7 @@
       if (!queue.length) {
         if (uploaded) {
           modalDirty = true;
-          modalTab = 'files';
+          modalTab = 'attachments';
           if (modalTaskId() === id) refreshModal();
         }
         return;
@@ -10898,7 +10898,7 @@
         docShow('read');
         docRender(text, document.getElementById('doc-preview'));
         modalDirty = true;
-        modalTab = 'files';
+        modalTab = 'attachments';
         if (modalTaskId() === id) refreshModal();
       });
     }).catch(function () { toast('Could not save the document.'); });
@@ -11004,7 +11004,7 @@
     api('/api/tasks/' + encodeURIComponent(id) + '/attachments/' + encodeURIComponent(attachmentId) + '/cover',
       cover ? 'PUT' : 'DELETE')
       .then(function (res) {
-        if (res.ok) { modalDirty = true; modalTab = 'files'; refreshModal(); return null; }
+        if (res.ok) { modalDirty = true; modalTab = 'attachments'; refreshModal(); return null; }
         return toastRefusal(res, 'Could not change the cover image.');
       })
       .catch(function () { toast('Could not change the cover image.'); });
@@ -11036,7 +11036,7 @@
         if (res.ok) {
           document.getElementById('attachment-link-dialog').hidden = true;
           modalDirty = true;
-          modalTab = 'files';
+          modalTab = 'attachments';
           refreshModal();
           return null;
         }

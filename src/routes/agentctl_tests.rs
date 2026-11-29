@@ -3216,7 +3216,7 @@ async fn task_modal_should_render_tabs_and_the_details_sidebar() {
         "comments",
         "subtasks",
         "relations",
-        "files",
+        "attachments",
         "history",
     ] {
         assert!(

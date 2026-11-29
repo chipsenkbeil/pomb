@@ -744,7 +744,8 @@ fn section<'a>(modal: &'a str, id: &str) -> &'a str {
 }
 
 #[tokio::test]
-async fn an_epics_modal_should_tab_description_its_cards_comments_relations_files_and_history() {
+async fn an_epics_modal_should_tab_description_its_cards_comments_relations_attachments_and_history()
+ {
     let (_dir, fx) = fixture();
     let epic = create(
         &fx,
@@ -764,7 +765,7 @@ async fn an_epics_modal_should_tab_description_its_cards_comments_relations_file
         "subtasks",
         "comments",
         "relations",
-        "files",
+        "attachments",
         "history",
     ];
     for pair in order.windows(2) {
@@ -800,7 +801,7 @@ async fn an_epics_hidden_panels_should_each_have_a_tab_that_can_open_them() {
         "subtasks",
         "comments",
         "relations",
-        "files",
+        "attachments",
         "history",
     ] {
         let panel = &modal[modal
