@@ -1760,7 +1760,8 @@ async fn move_tasks_logged_should_refuse_a_stale_fence_and_move_nothing() {
         .move_tasks_logged(&[a, b], &columns[1], None, 0.0, run, Actor::SYSTEM)
         .expect("move");
 
-    assert_eq!(outcome, MoveOutcome::StaleFence);
+    assert_eq!(outcome.outcome, MoveOutcome::StaleFence);
+    assert!(outcome.over.is_empty());
     assert_eq!(fx.cell(&board, &columns[0]), ["a", "b"]);
     assert!(fx.cell(&board, &columns[1]).is_empty());
 }

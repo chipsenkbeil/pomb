@@ -7,16 +7,16 @@ use super::usage::{OverQuota, txn_count_usage, txn_remove_entry, txn_store_entry
 use super::{
     BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbResult,
     ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS,
-    TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, blocked_before, blocked_by_reaches,
+    TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before, blocked_by_reaches,
     bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove, parent_chain_reaches,
     push_column_event, push_event, read_in, read_one, task_in, task_owner_in, txn_board_accounts,
-    txn_board_task_count, txn_clear_timer_if, txn_mmap_get, txn_read_one,
+    txn_board_task_count, txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one,
     txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
-    LinkKind, Quota, SECONDS_PER_DAY, SwimlaneRow, TaskAttachment, TaskKind, TaskLink, TaskRow,
-    UserRow,
+    LimitMode, LinkKind, Quota, SECONDS_PER_DAY, SwimlaneRow, TaskAttachment, TaskKind, TaskLink,
+    TaskRow, UserRow,
 };
 
 /// Key of the Unix second the cleanup of the recycle bin last ran, in [`SETTINGS`].
@@ -40,6 +40,8 @@ pub enum RestoreOutcome {
     Restored {
         column_id: String,
         column_name: String,
+        /// The limit the task went over, on a board whose limit mode is `warn`.
+        over: Option<WipRefused>,
     },
     /// When no such task is in the bin.
     NotFound,
@@ -377,8 +379,9 @@ impl Db {
     /// Puts the deleted task `id` back, with its time entries, as of `now` in Unix seconds. It
     /// returns to its old column and swimlane, or to the board's first column and swimlane when
     /// they are gone, at the end of the cell. With `WipCheck::Enforce` a task whose column or
-    /// limit group
-    /// is at its limit is refused with a [`super::WipRefused`] error and stays in the bin.
+    /// limit group is at its limit is refused with a [`super::WipRefused`] error and stays in the
+    /// bin, unless the board's limit mode is `warn`: then it comes back and the outcome names the
+    /// limit.
     pub fn restore_task(
         &self,
         id: &str,
@@ -411,8 +414,13 @@ impl Db {
         };
         let held = txn_board_task_count(&txn, &row.board_id)?;
         txn_refuse_board_over_quota(&txn, &row.board_id, Quota::TasksPerBoard, held + 1)?;
-        if wip == WipCheck::Enforce
-            && let Some(refusal) = txn_wip_refusal(&txn, &row.task, &column, None)?
+        let over = if wip == WipCheck::Enforce {
+            txn_wip_refusal(&txn, &row.task, &column, None)?
+        } else {
+            None
+        };
+        if let Some(refusal) = over
+            && txn_limit_mode(&txn, &row.board_id)? == LimitMode::Refuse
         {
             return Err(refusal.into());
         }
@@ -491,6 +499,7 @@ impl Db {
         Ok(RestoreOutcome::Restored {
             column_id: column.id,
             column_name: column.name,
+            over,
         })
     }
 

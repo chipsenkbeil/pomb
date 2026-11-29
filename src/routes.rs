@@ -11170,7 +11170,8 @@ struct BulkTasksInput {
     add_links: Option<Vec<BulkLink>>,
     /// `move`: true moves the tasks even into a column or limit group at its WIP limit. Absent or
     /// false refuses the whole request with 409 `wip_limit_reached` on a board whose limit mode is
-    /// `refuse`, and moves the tasks on `warn` without naming the limit.
+    /// `refuse`, and moves the tasks on `warn` with a `wip_warnings` entry for each task that went
+    /// over a limit. A forced move carries no `wip_warnings`.
     #[serde(default)]
     force: bool,
 }
@@ -11197,6 +11198,20 @@ struct BulkTasksResult {
     /// The old and new value of each task in the order of `task_ids`, only under `dry_run`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tasks: Vec<BulkTaskPreview>,
+    /// Each task a `move` put past a limit its board only warns about, in the order of
+    /// `task_ids`. Absent when no task went over a limit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wip_warnings: Vec<BulkWipWarning>,
+}
+
+/// The limit one task of a bulk `move` went over on a board whose limit mode is `warn`.
+#[derive(serde::Serialize, ToSchema)]
+struct BulkWipWarning {
+    /// The task that went over the limit.
+    task_id: String,
+    /// The limit it went over, counted as the move found it, after the tasks moved before it.
+    #[serde(flatten)]
+    warning: WipWarning,
 }
 
 /// Changes several tasks of one board in one request. The change is all or nothing: when any task
@@ -11205,7 +11220,9 @@ struct BulkTasksResult {
 /// `task_ids`, logs the same history event a single move does, stamps and clears the Done time
 /// like it, and refuses with 409 `wip_limit_reached` when a task would pass the target column's or
 /// limit group's WIP limit on a board whose limit mode is `refuse`, unless `force` is true. On
-/// `warn` the tasks move and the answer does not name the limit. `relations` removes and adds task
+/// `warn` the tasks move and `wip_warnings` lists each task that went over a limit, with its
+/// `task_id`, the `kind` of limit (`column` or `group`), what it held when that task moved and the
+/// limit. `relations` removes and adds task
 /// links as the link endpoints do, and `delete` moves the tasks to the recycle bin as
 /// `DELETE /api/tasks/{id}` does. Every changed task queues the webhook events a single change
 /// queues.
@@ -11225,7 +11242,7 @@ struct BulkTasksResult {
     ),
     request_body = BulkTasksInput,
     responses(
-        (status = 200, description = "Every task changed, or would change under `dry_run`", body = BulkTasksResult),
+        (status = 200, description = "Every task changed, or would change under `dry_run`, with `wip_warnings` when a `move` took a task over a limit on a board whose limit mode is `warn`", body = BulkTasksResult),
         (status = 400, description = "Invalid input: no tasks, too many, a repeated id, a task of another board, an unknown column or swimlane, a `color` without a known `color_id`, a `labels` change with no labels, a `members` change with no ids or an id that is not the account, a `subtasks` change with no names, a `due_dates` change without a mode or a date or with a target column of another board, a `relations` change with no links, an unknown kind, a target among the tasks, a link the tasks cannot hold or a `parent` or `child` link whose umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`permission_denied`: the token lacks the permission the action needs, or lacks `links.delete` and removes a link it did not create. `card_locked`: a task carries a locking label, or a task it links to carries one and the link is not `blocked_by` or `related`, and the token lacks `tasks.edit_locked`. `role_move_forbidden`: a `move` by a token issued as a role that the board's column rules do not let move one of the tasks out of its column into the target. `permission_denied` also covers a `move` of an epic across a Done column boundary without `epics.manage`, which refuses the whole batch"),
         (status = 404, description = "Board or task not found, or a task is in the recycle bin"),
@@ -11301,6 +11318,7 @@ async fn bulk_tasks(
         dry_run: input.dry_run,
     };
     let dry_run = run.dry_run;
+    let mut wip_warnings = Vec::new();
     let previews = match input.action {
         BulkTasksAction::Color => run_bulk_color(&run)?,
         BulkTasksAction::Labels => run_bulk_labels(&run)?,
@@ -11310,11 +11328,16 @@ async fn bulk_tasks(
         BulkTasksAction::DueDates => run_bulk_due_dates(&run)?,
         BulkTasksAction::Relations => run_bulk_relations(&run)?,
         BulkTasksAction::Delete => run_bulk_delete(&run)?,
-        BulkTasksAction::Move => run_bulk_move(&run)?,
+        BulkTasksAction::Move => {
+            let (previews, warnings) = run_bulk_move(&run)?;
+            wip_warnings = warnings;
+            previews
+        }
     };
     Ok(Json(BulkTasksResult {
         count: tasks.len(),
         tasks: if dry_run { previews } else { Vec::new() },
+        wip_warnings,
     }))
 }
 
@@ -11624,7 +11647,10 @@ fn run_bulk_delete(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
 }
 
 /// Moves every task into the column `column_id` names, after the column, role and WIP checks.
-fn run_bulk_move(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
+/// Returns the previews and the limits the tasks went over on a board that only warns.
+fn run_bulk_move(
+    run: &BulkRun<'_>,
+) -> Result<(Vec<BulkTaskPreview>, Vec<BulkWipWarning>), AppError> {
     let db = run.account;
     let column_id = run
         .input
@@ -11672,7 +11698,7 @@ fn run_bulk_move(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
     } else {
         Vec::new()
     };
-    match db
+    let moved = db
         .move_tasks_logged(
             run.tasks,
             &column,
@@ -11685,8 +11711,8 @@ fn run_bulk_move(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
             },
             run.actor,
         )
-        .map_err(AppError::from)?
-    {
+        .map_err(AppError::from)?;
+    match moved.outcome {
         MoveOutcome::Moved | MoveOutcome::MovedOver(_) => {}
         MoveOutcome::NotFound => return Err(AppError::not_found("task not found")),
         MoveOutcome::OpenChildren { count } => return Err(epic_has_open_children(count)),
@@ -11698,7 +11724,15 @@ fn run_bulk_move(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
         }
         MoveOutcome::StaleFence => return Err(stale_fence()),
     }
-    Ok(previews)
+    let warnings = moved
+        .over
+        .into_iter()
+        .map(|(task_id, over)| BulkWipWarning {
+            task_id,
+            warning: WipWarning::from(over),
+        })
+        .collect();
+    Ok((previews, warnings))
 }
 
 /// Renders the value a bulk action changes on one task, from the context of the write.
@@ -12425,6 +12459,9 @@ struct RestoredTask {
     column_id: String,
     /// Name of the column the task is in.
     column_name: String,
+    /// Present only when the restore went over a limit its board only warns about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wip_warning: Option<WipWarning>,
 }
 
 /// Restores a task from the recycle bin with its time entries, id and attachments, at the end of
@@ -12432,6 +12469,13 @@ struct RestoredTask {
 /// when both ends are on the board again and the link still fits the link rules. A link whose
 /// other task is still in the bin waits in that task's row. A task past 30 days in the bin is
 /// refused until the daily cleanup deletes it.
+///
+/// A restore that would put the task past its column's limit or its limit group's follows the
+/// board's `limit_mode`. On `warn`, the default, the task comes back and the answer holds
+/// `wip_warning` with the `kind` of limit (`column` or `group`), what it held before the restore
+/// and the limit. On `refuse` the restore is refused with 409 `wip_limit_reached` and the task
+/// stays in the bin. `force=true` restores the task on either mode and carries no
+/// `wip_warning`.
 #[utoipa::path(
     post,
     path = "/api/bin/{id}/restore",
@@ -12442,11 +12486,11 @@ struct RestoredTask {
         RestoreTaskQuery,
     ),
     responses(
-        (status = 200, description = "Task restored", body = RestoredTask),
+        (status = 200, description = "Task restored, with `wip_warning` when it went over a limit on a board whose limit mode is `warn`", body = RestoredTask),
         (status = 401, description = "Missing or invalid credentials"),
         (status = 403, description = "`card_locked`: the task carries a locking label"),
         (status = 404, description = "No such task in the recycle bin"),
-        (status = 409, description = "The task waited longer than 30 days in the bin, or `wip_limit_reached`: the column it returns to or that column's limit group is at its WIP limit and `force` is not true, or `quota_exceeded`: the board holds its most tasks"),
+        (status = 409, description = "The task waited longer than 30 days in the bin, or `wip_limit_reached`: the column it returns to or that column's limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true, or `quota_exceeded`: the board holds its most tasks"),
         (status = 422, description = "`column_rule`: the task's old column is gone and it breaks the entry rule of the board's first column"),
     ),
 )]
@@ -12478,10 +12522,12 @@ async fn restore_task(
         RestoreOutcome::Restored {
             column_id,
             column_name,
+            over,
         } => Ok(Json(RestoredTask {
             id,
             column_id,
             column_name,
+            wip_warning: over.map(WipWarning::from),
         })),
         RestoreOutcome::NotFound => Err(AppError::not_found("task not found in the bin")),
         RestoreOutcome::Expired => Err(AppError::conflict(format!(
@@ -31620,6 +31666,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             BulkDueExisting,
             BulkLink,
             BulkTasksResult,
+            BulkWipWarning,
             WatchTaskInput,
             WatchTaskResponse,
             ChecklistInput,

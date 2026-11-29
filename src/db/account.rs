@@ -14,8 +14,8 @@ use tokio::sync::watch;
 
 use super::{
     AccountDeleteOutcome, AppState, BIN, BOARDS, BOARDS_BY_OWNER, BoardCopy, BoardImport,
-    BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkWrite, COLUMNS,
-    COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal, ClaimOutcome,
+    BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved, BulkWrite,
+    COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal, ClaimOutcome,
     ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch,
     CommentWrite, Commit, CopyTasks, Db, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome,
     EventRead, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
@@ -1780,7 +1780,8 @@ impl AccountDb {
     }
 
     /// Moves `tasks` into `column` in the order given, all in one write transaction: when any
-    /// task is missing, none moves. With `Commit::Discard` it moves none.
+    /// task is missing, none moves. With `Commit::Discard` it moves none. It names each task that
+    /// moved past a limit the board only warns about.
     pub fn move_tasks_logged(
         &self,
         tasks: &[OwnedTask],
@@ -1789,7 +1790,7 @@ impl AccountDb {
         position: f64,
         run: BulkMove,
         actor: Actor<'_>,
-    ) -> DbResult<MoveOutcome> {
+    ) -> DbResult<BulkMoved> {
         let ids: Vec<String> = tasks.iter().map(|task| task.row().id.clone()).collect();
         self.db
             .move_tasks_logged(&ids, &column.row().id, swimlane_id, position, run, actor)

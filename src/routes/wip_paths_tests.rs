@@ -258,7 +258,7 @@ async fn bulk_move_should_be_refused_into_a_full_column_and_move_nothing() {
 }
 
 #[tokio::test]
-async fn bulk_move_should_succeed_into_a_full_column_on_a_warn_board() {
+async fn bulk_move_over_a_limit_should_list_warnings_on_a_warn_board() {
     let fx = Fixture::new();
     warn_over_limits(&fx.db, &fx.board);
     fx.full_doing().await;
@@ -271,10 +271,47 @@ async fn bulk_move_should_succeed_into_a_full_column_on_a_warn_board() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(fx.held(0), 0);
     assert_eq!(fx.held(1), 3);
+    let warnings = reply.body["wip_warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 2, "{}", reply.body);
+    assert_eq!(warnings[0]["task_id"], json!(a));
+    assert_eq!(warnings[0]["kind"], "column");
+    assert_eq!(warnings[0]["count"], 1);
+    assert_eq!(warnings[0]["limit"], 1);
+    assert_eq!(warnings[1]["task_id"], json!(b));
+    assert_eq!(warnings[1]["kind"], "column");
+    assert_eq!(warnings[1]["count"], 2);
+    assert_eq!(warnings[1]["limit"], 1);
 }
 
 #[tokio::test]
-async fn bulk_move_should_succeed_into_a_full_limit_group_on_a_warn_board() {
+async fn bulk_move_dry_run_over_a_limit_should_list_warnings_and_move_nothing() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.full_doing().await;
+    let a = fx.task(&fx.columns[0], "a").await;
+
+    let body = json!({
+        "task_ids": [a],
+        "action": "move",
+        "column_id": fx.columns[1],
+        "dry_run": true,
+    });
+    let reply = bulk(&fx, body).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let warnings = reply.body["wip_warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{}", reply.body);
+    assert_eq!(warnings[0]["task_id"], json!(a));
+    assert_eq!(warnings[0]["kind"], "column");
+    assert_eq!(warnings[0]["count"], 1);
+    assert_eq!(warnings[0]["limit"], 1);
+    assert_eq!(reply.body["tasks"].as_array().expect("previews").len(), 1);
+    assert_eq!(fx.held(0), 1);
+    assert_eq!(fx.held(1), 1);
+}
+
+#[tokio::test]
+async fn bulk_move_over_a_group_limit_should_list_warnings_on_a_warn_board() {
     let fx = Fixture::new();
     warn_over_limits(&fx.db, &fx.board);
     let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
@@ -287,6 +324,34 @@ async fn bulk_move_should_succeed_into_a_full_limit_group_on_a_warn_board() {
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(fx.held(2), 1);
+    let warnings = reply.body["wip_warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{}", reply.body);
+    assert_eq!(warnings[0]["task_id"], json!(a));
+    assert_eq!(warnings[0]["kind"], "group");
+    assert_eq!(warnings[0]["count"], 1);
+    assert_eq!(warnings[0]["limit"], 1);
+}
+
+#[tokio::test]
+async fn bulk_move_should_list_no_warning_for_a_forced_move_or_one_inside_the_limit() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.limit(1, 2);
+    fx.task(&fx.columns[1], "held").await;
+    let a = fx.task(&fx.columns[0], "a").await;
+    let b = fx.task(&fx.columns[0], "b").await;
+
+    let body = json!({"task_ids": [a], "action": "move", "column_id": fx.columns[1]});
+    let within = bulk(&fx, body).await;
+    assert_eq!(within.status, StatusCode::OK, "{}", within.body);
+    assert!(within.body.get("wip_warnings").is_none(), "{}", within.body);
+
+    let body =
+        json!({"task_ids": [b], "action": "move", "column_id": fx.columns[1], "force": true});
+    let forced = bulk(&fx, body).await;
+    assert_eq!(forced.status, StatusCode::OK, "{}", forced.body);
+    assert!(forced.body.get("wip_warnings").is_none(), "{}", forced.body);
+    assert_eq!(fx.held(1), 3);
 }
 
 #[tokio::test]
@@ -438,6 +503,115 @@ async fn restore_should_succeed_into_a_column_with_room() {
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(fx.held(1), 1);
+}
+
+#[tokio::test]
+async fn restore_over_a_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.limit(1, 1);
+    let id = fx.task(&fx.columns[1], "binned").await;
+    fx.bin(&id).await;
+    fx.task(&fx.columns[1], "held").await;
+
+    let reply = fx
+        .send("POST", &format!("/api/bin/{id}/restore"), None)
+        .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.held(1), 2);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+}
+
+#[tokio::test]
+async fn restore_over_a_group_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
+    fx.db.add_limit_group(&fx.board, columns, 1).expect("group");
+    let id = fx.task(&fx.columns[2], "binned").await;
+    fx.bin(&id).await;
+    fx.task(&fx.columns[1], "held").await;
+
+    let reply = fx
+        .send("POST", &format!("/api/bin/{id}/restore"), None)
+        .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.held(2), 1);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "group", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+}
+
+#[tokio::test]
+async fn restore_should_carry_no_warning_when_forced_or_inside_the_limit() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.limit(1, 1);
+    let forced = fx.task(&fx.columns[1], "forced").await;
+    fx.bin(&forced).await;
+    let within = fx.task(&fx.columns[2], "within").await;
+    fx.bin(&within).await;
+    fx.task(&fx.columns[1], "held").await;
+
+    let reply = fx
+        .send(
+            "POST",
+            &format!("/api/bin/{forced}/restore?force=true"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.get("wip_warning").is_none(), "{}", reply.body);
+    assert_eq!(fx.held(1), 2);
+
+    let reply = fx
+        .send("POST", &format!("/api/bin/{within}/restore"), None)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.get("wip_warning").is_none(), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn bulk_move_and_restore_over_a_limit_should_be_refused_on_a_refuse_board() {
+    let fx = Fixture::new();
+    fx.task(&fx.columns[0], "held").await;
+    let inside = fx.task(&fx.columns[1], "inside").await;
+    let outside = fx.task(&fx.columns[0], "outside").await;
+    let binned_column = fx.task(&fx.columns[0], "binned column").await;
+    fx.bin(&binned_column).await;
+    let binned_group = fx.task(&fx.columns[2], "binned group").await;
+    fx.bin(&binned_group).await;
+    fx.limit(0, 1);
+    let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
+    fx.db.add_limit_group(&fx.board, columns, 1).expect("group");
+
+    let body = json!({"task_ids": [inside], "action": "move", "column_id": fx.columns[0]});
+    assert_refused(&bulk(&fx, body).await);
+    let body = json!({"task_ids": [outside], "action": "move", "column_id": fx.columns[2]});
+    assert_refused(&bulk(&fx, body).await);
+    let restore = format!("/api/bin/{binned_column}/restore");
+    assert_refused(&fx.send("POST", &restore, None).await);
+    let restore = format!("/api/bin/{binned_group}/restore");
+    assert_refused(&fx.send("POST", &restore, None).await);
+    assert_eq!(fx.held(0), 2);
+    assert_eq!(fx.held(1), 1);
+    assert_eq!(fx.held(2), 0);
+
+    let body =
+        json!({"task_ids": [outside], "action": "move", "column_id": fx.columns[2], "force": true});
+    let forced = bulk(&fx, body).await;
+    assert_eq!(forced.status, StatusCode::OK, "{}", forced.body);
+    assert!(forced.body.get("wip_warnings").is_none(), "{}", forced.body);
+    let restore = format!("/api/bin/{binned_group}/restore?force=true");
+    let restored = fx.send("POST", &restore, None).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    assert_eq!(fx.held(2), 2);
 }
 
 #[tokio::test]

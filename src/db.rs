@@ -847,6 +847,16 @@ pub enum MoveOutcome {
     GroupLimit { count: usize, limit: i64 },
 }
 
+/// What [`Db::move_tasks_logged`] did with a batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkMoved {
+    /// [`MoveOutcome::Moved`] when every task moved, else the outcome that stopped the batch.
+    pub outcome: MoveOutcome,
+    /// The id of each task that moved past a limit the board only warns about, in batch order,
+    /// with the limit it went over.
+    pub over: Vec<(String, WipRefused)>,
+}
+
 /// Refusal of a write that would put a task into a column, or into a column's limit group, past
 /// its WIP limit.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -891,6 +901,17 @@ impl fmt::Display for WipRefused {
 }
 
 impl Error for WipRefused {}
+
+impl BulkMoved {
+    /// Returns the result of a batch that `outcome` stopped, with nothing moved past a limit.
+    #[must_use]
+    fn stopped(outcome: MoveOutcome) -> Self {
+        Self {
+            outcome,
+            over: Vec::new(),
+        }
+    }
+}
 
 impl MoveOutcome {
     /// Returns whether the task moved, past a limit or not.
@@ -12636,8 +12657,9 @@ impl Db {
     /// after the one before, so the tasks keep the order given. The moves share one write
     /// transaction: when any task is missing, none moves. A move to another column logs the same
     /// `moved` event a single move does, and with `WipCheck::Enforce` a task that would pass the
-    /// target column's or limit group's limit moves none. With `Commit::Discard` every move runs
-    /// and the transaction ends without a commit.
+    /// target column's or limit group's limit moves none, unless the board's limit mode is
+    /// `warn`: then it moves and [`BulkMoved::over`] names the limit. With `Commit::Discard` every
+    /// move runs and the transaction ends without a commit.
     pub fn move_tasks_logged(
         &self,
         ids: &[String],
@@ -12646,11 +12668,12 @@ impl Db {
         position: f64,
         run: BulkMove,
         actor: Actor<'_>,
-    ) -> DbResult<MoveOutcome> {
+    ) -> DbResult<BulkMoved> {
         let txn = self.db.begin_write()?;
+        let mut over = Vec::new();
         for (offset, id) in ids.iter().enumerate() {
             let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)? else {
-                return Ok(MoveOutcome::NotFound);
+                return Ok(BulkMoved::stopped(MoveOutcome::NotFound));
             };
             let target: ColumnRow = txn_read_one(&txn, COLUMNS, column_id)?
                 .ok_or_else(|| format!("unknown column: {column_id}"))?;
@@ -12671,11 +12694,17 @@ impl Db {
             let at = position + offset as f64;
             let outcome = Self::move_in(&txn, id, column_id, swimlane_id, at, guards, actor)?;
             if !outcome.moved() {
-                return Ok(outcome);
+                return Ok(BulkMoved::stopped(outcome));
+            }
+            if let MoveOutcome::MovedOver(limit) = outcome {
+                over.push((id.clone(), limit));
             }
         }
         run.commit.finish(txn)?;
-        Ok(MoveOutcome::Moved)
+        Ok(BulkMoved {
+            outcome: MoveOutcome::Moved,
+            over,
+        })
     }
 
     /// Moves one task inside the caller's write transaction, which the caller commits when the
