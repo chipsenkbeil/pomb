@@ -1788,38 +1788,63 @@ fn grant_permission(
     })
 }
 
+/// The five permissions every standard role held in version 79.
+const STANDARD_ROLE_BASE_V79: [&str; 5] = [
+    "boards.read",
+    "tasks.read",
+    "comments.read",
+    "attachments.read",
+    "comments.write",
+];
+
+/// The permissions the reviewer standard role held in version 79.
+#[must_use]
+fn reviewer_role_v79() -> BTreeSet<&'static str> {
+    STANDARD_ROLE_BASE_V79
+        .into_iter()
+        .chain(["tasks.claim", "tasks.move"])
+        .collect()
+}
+
+/// The permissions the verifier standard role held in version 79.
+#[must_use]
+fn verifier_role_v79() -> BTreeSet<&'static str> {
+    let mut held = reviewer_role_v79();
+    held.insert(Permission::SubtasksCheck.name());
+    held
+}
+
+/// The permissions the lead standard role held in version 77.
+#[must_use]
+fn lead_role_v77() -> BTreeSet<&'static str> {
+    LEAD_ROLE_V72
+        .into_iter()
+        .chain(LEAD_ROLE_V73_ADDED.map(Permission::name))
+        .collect()
+}
+
+/// The permissions the lead standard role held in version 79.
+#[must_use]
+fn lead_role_v79() -> BTreeSet<&'static str> {
+    let mut held = lead_role_v77();
+    held.insert(Permission::SeatsManage.name());
+    held
+}
+
 /// Adds `seats.manage` to each stored role named `lead` whose permissions are exactly the lead
-/// standard role without it and without `seats.take`, and leaves any other lead role as the owner
-/// set it.
+/// standard role of version 77, and leaves any other lead role as the owner set it.
 fn grant_lead_role_seats_manage(txn: &WriteTransaction) -> DbResult<()> {
-    let added = Permission::SeatsManage.name();
-    let old: BTreeSet<&str> = STANDARD_ROLES
-        .iter()
-        .filter(|standard| standard.name == "lead")
-        .flat_map(|standard| standard.permissions())
-        .map(Permission::name)
-        .filter(|name| *name != added && *name != Permission::SeatsTake.name())
-        .collect();
-    grant_permission(txn, Permission::SeatsManage, &[("lead", old)])
+    grant_permission(txn, Permission::SeatsManage, &[("lead", lead_role_v77())])
 }
 
 /// Adds `seats.take` to each stored role named `reviewer`, `verifier` or `lead` whose permissions
-/// are exactly its standard role without it, and leaves any other role as the owner set it.
+/// are exactly that standard role of version 79, and leaves any other role as the owner set it.
 fn grant_standard_roles_seats_take(txn: &WriteTransaction) -> DbResult<()> {
-    let added = Permission::SeatsTake.name();
-    let old: Vec<(&str, BTreeSet<&str>)> = STANDARD_ROLES
-        .iter()
-        .filter(|standard| standard.extra.contains(&Permission::SeatsTake))
-        .map(|standard| {
-            let names = standard
-                .permissions()
-                .into_iter()
-                .map(Permission::name)
-                .filter(|name| *name != added)
-                .collect();
-            (standard.name, names)
-        })
-        .collect();
+    let old = [
+        ("reviewer", reviewer_role_v79()),
+        ("verifier", verifier_role_v79()),
+        ("lead", lead_role_v79()),
+    ];
     grant_permission(txn, Permission::SeatsTake, &old)
 }
 
@@ -16279,12 +16304,15 @@ mod schema_version_tests {
         };
         let mut widened = held(&[]);
         widened.extend(LEAD_ROLE_V73_ADDED);
+        widened.extend([Permission::SeatsManage, Permission::SeatsTake]);
         widened.extend(SETTINGS_READ_SPLIT);
         let mut split_edited = edited.clone();
         split_edited.extend(SETTINGS_READ_SPLIT);
         let mut split_other = held(&[]);
         split_other.extend(SETTINGS_READ_SPLIT);
-        assert_eq!(role(&untouched).permissions, widened);
+        let mut untouched_held = role(&untouched).permissions;
+        untouched_held.remove(&Permission::LinksDelete);
+        assert_eq!(untouched_held, widened);
         assert_eq!(role(&owned).permissions, split_edited);
         assert_eq!(role(&other).permissions, split_other);
     }
@@ -16717,33 +16745,130 @@ mod schema_version_tests {
     mod grant_standard_roles_seats_take {
         use super::*;
 
-        #[test]
-        fn should_give_a_version_77_lead_role_both_seats_permissions() {
+        #[must_use]
+        fn named(names: BTreeSet<&str>) -> BTreeSet<Permission> {
+            names
+                .into_iter()
+                .map(|name| Permission::named(name).expect("permission"))
+                .collect()
+        }
+
+        fn upgraded_lead(held: BTreeSet<Permission>, version: u64) -> BTreeSet<Permission> {
             let (_dir, path) = temp_path();
             let id = {
                 let db = Db::connect(&path).expect("connect");
-                let mut held = lead_role_permissions();
-                held.remove(&Permission::SeatsManage);
-                held.remove(&Permission::SeatsTake);
                 db.create_agent_role("a", "lead", held).expect("lead").id
             };
-            stamp(&path, 77);
+            stamp(&path, version);
 
-            let db = Db::connect(&path).expect("open version 77");
+            let db = Db::connect(&path).expect("open old file");
             let role: AgentRoleRow = read_one(&db.db, AGENT_ROLES, &id)
                 .expect("read")
                 .expect("row");
-            assert_eq!(role.permissions, lead_role_permissions());
+            role.permissions
+        }
+
+        #[test]
+        fn should_give_a_version_77_lead_role_both_seats_permissions() {
+            let held = named(lead_role_v77());
+            let mut upgraded = held.clone();
+            upgraded.extend([Permission::SeatsManage, Permission::SeatsTake]);
+            upgraded.extend(SETTINGS_READ_SPLIT);
+            assert_eq!(upgraded_lead(held, 77), upgraded);
+        }
+
+        #[test]
+        fn fixed_version_77_lead_role_should_gain_both_seats_permissions() {
+            let held = BTreeSet::from(
+                [
+                    "boards.read",
+                    "tasks.read",
+                    "comments.read",
+                    "attachments.read",
+                    "comments.write",
+                    "tasks.create",
+                    "tasks.edit",
+                    "tasks.move",
+                    "tasks.claim",
+                    "tasks.bin",
+                    "subtasks.edit",
+                    "subtasks.check",
+                    "subtasks.delete",
+                    "links.write",
+                    "labels.manage",
+                    "attachments.write",
+                    "time.write",
+                    "columns.edit",
+                    "settings.read",
+                    "tokens.issue",
+                    "roles.grant",
+                ]
+                .map(|name| Permission::named(name).expect("permission")),
+            );
+            assert_eq!(held.len(), 21);
+            let upgraded = upgraded_lead(held, 77);
+            assert!(upgraded.contains(&Permission::SeatsManage));
+            assert!(upgraded.contains(&Permission::SeatsTake));
+        }
+
+        #[test]
+        fn fixed_version_79_roles_should_gain_seats_take() {
+            let base = [
+                "boards.read",
+                "tasks.read",
+                "comments.read",
+                "attachments.read",
+                "comments.write",
+                "tasks.claim",
+                "tasks.move",
+            ];
+            let verifier_names = [&base[..], &["subtasks.check"]].concat();
+            let (_dir, path) = temp_path();
+            let (reviewer_id, verifier_id) = {
+                let db = Db::connect(&path).expect("connect");
+                let make = |name: &str, names: &[&str]| {
+                    let held = names
+                        .iter()
+                        .map(|name| Permission::named(name).expect("permission"))
+                        .collect();
+                    db.create_agent_role("a", name, held).expect("role").id
+                };
+                (make("reviewer", &base), make("verifier", &verifier_names))
+            };
+            stamp(&path, 79);
+
+            let db = Db::connect(&path).expect("open version 79");
+            for (id, names) in [
+                (&reviewer_id, &base[..]),
+                (&verifier_id, &verifier_names[..]),
+            ] {
+                let role: AgentRoleRow = read_one(&db.db, AGENT_ROLES, id)
+                    .expect("read")
+                    .expect("row");
+                let mut upgraded: BTreeSet<Permission> = names
+                    .iter()
+                    .map(|name| Permission::named(name).expect("permission"))
+                    .collect();
+                upgraded.insert(Permission::SeatsTake);
+                assert_eq!(role.permissions, upgraded);
+            }
         }
 
         fn without_take(role: &str) -> BTreeSet<Permission> {
-            let mut held = STANDARD_ROLES
-                .iter()
-                .find(|standard| standard.name == role)
-                .expect("standard role")
-                .permissions();
-            held.remove(&Permission::SeatsTake);
-            held
+            match role {
+                "reviewer" => named(reviewer_role_v79()),
+                "verifier" => named(verifier_role_v79()),
+                "lead" => named(lead_role_v79()),
+                _ => {
+                    let mut held = STANDARD_ROLES
+                        .iter()
+                        .find(|standard| standard.name == role)
+                        .expect("standard role")
+                        .permissions();
+                    held.remove(&Permission::SeatsTake);
+                    held
+                }
+            }
         }
 
         fn drop_take(object: &mut JsonObject) {
@@ -16851,11 +16976,14 @@ mod schema_version_tests {
                 (&roles.verifier, "verifier"),
                 (&roles.lead, "lead"),
             ] {
-                let standard = STANDARD_ROLES
-                    .iter()
-                    .find(|standard| standard.name == name)
-                    .expect("standard role");
-                assert_eq!(role(id).permissions, standard.permissions(), "{name}");
+                let mut upgraded = without_take(name);
+                upgraded.insert(Permission::SeatsTake);
+                if name == "lead" {
+                    upgraded.extend(SETTINGS_READ_SPLIT);
+                }
+                let mut held = role(id).permissions;
+                held.remove(&Permission::LinksDelete);
+                assert_eq!(held, upgraded, "{name}");
             }
             assert_eq!(role(&roles.edited).permissions, edited);
             assert_eq!(role(&roles.planner).permissions, without_take("planner"));
@@ -16878,8 +17006,8 @@ mod schema_version_tests {
         fn should_not_give_a_version_77_lead_role_holding_seats_take_seats_manage() {
             let (_dir, path) = temp_path();
             let held = {
-                let mut held = lead_role_permissions();
-                held.remove(&Permission::SeatsManage);
+                let mut held = named(lead_role_v77());
+                held.insert(Permission::SeatsTake);
                 held
             };
             let id = {
@@ -16894,7 +17022,9 @@ mod schema_version_tests {
             let role: AgentRoleRow = read_one(&db.db, AGENT_ROLES, &id)
                 .expect("read")
                 .expect("row");
-            assert_eq!(role.permissions, held);
+            let mut kept = held;
+            kept.extend(SETTINGS_READ_SPLIT);
+            assert_eq!(role.permissions, kept);
             assert!(!role.permissions.contains(&Permission::SeatsManage));
         }
     }
