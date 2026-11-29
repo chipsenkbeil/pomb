@@ -25697,6 +25697,8 @@ struct ApiTokenListItem {
     expires_sort: String,
     /// Whether another token issued this one.
     child: bool,
+    /// The id of the token that issued this one, empty for a root.
+    parent_id: String,
     /// How many live tokens this one issued.
     children: usize,
 }
@@ -25735,6 +25737,7 @@ impl From<&ApiTokenRecord> for ApiTokenListItem {
     fn from(token: &ApiTokenRecord) -> Self {
         Self {
             child: token.parent_id.is_some(),
+            parent_id: token.parent_id.clone().unwrap_or_default(),
             children: 0,
             id: token.id.clone(),
             name: token.name.clone(),

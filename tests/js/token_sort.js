@@ -42,4 +42,29 @@ check('another column starts ascending',
   TokenSort.toggle({ column: 'name', direction: 'descending' }, 'scope'), { column: 'scope', direction: 'ascending' });
 check('the columns match the table', TokenSort.columns, ['name', 'token', 'scope', 'created', 'last_used', 'last_client', 'expires']);
 
+function node(id, parent, name, created) {
+  return { id: id, parent: parent, name: name, token: '', scope: '', created: created, last_used: '', last_client: '', expires: '' };
+}
+const family = [
+  node('k1', 'r2', 'zed-kid', '5'),
+  node('r1', '', 'beta', '30'),
+  node('g1', 'k1', 'grandkid', '1'),
+  node('r2', '', 'alpha', '20'),
+  node('k2', 'r2', 'amy-kid', '9'),
+  node('k3', 'r1', 'only-kid', '7'),
+];
+function grouped(column, direction) {
+  return TokenSort.group(family, column, direction).map((r) => r.id);
+}
+
+check('TokenSort.group keeps children under their parent by name',
+  grouped('name', 'ascending'), ['r2', 'k2', 'k1', 'g1', 'r1', 'k3']);
+check('TokenSort.group sorts roots and siblings descending',
+  grouped('name', 'descending'), ['r1', 'k3', 'r2', 'k1', 'g1', 'k2']);
+check('TokenSort.group sorts children by the same numeric column',
+  grouped('created', 'ascending'), ['r2', 'k1', 'g1', 'k2', 'r1', 'k3']);
+check('TokenSort.group treats a row with an unknown parent as a root',
+  TokenSort.group([node('x', 'gone', 'x', '1'), node('y', '', 'y', '2')], 'name', 'ascending').map((r) => r.id), ['x', 'y']);
+check('TokenSort.group leaves the input untouched', family.map((r) => r.id), ['k1', 'r1', 'g1', 'r2', 'k2', 'k3']);
+
 finish();

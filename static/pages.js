@@ -1452,6 +1452,23 @@
         return sign * TokenSort.compare(column, x, y) || a.index - b.index;
       }).map(function (entry) { return entry.row; });
     },
+    group: (rows, column, direction) => {
+      const ids = new Set(rows.map((row) => row.id));
+      const kids = new Map();
+      rows.forEach((row) => {
+        if (!row.parent || !ids.has(row.parent)) return;
+        if (!kids.has(row.parent)) kids.set(row.parent, []);
+        kids.get(row.parent).push(row);
+      });
+      const roots = rows.filter((row) => !row.parent || !ids.has(row.parent));
+      const out = [];
+      const place = (row) => {
+        out.push(row);
+        TokenSort.order(kids.get(row.id) || [], column, direction).forEach(place);
+      };
+      TokenSort.order(roots, column, direction).forEach(place);
+      return out;
+    },
   };
 
   const TokenInspect = {
@@ -1858,14 +1875,14 @@
           var body = table.tBodies[0];
           var trs = Array.prototype.slice.call(body.rows);
           var rows = trs.map(function (tr) {
-            var row = { tr: tr };
+            var row = { tr: tr, id: tr.getAttribute('data-id') || '', parent: tr.getAttribute('data-parent') || '' };
             TokenSort.columns.forEach(function (column, i) {
               var cell = tr.cells[i];
               row[column] = TokenSort.numeric.indexOf(column) >= 0 ? cell.getAttribute('data-sort') : cell.textContent.trim();
             });
             return row;
           });
-          TokenSort.order(rows, state.column, state.direction).forEach(function (row) { body.appendChild(row.tr); });
+          TokenSort.group(rows, state.column, state.direction).forEach(function (row) { body.appendChild(row.tr); });
           heads.forEach(function (other) {
             other.setAttribute('aria-sort', other === th ? state.direction : 'none');
           });

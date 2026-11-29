@@ -193,7 +193,7 @@
         <thead><tr><th data-sort-col="name" aria-sort="none"><button type="button" class="token-sort">Name</button></th><th data-sort-col="token" aria-sort="none"><button type="button" class="token-sort">Token</button></th><th data-sort-col="scope" aria-sort="none"><button type="button" class="token-sort">Scope</button></th><th data-sort-col="created" aria-sort="none"><button type="button" class="token-sort">Created</button></th><th data-sort-col="last_used" aria-sort="none"><button type="button" class="token-sort">Last used</button></th><th data-sort-col="last_client" aria-sort="none"><button type="button" class="token-sort">Last client</button></th><th data-sort-col="expires" aria-sort="none"><button type="button" class="token-sort">Expires</button></th><th></th></tr></thead>
         <tbody>
           {% for token in tokens %}
-          <tr{% if token.child %} class="token-child"{% endif %}>
+          <tr data-id="{{ token.id }}" data-parent="{{ token.parent_id }}"{% if token.child %} class="token-child"{% endif %}>
             <td>{{ token.name }}</td>
             <td><code>{{ token.prefix }}&hellip;{{ token.last4 }}</code></td>
             <td>{{ token.scopes }}</td>

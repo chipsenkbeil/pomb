@@ -14783,6 +14783,35 @@ async fn the_token_list_should_name_the_parent_of_each_child() {
 }
 
 #[tokio::test]
+async fn the_settings_token_rows_should_carry_their_parent_id() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let (status, child) = issue(&fx, &lead, json!({"name": "kid", "preset": "read"})).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let (_, list) = call(&fx, "GET", "/api/v1/auth/tokens", None).await;
+    let kid_id = list
+        .as_array()
+        .expect("tokens")
+        .iter()
+        .find(|token| token["name"] == "kid")
+        .expect("kid")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    let (status, page) = request(&fx, As::Admin, "GET", "/settings", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains(&format!("data-id=\"{kid_id}\" data-parent=\"{lead_id}\"")),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("data-id=\"{lead_id}\" data-parent=\"\"")),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn only_a_token_should_issue_children() {
     let (_dir, fx) = fixture();
     let before = token_count(&fx);
