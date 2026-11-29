@@ -9754,8 +9754,8 @@
       Promise.all([detailP, suggP]).then(function (results) {
         self.labels = (results[0].labels || []).slice();
         self.suggestions = results[1] || [];
-        self.render();
         document.getElementById('labels-input').value = '';
+        self.render();
         self.showAll(false);
         anchorPopover(document.getElementById('labels-dialog'),
           source || document.querySelector('#modal-labels-row .tm-member-add'));
@@ -9785,7 +9785,7 @@
       // labels exist and nothing otherwise.
       var sug = document.getElementById('labels-suggestions');
       sug.innerHTML = '';
-      this.suggestions
+      labelSuggestionsMatching(this.suggestions, document.getElementById('labels-input').value)
         .filter(function (s) { return self.labels.indexOf(s) === -1; })
         .forEach(function (s) {
           var b = document.createElement('button');
@@ -11246,8 +11246,9 @@
     // Labels dialog.
     var labelsInput = document.getElementById('labels-input');
     if (labelsInput) labelsInput.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); LabelsDialog.add(labelsInput.value); labelsInput.value = ''; }
+      if (e.key === 'Enter') { e.preventDefault(); LabelsDialog.add(labelsInput.value); labelsInput.value = ''; LabelsDialog.render(); }
     });
+    if (labelsInput) labelsInput.addEventListener('input', () => LabelsDialog.render());
     // the labels × closes via LabelsDialog.close() so the modal
     // refreshes after immediate-persist edits.
     var labelsDialog = document.getElementById('labels-dialog');
