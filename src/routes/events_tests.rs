@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -633,4 +634,59 @@ async fn ticking_a_box_should_wake_a_task_updated_wait() {
     assert_eq!(kinds(&got), ["task_updated"]);
     assert_eq!(got.body["events"][0]["task_id"], task.as_str());
     assert!(got.body["events"][0].get("name").is_none());
+}
+
+#[tokio::test]
+async fn a_board_event_wait_should_hold_no_read_transaction() {
+    const TASKS: usize = 40;
+    const ROUNDS: usize = 6;
+    const SLACK_BYTES: u64 = 2 * 1024 * 1024;
+    let fx = Fixture::new();
+    let file_bytes = || fs::metadata(fx.db.path()).expect("file").len();
+    let tasks: Vec<String> = (0..TASKS)
+        .map(|index| fx.add_task(&format!("Task {index}")))
+        .collect();
+
+    // Rewrite every task with fresh text
+    let rewrite = |round: usize| {
+        let letter = char::from(b'a' + u8::try_from(round % 26).expect("letter"));
+        let text = letter.to_string().repeat(16 * 1024);
+        for task in &tasks {
+            fx.db
+                .update_task(task, None, Some(&text), None, None)
+                .expect("edit");
+        }
+    };
+
+    // Settle the file size before any wait is parked
+    for round in 0..ROUNDS {
+        rewrite(round);
+    }
+    let settled = file_bytes();
+
+    // Park a wait for a kind that never fires
+    let cursor = fx.get(&fx.work, "").await.body["cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_string();
+    let waiting = fx.wait(
+        &fx.work,
+        &format!("after={cursor}&kinds=comment_added&timeout=60"),
+    );
+    settle().await;
+
+    // Rewrite while the wait is parked
+    for round in ROUNDS..ROUNDS * 4 {
+        rewrite(round);
+        settle().await;
+    }
+    assert!(!waiting.is_finished(), "the wait has nothing to report");
+
+    // The file must not have grown past the slack
+    let grown = file_bytes();
+    assert!(
+        grown <= settled + SLACK_BYTES,
+        "the file grew from {settled} to {grown} bytes while a wait was parked"
+    );
+    waiting.abort();
 }
