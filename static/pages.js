@@ -1046,7 +1046,8 @@
     });
   }
 
-  function mountPermissionPicker(root, catalog, roles) {
+  function mountPermissionPicker(root, catalog, roles, options) {
+    const showActAs = !options || options.actAs !== false;
     var areas = TokenForm.areas(catalog);
     var held = [];
     var listed = [];
@@ -1311,14 +1312,16 @@
 
     function render() {
       root.textContent = '';
-      var act = pickerEl('div', 'pk-field');
-      var actLabel = pickerEl('label', 'pk-label', 'Act as');
-      actLabel.htmlFor = root.id + '-role';
-      act.appendChild(actLabel);
-      act.appendChild(actAsButton());
-      if (role) act.appendChild(pickerEl('p', 'pk-hint', 'The token acts as this role, and its comments, moves and time show the role’s name.'));
-      else if (hint) act.appendChild(pickerEl('p', 'pk-hint', hint));
-      root.appendChild(act);
+      if (showActAs) {
+        const act = pickerEl('div', 'pk-field');
+        const actLabel = pickerEl('label', 'pk-label', 'Act as');
+        actLabel.htmlFor = root.id + '-role';
+        act.appendChild(actLabel);
+        act.appendChild(actAsButton());
+        if (role) act.appendChild(pickerEl('p', 'pk-hint', 'The token acts as this role, and its comments, moves and time show the role’s name.'));
+        else if (hint) act.appendChild(pickerEl('p', 'pk-hint', hint));
+        root.appendChild(act);
+      }
 
       var perms = pickerEl('div', 'pk-field');
       var heading = pickerEl('div', 'pk-heading');
@@ -1952,11 +1955,11 @@
       const roleUrl = (card) => `/api/v1/agent-roles/${encodeURIComponent(card.dataset.roleId)}`;
       loadJson('/api/v1/auth/permissions').then((catalog) => {
         rolesPane.querySelectorAll('.role-card').forEach((card) => {
-          const picker = mountPermissionPicker(card.querySelector('.role-picker'), catalog, []);
+          const picker = mountPermissionPicker(card.querySelector('.role-picker'), catalog, [], { actAs: false });
           picker.start(card.dataset.permissions.split(','));
           rolePickers[card.dataset.roleId] = { catalog, picker };
         });
-        const freshPicker = mountPermissionPicker(freshCard.querySelector('.role-picker'), catalog, []);
+        const freshPicker = mountPermissionPicker(freshCard.querySelector('.role-picker'), catalog, [], { actAs: false });
         freshPicker.start([]);
         rolePickers.new = { catalog, picker: freshPicker };
       }).catch(failed(rolesError, 'Could not load permissions: '));
