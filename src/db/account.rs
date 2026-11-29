@@ -9,6 +9,7 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use chrono::{Local, Utc};
 use redb::{ReadTransaction, ReadableTable};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
@@ -61,6 +62,23 @@ impl fmt::Display for BoardDenied {
 }
 
 impl std::error::Error for BoardDenied {}
+
+/// What a comment id lookup reads of a task row.
+#[derive(Deserialize)]
+struct CommentIds {
+    /// The column the task sits in.
+    column_id: String,
+    /// The ids of the task's comments.
+    #[serde(default)]
+    comments: Vec<CommentId>,
+}
+
+/// The id of one comment.
+#[derive(Deserialize)]
+struct CommentId {
+    /// The comment id.
+    id: String,
+}
 
 /// A board the account holds a role on that does not allow the route, which the API answers with
 /// a 403.
@@ -1642,6 +1660,44 @@ impl AccountDb {
             }
         }
         if let Some((board_id, _)) = &found {
+            self.check_granted(board_id)?;
+            self.mark_used(board_id);
+        }
+        Ok(found)
+    }
+
+    /// Returns the board, task and comment ids of the one comment of the account whose id starts
+    /// with `prefix`, or [`None`] when none or several do. A comment on a board the account
+    /// does not reach is not counted, and one on a board outside the token's set is refused with
+    /// [`BoardDenied`].
+    pub fn comment_by_prefix(&self, prefix: &str) -> DbResult<Option<(String, String, String)>> {
+        let txn = self.db.read()?;
+        let tasks = txn.rows(TASKS)?;
+        let mut found = None;
+        for entry in tasks.iter()? {
+            let (key, value) = entry?;
+            let row: CommentIds = serde_json::from_slice(value.value())?;
+            let mut starts = row
+                .comments
+                .iter()
+                .filter(|comment| comment.id.starts_with(prefix));
+            let Some(comment) = starts.next() else {
+                continue;
+            };
+            let twice = starts.next().is_some();
+            let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &row.column_id)? else {
+                continue;
+            };
+            let board_id = column.board_id;
+            if role_in(&txn, &self.account, &board_id)?.is_none() {
+                continue;
+            }
+            let hit = (board_id, key.value().to_owned(), comment.id.clone());
+            if twice || found.replace(hit).is_some() {
+                return Ok(None);
+            }
+        }
+        if let Some((board_id, _, _)) = &found {
             self.check_granted(board_id)?;
             self.mark_used(board_id);
         }

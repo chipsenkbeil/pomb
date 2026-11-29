@@ -3234,13 +3234,31 @@
   }
 
   var TASK_HASH = '#task-';
+  const COMMENT_HASH = '/comment-';
+  const COMMENT_LOCATED_MS = 2400;
+
+  const parseTaskHash = (hash) => {
+    const m = /^#task-([\w-]+?)(?:\/comment-([\w-]+))?$/.exec(hash || '');
+    return m ? { taskId: m[1], commentId: m[2] || null } : null;
+  };
+
+  const revealComment = (commentId) => {
+    if (!commentId) return;
+    const rows = document.querySelectorAll('#modal-root .tm-comment');
+    const row = Array.prototype.find.call(rows, (el) => el.getAttribute('data-comment-id') === commentId);
+    if (!row) return;
+    selectModalTab('comments');
+    row.scrollIntoView({ block: 'center' });
+    row.classList.add('tm-comment-located');
+    window.setTimeout(() => row.classList.remove('tm-comment-located'), COMMENT_LOCATED_MS);
+  };
 
   function showTaskHash(taskId) {
     if (!boardId()) return;
     var hash = window.location.hash;
     if (hash && hash.indexOf(TASK_HASH) !== 0) return;
     var wanted = TASK_HASH + taskId;
-    if (hash === wanted) return;
+    if (hash === wanted || hash.indexOf(wanted + COMMENT_HASH) === 0) return;
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + wanted);
   }
 
@@ -3249,7 +3267,7 @@
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   }
 
-  function openModal(taskId, keepDirty) {
+  function openModal(taskId, keepDirty, commentId) {
     fetch('/api/tasks/' + encodeURIComponent(taskId) + '/modal', {
       headers: { 'Accept': 'text/html' },
     })
@@ -3265,6 +3283,7 @@
         document.body.classList.add('modal-open');
         showTaskHash(taskId);
         wireModal();
+        revealComment(commentId);
         if (document.querySelector('.board-wrap[data-role="viewer"]')) {
           document.querySelectorAll('#modal-root textarea, #modal-root input:not([type="search"])').forEach(function (field) {
             field.readOnly = true;
@@ -20508,18 +20527,18 @@
     // origin + '/b/' + boardId + '#task-' + id. On board load (and on
     // hashchange) scroll to the card and open its modal.
     function openTaskFromHash() {
-      var m = /^#task-([\w-]+)$/.exec(window.location.hash || '');
-      if (!m) {
+      var parsed = parseTaskHash(window.location.hash);
+      if (!parsed) {
         if (modalTaskId()) closeModal();
         return;
       }
-      var id = m[1];
+      var id = parsed.taskId;
       var card = document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
       if (card) {
         card.scrollIntoView({ behavior: 'smooth', block: 'center' });
         card.focus({ preventScroll: true });
       }
-      openModal(id);
+      openModal(id, false, parsed.commentId);
     }
     window.addEventListener('hashchange', openTaskFromHash);
     openTaskFromHash();

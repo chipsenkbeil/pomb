@@ -5981,6 +5981,13 @@ button.tm-label-chip { cursor: pointer; }
   position: relative; display: grid;
   grid-template-columns: 30px minmax(0, 1fr); column-gap: 6px; align-items: start;
 }
+.tm-comment.tm-comment-located {
+  animation: tm-comment-located 2.4s ease-out;
+}
+@keyframes tm-comment-located {
+  0%, 70% { box-shadow: 0 0 0 4px var(--pulse-yellow), 0 0 0 7px var(--pulse-yellow-45); }
+  100% { box-shadow: 0 0 0 0 var(--pulse-yellow-0), 0 0 0 0 var(--pulse-yellow-0); }
+}
 .tm-comment-avatar {
   width: 30px; height: 30px; box-sizing: border-box; border-radius: 50%;
   background: var(--surface-white); border: 1px solid var(--taskColorBorder); color: var(--text-dark);

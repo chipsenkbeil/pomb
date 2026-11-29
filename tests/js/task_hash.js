@@ -21,6 +21,7 @@ var window = {
 };
 function boardId() { return onBoard ? 'b1' : null; }
 var TASK_HASH = '#task-';
+var COMMENT_HASH = '/comment-';
 eval(fn('  function showTaskHash(taskId) {'));
 eval(fn('  function clearTaskHash() {'));
 

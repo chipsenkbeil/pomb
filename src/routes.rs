@@ -9258,8 +9258,11 @@ struct SearchPage {
 /// phrase or a filter excludes the cards that satisfy it, as in `-label:bug`,
 /// `-is:done` and `-draft`. Each exclusion applies on its own, so `-label:bug -label:wip` drops a
 /// card that has either label, and `in:` cannot be excluded. A bare word of at least 6 hex digits
-/// also matches a task whose id starts with it, so pasting `24350646` finds that card, unless the
-/// query holds an `in:` term, which limits the text terms to the fields it names. A term with
+/// also matches a task whose id starts with it, so pasting `24350646` finds that card. When no task
+/// id starts with the word, it matches the card holding a comment whose id starts with it, which
+/// ranks first with `matched_field` `comments` and the comment's `matched_index`, and when no
+/// comment id starts with it either, the word matches no card at all. An `in:` term limits the
+/// text terms to the fields it names and turns this id matching off. A term with
 /// an unknown key, or a value its key does not accept, such as an `id:` shorter than 6
 /// characters, answers 400 `invalid_request` naming the term, and so does a blank `q`.
 ///
@@ -9352,6 +9355,20 @@ fn run_search(
     let mut truncated = false;
     let mut hits = Vec::new();
     let boards = account.list_accessible_boards().map_err(AppError::from)?;
+    let claimed = if terms.has_id_words() {
+        let mut claimed = terms.clone();
+        if !claim_id_words(account, &boards, &mut claimed, deadline)? {
+            return Ok(SearchPage {
+                items: Vec::new(),
+                truncated: true,
+                next_cursor: None,
+            });
+        }
+        Some(claimed)
+    } else {
+        None
+    };
+    let terms = claimed.as_ref().unwrap_or(terms);
     'boards: for board in &boards {
         let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
             continue;
@@ -9392,6 +9409,43 @@ fn run_search(
         truncated,
         next_cursor,
     })
+}
+
+/// Reads the ids of the cards the token reaches to learn what the bare hex words of `terms` start,
+/// and the comment ids of those cards when no card id starts a word. Returns `false` when
+/// `deadline` passes first.
+fn claim_id_words(
+    account: &AccountDb,
+    boards: &[BoardRow],
+    terms: &mut search::Query,
+    deadline: std::time::Instant,
+) -> Result<bool, AppError> {
+    terms.begin_id_claims();
+    for board in boards {
+        let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
+            continue;
+        };
+        for id in snapshot.task_ids().map_err(AppError::from)? {
+            terms.claim_card(&id);
+        }
+    }
+    if !terms.needs_comment_ids() {
+        return Ok(true);
+    }
+    for board in boards {
+        let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
+            continue;
+        };
+        for id in snapshot.task_ids().map_err(AppError::from)? {
+            if std::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            if let Some(task) = snapshot.task(&id).map_err(AppError::from)? {
+                terms.claim_comments(&task);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Resolves the column a new task lands in: the named column, or for an epic with only a
@@ -17352,16 +17406,23 @@ fn task_url(id: &str) -> String {
 }
 
 /// Redirects `/t/{id}`, where `id` is a task id or a prefix of one, to the card open on its
-/// board. A prefix that is too short, matches no task of the account or matches two answers the
-/// same 404.
+/// board. A prefix that starts no task id is looked up as the prefix of a comment id, and opens the
+/// card at that comment. A prefix that is too short, matches nothing of the account or matches two
+/// answers the same 404.
 async fn task_link_page(account: AccountDb, Path(id): Path<String>) -> Result<Redirect, AppError> {
-    let found = if is_task_prefix_shaped(&id) {
-        account.task_by_prefix(&id).map_err(AppError::from)?
-    } else {
-        None
-    };
-    let (board_id, task_id) = found.ok_or_else(|| AppError::not_found("task not found"))?;
-    Ok(Redirect::to(&format!("/b/{board_id}#task-{task_id}")))
+    if !is_task_prefix_shaped(&id) {
+        return Err(AppError::not_found("task not found"));
+    }
+    if let Some((board_id, task_id)) = account.task_by_prefix(&id).map_err(AppError::from)? {
+        return Ok(Redirect::to(&format!("/b/{board_id}#task-{task_id}")));
+    }
+    let (board_id, task_id, comment_id) = account
+        .comment_by_prefix(&id)
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("task not found"))?;
+    Ok(Redirect::to(&format!(
+        "/b/{board_id}#task-{task_id}/comment-{comment_id}"
+    )))
 }
 
 /// Render the task-detail modal: editable fields, timer, time entries.

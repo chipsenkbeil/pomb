@@ -246,16 +246,44 @@ struct Word {
 }
 
 impl Word {
+    /// Returns the digits of the term when it is a bare run of at least [`MIN_ID_CHARS`] hex
+    /// digits.
+    #[must_use]
+    fn id_chars(&self) -> Option<&[char]> {
+        let Needle::Fuzzy(chars) = &self.needle else {
+            return None;
+        };
+        (chars.len() >= MIN_ID_CHARS && chars.iter().all(char::is_ascii_hexdigit))
+            .then_some(chars.as_slice())
+    }
+
     /// Returns whether the term is a bare run of at least [`MIN_ID_CHARS`] hex digits that starts
     /// the task `id`.
     fn matches_id(&self, id: &str) -> bool {
-        let Needle::Fuzzy(chars) = &self.needle else {
-            return false;
-        };
-        chars.len() >= MIN_ID_CHARS
-            && chars.iter().all(char::is_ascii_hexdigit)
-            && fold_chars(id).starts_with(chars)
+        self.id_chars()
+            .is_some_and(|chars| fold_chars(id).starts_with(chars))
     }
+
+    /// Returns the position of the first comment of `task` whose id the term starts, when the
+    /// term is a bare run of hex digits.
+    #[must_use]
+    fn comment_position(&self, task: &TaskRow) -> Option<usize> {
+        let chars = self.id_chars()?;
+        task.comments
+            .iter()
+            .position(|comment| fold_chars(&comment.id).starts_with(chars))
+    }
+}
+
+/// What a bare hex word of a query was found to start in the account.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Claim {
+    /// No card id and no comment id starts with the word.
+    Unclaimed,
+    /// A card id starts with the word.
+    Card,
+    /// No card id but a comment id starts with the word.
+    Comment,
 }
 
 /// A parsed card finder query.
@@ -274,6 +302,9 @@ pub struct Query {
     conditions: Vec<Condition>,
     /// The text terms, all of which apply.
     words: Vec<Word>,
+    /// What each word was found to start, in the order of `words`, or empty before the account
+    /// was read, which treats every word as starting a card id.
+    claims: Vec<Claim>,
 }
 
 /// Folds a character to lowercase, one character for one, so offsets stay aligned.
@@ -353,6 +384,7 @@ impl Query {
             narrowed: false,
             conditions: Vec::new(),
             words: Vec::new(),
+            claims: Vec::new(),
         };
         for term in &terms {
             query.add_term(term)?;
@@ -362,6 +394,50 @@ impl Query {
             query.fields = Field::ALL.to_vec();
         }
         Ok(query)
+    }
+
+    /// Returns whether a bare word of the query may be an id, which a card id or a comment id
+    /// settles.
+    #[must_use]
+    pub fn has_id_words(&self) -> bool {
+        !self.narrowed
+            && self
+                .words
+                .iter()
+                .any(|word| !word.negated && word.id_chars().is_some())
+    }
+
+    /// Starts reading the account for the ids the bare hex words start, with every word
+    /// unclaimed.
+    pub fn begin_id_claims(&mut self) {
+        self.claims = vec![Claim::Unclaimed; self.words.len()];
+    }
+
+    /// Claims the bare hex words that start the card `id`.
+    pub fn claim_card(&mut self, id: &str) {
+        for (word, claim) in self.words.iter().zip(self.claims.iter_mut()) {
+            if *claim == Claim::Unclaimed && !word.negated && word.matches_id(id) {
+                *claim = Claim::Card;
+            }
+        }
+    }
+
+    /// Claims the bare hex words that no card id starts and a comment id of `task` does.
+    pub fn claim_comments(&mut self, task: &TaskRow) {
+        for (word, claim) in self.words.iter().zip(self.claims.iter_mut()) {
+            if *claim == Claim::Unclaimed && !word.negated && word.comment_position(task).is_some()
+            {
+                *claim = Claim::Comment;
+            }
+        }
+    }
+
+    /// Returns whether a bare hex word still starts no card id.
+    #[must_use]
+    pub fn needs_comment_ids(&self) -> bool {
+        self.words.iter().zip(&self.claims).any(|(word, claim)| {
+            *claim == Claim::Unclaimed && !word.negated && word.id_chars().is_some()
+        }) && !self.narrowed
     }
 
     /// Adds one whitespace-separated `term`, a word, a phrase or a filter.
@@ -575,8 +651,26 @@ impl Query {
             return Ok(Some(Found::none()));
         }
         let mut by_id = false;
+        let mut comment_hit = None;
         let mut bests = Vec::with_capacity(positives.len());
-        for word in &positives {
+        for (position, word) in self
+            .words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| !word.negated)
+        {
+            if !self.narrowed && word.id_chars().is_some() {
+                match self.claims.get(position).copied().unwrap_or(Claim::Card) {
+                    Claim::Unclaimed => return Ok(None),
+                    Claim::Comment => {
+                        if let Some(index) = word.comment_position(task) {
+                            comment_hit = Some(index);
+                            continue;
+                        }
+                    }
+                    Claim::Card => {}
+                }
+            }
             let best = segments
                 .iter()
                 .filter_map(|segment| {
@@ -590,6 +684,14 @@ impl Query {
                 None if id_match => {}
                 None => return Ok(None),
             }
+        }
+        if let Some(index) = comment_hit {
+            return Ok(Some(Found {
+                field: Field::Comments,
+                index: Some(index),
+                by_id: true,
+                ..Found::none()
+            }));
         }
         let Some((segment, _)) = bests
             .iter()

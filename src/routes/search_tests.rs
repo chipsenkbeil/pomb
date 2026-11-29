@@ -12,8 +12,8 @@ use super::test_support::{
 use super::{SEARCH_BUDGET_SECS, router, run_search};
 use crate::AppState;
 use crate::auth::new_api_token_record;
-use crate::db::Db;
-use crate::models::{AccountId, AuthScope, BoardAccess};
+use crate::db::{Db, NewTaskPlacement};
+use crate::models::{AccountId, Actor, AuthScope, BoardAccess};
 use crate::search::{BoardView, Query, TimedOut};
 
 const GOLDEN: &str = include_str!("../../.dev/golden-master-board.json");
@@ -892,4 +892,186 @@ async fn search_should_filter_by_lane_name_quoted_or_not_archived_or_not() {
     let main = fx.names("lane:lane board:plans deploy").await;
     assert!(main.contains(&"Deploy to staging".to_string()), "{main:?}");
     assert!(!main.contains(&"Deploy retired".to_string()), "{main:?}");
+}
+
+/// Returns the id of the staging card and the ids of its two comments.
+async fn staging_comment_ids(fx: &Fixture) -> (String, Vec<String>) {
+    let found = fx.search("stg").await;
+    let task = found.body["items"][0]["task_id"]
+        .as_str()
+        .expect("a task id")
+        .to_string();
+    let detail = fx
+        .send(
+            &fx.token,
+            "GET",
+            &format!("/api/tasks/{task}/comments"),
+            None,
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let comments = detail
+        .body
+        .as_array()
+        .expect("comments")
+        .iter()
+        .map(|comment| comment["id"].as_str().expect("id").to_string())
+        .collect();
+    (task, comments)
+}
+
+#[tokio::test]
+async fn search_should_find_a_card_by_a_comment_id_prefix() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let (task, comments) = staging_comment_ids(&fx).await;
+    let word = comments[1][..8].to_string();
+    let columns = fx.db.list_columns(&plans).expect("columns");
+    fx.task(json!({"column_id": columns[0].id, "name": format!("Notes {word}")}))
+        .await;
+    let reply = fx.search(&word).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        names_of(&reply),
+        ["Deploy to staging", &format!("Notes {word}")]
+    );
+    let first = &reply.body["items"][0];
+    assert_eq!(first["task_id"], task);
+    assert_eq!(first["matched_field"], "comments");
+    assert_eq!(first["matched_index"], 1);
+    assert_eq!(first["ranges"], json!([]));
+    let upper = fx.names(&word.to_uppercase()).await;
+    assert_eq!(upper.first().map(String::as_str), Some("Deploy to staging"));
+}
+
+#[tokio::test]
+async fn search_should_return_no_fuzzy_hits_for_an_unmatched_hex_id() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let columns = fx.db.list_columns(&plans).expect("columns");
+    fx.task(json!({"column_id": columns[0].id, "name": "Notes deadbeef"}))
+        .await;
+    assert!(fx.names("deadbeef").await.is_empty());
+    assert!(fx.names("deadbeef deploy").await.is_empty());
+    assert_eq!(fx.names("in:title deadbeef").await, ["Notes deadbeef"]);
+    assert_eq!(fx.names("notes").await, ["Notes deadbeef"]);
+}
+
+fn set_comment_ids(fx: &Fixture, task: &str, ids: &[&str]) {
+    fx.db
+        .apply_task_change(task, Actor::SYSTEM, |row| {
+            for (comment, id) in row.comments.iter_mut().zip(ids) {
+                comment.id = (*id).to_string();
+            }
+            ((), true)
+        })
+        .expect("comment ids")
+        .expect("a task");
+}
+
+#[tokio::test]
+async fn search_should_combine_a_comment_id_word_with_other_words() {
+    let Seeded { fx, .. } = seeded().await;
+    let (_, comments) = staging_comment_ids(&fx).await;
+    let word = &comments[1][..8];
+    assert_eq!(
+        fx.names(&format!("{word} review")).await,
+        ["Deploy to staging"]
+    );
+    assert!(fx.names(&format!("{word} zzz")).await.is_empty());
+    assert!(fx.names(&format!("in:comments {word}")).await.is_empty());
+    assert_eq!(fx.names(&format!("-{word} deploy")).await.len(), 4);
+}
+
+#[tokio::test]
+async fn search_should_stop_a_comment_id_search_when_the_time_budget_is_spent() {
+    let Seeded { fx, .. } = seeded().await;
+    let (_, comments) = staging_comment_ids(&fx).await;
+    let account = fx.db.account(&fx.admin);
+    let terms = Query::parse(&comments[1][..8]).expect("a query");
+    let spent = run_search(&account, &terms, 25, 0, Duration::ZERO)
+        .ok()
+        .expect("a page");
+    assert!(spent.truncated);
+    assert!(spent.items.is_empty());
+}
+
+#[tokio::test]
+async fn search_should_not_find_a_comment_id_on_a_board_outside_the_token() {
+    let Seeded { fx, ops, .. } = seeded().await;
+    let (_, comments) = staging_comment_ids(&fx).await;
+    let (mut record, raw) = new_api_token_record(&fx.admin, "limited", AuthScope::Read, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([ops]));
+    fx.db.create_api_token(&record).expect("token");
+    let word = &comments[1][..8];
+    let reply = fx.search_as(&raw, word).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(names_of(&reply).is_empty());
+    let link = fx.send(&raw, "GET", &format!("/t/{word}"), None).await;
+    assert_eq!(link.status, StatusCode::FORBIDDEN, "{}", link.body);
+    assert_eq!(link.location, None);
+}
+
+#[tokio::test]
+async fn task_link_should_refuse_an_ambiguous_or_short_comment_prefix() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let (task, _) = staging_comment_ids(&fx).await;
+    let first = "aaaaaaaa-0000-4000-8000-000000000001";
+    let second = "aaaaaaaa-0000-4000-8000-000000000002";
+    set_comment_ids(&fx, &task, &[first, second]);
+    for given in ["aaaaaaaa", "aaaaa"] {
+        let reply = fx
+            .send(&fx.token, "GET", &format!("/t/{given}"), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{given}");
+        assert_eq!(reply.location, None, "{given}");
+    }
+    let exact = fx
+        .send(&fx.token, "GET", &format!("/t/{second}"), None)
+        .await;
+    assert_eq!(
+        exact.location,
+        Some(format!("/b/{plans}#task-{task}/comment-{second}"))
+    );
+}
+
+#[tokio::test]
+async fn task_link_should_prefer_a_card_id_over_a_comment_id() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let (task, _) = staging_comment_ids(&fx).await;
+    let columns = fx.db.list_columns(&plans).expect("columns");
+    let card = "dd000000-0000-4000-8000-000000000001";
+    let mut row = Db::new_task_row(&columns[0].id, None, "Collider", 1, None);
+    row.id = card.to_string();
+    fx.db
+        .insert_task(row, NewTaskPlacement::Bottom)
+        .expect("task");
+    set_comment_ids(&fx, &task, &["dd000000-aaaa-4000-8000-000000000002"]);
+    let reply = fx.send(&fx.token, "GET", "/t/dd000000", None).await;
+    assert_eq!(reply.location, Some(format!("/b/{plans}#task-{card}")));
+}
+
+#[tokio::test]
+async fn task_link_should_open_the_card_of_a_comment_id() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let (task, comments) = staging_comment_ids(&fx).await;
+    let wanted = format!("/b/{plans}#task-{task}/comment-{}", comments[1]);
+    for given in [&comments[1][..8], comments[1].as_str()] {
+        let reply = fx
+            .send(&fx.token, "GET", &format!("/t/{given}"), None)
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{given}");
+        assert_eq!(reply.location.as_deref(), Some(wanted.as_str()), "{given}");
+    }
+    let card = fx
+        .send(&fx.token, "GET", &format!("/t/{}", &task[..8]), None)
+        .await;
+    assert_eq!(card.location, Some(format!("/b/{plans}#task-{task}")));
+
+    let stranger = fx.db.create_user("stranger").expect("stranger");
+    let (record, raw) = new_api_token_record(&stranger, "stranger", AuthScope::Admin, None);
+    fx.db.create_api_token(&record).expect("token");
+    let hidden = fx
+        .send(&raw, "GET", &format!("/t/{}", &comments[1][..8]), None)
+        .await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
+    assert_eq!(hidden.location, None);
 }
