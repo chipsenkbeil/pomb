@@ -20816,6 +20816,9 @@ struct BoardDetail {
     columns: Vec<ColumnListItem>,
     /// Swimlanes in board order.
     swimlanes: Vec<SwimlaneListItem>,
+    /// How the board enforces its limits, `warn` or `refuse`. A board that never chose
+    /// reads `warn`.
+    limit_mode: LimitMode,
     /// The limit groups, each one card limit shared by adjacent columns, with the cards its columns
     /// hold now.
     limit_groups: Vec<limit_groups::LimitGroupView>,
@@ -20858,12 +20861,14 @@ async fn get_board_detail(
         })
         .collect();
     let board = board.into_row();
+    let limit_mode = board.limit_mode();
     let limit_groups = limit_groups::LimitGroupView::all(db, &board.limit_groups)?;
     Ok(Json(BoardDetail {
         id: board.id,
         name: board.name,
         columns,
         swimlanes,
+        limit_mode,
         limit_groups,
     }))
 }
@@ -39579,6 +39584,31 @@ mod tests {
             let board = fx.db.board(&fx.board_id).expect("read").expect("board");
             assert_eq!(board.limit_mode(), LimitMode::Refuse, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn board_detail_should_carry_the_limit_mode() {
+        let (_dir, fx) = kf221_fixture();
+        let detail_uri = format!("/api/boards/{}", fx.board_id);
+        let (status, text) = send(&fx, "GET", &detail_uri, None).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        let detail: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(detail["limit_mode"], "warn");
+
+        let config_uri = format!("/api/boards/{}/config", fx.board_id);
+        let (status, text) = send(
+            &fx,
+            "PUT",
+            &config_uri,
+            Some(serde_json::json!({"limit_mode": "refuse"})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+
+        let (status, text) = send(&fx, "GET", &detail_uri, None).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        let detail: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(detail["limit_mode"], "refuse");
     }
 
     #[tokio::test]
