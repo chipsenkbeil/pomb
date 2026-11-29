@@ -142,6 +142,7 @@ impl Fixture {
             .insert_task_checked(row, NewTaskPlacement::Bottom, person, WipCheck::Force)
             .expect("task")
             .expect("fields")
+            .id
     }
 }
 

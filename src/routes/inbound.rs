@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    AppError, check_board_column, check_members, ensure_entry_allowed, found, new_task_color,
-    new_task_placement, parse_body, required,
+    AppError, WipWarning, check_board_column, check_members, ensure_entry_allowed, found,
+    new_task_color, new_task_placement, parse_body, required,
 };
 use crate::db::{
     AccountDb, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement, OwnedColumn,
@@ -281,7 +281,9 @@ pub(crate) struct InboundMail {
     #[serde(default, alias = "HtmlBody", alias = "body-html", alias = "html_body")]
     html: Option<String>,
     /// true makes the task even when its column or limit group is at its WIP limit. Absent or
-    /// false refuses with 409 `wip_limit_reached` and makes nothing.
+    /// false refuses with 409 `wip_limit_reached` on a board whose limit mode is `refuse`, and
+    /// makes the task on `warn` with a `wip_warning` in the reply. A forced mail carries no
+    /// `wip_warning`.
     #[serde(default)]
     force: bool,
 }
@@ -291,6 +293,9 @@ pub(crate) struct InboundMail {
 pub(crate) struct ReceivedMail {
     /// The new task's id.
     task_id: String,
+    /// Present only when the task went over a limit its board only warns about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wip_warning: Option<WipWarning>,
 }
 
 /// Returns a task name from a mail subject: the first line, trimmed and cut to the name cap, or
@@ -406,10 +411,10 @@ async fn read_capped(headers: &HeaderMap, body: Body) -> Result<Bytes, AppError>
     params(("address" = String, Path, description = "The inbound address, as the create or rotate response returned it")),
     request_body = InboundMail,
     responses(
-        (status = 201, description = "The mail became a task", body = ReceivedMail),
+        (status = 201, description = "The mail became a task, with `wip_warning` when it went over a limit on a board whose limit mode is `warn`", body = ReceivedMail),
         (status = 400, description = "The body is not a JSON object of the mail fields"),
         (status = 404, description = "No inbound address has this address, which is also the answer for a rotated or deleted one"),
-        (status = 409, description = "`quota_exceeded`: the owner's board or storage quota is full. `wip_limit_reached`: the column or its limit group is at its WIP limit and `force` is not true"),
+        (status = 409, description = "`quota_exceeded`: the owner's board or storage quota is full. `wip_limit_reached`: the column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true"),
         (status = 413, description = "The body is over 1 MiB, and nothing was created"),
         (status = 415, description = "The body is not `application/json`"),
         (status = 422, description = "`column_rule`: the column's entry rules refuse the task"),
@@ -452,7 +457,7 @@ pub(crate) async fn receive_inbound_mail(
         return Ok(api_error::route_not_found(uri).await);
     };
     let (row, placement) = mail_task(&account, &column, &mail)?;
-    let task_id = account
+    let created = account
         .insert_task_checked(
             &column,
             row,
@@ -462,7 +467,11 @@ pub(crate) async fn receive_inbound_mail(
         )
         .map_err(AppError::from)?
         .map_err(AppError::bad_request)?;
-    Ok((StatusCode::CREATED, Json(ReceivedMail { task_id })).into_response())
+    let received = ReceivedMail {
+        task_id: created.id,
+        wip_warning: created.over.map(WipWarning::from),
+    };
+    Ok((StatusCode::CREATED, Json(received)).into_response())
 }
 
 /// Reads the body of a forwarded mail, which must be `application/json` and is read up to 1 MiB.

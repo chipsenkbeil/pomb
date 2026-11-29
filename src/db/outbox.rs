@@ -545,6 +545,7 @@ mod tests {
                 .insert_task_checked(row, NewTaskPlacement::Bottom, USER, WipCheck::Force)
                 .expect("task")
                 .expect("fields")
+                .id
         }
 
         fn task(&self, name: &str) -> String {

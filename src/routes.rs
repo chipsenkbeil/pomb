@@ -83,10 +83,10 @@ use crate::db::{
     QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied,
     RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken,
     SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome,
-    TaskContext, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
-    UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused, carry_fields,
-    clean_labels, labels_event, local_day, merge_metadata, push_change_event, push_column_event,
-    push_event, round_estimate,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange,
+    UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused,
+    carry_fields, clean_labels, labels_event, local_day, merge_metadata, push_change_event,
+    push_column_event, push_event, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -9096,7 +9096,8 @@ struct CreateTaskInput {
     #[schema(value_type = Option<Object>)]
     metadata: Option<serde_json::Value>,
     /// true adds the task even when its column or limit group is at its WIP limit. Absent or false
-    /// refuses with 409 `wip_limit_reached` and adds nothing.
+    /// refuses with 409 `wip_limit_reached` on a board whose limit mode is `refuse`, and adds the
+    /// task on `warn` with a `wip_warning` in the answer. A forced create carries no `wip_warning`.
     #[serde(default)]
     force: bool,
 }
@@ -9413,6 +9414,12 @@ fn create_target_column(db: &AccountDb, input: &CreateTaskInput) -> Result<Owned
 /// Creates a task. Bearer callers, and any caller sending `Accept: application/json`, receive the
 /// created task's detail as a 201 JSON body. With `kind` `epic` the task is an epic, and `column_id`
 /// may be left out when `board_id` is given.
+///
+/// A create that would put the task past its column's limit or its limit group's follows the
+/// board's `limit_mode`. On `warn`, the default, the task is made and the answer holds
+/// `wip_warning` with the `kind` of limit (`column` or `group`), what it held before the create and
+/// the limit. On `refuse` the create is refused with 409 `wip_limit_reached` and nothing is made.
+/// `force=true` makes the task on either mode and carries no `wip_warning`.
 #[utoipa::path(
     post,
     path = "/api/tasks",
@@ -9420,10 +9427,10 @@ fn create_target_column(db: &AccountDb, input: &CreateTaskInput) -> Result<Owned
     tag = "Tasks",
     request_body = CreateTaskInput,
     responses(
-        (status = 201, description = "Created task", body = TaskDetail),
+        (status = 201, description = "Created task, with `wip_warning` when it went over a limit on a board whose limit mode is `warn`", body = TaskDetail),
         (status = 400, description = "Invalid input: empty name, unparseable due_at, neither `column_id` nor (for an epic) `board_id`, or a `board_id` that is not the column's board"),
         (status = 404, description = "Column or board not found"),
-        (status = 409, description = "`lane_archived`: the `swimlane_id` names an archived swimlane. `wip_limit_reached`: the column or its limit group is at its WIP limit and `force` is not true, and nothing is created. Without a code: the board's numbering has no number left"),
+        (status = 409, description = "`lane_archived`: the `swimlane_id` names an archived swimlane. `wip_limit_reached`: the column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true, and nothing is created. Without a code: the board's numbering has no number left"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -9591,7 +9598,7 @@ async fn create_task(
 
     // The field values are checked again against the definitions stored at
     // write time, in the same transaction as the insert.
-    let id = db
+    let TaskCreated { id, over } = db
         .insert_task_checked(
             &column,
             row,
@@ -9612,11 +9619,9 @@ async fn create_task(
     // API callers that ask for JSON get a 201 with the task detail, and the HTML card fragment path
     // stays for the htmx UI.
     if wants_json(&headers, &user) {
-        Ok((
-            StatusCode::CREATED,
-            Json(TaskDetail::load(db, task.into_row())?),
-        )
-            .into_response())
+        let mut detail = TaskDetail::load(db, task.into_row())?;
+        detail.wip_warning = over.map(WipWarning::from);
+        Ok((StatusCode::CREATED, Json(detail)).into_response())
     } else {
         Ok(TaskCardTemplate {
             task: TaskView::from_row_in_board(
@@ -12628,7 +12633,7 @@ struct TaskDetail {
 }
 
 /// The limit a move went over on a board whose limit mode is `warn`.
-#[derive(serde::Serialize, ToSchema)]
+#[derive(Debug, serde::Serialize, ToSchema)]
 struct WipWarning {
     /// `column` when the target column's own limit was over, `group` when its limit group's was.
     kind: WipWarningKind,
@@ -12644,7 +12649,7 @@ struct WipWarning {
 }
 
 /// Which limit a move went over.
-#[derive(Copy, Clone, serde::Serialize, ToSchema)]
+#[derive(Copy, Clone, Debug, serde::Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum WipWarningKind {
     Column,
@@ -14055,7 +14060,9 @@ struct ConvertSubtaskInput {
     #[serde(default)]
     relation: ConvertRelation,
     /// true adds the task even when its column or limit group is at its WIP limit. Absent or false
-    /// refuses with 409 `wip_limit_reached` and adds nothing.
+    /// refuses with 409 `wip_limit_reached` on a board whose limit mode is `refuse`, and adds the
+    /// task on `warn` with a `wip_warning` in the answer. A forced conversion carries no
+    /// `wip_warning`.
     #[serde(default)]
     force: bool,
 }
@@ -14076,11 +14083,11 @@ struct ConvertSubtaskInput {
     ),
     request_body = ConvertSubtaskInput,
     responses(
-        (status = 201, description = "The new task", body = TaskDetail),
+        (status = 201, description = "The new task, with `wip_warning` when it went over a limit on a board whose limit mode is `warn`", body = TaskDetail),
         (status = 400, description = "Unknown color or member, or a column on another board"),
         (status = 403, description = "`permission_denied`: the token lacks `subtasks.edit`, `subtasks.delete` or, for a relation, `links.write`. `card_locked`: the parent carries a locking label. `permission_denied` also when the parent's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 404, description = "Task, subtask or column not found"),
-        (status = 409, description = "`wip_limit_reached`: the target column or its limit group is at its WIP limit and `force` is not true"),
+        (status = 409, description = "`wip_limit_reached`: the target column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true"),
         (status = 422, description = "`column_rule`: the target column refuses the new task, or the parent's column refuses the parent without the subtask"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -14158,7 +14165,10 @@ async fn convert_subtask(
         actor,
         Some(&column.row().id),
     );
-    let new_id = db
+    let TaskCreated {
+        id: new_id,
+        over: wip_over,
+    } = db
         .insert_task_checked(
             &column,
             row,
@@ -14220,10 +14230,9 @@ async fn convert_subtask(
         return Err(undo_conversion(db, &new_task, actor, error));
     }
     let task = found(db.task(&new_id), "task vanished after create")?;
-    Ok((
-        StatusCode::CREATED,
-        Json(TaskDetail::load(db, task.into_row())?),
-    ))
+    let mut detail = TaskDetail::load(db, task.into_row())?;
+    detail.wip_warning = wip_over.map(WipWarning::from);
+    Ok((StatusCode::CREATED, Json(detail)))
 }
 
 /// Takes back the task a conversion made, links included, leaving nothing in the recycle bin, and

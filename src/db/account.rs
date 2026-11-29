@@ -26,9 +26,9 @@ use super::{
     QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SessionEndOutcome,
     SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
     SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
-    TaskContext, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
-    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
-    read_in, redacted_history, role_in, task_role_in,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
+    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
+    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -1700,7 +1700,7 @@ impl AccountDb {
         placement: NewTaskPlacement,
         wip: WipCheck,
         actor: Actor<'_>,
-    ) -> DbResult<Result<String, String>> {
+    ) -> DbResult<Result<TaskCreated, String>> {
         let row = TaskRow {
             column_id: column.row().id.clone(),
             ..row

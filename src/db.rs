@@ -847,6 +847,15 @@ pub enum MoveOutcome {
     GroupLimit { count: usize, limit: i64 },
 }
 
+/// A task [`Db::insert_task_checked`] stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCreated {
+    /// The new task's id.
+    pub id: String,
+    /// The limit the task went over, on a board whose limit mode is `warn`.
+    pub over: Option<WipRefused>,
+}
+
 /// What [`Db::move_tasks_logged`] did with a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BulkMoved {
@@ -9955,7 +9964,8 @@ impl Db {
     pub fn insert_task(&self, row: TaskRow, placement: NewTaskPlacement) -> DbResult<String> {
         Ok(self
             .insert_task_checked(row, placement, Actor::SYSTEM, WipCheck::Force)?
-            .unwrap_or_else(|_| unreachable!("a row without fields always passes")))
+            .unwrap_or_else(|_| unreachable!("a row without fields always passes"))
+            .id)
     }
 
     /// [`Db::insert_task`], checking the row's field values against the
@@ -9963,22 +9973,27 @@ impl Db {
     /// Returns `Err` with a message naming the key, writing nothing, when
     /// one no longer fits.
     /// With `WipCheck::Enforce` a task into a column or limit group already at its limit fails
-    /// with a [`WipRefused`] error and writes nothing.
+    /// with a [`WipRefused`] error and writes nothing, unless the board's limit mode is `warn`:
+    /// then it is stored and [`TaskCreated::over`] names the limit.
     pub fn insert_task_checked(
         &self,
         mut row: TaskRow,
         placement: NewTaskPlacement,
         actor: Actor<'_>,
         wip: WipCheck,
-    ) -> DbResult<Result<String, String>> {
+    ) -> DbResult<Result<TaskCreated, String>> {
         let txn = self.db.begin_write()?;
+        let mut over = None;
         if let Some(column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, &row.column_id)? {
             let held = txn_board_task_count(&txn, &column.board_id)?;
             txn_refuse_board_over_quota(&txn, &column.board_id, Quota::TasksPerBoard, held + 1)?;
             if wip == WipCheck::Enforce
                 && let Some(refusal) = txn_wip_refusal(&txn, &row, &column, None)?
             {
-                return Err(refusal.into());
+                if txn_limit_mode(&txn, &column.board_id)? == LimitMode::Refuse {
+                    return Err(refusal.into());
+                }
+                over = Some(refusal);
             }
             txn_ensure_board_colors(&txn, &column.board_id)?;
             if row.seats.is_empty()
@@ -10046,7 +10061,7 @@ impl Db {
         )?;
         mmap_insert(&txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
         txn.commit()?;
-        Ok(Ok(row.id))
+        Ok(Ok(TaskCreated { id: row.id, over }))
     }
 
     /// Patch a task's name/description/size/color. `color_id` is

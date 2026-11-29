@@ -618,14 +618,7 @@ async fn bulk_move_and_restore_over_a_limit_should_be_refused_on_a_refuse_board(
 async fn inbound_mail_should_be_refused_into_a_full_column_unless_forced() {
     let fx = Fixture::new();
     fx.full_doing().await;
-    let body = json!({"name": "Mail", "column_id": fx.columns[1]});
-    let uri = format!("/api/boards/{}/inbound-addresses", fx.board);
-    let created = fx.send("POST", &uri, Some(body)).await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
-    let address = format!(
-        "/api/inbound/{}",
-        created.body["address"].as_str().expect("address")
-    );
+    let address = inbound_address(&fx, 1).await;
 
     let refused = call(
         &fx.app,
@@ -642,6 +635,144 @@ async fn inbound_mail_should_be_refused_into_a_full_column_unless_forced() {
     let forced = call(&fx.app, "POST", &address, &[], Some(mail)).await;
     assert_eq!(forced.status, StatusCode::CREATED, "{}", forced.body);
     assert_eq!(fx.held(1), 2);
+}
+
+async fn inbound_address(fx: &Fixture, column: usize) -> String {
+    let body = json!({"name": "Mail", "column_id": fx.columns[column]});
+    let uri = format!("/api/boards/{}/inbound-addresses", fx.board);
+    let created = fx.send("POST", &uri, Some(body)).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    format!(
+        "/api/inbound/{}",
+        created.body["address"].as_str().expect("address")
+    )
+}
+
+#[tokio::test]
+async fn create_over_a_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.full_doing().await;
+
+    let body = json!({"column_id": fx.columns[1], "name": "extra"});
+    let reply = fx.send("POST", "/api/tasks", Some(body)).await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(fx.held(1), 2);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+
+    let body = json!({"column_id": fx.columns[1], "name": "forced", "force": true});
+    let forced = fx.send("POST", "/api/tasks", Some(body)).await;
+    assert_eq!(forced.status, StatusCode::CREATED, "{}", forced.body);
+    assert!(forced.body.get("wip_warning").is_none(), "{}", forced.body);
+
+    fx.limit(0, 5);
+    let body = json!({"column_id": fx.columns[0], "name": "inside"});
+    let inside = fx.send("POST", "/api/tasks", Some(body)).await;
+    assert_eq!(inside.status, StatusCode::CREATED, "{}", inside.body);
+    assert!(inside.body.get("wip_warning").is_none(), "{}", inside.body);
+}
+
+#[tokio::test]
+async fn create_over_a_group_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
+    fx.db.add_limit_group(&fx.board, columns, 1).expect("group");
+    fx.task(&fx.columns[1], "held").await;
+
+    let body = json!({"column_id": fx.columns[2], "name": "extra"});
+    let reply = fx.send("POST", "/api/tasks", Some(body)).await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(fx.held(1) + fx.held(2), 2);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "group", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+}
+
+#[tokio::test]
+async fn create_over_a_limit_should_be_refused_on_a_refuse_board() {
+    let fx = Fixture::new();
+    fx.limit(0, 1);
+    fx.task(&fx.columns[0], "held").await;
+    let columns = vec![fx.columns[1].clone(), fx.columns[2].clone()];
+    fx.db.add_limit_group(&fx.board, columns, 1).expect("group");
+    fx.task(&fx.columns[1], "grouped").await;
+
+    let body = json!({"column_id": fx.columns[0], "name": "extra"});
+    assert_refused(&fx.send("POST", "/api/tasks", Some(body)).await);
+    let body = json!({"column_id": fx.columns[2], "name": "extra"});
+    assert_refused(&fx.send("POST", "/api/tasks", Some(body)).await);
+    assert_eq!(fx.held(0), 1);
+    assert_eq!(fx.held(1) + fx.held(2), 1);
+
+    let body = json!({"column_id": fx.columns[0], "name": "extra", "force": true});
+    let forced = fx.send("POST", "/api/tasks", Some(body)).await;
+    assert_eq!(forced.status, StatusCode::CREATED, "{}", forced.body);
+    assert!(forced.body.get("wip_warning").is_none(), "{}", forced.body);
+    assert_eq!(fx.held(0), 2);
+}
+
+#[tokio::test]
+async fn convert_over_a_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.full_doing().await;
+    let parent = fx.task(&fx.columns[0], "parent").await;
+    let uri = format!("/api/tasks/{parent}/subtasks");
+    let sub = fx.send("POST", &uri, Some(json!({"name": "part"}))).await;
+    let convert = format!("{uri}/{}/convert", sub.body["id"].as_str().expect("id"));
+
+    let body = json!({"column_id": fx.columns[1]});
+    let reply = fx.send("POST", &convert, Some(body)).await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(fx.held(1), 2);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+
+    let body = json!({"column_id": fx.columns[1], "force": true});
+    let again = fx.send("POST", &uri, Some(json!({"name": "more"}))).await;
+    let convert = format!("{uri}/{}/convert", again.body["id"].as_str().expect("id"));
+    let forced = fx.send("POST", &convert, Some(body)).await;
+    assert_eq!(forced.status, StatusCode::CREATED, "{}", forced.body);
+    assert!(forced.body.get("wip_warning").is_none(), "{}", forced.body);
+}
+
+#[tokio::test]
+async fn inbound_over_a_limit_should_warn_on_a_warn_board() {
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    fx.full_doing().await;
+    let address = inbound_address(&fx, 1).await;
+
+    let reply = call(
+        &fx.app,
+        "POST",
+        &address,
+        &[],
+        Some(json!({"subject": "Hi"})),
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(fx.held(1), 2);
+    let warning = &reply.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", reply.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+
+    let mail = json!({"subject": "Forced", "force": true});
+    let forced = call(&fx.app, "POST", &address, &[], Some(mail)).await;
+    assert_eq!(forced.status, StatusCode::CREATED, "{}", forced.body);
+    assert!(forced.body.get("wip_warning").is_none(), "{}", forced.body);
 }
 
 async fn bulk(fx: &Fixture, body: Value) -> Reply {

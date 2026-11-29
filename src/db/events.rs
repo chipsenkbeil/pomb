@@ -354,6 +354,7 @@ mod tests {
                 .insert_task_checked(row, NewTaskPlacement::Bottom, actor, WipCheck::Force)
                 .expect("task")
                 .expect("fields")
+                .id
         }
 
         fn events(&self) -> Vec<(u64, BoardEventRow)> {

@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::test_support::{Fixture, Reply};
+use super::test_support::{Fixture, Reply, refuse_over_limits};
 use crate::db::{SwimlanePatch, SwimlaneUpdateOutcome};
 
 struct Frozen {
@@ -377,6 +377,7 @@ async fn get_should_still_read_a_task_in_an_archived_lane() {
 #[tokio::test]
 async fn wip_count_and_limit_refusal_should_ignore_cards_in_an_archived_lane() {
     let frozen = Frozen::new();
+    refuse_over_limits(&frozen.fx.db, &frozen.board);
     let column = frozen.columns[1].clone();
     frozen.task_in(&column, &frozen.lane, "frozen").await;
     frozen
