@@ -65,6 +65,7 @@ end
 ---@class pomb.lock.LandHolder
 ---@field card string the card whose land took the lock
 ---@field pid integer? process id of the land, nil when the lock text is unparsable
+---@field gate string? the gate the land is running, nil when the lock text names none
 
 ---Hold one land at a time.
 M.land = {}
@@ -84,8 +85,8 @@ function M.land.holder(repo)
     if not text then
         return nil
     end
-    local card, pid = text:match("^card=(%S*) pid=(%d+)")
-    return { card = card or "?", pid = tonumber(pid) }
+    local card, pid, rest = text:match("^card=(%S*) pid=(%d+)(.*)")
+    return { card = card or "?", pid = tonumber(pid), gate = rest and rest:match("^ gate=(%S+)") }
 end
 
 ---Report whether the process of `holder` is still running.
@@ -106,6 +107,20 @@ function M.land.take(repo, card)
     local linked = devos.run({ "ln", staged, path }, { stderr = "null" }) == 0
     fs.remove(staged)
     return linked
+end
+
+---Record the gate this process is running in the land lock it holds, through a rename.
+---@param repo string absolute path of the main checkout
+---@param gate string the gate about to run
+function M.land.note_gate(repo, gate)
+    local holder = M.land.holder(repo)
+    if not holder or holder.pid ~= devos.getpid() then
+        return
+    end
+    local path = M.land.path(repo)
+    local staged = ("%s.%d"):format(path, devos.getpid())
+    assert(fs.write(staged, ("card=%s pid=%d gate=%s\n"):format(holder.card, devos.getpid(), gate)))
+    assert(devos.run({ "mv", "-f", staged, path }) == 0)
 end
 
 ---Remove the land lock when this process holds it.

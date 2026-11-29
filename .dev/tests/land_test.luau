@@ -39,6 +39,7 @@ if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo '
 if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi
 touch '@dir@/runs.jsonl'
 echo "$1" >>'@dir@/calls'
+echo "$1 $(cat '@dir@/work/.dev/land.lock' 2>/dev/null)" >>'@dir@/gate-locks'
 echo "$1 ${DEV_CI_PRIORITY:-unset}" >>'@dir@/priority'
 if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then
 echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"
@@ -777,6 +778,28 @@ t.test("land runs nixcheck for a change under tests or dev", function()
     done(fix)
 end)
 
+t.test("land should record each gate in the land lock before it runs", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["tests/a.txt"] = "x" }, "add a test")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    local seen = lines(fix, "gate-locks")
+    t.eq(#seen, 3)
+    for i, gate in ipairs({ "lint", "test", "nixcheck" }) do
+        t.ok(seen[i]:find("^" .. gate .. " card=%S+ pid=%d+ gate=" .. gate .. "$"), seen[i])
+    end
+    done(fix)
+    fix = fixture()
+    cand = candidate(fix, { [".dev/b.txt"] = "x" }, "touch dev")
+    check_note(fix, cand, PASSED)
+    _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    seen = lines(fix, "gate-locks")
+    t.eq(#seen, 1)
+    t.ok(seen[1]:find("^nixcheck card=%S+ pid=%d+ gate=nixcheck$"), seen[1])
+    done(fix)
+end)
+
 t.test("land skips nixcheck for a change to src", function()
     local fix = fixture()
     local cand = candidate(fix, { ["src/lib.rs"] = "x" }, "touch src")
@@ -1235,6 +1258,59 @@ t.test("land should wait while a live land holds the land lock", function()
     t.eq(#lines(fix, "pushes"), 1)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     t.ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+local MOVING_BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "1" }
+local MOVING_WRITER = [=[
+i=0
+while [ "$i" -lt 25 ]; do
+    i=$((i + 1))
+    printf 'card=other pid=%s gate=g%s\n' "$1" "$i" >"$2.tmp"
+    mv -f "$2.tmp" "$2"
+    sleep 0.1
+done
+rm -f "$2"
+]=]
+
+t.test("land should keep waiting while the holder moves between gates", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
+    local writer
+    local out, code, err = land_released(fix, cand, MOVING_BOUND_ENV, land_lock_marker(), function()
+        writer = assert(devos.spawn({
+            "sh",
+            "-c",
+            MOVING_WRITER,
+            "sh",
+            tostring(devos.getpid()),
+            land_lock_path(fix),
+        }))
+    end)
+    if writer then
+        writer:wait(LAND_WAIT_SECS)
+    end
+    t.ok(code == 0, err)
+    t.ok(out:find("now in the g", 1, true), out)
+    local note = lines(fix, "notes")[1]
+    local waited = tonumber(note:match("waited ([%d.]+) s for the land lock$"))
+    t.ok(waited ~= nil and waited > 1, note)
+    t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    t.ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+t.test("land should name the holders gate while waiting", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(land_lock_path(fix), ("card=other pid=%d gate=lint\n"):format(devos.getpid())))
+    local marker = land_lock_marker() .. ", now in the lint gate, to finish before landing."
+    local out, code, err = land_released(fix, cand, WAIT_ENV, marker, function()
+        fs.remove(land_lock_path(fix))
+    end)
+    t.ok(code == 0, err)
+    t.ok(out:find(marker, 1, true), out)
     done(fix)
 end)
 

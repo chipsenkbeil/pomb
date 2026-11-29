@@ -337,16 +337,18 @@ The commit must be exactly one commit past its merge-base with the remote's
 main and must not change the package version. A commit that adds a file under
 `.dev/standalone` needs the `standalone-ok` label on its card. Land takes the
 lock `.dev/land.lock` to allow one land at a time to apply, test and push. It
-waits for that lock and for `.dev/release.lock` to clear, up to
-`POMB_LAND_WAIT_BOUND` seconds each (default 21600, polled every
-`POMB_LAND_WAIT_INTERVAL`, default 30), and refuses attribution trailers. It
-skips the ci runs when the card's latest `dev-check` note passed `dev --remote
-lint` and `dev --remote test` on the same patch. Otherwise it runs `dev
---remote lint` and then `dev --remote test`, and a run refused while the ci hub is
-draining repeats every `POMB_DRAIN_INTERVAL` seconds (default 60) up to
-`POMB_DRAIN_BOUND` (default 3600). Right before the push it also holds while
-`ci fleet drain --json` says the hub is draining, on the same interval and
-bound, and refuses with no push when the drain outlasts the bound.
+waits for that lock and for `.dev/release.lock` to clear, polled every
+`POMB_LAND_WAIT_INTERVAL` (default 30). The bound `POMB_LAND_WAIT_BOUND`
+(default 21600) counts seconds without a change in the holder's gate for the
+land lock, and seconds of waiting for the release lock. Land refuses
+attribution trailers. It skips the ci runs when the card's latest `dev-check`
+note passed `dev --remote lint` and `dev --remote test` on the same patch.
+Otherwise it runs `dev --remote lint` and then `dev --remote test`, and a run
+refused while the ci hub is draining repeats every `POMB_DRAIN_INTERVAL`
+seconds (default 60) up to `POMB_DRAIN_BOUND` (default 3600). Right before the
+push it also holds while `ci fleet drain --json` says the hub is draining, on
+the same interval and bound, and refuses with no push when the drain outlasts
+the bound.
 
 A push refused after main moved is applied again on the new main, 3
 attempts in all, and never forced. On success the card moves to Release and
