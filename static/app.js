@@ -13342,6 +13342,7 @@
   var ReportTools = (function () {
     var SVG_NS = 'http://www.w3.org/2000/svg';
     var PNG_SCALE = 2;
+    var JPEG_QUALITY = 0.92;
     var NAME_MAX = 60;
     var STYLE_PROPS = [
       'fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray',
@@ -13352,6 +13353,7 @@
       { kind: 'png', label: 'PNG image' },
       { kind: 'svg', label: 'SVG image' },
       { kind: 'xlsx', label: 'Excel' },
+      { kind: 'pdf', label: 'PDF' },
     ];
 
     function endpoint(boardId, id) {
@@ -13429,6 +13431,26 @@
       });
     }
 
+    function svgToJpeg(image) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () {
+          var canvas = document.createElement('canvas');
+          canvas.width = image.width * PNG_SCALE;
+          canvas.height = image.height * PNG_SCALE;
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob(function (blob) {
+            if (!blob) { reject(new Error('The browser could not draw the image.')); return; }
+            blob.arrayBuffer().then(function (buffer) {
+              resolve({ bytes: new Uint8Array(buffer), width: canvas.width, height: canvas.height });
+            }, reject);
+          }, 'image/jpeg', JPEG_QUALITY);
+        };
+        img.onerror = function () { reject(new Error('The browser could not draw the image.')); };
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(image.text);
+      });
+    }
+
     function exportChart(config, kind) {
       var host = document.getElementById(config.chartId);
       var svg = host ? host.querySelector('svg') : null;
@@ -13444,6 +13466,12 @@
       if (kind === 'svg') {
         saveBlob(config.report + '.svg', new Blob([image.text], { type: 'image/svg+xml;charset=utf-8' }));
         return Promise.resolve();
+      }
+      if (kind === 'pdf') {
+        return svgToJpeg(image).then(function (jpeg) {
+          var pdf = ReportFile.pdfImageBytes(config.title, jpeg.bytes, jpeg.width, jpeg.height);
+          saveBlob(config.report + '.pdf', new Blob([pdf], { type: 'application/pdf' }));
+        });
       }
       return svgToPng(image).then(function (blob) { saveBlob(config.report + '.png', blob); });
     }

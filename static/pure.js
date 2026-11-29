@@ -441,6 +441,7 @@ function boardEventPlan(events, cardColumns) {
     var PDF_TITLE_Y = 750;
     var PDF_FIRST_LINE_Y = 715;
     var PDF_LEADING = 16;
+    var PDF_IMAGE_GAP = 20;
 
     function pdfText(s) {
       return String(s).replace(/[^\x20-\x7E]/g, '?').replace(/[\\()]/g, '\\$&');
@@ -486,7 +487,67 @@ function boardEventPlan(events, cardColumns) {
       return bytes;
     }
 
-    return { xlsxBytes: xlsxBytes, pdfBytes: pdfBytes, crc32: crc32, XLSX_MIME: XLSX_MIME };
+    function latin1(s) {
+      var bytes = new Uint8Array(s.length);
+      for (var c = 0; c < s.length; c++) bytes[c] = s.charCodeAt(c);
+      return bytes;
+    }
+
+    function pdfImageBytes(title, jpeg, width, height) {
+      var room = PDF_PAGE_WIDTH - 2 * PDF_LEFT;
+      var drawWidth = room;
+      var drawHeight = room * height / width;
+      var maxHeight = PDF_TITLE_Y - PDF_IMAGE_GAP - PDF_LEFT;
+      if (drawHeight > maxHeight) {
+        drawWidth = drawWidth * maxHeight / drawHeight;
+        drawHeight = maxHeight;
+      }
+      var drawY = PDF_TITLE_Y - PDF_IMAGE_GAP - drawHeight;
+      var content = 'BT /F1 ' + PDF_TITLE_PT + ' Tf ' + PDF_LEFT + ' ' + PDF_TITLE_Y + ' Td (' + pdfText(title) + ') Tj ET\n' +
+        'q ' + drawWidth.toFixed(2) + ' 0 0 ' + drawHeight.toFixed(2) + ' ' + PDF_LEFT + ' ' + drawY.toFixed(2) + ' cm /Im1 Do Q\n';
+      var objects = [
+        latin1('<< /Type /Catalog /Pages 2 0 R >>'),
+        latin1('<< /Type /Pages /Kids [4 0 R] /Count 1 >>'),
+        latin1('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'),
+        latin1('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PDF_PAGE_WIDTH + ' ' + PDF_PAGE_HEIGHT + '] /Contents 5 0 R' +
+          ' /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 6 0 R >> >> >>'),
+        latin1('<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream'),
+        [
+          latin1('<< /Type /XObject /Subtype /Image /Width ' + width + ' /Height ' + height +
+            ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n'),
+          jpeg,
+          latin1('\nendstream'),
+        ],
+      ];
+      var parts = [latin1('%PDF-1.4\n')];
+      var size = parts[0].length;
+      var offsets = [];
+      var push = function (chunk) {
+        parts.push(chunk);
+        size += chunk.length;
+      };
+      objects.forEach(function (body, i) {
+        offsets.push(size);
+        push(latin1((i + 1) + ' 0 obj\n'));
+        (Array.isArray(body) ? body : [body]).forEach(push);
+        push(latin1('\nendobj\n'));
+      });
+      var xref = 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
+      offsets.forEach(function (o) {
+        xref += ('0000000000' + o).slice(-10) + ' 00000 n \n';
+      });
+      var startxref = size;
+      push(latin1(xref + 'trailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + startxref + '\n%%EOF\n'));
+      var out = new Uint8Array(size);
+      var at = 0;
+      parts.forEach(function (chunk) {
+        out.set(chunk, at);
+        at += chunk.length;
+      });
+      return out;
+    }
+
+    return { xlsxBytes: xlsxBytes, pdfBytes: pdfBytes, pdfImageBytes: pdfImageBytes, crc32: crc32, XLSX_MIME: XLSX_MIME };
   })();
 
   var ReportChart = (function () {
