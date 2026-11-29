@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Payload, Reply, Seeded, TEST_TODO_COLUMN, Who, call, held_disk, make_epic, open, payload,
-    seeded, send, uri,
+    Accounts, Payload, Reply, Seeded, TEST_TODO_COLUMN, Who, call, held_disk, make_epic, open,
+    payload, seeded, send, uri,
 };
 use super::{ROUTE_ACCESS, RouteClass, route_class, router};
 use crate::AppState;
@@ -1692,13 +1692,13 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         Method::PUT,
         "/api/time/entries/:id",
         BoardRole::Member,
-        [200, 404, 404],
+        [200, 200, 403],
     ),
     (
         Method::DELETE,
         "/api/time/entries/:id",
         BoardRole::Member,
-        [200, 404, 404],
+        [200, 200, 403],
     ),
     (
         Method::PATCH,
@@ -2152,6 +2152,18 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
 ];
 
+fn seed_own_entry(fx: &Accounts, role: BoardRole) -> String {
+    fx.db
+        .set_board_member(&fx.a_ids.board, &fx.b_ids.handle, role)
+        .expect("join");
+    fx.db
+        .account(&fx.b)
+        .needing(BoardRole::Member)
+        .create_entry_full(entry(&fx.a_ids.task))
+        .expect("write")
+        .expect("created")
+}
+
 async fn status_as(
     seeded: &Seeded,
     method: &Method,
@@ -2184,6 +2196,11 @@ async fn status_as(
         }
         _ => None,
     };
+    let own_entry = pattern == "/api/time/entries/:id" && *method != Method::GET;
+    if own_entry && joins.is_some() {
+        let id = seed_own_entry(&fx, BoardRole::Member);
+        target = target.replace(&fx.a_ids.entry, &id);
+    }
     if let Some(role) = joins {
         fx.db
             .set_board_member(&fx.a_ids.board, &fx.b_ids.handle, role)
