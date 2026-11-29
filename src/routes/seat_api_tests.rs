@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use utoipa::OpenApi;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, call, held_disk, named_standard_role};
+use super::test_support::{Reply, call, held_disk, named_standard_role, unique_token_name};
 use super::{ApiDoc, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
@@ -50,8 +50,7 @@ impl Fixture {
         ];
         db.set_board_seats(&board, slots).expect("seats");
         let token = |scope: AuthScope, without: Option<Permission>| {
-            let issued = db.list_account_api_tokens(&account).expect("tokens").len();
-            let name = format!("agent-{issued}");
+            let name = unique_token_name(&db, &account, "agent");
             let (mut record, raw) = new_api_token_record(&account, &name, scope, None);
             if let Some(permission) = without {
                 record.permissions.remove(&permission);

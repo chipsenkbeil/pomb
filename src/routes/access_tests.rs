@@ -9,7 +9,7 @@ use tower::ServiceExt;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     Accounts, Ids, Payload, Seeded, Who, call, held_disk, open, payload, registered, seed,
-    seed_link, seeded, send, uri,
+    seed_link, seeded, send, unique_token_name, uri,
 };
 use super::{ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::AppState;
@@ -2125,12 +2125,7 @@ async fn backup_routes_should_open_to_the_admin_token_and_refuse_every_other_cre
     let seeded = registered().await;
     let fx = open(&seeded);
     let mint = |scope: AuthScope| {
-        let issued = fx
-            .db
-            .list_account_api_tokens(&seeded.b)
-            .expect("tokens")
-            .len();
-        let name = format!("Backup agent {issued}");
+        let name = unique_token_name(&fx.db, &seeded.b, "backup-agent");
         let (record, raw) = new_api_token_record(&seeded.b, &name, scope, None);
         fx.db.create_api_token(&record).expect("token");
         raw

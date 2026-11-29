@@ -375,6 +375,13 @@ pub(crate) fn held_disk(db: &Db) -> DiskGuard {
     DiskGuard::with_clock(DiskProbe::of(db), Path::new("."), Arc::new(move || born))
 }
 
+/// Returns `prefix` with the account's token count appended, a name no token of the account holds.
+#[must_use]
+pub(crate) fn unique_token_name(db: &Db, account: &AccountId, prefix: &str) -> String {
+    let issued = db.list_account_api_tokens(account).expect("tokens").len();
+    format!("{prefix}-{issued}")
+}
+
 #[must_use]
 pub(crate) fn task_snapshot(db: &Db, id: &str) -> Vec<u8> {
     let row = db.task(id).expect("read").expect("task");

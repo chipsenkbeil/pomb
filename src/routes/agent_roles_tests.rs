@@ -2158,23 +2158,19 @@ async fn role_delete_should_keep_the_role_name_on_history_comments_and_time_entr
 #[tokio::test]
 async fn create_token_should_refuse_a_name_another_token_holds() {
     let fx = Fixture::new();
-    let first = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "lead", "permissions": ["tasks.read"]})),
-        )
-        .await;
+    let first = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "lead", "permissions": ["tasks.read"]}),
+    )
+    .await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
-    let again = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "LEAD", "permissions": ["tasks.read"]})),
-        )
-        .await;
+    let again = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "LEAD", "permissions": ["tasks.read"]}),
+    )
+    .await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
     let stored = fx.db.list_account_api_tokens(&fx.alice).expect("list");
     let leads = stored
@@ -2188,63 +2184,53 @@ async fn create_token_should_refuse_a_name_another_token_holds() {
 async fn create_token_as_role_should_refuse_a_taken_name() {
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;
-    let plain = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "lead", "permissions": ["tasks.read"]})),
-        )
-        .await;
+    let plain = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "lead", "permissions": ["tasks.read"]}),
+    )
+    .await;
     assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
-    let clash = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({
-                "name": "Lead",
-                "role_id": role["id"],
-                "permissions": ["tasks.read"],
-            })),
-        )
-        .await;
+    let clash = post_token(
+        &fx,
+        ALICE,
+        json!({
+            "name": "Lead",
+            "role_id": role["id"],
+            "permissions": ["tasks.read"],
+        }),
+    )
+    .await;
     assert_eq!(clash.status, StatusCode::CONFLICT, "{}", clash.body);
-    let made = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({
-                "name": "planner",
-                "role_id": role["id"],
-                "permissions": ["tasks.read"],
-            })),
-        )
-        .await;
+    let made = post_token(
+        &fx,
+        ALICE,
+        json!({
+            "name": "planner",
+            "role_id": role["id"],
+            "permissions": ["tasks.read"],
+        }),
+    )
+    .await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
 }
 
 #[tokio::test]
 async fn token_create_route_should_answer_409_on_a_taken_name() {
     let fx = Fixture::new();
-    let first = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "lead", "permissions": ["tasks.read"]})),
-        )
-        .await;
+    let first = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "lead", "permissions": ["tasks.read"]}),
+    )
+    .await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
-    let again = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "lead", "permissions": ["tasks.read"]})),
-        )
-        .await;
+    let again = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "lead", "permissions": ["tasks.read"]}),
+    )
+    .await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
     let spec = fx.browse(ALICE, "GET", "/api/v1/openapi.json", None).await;
     let responses = &spec.body["paths"]["/api/v1/auth/tokens"]["post"]["responses"];
@@ -2266,9 +2252,7 @@ async fn browser_token_should_issue_as_a_role_within_its_template() {
         "role_id": role["id"],
         "permissions": ["tasks.read"],
     });
-    let made = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(body))
-        .await;
+    let made = post_token(&fx, ALICE, body).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let token = listed_token(&fx, made.body["id"].as_str().expect("id")).await;
     assert_eq!(token["role_name"], "planner");
@@ -2280,14 +2264,7 @@ async fn browser_token_should_issue_as_a_role_within_its_template() {
         .expect("stored");
     assert_eq!(stored.role_id.as_deref(), role["id"].as_str());
 
-    let whole = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "whole", "role_id": role["id"]})),
-        )
-        .await;
+    let whole = post_token(&fx, ALICE, json!({"name": "whole", "role_id": role["id"]})).await;
     assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
     let mut held: Vec<&str> = whole.body["permissions"]
         .as_array()
@@ -2304,25 +2281,21 @@ async fn browser_token_should_issue_as_a_role_within_its_template() {
 async fn browser_token_should_refuse_a_role_it_cannot_honor() {
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;
-    let above = fx
-        .browse(
-            ALICE,
-            "POST",
-            "/api/v1/auth/tokens",
-            Some(json!({"name": "above", "role_id": role["id"], "preset": "admin"})),
-        )
-        .await;
+    let above = post_token(
+        &fx,
+        ALICE,
+        json!({"name": "above", "role_id": role["id"], "preset": "admin"}),
+    )
+    .await;
     assert_exceeds_grant(&above);
 
     for (who, id) in [(ALICE, json!("no-such-role")), (BOB, role["id"].clone())] {
-        let unknown = fx
-            .browse(
-                who,
-                "POST",
-                "/api/v1/auth/tokens",
-                Some(json!({"name": "stray", "role_id": id, "preset": "read"})),
-            )
-            .await;
+        let unknown = post_token(
+            &fx,
+            who,
+            json!({"name": "stray", "role_id": id, "preset": "read"}),
+        )
+        .await;
         assert_eq!(
             (unknown.status, unknown.code.as_deref()),
             (StatusCode::BAD_REQUEST, Some("unknown_role")),
@@ -2351,18 +2324,14 @@ async fn browser_token_as_a_role_should_always_hold_the_required_permissions() {
         "role_id": role["id"],
         "permissions": ["tasks.read", "comments.read", "boards.read"],
     });
-    let made = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(picker))
-        .await;
+    let made = post_token(&fx, ALICE, picker).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     assert!(permission_names(&made.body).contains("boards.read"));
     let token = listed_token(&fx, made.body["id"].as_str().expect("id")).await;
     assert_eq!(token["role_name"], "reader");
 
     let bare = json!({"name": "bare", "role_id": role["id"]});
-    let made = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(bare))
-        .await;
+    let made = post_token(&fx, ALICE, bare).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     assert_eq!(
         permission_names(&made.body),
@@ -2374,9 +2343,7 @@ async fn browser_token_as_a_role_should_always_hold_the_required_permissions() {
         "role_id": role["id"],
         "permissions": ["tasks.read", "boards.read", "tasks.claim"],
     });
-    let refused = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(extra))
-        .await;
+    let refused = post_token(&fx, ALICE, extra).await;
     assert_exceeds_grant(&refused);
 }
 
@@ -3079,9 +3046,7 @@ async fn browser_issued_lead_role_token_should_run_the_lead_actions_and_issue_an
     let fx = Fixture::new();
     let lead = standard_role(&fx, "lead").await;
     let body = json!({"name": "lead-agent", "role_id": lead["id"]});
-    let made = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(body))
-        .await;
+    let made = post_token(&fx, ALICE, body).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let held = permission_names(&made.body);
     assert!(held.contains("tokens.issue") && held.contains("roles.grant"));
@@ -3727,10 +3692,13 @@ async fn child_token_should_not_gain_edit_locked() {
     assert!(permission_names(&issued.body).contains("tasks.edit_locked"));
 }
 
+async fn post_token(fx: &Fixture, who: usize, body: Value) -> Reply {
+    fx.browse(who, "POST", "/api/v1/auth/tokens", Some(body))
+        .await
+}
+
 async fn browser_token(fx: &Fixture, body: Value) -> String {
-    let made = fx
-        .browse(ALICE, "POST", "/api/v1/auth/tokens", Some(body))
-        .await;
+    let made = post_token(fx, ALICE, body).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     made.body["raw_token"].as_str().expect("raw").to_string()
 }

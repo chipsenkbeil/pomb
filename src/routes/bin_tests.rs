@@ -4,7 +4,7 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, held_disk};
+use super::test_support::{TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, held_disk, unique_token_name};
 use crate::auth::new_api_token_record;
 use crate::db::{Db, RestoreOutcome, WipCheck};
 use crate::models::{
@@ -112,12 +112,7 @@ fn attach(fx: &Fixture, task: &str, bytes: &[u8]) -> String {
 }
 
 fn work_token(fx: &Fixture, scope: AuthScope) -> String {
-    let issued = fx
-        .db
-        .list_account_api_tokens(&fx.user_id)
-        .expect("tokens")
-        .len();
-    let name = format!("agent-{issued}");
+    let name = unique_token_name(&fx.db, &fx.user_id, "agent");
     let (record, raw) = new_api_token_record(&fx.user_id, &name, scope, None);
     fx.db.create_api_token(&record).expect("token");
     raw

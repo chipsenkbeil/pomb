@@ -23,7 +23,7 @@ use tower::ServiceExt;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::slot::SEND_SECS;
 use super::test_support::{
-    Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, held_disk, task_snapshot,
+    Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, held_disk, task_snapshot, unique_token_name,
 };
 use super::{
     AppError, REQUEST_TIMEOUT_SECS, ROUTE_ACCESS, SLOW_REQUEST_TIMEOUT_SECS, Writes, router,
@@ -6087,12 +6087,7 @@ async fn convert_subtask_should_respect_the_task_quota() {
 
 impl Fixture {
     fn token_lacking(&self, lacking: &[Permission]) -> String {
-        let issued = self
-            .db
-            .list_account_api_tokens(&self.member)
-            .expect("tokens")
-            .len();
-        let name = format!("limited-{issued}");
+        let name = unique_token_name(&self.db, &self.member, "limited");
         let (mut record, raw) = new_api_token_record(&self.member, &name, AuthScope::Admin, None);
         for permission in lacking {
             record.permissions.remove(permission);

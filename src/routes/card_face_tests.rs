@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk};
+use super::test_support::{TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk, unique_token_name};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -58,12 +58,7 @@ impl Fixture {
     }
 
     fn token(&self, role: Option<&str>) -> String {
-        let issued = self
-            .db
-            .list_account_api_tokens(&self.account)
-            .expect("tokens")
-            .len();
-        let name = format!("agent-{issued}");
+        let name = unique_token_name(&self.db, &self.account, "agent");
         let (record, raw) = new_api_token_record(&self.account, &name, AuthScope::Work, None);
         match role {
             Some(name) => {

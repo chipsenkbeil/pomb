@@ -5,6 +5,7 @@ use utoipa::OpenApi;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk,
+    unique_token_name,
 };
 use super::{ApiDoc, router};
 use crate::AppState;
@@ -46,8 +47,7 @@ impl Fixture {
             .expect("column");
         db.set_column_done(&done_column, true).expect("done");
         let token = || {
-            let issued = db.list_account_api_tokens(&account).expect("tokens").len();
-            let name = format!("agent-{issued}");
+            let name = unique_token_name(&db, &account, "agent");
             let (record, raw) = new_api_token_record(&account, &name, AuthScope::Admin, None);
             db.create_api_token(&record).expect("token");
             raw
