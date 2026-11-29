@@ -601,6 +601,30 @@ async fn role_rename_should_not_change_a_live_token_snapshot() {
 }
 
 #[tokio::test]
+async fn a_listed_token_should_carry_its_role_id() {
+    // Issue a token as a role and a token as none
+    let fx = Fixture::new();
+    let role = fx.create(ALICE, "planner").await;
+    let (record, _) = issue_as(&fx, &role, "agent-one");
+    let (plain, _) = new_api_token_record(&fx.alice, "plain", AuthScope::Work, None);
+    fx.db.create_api_token(&plain).expect("token");
+    let uri = format!("/api/v1/agent-roles/{}", role["id"].as_str().expect("id"));
+
+    // Rename the role
+    let body = json!({"name": "shaper", "permissions": ["tasks.read"]});
+    let patched = fx.browse(ALICE, "PATCH", &uri, Some(body)).await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.body["name"], "shaper");
+
+    // A listed token keeps the role id and the name from its issue
+    let view = listed_token(&fx, &record.id).await;
+    assert_eq!(view["role_id"], role["id"]);
+    assert_eq!(view["role_name"], "planner");
+    let plain_view = listed_token(&fx, &plain.id).await;
+    assert_eq!(plain_view["role_id"], Value::Null);
+}
+
+#[tokio::test]
 async fn role_counter_should_not_reuse_a_label() {
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;

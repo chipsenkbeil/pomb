@@ -27011,6 +27011,8 @@ struct ApiTokenView {
     parent_id: Option<String>,
     /// The name of the token that issued this one, as it was named when it did.
     parent_name: Option<String>,
+    /// The id of the agent role the token was issued as, absent for a token issued as none.
+    role_id: Option<String>,
     /// The name of the agent role the token was issued as, as the role was named then, absent for
     /// a token issued as none.
     role_name: Option<String>,
@@ -27035,6 +27037,7 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             expires_at: record.expires_at,
             parent_id: record.parent_id.clone(),
             parent_name: record.parent_name.clone(),
+            role_id: record.role_id.clone(),
             role_name: record.role_name.clone(),
             label: record.label.clone(),
             child_lifetime_hours: record.child_lifetime_hours,
