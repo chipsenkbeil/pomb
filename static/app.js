@@ -18268,6 +18268,37 @@
         row.appendChild(where);
       }
       row.appendChild(self.epicProgress(epic));
+      const others = epic.other_board_children || [];
+      if (others.length > 0) {
+        const list = document.createElement('ul');
+        list.className = 'epic-other-boards';
+        others.forEach((child) => {
+          const item = document.createElement('li');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'epic-other-child' + (child.done ? ' is-done' : '');
+          button.title = 'Open the card';
+          const name = document.createElement('span');
+          name.className = 'epic-other-name';
+          name.textContent = child.name;
+          button.appendChild(name);
+          const tag = document.createElement('span');
+          tag.className = 'epic-other-tag';
+          tag.textContent = child.board_name;
+          button.appendChild(tag);
+          if (child.done) {
+            const mark = document.createElement('span');
+            mark.className = 'epic-other-done';
+            mark.setAttribute('aria-label', 'Done');
+            mark.textContent = '✓';
+            button.appendChild(mark);
+          }
+          button.addEventListener('click', () => openModal(child.id));
+          item.appendChild(button);
+          list.appendChild(item);
+        });
+        row.appendChild(list);
+      }
       if (epic.open_work) {
         const open = document.createElement('div');
         open.className = 'epic-open';

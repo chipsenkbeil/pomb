@@ -10122,6 +10122,36 @@ body.dark .tm-mention-pop button:hover, body.dark .tm-mention-pop button[aria-se
   line-height: 15px;
   color: var(--text-dim);
 }
+.epic-other-boards {
+  margin: 3px 0 0 20px;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-dim);
+}
+.epic-other-child {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.epic-other-child:hover .epic-other-name,
+.epic-other-child:focus-visible .epic-other-name { text-decoration: underline; }
+.epic-other-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--text-dim);
+  border-radius: 3px;
+}
+.epic-other-done { flex: none; }
 .epic-row.is-lit { background: var(--epic-lit-bg); }
 .epic-row-hl { box-shadow: inset 4px 0 0 var(--hl-stripe); }
 .epic-flag { flex: none; display: inline-flex; }
