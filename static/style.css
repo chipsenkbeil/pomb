@@ -10160,6 +10160,18 @@ body.dark .tm-mention-pop button:hover, body.dark .tm-mention-pop button[aria-se
   border-radius: 3px;
 }
 .epic-other-done { flex: none; }
+.epic-other-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 4px 12px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-dim);
+}
+.epic-other-group .epic-other-child { width: auto; }
+.epic-other-heading { font-weight: 600; }
 .epic-row.is-lit { background: var(--epic-lit-bg); }
 .epic-row-hl { box-shadow: inset 4px 0 0 var(--hl-stripe); }
 .epic-flag { flex: none; display: inline-flex; }

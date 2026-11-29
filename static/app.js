@@ -18293,27 +18293,7 @@
         list.className = 'epic-other-boards';
         others.forEach((child) => {
           const item = document.createElement('li');
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'epic-other-child' + (child.done ? ' is-done' : '');
-          button.title = 'Open the card';
-          const name = document.createElement('span');
-          name.className = 'epic-other-name';
-          name.textContent = child.name;
-          button.appendChild(name);
-          const tag = document.createElement('span');
-          tag.className = 'epic-other-tag';
-          tag.textContent = child.board_name;
-          button.appendChild(tag);
-          if (child.done) {
-            const mark = document.createElement('span');
-            mark.className = 'epic-other-done';
-            mark.setAttribute('aria-label', 'Done');
-            mark.textContent = '✓';
-            button.appendChild(mark);
-          }
-          button.addEventListener('click', () => openModal(child.id));
-          item.appendChild(button);
+          item.appendChild(self.epicOtherChildButton(child));
           list.appendChild(item);
         });
         row.appendChild(list);
@@ -18744,6 +18724,47 @@
         var row = funnel.closest('.epic-row');
         if (row) row.classList.toggle('is-lit', lit);
       });
+      this.syncOtherBoardGroup();
+    },
+    syncOtherBoardGroup: function () {
+      document.querySelectorAll('.epic-other-group').forEach(function (old) { old.remove(); });
+      const chosen = this.epicFilter;
+      const epic = chosen ? this.epics.find((e) => e.id === chosen) : null;
+      const others = epic && epic.other_board_children ? epic.other_board_children : [];
+      if (!others.length) return;
+      const table = document.querySelector('.board-table-wrap');
+      if (!table || !table.parentNode) return;
+      const group = document.createElement('div');
+      group.className = 'epic-other-group';
+      const heading = document.createElement('div');
+      heading.className = 'epic-other-heading';
+      heading.textContent = 'On other boards';
+      group.appendChild(heading);
+      others.forEach((child) => group.appendChild(this.epicOtherChildButton(child)));
+      table.parentNode.insertBefore(group, table);
+    },
+    epicOtherChildButton(child) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'epic-other-child' + (child.done ? ' is-done' : '');
+      button.title = 'Open the card';
+      const name = document.createElement('span');
+      name.className = 'epic-other-name';
+      name.textContent = child.name;
+      button.appendChild(name);
+      const tag = document.createElement('span');
+      tag.className = 'epic-other-tag';
+      tag.textContent = child.board_name;
+      button.appendChild(tag);
+      if (child.done) {
+        const mark = document.createElement('span');
+        mark.className = 'epic-other-done';
+        mark.setAttribute('aria-label', 'Done');
+        mark.textContent = '✓';
+        button.appendChild(mark);
+      }
+      button.addEventListener('click', () => openModal(child.id));
+      return button;
     },
     syncFilterBtn: function () {
       this.syncLegendFilter();
