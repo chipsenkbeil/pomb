@@ -806,6 +806,26 @@
     return svg;
   }
 
+  function pickerSelect(id, key, name, note, fillMenu) {
+    const button = pickerEl('button', 'pk-select');
+    button.type = 'button';
+    button.id = id;
+    button.dataset.pickKey = key;
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'false');
+    button.appendChild(pickerEl('span', 'pk-select-name', name));
+    if (note !== null) button.appendChild(pickerEl('span', 'pk-select-note', note));
+    button.appendChild(pickerChevron(false));
+    button.addEventListener('click', () => {
+      if (pickerMenu && pickerMenu.anchor === button) { closePickerMenu(); return; }
+      const menu = pickerEl('div', 'pk-menu pk-menu-roles');
+      menu.setAttribute('role', 'menu');
+      fillMenu(menu);
+      openPickerMenu(button, menu);
+    });
+    return button;
+  }
+
   function pickerTrigger(key) {
     if (!key) return null;
     var triggers = document.querySelectorAll('[data-pick-key]');
@@ -870,18 +890,7 @@
     }
 
     function accessButton() {
-      var button = pickerEl('button', 'pk-select');
-      button.type = 'button';
-      button.id = root.id + '-access';
-      button.dataset.pickKey = 'access';
-      button.setAttribute('aria-haspopup', 'menu');
-      button.setAttribute('aria-expanded', 'false');
-      button.appendChild(pickerEl('span', 'pk-select-name', only ? 'Only select boards' : 'All boards'));
-      button.appendChild(pickerChevron(false));
-      button.addEventListener('click', function () {
-        if (pickerMenu && pickerMenu.anchor === button) { closePickerMenu(); return; }
-        var menu = pickerEl('div', 'pk-menu pk-menu-roles');
-        menu.setAttribute('role', 'menu');
+      return pickerSelect(root.id + '-access', 'access', only ? 'Only select boards' : 'All boards', null, (menu) => {
         menu.appendChild(pickerOption('All boards', 'Every board of the account, including new ones.', !only, function () {
           only = false;
           render();
@@ -890,9 +899,7 @@
           only = true;
           render();
         }));
-        openPickerMenu(button, menu);
       });
-      return button;
     }
 
     function selectButton() {
@@ -992,28 +999,14 @@
       wrap.appendChild(label);
       var choices = choicesOf(Date.now());
       var current = choices.filter(function (choice) { return choice.value === value; })[0];
-      var button = pickerEl('button', 'pk-select');
-      button.type = 'button';
-      button.id = root.id + '-choice';
-      button.dataset.pickKey = field.key;
-      button.setAttribute('aria-haspopup', 'menu');
-      button.setAttribute('aria-expanded', 'false');
-      button.appendChild(pickerEl('span', 'pk-select-name', current.label));
-      button.appendChild(pickerEl('span', 'pk-select-note', current.ends));
-      button.appendChild(pickerChevron(false));
-      button.addEventListener('click', function () {
-        if (pickerMenu && pickerMenu.anchor === button) { closePickerMenu(); return; }
-        var menu = pickerEl('div', 'pk-menu pk-menu-roles');
-        menu.setAttribute('role', 'menu');
+      wrap.appendChild(pickerSelect(root.id + '-choice', field.key, current.label, current.ends, (menu) => {
         choicesOf(Date.now()).forEach(function (choice) {
           menu.appendChild(pickerOption(choice.label, choice.ends, choice.value === value, function () {
             value = choice.value;
             render();
           }));
         });
-        openPickerMenu(button, menu);
-      });
-      wrap.appendChild(button);
+      }));
       root.appendChild(wrap);
     }
 
@@ -1085,19 +1078,7 @@
     }
 
     function actAsButton() {
-      var button = pickerEl('button', 'pk-select');
-      button.type = 'button';
-      button.id = root.id + '-role';
-      button.dataset.pickKey = 'role';
-      button.setAttribute('aria-haspopup', 'menu');
-      button.setAttribute('aria-expanded', 'false');
-      button.appendChild(pickerEl('span', 'pk-select-name', role ? role.name : 'Custom'));
-      button.appendChild(pickerEl('span', 'pk-select-note', role ? 'role' : 'no role'));
-      button.appendChild(pickerChevron(false));
-      button.addEventListener('click', function () {
-        if (pickerMenu && pickerMenu.anchor === button) { closePickerMenu(); return; }
-        var menu = pickerEl('div', 'pk-menu pk-menu-roles');
-        menu.setAttribute('role', 'menu');
+      return pickerSelect(root.id + '-role', 'role', role ? role.name : 'Custom', role ? 'role' : 'no role', (menu) => {
         if (roles.length) menu.appendChild(pickerEl('span', 'pk-menu-title', 'ROLES'));
         TokenForm.roleOrder(roles).forEach(function (candidate) {
           menu.appendChild(pickerOption(candidate.name, TokenForm.roleNote(candidate),
@@ -1120,9 +1101,7 @@
           locked = false;
           render();
         }));
-        openPickerMenu(button, menu);
       });
-      return button;
     }
 
     function levelButton(area, level) {
