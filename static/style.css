@@ -6443,7 +6443,7 @@ body.dark .task-modal .tm-comment-agent .tm-comment-avatar { background: var(--t
 .duedate-dlg #dd-add { margin-left: auto; background: var(--kf-success); border-color: var(--kf-success); }
 .duedate-dlg #dd-delete[hidden] + #dd-add { width: 130px; }
 .labels-list { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.6rem; min-height: 1.5rem; }
-.labels-suggestions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.labels-suggestions { display: flex; gap: 0.35rem; flex-wrap: wrap; max-height: 8rem; overflow-y: auto; align-content: flex-start; }
 /* The "Add due date" dialog's inline calendar grid.
    The dialog is light now, so the grid is light too. */
 .dd-cal-inline { border: 1px solid var(--divider); border-radius: 8px; padding: 0.5rem; margin-bottom: 0.75rem; background: var(--surface-white); }

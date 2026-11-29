@@ -420,6 +420,15 @@ fn the_dialog_actions_should_stick_to_the_bottom_edge() {
     assert!(rule.contains("border-top"), "{rule}");
 }
 
+#[test]
+fn labels_suggestions_should_scroll_inside_a_capped_height() {
+    let css = include_str!("../../static/style.css");
+    let rest = &css[css.find("\n.labels-suggestions {").expect("rule")..];
+    let rule = &rest[..rest.find('}').expect("end")];
+    assert!(rule.contains("max-height: 8rem"), "{rule}");
+    assert!(rule.contains("overflow-y: auto"), "{rule}");
+}
+
 const TEXT_GLYPHS: [&str; 6] = ["☰", "⋮", "&#9776;", "&#8942;", "&vellip;", "&#x22ee;"];
 
 #[tokio::test]
