@@ -11735,7 +11735,7 @@
       var order = [];
       var byKey = {};
       entries.forEach(function (e) {
-        var key = e.day_key || '';
+        var key = LocalTime.dayOf(e.started_at, e.day_key) || '';
         if (!byKey[key]) { byKey[key] = []; order.push(key); }
         byKey[key].push(e);
       });
@@ -11797,7 +11797,7 @@
             : e.kind === 'short_break' ? 'Short break'
             : e.kind === 'long_break' ? 'Long break' : 'Manually added time';
         rows.push([
-          e.day_key, e.task_name, e.board_name || '', e.kind,
+          LocalTime.dayOf(e.started_at, e.day_key), e.task_name, e.board_name || '', e.kind,
           fmtDuration(e.minutes), LocalTime.span(e.started_at, e.ended_at, e.time_range), status, e.note || '',
         ]);
       });

@@ -106,11 +106,18 @@ var LocalTime = (function () {
     return isNaN(at) ? fallback : write('clock', at, Date.now(), undefined, prefs.hour12);
   }
 
+  function dayOf(iso, fallback, zone) {
+    const at = Date.parse(iso);
+    if (isNaN(at)) return fallback;
+    const p = parts(at, zone);
+    return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
+  }
+
   function use(next) {
     prefs = next;
   }
 
-  return { use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf };
+  return { use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf, dayOf: dayOf };
 })();
 
 function isoDate(d) {

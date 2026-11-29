@@ -28,6 +28,11 @@ LocalTime.use({ hour12: false });
 check('clockOf a date, 24h', LocalTime.clockOf(afternoon, 'x'), '15:05');
 check('clockOf an invalid date falls back', LocalTime.clockOf(new Date(NaN), 'x'), 'x');
 LocalTime.use({ hour12: true });
+check('dayOf follows the zone', LocalTime.dayOf('2026-10-02T02:30:00Z', 'x', chicago), '2026-10-01');
+check('dayOf in utc', LocalTime.dayOf('2026-10-02T02:30:00Z', 'x', 'UTC'), '2026-10-02');
+check('dayOf pads a single-digit month', LocalTime.dayOf('2026-03-05T02:30:00Z', 'x', chicago), '2026-03-04');
+check('dayOf crosses the year boundary', LocalTime.dayOf('2026-01-01T03:00:00Z', 'x', chicago), '2025-12-31');
+check('dayOf falls back for a bad instant', LocalTime.dayOf('nope', '2026-10-05', chicago), '2026-10-05');
 check('span', LocalTime.writeSpan(due, due + 25 * 60000, now, chicago, true), '3:30 PM - 3:55 PM');
 
 function element(attrs) {
