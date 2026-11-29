@@ -1761,6 +1761,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 403, 403],
     ),
     (
+        Method::PUT,
+        "/api/boards/:id/limit-mode",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
         Method::GET,
         "/api/boards/:id/members",
         BoardRole::Viewer,

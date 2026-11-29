@@ -425,6 +425,13 @@ impl Fixture {
         &self.token
     }
 
+    pub(crate) fn token_of(&self, scope: AuthScope) -> String {
+        let name = format!("scoped-{}", uuid::Uuid::new_v4());
+        let (record, raw) = new_api_token_record(&self.admin, &name, scope, None);
+        self.db.create_api_token(&record).expect("token");
+        raw
+    }
+
     pub(crate) async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
         call_bearer(&self.app, &self.token, method, uri, body).await
     }
@@ -1546,6 +1553,7 @@ pub(crate) fn uri(class: RouteClass, path: &str, main: &Ids, sub: &Ids) -> Strin
 pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Payload> {
     let json = match (method, path) {
         (&Method::PUT, "/api/boards/:id/config") => json!({"legend_visible": true}),
+        (&Method::PUT, "/api/boards/:id/limit-mode") => json!({"limit_mode": "refuse"}),
         (&Method::PUT, "/api/boards/:id/members") => {
             json!({"username": body_ids.handle, "role": "viewer"})
         }

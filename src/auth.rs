@@ -1218,6 +1218,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::BoardsConfigure,
     ),
     (
+        Method::PUT,
+        "/api/boards/:id/limit-mode",
+        Permission::ColumnsEdit,
+    ),
+    (
         Method::GET,
         "/api/boards/:id/label-settings",
         Permission::BoardsRead,
@@ -2590,6 +2595,11 @@ mod tests {
         (Method::POST, "/api/boards", AuthScope::Provision),
         (Method::DELETE, "/api/boards/:id", AuthScope::Admin),
         (Method::PUT, "/api/boards/:id/config", AuthScope::Admin),
+        (
+            Method::PUT,
+            "/api/boards/:id/limit-mode",
+            AuthScope::Provision,
+        ),
         (Method::POST, "/api/boards/:id/fields", AuthScope::Provision),
         (Method::PATCH, "/api/fields/:id", AuthScope::Provision),
         (Method::DELETE, "/api/fields/:id", AuthScope::Admin),

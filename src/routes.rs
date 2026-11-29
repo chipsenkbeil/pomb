@@ -326,6 +326,7 @@ pub fn router(state: AppState) -> Router {
             get(get_board_detail).delete(delete_board_api),
         )
         .route("/api/boards/:id/config", put(update_board_config))
+        .route("/api/boards/:id/limit-mode", put(set_board_limit_mode))
         .route("/api/boards/:id/owner", put(change_board_owner))
         .route(
             "/api/boards/:id/members",
@@ -1312,6 +1313,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (Method::GET, "/api/boards/:id", Rc::Board, Wr::No),
         (Method::DELETE, "/api/boards/:id", Rc::Board, Wr::Exempt),
         (Method::PUT, "/api/boards/:id/config", Rc::Board, Wr::Grows),
+        (
+            Method::PUT,
+            "/api/boards/:id/limit-mode",
+            Rc::Board,
+            Wr::Grows,
+        ),
         (Method::GET, "/api/boards/:id/members", Rc::Board, Wr::No),
         (Method::PUT, "/api/boards/:id/members", Rc::Board, Wr::Grows),
         (
@@ -23273,6 +23280,62 @@ async fn update_board_config(
     }))
 }
 
+#[derive(Deserialize, ToSchema)]
+struct LimitModeInput {
+    /// How the board enforces its column and group limits: `warn` lets a move over a limit through
+    /// with a warning, `refuse` refuses it unless it passes force. Any other value answers 400.
+    limit_mode: LimitMode,
+}
+
+#[derive(Serialize, ToSchema)]
+struct LimitModeView {
+    /// How the board enforces its column and group limits: `warn` or `refuse`.
+    limit_mode: LimitMode,
+}
+
+/// Sets how the board enforces its column and group limits. A token holding `columns.edit` may
+/// set `refuse`, and setting `warn` also needs `boards.configure`.
+#[utoipa::path(
+    put,
+    path = "/api/boards/{id}/limit-mode",
+    operation_id = "set_board_limit_mode",
+    tag = "Boards",
+    params(("id" = String, Path, description = "Board id")),
+    request_body = LimitModeInput,
+    responses(
+        (status = 200, description = "The board's limit mode", body = LimitModeView),
+        (status = 400, description = "A limit_mode other than warn or refuse"),
+        (status = 403, description = "`permission_denied`: the token lacks `columns.edit`, or asks for `warn` and lacks `boards.configure`"),
+        (status = 404, description = "Board not found"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn set_board_limit_mode(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<LimitModeView>, AppError> {
+    let input: LimitModeInput = parse_body(&headers, body).await?;
+    if input.limit_mode == LimitMode::Warn && !user.has(Permission::BoardsConfigure) {
+        return Err(AppError::permission_denied(Permission::BoardsConfigure));
+    }
+    let db = &account;
+    let board = found(db.board(&id), "board not found")?;
+    let mut updates = serde_json::Map::new();
+    updates.insert(
+        LIMIT_MODE_KEY.to_string(),
+        serde_json::Value::String(input.limit_mode.as_str().to_string()),
+    );
+    db.set_board_config(&board, &updates)
+        .map_err(AppError::from)?;
+    let board = found(db.board(&id), "board not found")?;
+    Ok(Json(LimitModeView {
+        limit_mode: board.row().limit_mode(),
+    }))
+}
+
 /// Returns the board's column rules: the labels that lock a task against API tokens and, by column
 /// id, what a task must have to enter that column.
 #[utoipa::path(
@@ -31263,6 +31326,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         upload_avatar,
         delete_board_api,
         update_board_config,
+        set_board_limit_mode,
         list_board_members,
         set_board_member,
         remove_board_member,
@@ -31744,6 +31808,9 @@ mod passkey_tests;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+#[cfg(test)]
+mod limit_mode_tests;
 
 #[cfg(test)]
 mod prune_tests;

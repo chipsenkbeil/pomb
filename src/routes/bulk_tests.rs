@@ -5,7 +5,6 @@ use super::test_support::{
     Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call,
 };
 use super::{IF_CLAIM_FENCE, IF_OWNER_FENCE};
-use crate::auth::new_api_token_record;
 use crate::db::{
     BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook, WipCheck,
 };
@@ -809,17 +808,6 @@ async fn bulk_should_queue_one_webhook_event_for_each_changed_task_and_none_for_
 }
 
 impl Fixture {
-    fn token_of(&self, scope: AuthScope) -> String {
-        let (record, token) = new_api_token_record(
-            &self.admin,
-            &format!("scoped-{}", uuid::Uuid::new_v4()),
-            scope,
-            None,
-        );
-        self.db.create_api_token(&record).expect("token");
-        token
-    }
-
     async fn bulk_as(&self, token: &str, board: &str, body: Value) -> Reply {
         let bearer = format!("Bearer {token}");
         let uri = format!("/api/boards/{board}/tasks/bulk");
