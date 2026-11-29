@@ -55,6 +55,7 @@ c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-pa
 git --git-dir="$g" update-ref refs/heads/main "$c"
 rm '@dir@/move-on-lint'
 fi
+if [ -e '@dir@/gate-sleep' ]; then sleep "$(cat '@dir@/gate-sleep')"; fi
 status=passed
 code=0
 if [ -e '@dir@/fail-'"$1" ]; then status=failed; code=1; fi
@@ -345,14 +346,18 @@ local function advance_remote_main(fix, name)
     git(other, "push", "-q", "origin", "HEAD:refs/heads/main")
 end
 
-local function land_in(fix, dir, argv, env)
+local function land_env(fix, env)
     local vars = home_env(fix.dir)
     vars.TMPDIR = fix.dir
     vars.PATH = fix.dir .. "/bin:" .. devos.getenv("PATH")
     for name, value in pairs(env or {}) do
         vars[name] = value
     end
-    return testenv.command(dir, argv, { env = vars })
+    return vars
+end
+
+local function land_in(fix, dir, argv, env)
+    return testenv.command(dir, argv, { env = land_env(fix, env) })
 end
 
 local function land(fix, commit, env)
@@ -361,16 +366,71 @@ end
 
 local STUB_SLEEP = [=[
 echo "$*" >>'@dir@/sleeps'
-[ -e '@dir@/keep-lock' ] || rm -f '@dir@/work/.dev/release.lock'
 ]=]
+
+local WAIT_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2" }
+local BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "0.4" }
+local POLL_SECS = 0.05
+local MARKER_WAIT_SECS = 30
+local LAND_WAIT_SECS = 60
+local TERM_WAIT_SECS = 10
+local LOCK_HOLD_SECS = 0.7
+local TERM_EXIT = 143
 
 local function lock_path(fix)
     return fix.work .. "/.dev/release.lock"
 end
 
+local function land_lock_path(fix)
+    return fix.work .. "/.dev/land.lock"
+end
+
 local function hold_lock(fix, pid)
-    stub(fix.dir, "sleep", STUB_SLEEP)
     assert(fs.write(lock_path(fix), ("batch=9 pid=%d\n"):format(pid)))
+end
+
+local function wait_until(ready, secs)
+    for _ = 1, math.ceil(secs / POLL_SECS) do
+        if ready() then
+            return true
+        end
+        devos.nap(POLL_SECS)
+    end
+    return ready()
+end
+
+local function land_output(fix)
+    return fs.read(fix.dir .. "/land-out") or ""
+end
+
+local function land_spawn(fix, commit, env)
+    return assert(devos.spawn({ runtime.exe, "land", commit, "--card", CARD }, {
+        cwd = fix.work,
+        env = land_env(fix, env),
+        stdout = fix.dir .. "/land-out",
+        stderr = fix.dir .. "/land-err",
+    }))
+end
+
+local function land_waiting(fix, proc, marker)
+    local seen = wait_until(function()
+        return land_output(fix):find(marker, 1, true) ~= nil
+    end, MARKER_WAIT_SECS)
+    if not seen then
+        proc:kill()
+    end
+    t.ok(seen, land_output(fix))
+end
+
+local function land_released(fix, commit, env, marker, release)
+    local proc = land_spawn(fix, commit, env)
+    land_waiting(fix, proc, marker)
+    release()
+    local code = proc:wait(LAND_WAIT_SECS)
+    if code == nil then
+        proc:kill()
+    end
+    return land_output(fix), code, fs.read(fix.dir .. "/land-err") or ""
 end
 
 local function dead_pid()
@@ -1088,10 +1148,17 @@ t.test("land should wait for the release lock before applying", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     hold_lock(fix, devos.getpid())
-    local out, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local out, code, err = land_released(
+        fix,
+        cand,
+        WAIT_ENV,
+        "Waiting for the release of batch 9",
+        function()
+            fs.remove(lock_path(fix))
+        end
+    )
     t.ok(code == 0, err)
     t.ok(out:find("Waiting for the release of batch 9", 1, true), out)
-    t.eq(#lines(fix, "sleeps"), 1)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     t.ok(not fs.exists(lock_path(fix)))
     done(fix)
@@ -1101,12 +1168,10 @@ t.test("land should give up when the release lock outlasts the wait bound", func
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     hold_lock(fix, devos.getpid())
-    mark(fix, "keep-lock")
     local before = remote_main(fix)
-    local env = { POMB_LAND_WAIT_INTERVAL = "1", POMB_LAND_WAIT_BOUND = "2" }
-    local _, code, err = land(fix, cand, env)
+    local _, code, err = land(fix, cand, BOUND_ENV)
     t.ok(code ~= 0)
-    t.ok(err:find("still held the release lock after 2 seconds", 1, true), err)
+    t.ok(err:find("still held the release lock after 0.4 seconds", 1, true), err)
     t.eq(#lines(fix, "calls"), 0)
     t.eq(remote_main(fix), before)
     done(fix)
@@ -1119,7 +1184,6 @@ t.test("land should take over a stale lock from a dead process", function()
     local out, code, err = land(fix, cand)
     t.ok(code == 0, err)
     t.ok(out:find("is gone, so it is taken over", 1, true), out)
-    t.eq(#lines(fix, "sleeps"), 0)
     t.ok(not fs.exists(lock_path(fix)))
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     done(fix)
@@ -1128,9 +1192,16 @@ end)
 t.test("land should apply again when a release takes the lock during its gates", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
-    stub(fix.dir, "sleep", STUB_SLEEP)
     assert(fs.write(fix.dir .. "/lock-on-lint", tostring(devos.getpid())))
-    local out, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local out, code, err = land_released(
+        fix,
+        cand,
+        WAIT_ENV,
+        "Waiting for the release of batch 9",
+        function()
+            fs.remove(lock_path(fix))
+        end
+    )
     t.ok(code == 0, err)
     t.ok(out:find("A release took the land lock while the gates ran", 1, true), out)
     eq_list(lines(fix, "calls"), { "lint", "test", "lint", "test" })
@@ -1139,32 +1210,27 @@ t.test("land should apply again when a release takes the lock during its gates",
     done(fix)
 end)
 
-local function land_lock_path(fix)
-    return fix.work .. "/.dev/land.lock"
+local function land_lock_marker()
+    return "Waiting for the land of card other (pid " .. devos.getpid() .. ")"
 end
-
-local STUB_LAND_SLEEP = [=[
-echo "$*" >>'@dir@/sleeps'
-git --git-dir='@dir@/remote.git' rev-parse main >>'@dir@/during'
-[ ! -e '@dir@/work/.dev/worktrees/land-@card@' ] || echo applied >>'@dir@/during'
-[ ! -e '@dir@/calls' ] || echo gated >>'@dir@/during'
-rm -f '@dir@/work/.dev/land.lock'
-]=]
 
 t.test("land should wait while a live land holds the land lock", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
-    stub(fix.dir, "sleep", STUB_LAND_SLEEP)
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
     local before = remote_main(fix)
-    local out, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local during, applied, gated
+    local out, code, err = land_released(fix, cand, WAIT_ENV, land_lock_marker(), function()
+        during = remote_main(fix)
+        applied = fs.exists(fix.work .. "/.dev/worktrees/land-" .. CARD)
+        gated = fs.exists(fix.dir .. "/calls")
+        fs.remove(land_lock_path(fix))
+    end)
     t.ok(code == 0, err)
-    t.ok(
-        out:find("Waiting for the land of card other (pid " .. devos.getpid() .. ")", 1, true),
-        out
-    )
-    t.eq(#lines(fix, "sleeps"), 1)
-    eq_list(lines(fix, "during"), { before })
+    t.ok(out:find(land_lock_marker(), 1, true), out)
+    t.eq(during, before)
+    t.ok(not applied)
+    t.ok(not gated)
     eq_list(lines(fix, "calls"), { "lint", "test" })
     t.eq(#lines(fix, "pushes"), 1)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
@@ -1172,24 +1238,19 @@ t.test("land should wait while a live land holds the land lock", function()
     done(fix)
 end)
 
-local STUB_LAND_SLEEP_TWICE = [=[
-echo "$*" >>'@dir@/sleeps'
-[ ! -e '@dir@/polled' ] || rm -f '@dir@/work/.dev/land.lock'
-echo polled >>'@dir@/polled'
-]=]
-
 t.test("land should print the land lock wait once", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
-    stub(fix.dir, "sleep", STUB_LAND_SLEEP_TWICE)
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
-    local out, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local out, code, err = land_released(fix, cand, WAIT_ENV, land_lock_marker(), function()
+        devos.nap(LOCK_HOLD_SECS)
+        fs.remove(land_lock_path(fix))
+    end)
     t.ok(code == 0, err)
-    local phrase = "Waiting for the land of card other (pid " .. devos.getpid() .. ")"
+    local phrase = land_lock_marker()
     local first = out:find(phrase, 1, true)
     t.ok(first ~= nil, out)
     t.ok(first == nil or not out:find(phrase, first + 1, true), out)
-    t.eq(#lines(fix, "sleeps"), 2)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     t.ok(not fs.exists(land_lock_path(fix)))
     done(fix)
@@ -1198,18 +1259,20 @@ end)
 t.test("land notes the land lock wait", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
-    stub(fix.dir, "sleep", STUB_LAND_SLEEP)
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
-    local _, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local _, code, err = land_released(fix, cand, WAIT_ENV, land_lock_marker(), function()
+        fs.remove(land_lock_path(fix))
+    end)
     t.ok(code == 0, err)
-    t.eq(
-        lines(fix, "notes")[1],
-        "board note "
-            .. CARD
-            .. " landed "
-            .. remote_main(fix)
-            .. " on origin/main, waited 1 s for the land lock"
-    )
+    local prefix = "board note "
+        .. CARD
+        .. " landed "
+        .. remote_main(fix)
+        .. " on origin/main, waited "
+    local note = lines(fix, "notes")[1]
+    t.eq(note:sub(1, #prefix), prefix)
+    local waited = tonumber(note:match("^([%d.]+) s for the land lock$", #prefix + 1))
+    t.ok(waited ~= nil and waited > 0, note)
     done(fix)
 end)
 
@@ -1232,13 +1295,14 @@ end)
 t.test("land should give up when the land lock outlasts the wait bound", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
-    stub(fix.dir, "sleep", "echo \"$*\" >>'@dir@/sleeps'\n")
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
     local before = remote_main(fix)
-    local env = { POMB_LAND_WAIT_INTERVAL = "1", POMB_LAND_WAIT_BOUND = "2" }
-    local _, code, err = land(fix, cand, env)
+    local _, code, err = land(fix, cand, BOUND_ENV)
     t.ok(code ~= 0)
-    t.ok(err:find("The land of card other still held the land lock after 2 seconds", 1, true), err)
+    t.ok(
+        err:find("The land of card other still held the land lock after 0.4 seconds", 1, true),
+        err
+    )
     t.eq(#lines(fix, "calls"), 0)
     t.eq(remote_main(fix), before)
     t.ok(fs.read(land_lock_path(fix)):find("card=other", 1, true))
@@ -1252,7 +1316,6 @@ t.test("land should take over a land lock naming a dead pid and drop it after la
     local out, code, err = land(fix, cand)
     t.ok(code == 0, err)
     t.ok(out:find("The land lock of card other names a process that is gone", 1, true), out)
-    t.eq(#lines(fix, "sleeps"), 0)
     t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     t.ok(not fs.exists(land_lock_path(fix)))
     done(fix)
@@ -1289,6 +1352,41 @@ t.test("land should drop the land lock between attempts when main moved", functi
     done(fix)
 end)
 
+t.test("land should exit on term while waiting for the land lock", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(devos.getpid())))
+    local before = remote_main(fix)
+    local proc = land_spawn(fix, cand, { POMB_LAND_WAIT_INTERVAL = "30" })
+    land_waiting(fix, proc, land_lock_marker())
+    proc:kill()
+    t.eq(proc:wait(TERM_WAIT_SECS), TERM_EXIT)
+    t.eq(remote_main(fix), before)
+    t.ok(fs.read(land_lock_path(fix)):find("card=other", 1, true))
+    done(fix)
+end)
+
+t.test("land should drop the land lock when terminated", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(fix.dir .. "/gate-sleep", "3"))
+    local before = remote_main(fix)
+    local proc = land_spawn(fix, cand)
+    local held = wait_until(function()
+        local text = fs.read(land_lock_path(fix)) or ""
+        return text:find("card=" .. CARD, 1, true) ~= nil and fs.exists(fix.dir .. "/calls")
+    end, MARKER_WAIT_SECS)
+    if not held then
+        proc:kill()
+    end
+    t.ok(held, land_output(fix))
+    proc:kill()
+    t.eq(proc:wait(TERM_WAIT_SECS), TERM_EXIT)
+    t.ok(not fs.exists(land_lock_path(fix)))
+    t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
 t.test("land should apply on the main a release pushed while it waited", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
@@ -1296,17 +1394,17 @@ t.test("land should apply on the main a release pushed while it waited", functio
     assert(fs.write(fix.dir .. "/other/released.txt", "released"))
     git(fix.dir .. "/other", "add", ".")
     git(fix.dir .. "/other", "commit", "-q", "-m", "release batch 9")
-    stub(
-        fix.dir,
-        "sleep",
-        [=[
-echo "$*" >>'@dir@/sleeps'
-rm -f '@dir@/work/.dev/release.lock'
-git -C '@dir@/other' push -q origin HEAD:refs/heads/main
-]=]
-    )
     assert(fs.write(lock_path(fix), ("batch=9 pid=%d\n"):format(devos.getpid())))
-    local out, code, err = land(fix, cand, { POMB_LAND_WAIT_INTERVAL = "1" })
+    local out, code, err = land_released(
+        fix,
+        cand,
+        WAIT_ENV,
+        "Waiting for the release of batch 9",
+        function()
+            git(fix.dir .. "/other", "push", "-q", "origin", "HEAD:refs/heads/main")
+            fs.remove(lock_path(fix))
+        end
+    )
     t.ok(code == 0, err)
     t.ok(out:find("Waiting for the release of batch 9", 1, true), out)
     eq_list(lines(fix, "calls"), { "lint", "test" })
