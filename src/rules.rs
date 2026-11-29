@@ -166,6 +166,43 @@ impl ColumnRules {
         })
     }
 
+    /// Returns the labels of `labels` that a move from column `from` to column `to` strips, in
+    /// their order. `to_is_done` says whether the board marks `to` as a Done column. A rule that
+    /// lists no `from` applies to any column the task leaves, and a rule applies to the column it
+    /// enters when `to` lists it, or `into_done` is set and it is a Done column, or both lists are
+    /// empty and `into_done` is off.
+    #[must_use]
+    pub fn strips(&self, from: &str, to: &str, to_is_done: bool, labels: &[String]) -> Vec<String> {
+        let patterns: Vec<String> = self
+            .label_moves
+            .iter()
+            .filter(|rule| rule.from.is_empty() || rule.from.iter().any(|id| id == from))
+            .filter(|rule| {
+                let listed = rule.to.iter().any(|id| id == to);
+                if rule.into_done {
+                    listed || to_is_done
+                } else {
+                    listed || rule.to.is_empty()
+                }
+            })
+            .flat_map(|rule| rule.strip.iter())
+            .map(|pattern| pattern.trim().to_lowercase())
+            .collect();
+        labels
+            .iter()
+            .filter(|label| {
+                let label = label.trim().to_lowercase();
+                patterns
+                    .iter()
+                    .any(|pattern| match pattern.strip_suffix('*') {
+                        Some(prefix) => label.starts_with(prefix),
+                        None => label == *pattern,
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Returns the label move rules with every column id that is not in `column_ids` removed. A
     /// rule whose `from` list loses all its columns, or whose `to` list does without `into_done`
     /// set, is dropped, so it never widens to any column.
@@ -1147,6 +1184,71 @@ mod tests {
             let bag = serde_json::json!({ CONFIG_KEY: ColumnRules::default().to_config_value() });
             assert_eq!(config_without_field(&bag.to_string(), "owner"), None);
             assert_eq!(config_without_field("{}", "owner"), None);
+        }
+    }
+
+    mod strips {
+        use super::*;
+
+        fn labels(items: &[&str]) -> Vec<String> {
+            items.iter().map(|item| (*item).to_string()).collect()
+        }
+
+        fn rules(rule: LabelMove) -> ColumnRules {
+            ColumnRules {
+                label_moves: vec![rule],
+                ..ColumnRules::default()
+            }
+        }
+
+        #[test]
+        fn strips_should_match_case_and_prefixes() {
+            let rules = rules(LabelMove {
+                from: vec!["a".to_string()],
+                strip: labels(&[" Needs:* ", "Blocked"]),
+                ..LabelMove::default()
+            });
+            let held = labels(&["NEEDS:human", "needs:planner", "blocked", "bug", "needsx"]);
+            assert_eq!(
+                rules.strips("a", "b", false, &held),
+                labels(&["NEEDS:human", "needs:planner", "blocked"])
+            );
+        }
+
+        #[test]
+        fn should_apply_only_to_a_listed_source_and_target() {
+            let rules = rules(LabelMove {
+                from: vec!["a".to_string()],
+                to: vec!["b".to_string()],
+                strip: labels(&["x"]),
+                ..LabelMove::default()
+            });
+            let held = labels(&["x"]);
+            assert_eq!(rules.strips("a", "b", false, &held), held);
+            assert!(rules.strips("c", "b", false, &held).is_empty());
+            assert!(rules.strips("a", "c", true, &held).is_empty());
+        }
+
+        #[test]
+        fn should_apply_into_done_and_to_any_column_when_none_is_listed() {
+            let held = labels(&["x"]);
+            let into_done = rules(LabelMove {
+                into_done: true,
+                strip: labels(&["x"]),
+                ..LabelMove::default()
+            });
+            assert_eq!(into_done.strips("a", "d", true, &held), held);
+            assert!(into_done.strips("a", "b", false, &held).is_empty());
+            let anywhere = rules(LabelMove {
+                strip: labels(&["x"]),
+                ..LabelMove::default()
+            });
+            assert_eq!(anywhere.strips("a", "b", false, &held), held);
+            assert!(
+                ColumnRules::default()
+                    .strips("a", "b", true, &held)
+                    .is_empty()
+            );
         }
     }
 

@@ -10360,6 +10360,14 @@ impl Db {
             return Ok(QuestionWrite::Done(Box::new(comment)));
         };
         let moved = Self::move_for_question(&txn, task_id, to, actor)?;
+        if moved.moved()
+            && let Some(mut task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)?
+            && !task.labels.iter().any(|label| label == NEEDS_HUMAN_LABEL)
+        {
+            add_needs_human(&mut task, actor);
+            let mut tbl = txn.open_table(TASKS)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+        }
         QuestionWrite::commit_if_moved(txn, moved, comment)
     }
 
@@ -12938,6 +12946,24 @@ impl Db {
                 change.to.as_deref().unwrap_or("(none)")
             );
             push_change_event(&mut moved, HistoryKind::BoardUpdated, detail, actor, change);
+        }
+        if column_id != old_column_id && !moved.labels.is_empty() {
+            let rules = txn_read_one::<BoardRow>(txn, BOARDS, &target.board_id)?
+                .map(|board| rules::ColumnRules::from_config(&board.config_json))
+                .unwrap_or_default();
+            let stripped = rules.strips(&old_column_id, column_id, target.is_done, &moved.labels);
+            if !stripped.is_empty() {
+                let before = moved.labels.clone();
+                moved.labels.retain(|label| !stripped.contains(label));
+                let (detail, change) = labels_event(&before, &moved.labels);
+                push_change_event(
+                    &mut moved,
+                    HistoryKind::LabelsUpdated,
+                    detail,
+                    actor,
+                    change,
+                );
+            }
         }
         if new_swimlane_id != old_swimlane_id {
             let lane_name = |lane_id: Option<&str>| -> DbResult<Option<String>> {

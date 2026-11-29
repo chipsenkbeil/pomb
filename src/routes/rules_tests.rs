@@ -18,7 +18,8 @@ use crate::db::{
     BootstrapToken, ColumnKind, ColumnPatch, Db, NewComment, QuestionGuard, QuestionWrite,
 };
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, ColumnStage, CommentQuestion, QuestionChoice,
+    API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, ColumnStage, CommentQuestion,
+    HistoryKind, QuestionChoice,
 };
 use crate::permissions::{Permission, STANDARD_ROLES};
 
@@ -2445,5 +2446,142 @@ mod outcomes_lock {
         let (status, page) = fx.call(Who::Session, "GET", &uri, Body::Empty).await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert!(page.contains("<code>outcomes.edit_locked</code>"), "{page}");
+    }
+}
+
+mod label_moves {
+    use super::*;
+
+    async fn move_task(fx: &Fixture, who: Who, task: &str, column: &str) {
+        let uri = format!("/api/tasks/{task}/move");
+        let (status, text) = fx
+            .json(who, "POST", &uri, json!({"column_id": column}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+
+    fn labels_of(fx: &Fixture, task: &str) -> Vec<String> {
+        fx.db.task(task).expect("read").expect("task").labels
+    }
+
+    #[tokio::test]
+    async fn move_into_done_should_strip_needs_labels() {
+        let fx = Fixture::new();
+        let rules = json!({"label_moves": [{"into_done": true, "strip": ["needs:*"]}]});
+        assert_eq!(fx.put_rules(rules).await, StatusCode::OK);
+        let task = fx
+            .task(
+                &fx.stages["verify"],
+                json!({"labels": ["Needs:Lead", "bug"]}),
+            )
+            .await;
+        move_task(&fx, Who::Token, &task, &fx.stages["done"]).await;
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.labels, vec!["bug".to_string()]);
+        let event = row.history.last().expect("event");
+        assert_eq!(event.kind, HistoryKind::LabelsUpdated);
+        assert_eq!(event.from.as_deref(), Some("Needs:Lead, bug"));
+        assert_eq!(event.to.as_deref(), Some("bug"));
+        assert_eq!(event.actor, API_TOKEN_ACTOR);
+    }
+
+    #[tokio::test]
+    async fn move_out_of_a_listed_column_should_strip_prefix_labels() {
+        let fx = Fixture::new();
+        let blocked = &fx.stages["blocked"];
+        let rule = json!({"from": [blocked], "strip": ["needs:*"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        for who in [Who::Session, Who::Token] {
+            let task = fx
+                .task(blocked, json!({"labels": ["needs:planner", "keep"]}))
+                .await;
+            move_task(&fx, who, &task, &fx.ready).await;
+            assert_eq!(labels_of(&fx, &task), vec!["keep".to_string()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn move_should_leave_labels_without_a_matching_rule() {
+        let fx = Fixture::new();
+        let rule = json!({"from": [fx.stages["blocked"]], "strip": ["needs:*"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        let held = vec!["needs:planner".to_string(), "keep".to_string()];
+        let task = fx.task(&fx.backlog, json!({"labels": held})).await;
+        let before = fx
+            .db
+            .task(&task)
+            .expect("read")
+            .expect("task")
+            .history
+            .len();
+        move_task(&fx, Who::Token, &task, &fx.ready).await;
+        move_task(&fx, Who::Token, &task, &fx.ready).await;
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.labels, held);
+        assert!(
+            row.history
+                .iter()
+                .skip(before)
+                .all(|event| event.kind != HistoryKind::LabelsUpdated)
+        );
+    }
+
+    #[tokio::test]
+    async fn move_within_a_column_should_leave_labels_under_a_matching_rule() {
+        let fx = Fixture::new();
+        let rule = json!({"from": [fx.ready], "strip": ["needs:*"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        let held = vec!["needs:planner".to_string()];
+        let task = fx.task(&fx.ready, json!({"labels": held})).await;
+        move_task(&fx, Who::Token, &task, &fx.ready).await;
+        assert_eq!(labels_of(&fx, &task), held);
+    }
+
+    #[tokio::test]
+    async fn move_to_another_board_should_use_only_the_destination_rules() {
+        let fx = Fixture::new();
+        let rule = json!({"from": [fx.ready], "strip": ["x"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        let other = fx.db.create_board(&fx.owner, "Other").expect("board");
+        let column = fx
+            .db
+            .create_column(&other, TEST_READY_COLUMN, None)
+            .expect("column");
+        let mut config = serde_json::Map::new();
+        let stored = json!({"label_moves": [{"strip": ["y"]}]});
+        config.insert("column_rules".to_string(), stored);
+        fx.db.set_board_config(&other, &config).expect("config");
+        let task = fx.task(&fx.ready, json!({"labels": ["x", "y"]})).await;
+        fx.db.move_task(&task, &column, None, 0.0).expect("move");
+        assert_eq!(labels_of(&fx, &task), vec!["x".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn question_should_keep_the_label_it_adds_when_a_rule_strips_the_source_column() {
+        let fx = Fixture::new();
+        let rule = json!({"from": [fx.ready], "strip": ["needs:*"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        let task = fx.task(&fx.ready, json!({})).await;
+        let uri = format!("/api/tasks/{task}/comments");
+        let (status, text) = fx.json(Who::Token, "POST", &uri, fx.question()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.column_id, fx.stages["blocked"]);
+        assert_eq!(row.labels, vec!["needs:human".to_string()]);
     }
 }
