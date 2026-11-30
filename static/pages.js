@@ -260,7 +260,7 @@
       .then(function (roles) {
         return loadJson('/api/v1/auth/permissions').then(function (all) {
           catalog = TokenForm.deviceCatalog(all, requested);
-          picker = mountPermissionPicker(pickerBox, catalog, TokenForm.deviceRoles(all, roles, requested));
+          picker = mountPermissionPicker(pickerBox, catalog, TokenForm.deviceRoles(all, roles, requested), { requested: requested });
           picker.start(requested, pickerBox.dataset.role || null);
         });
       })
@@ -592,6 +592,12 @@
       return TokenForm.withRequired(catalog, role.permissions.filter(function (name) {
         return catalog.some(function (item) { return item.name === name; });
       }));
+    },
+    roleLeaves: function (catalog, requested, role) {
+      const held = TokenForm.roleHeld(catalog, role);
+      return catalog
+        .filter((item) => requested.indexOf(item.name) >= 0 && held.indexOf(item.name) < 0)
+        .map((item) => item.description);
     },
     matches: function (catalog, held, roles) {
       return roles.filter(function (role) {
@@ -1041,6 +1047,7 @@
 
   function mountPermissionPicker(root, catalog, roles, options) {
     const showActAs = !options || options.actAs !== false;
+    const requested = options && options.requested;
     var areas = TokenForm.areas(catalog);
     var held = [];
     var listed = [];
@@ -1297,8 +1304,14 @@
         actLabel.htmlFor = root.id + '-role';
         act.appendChild(actLabel);
         act.appendChild(actAsButton());
-        if (role) act.appendChild(pickerEl('p', 'pk-hint', 'The token acts as this role, and its comments, moves and time show the role’s name.'));
-        else if (hint) act.appendChild(pickerEl('p', 'pk-hint', hint));
+        if (role) {
+          act.appendChild(pickerEl('p', 'pk-hint', 'The token acts as this role, and its comments, moves and time show the role’s name.'));
+          const leaves = requested ? TokenForm.roleLeaves(catalog, requested, role) : [];
+          if (leaves.length) {
+            const items = leaves.map((text) => text.replace(/\.$/, ''));
+            act.appendChild(pickerEl('p', 'pk-hint', 'Role ' + role.name + ' leaves out: ' + items.join(', ') + '.'));
+          }
+        } else if (hint) act.appendChild(pickerEl('p', 'pk-hint', hint));
         root.appendChild(act);
       }
 

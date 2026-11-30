@@ -112,6 +112,17 @@ var named = TokenForm.sync(catalog, ['boards.read', 'tasks.read'], roles, 'relea
 check('a role name picks between two matching roles', [named.role.name, named.hint], ['release', '']);
 check('a role without the required permission holds it once chosen',
   TokenForm.roleHeld(catalog, noRead[0]), ['tasks.read', 'boards.read']);
+check('role_leaves lists nothing for a role that covers the request',
+  TokenForm.roleLeaves(catalog, ['boards.read', 'tasks.read'], { name: 'reviewer', permissions: ['boards.read', 'tasks.read', 'tasks.bin'] }), []);
+check('role_leaves lists the descriptions of two dropped items in catalog order',
+  TokenForm.roleLeaves(catalog, ['tasks.read', 'columns.create', 'boards.create'],
+    { name: 'lead', permissions: ['tasks.read'] }),
+  ['Make boards.', 'Make columns.']);
+check('role_leaves judges a custom role by its own permissions and ignores unrequested ones',
+  TokenForm.roleLeaves(catalog, ['tasks.read', 'tasks.create'],
+    { name: 'custom', permissions: ['tasks.create', 'gone.away', 'tasks.bin'] }), ['Read tasks.']);
+check('role_leaves never lists the required permission or a name outside the catalog',
+  TokenForm.roleLeaves(catalog, ['boards.read', 'nope'], { name: 'bare', permissions: [] }), []);
 check('an unknown role name between two matches stays Custom with the hint',
   TokenForm.sync(catalog, ['boards.read', 'tasks.read'], roles, 'gone').hint,
   'These rows match the roles reviewer and release.');

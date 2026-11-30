@@ -74,6 +74,26 @@ check('role_picker_act_as_absent_keeps_the_menu: the Permissions heading shows',
 check('role_picker_act_as_absent_keeps_the_menu: the Add permissions button shows', withMenu.indexOf('Add permissions') >= 0, true);
 check('role_picker_act_as_true_keeps_the_menu: Act as text shows', withTrueMenu.indexOf('Act as') >= 0, true);
 
+const leavesCatalog = catalog.concat([
+  { name: 'tasks.create', group: 'tasks', description: 'Create tasks.', presets: ['work'] },
+  { name: 'boards.create', group: 'boards', description: 'Make boards.', presets: ['lead'] },
+]);
+const reviewer = { id: 'r1', name: 'reviewer', permissions: ['tasks.read'] };
+const mountedFor = (...options) => {
+  const root = new Node('div');
+  root.id = 'picker';
+  const picker = mountPermissionPicker(root, leavesCatalog, [reviewer], ...options);
+  picker.start(['boards.read', 'tasks.read']);
+  return root.textContent;
+};
+const asked = ['tasks.read', 'tasks.create', 'boards.create'];
+check('role_picker_leaves_hint: a requested set shows what the role leaves out',
+  mountedFor({ requested: asked }).indexOf('Role reviewer leaves out: Create tasks, Make boards.') >= 0, true);
+check('role_picker_leaves_hint: no requested set shows no leaves hint',
+  mountedFor().indexOf('leaves out') >= 0, false);
+check('role_picker_leaves_hint: a request the role covers shows no leaves hint',
+  mountedFor({ requested: ['tasks.read'] }).indexOf('leaves out') >= 0, false);
+
 const roleCardMounts = src.split("mountPermissionPicker(card.querySelector('.role-picker'), catalog, [], { actAs: false })").length - 1;
 const freshCardMounts = src.split("mountPermissionPicker(freshCard.querySelector('.role-picker'), catalog, [], { actAs: false })").length - 1;
 check('role_picker_act_as_role_cards_opt_out: the existing role cards pass actAs false', roleCardMounts, 1);
