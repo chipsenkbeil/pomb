@@ -2,7 +2,7 @@ id: test-fn-prefix
 language: rust
 severity: error
 message: Name a test in the should form, such as `<subject>_should_<behavior>`, never with a `test_` prefix.
-note: "style/references/rust.md, Testing."
+note: "testing/SKILL.md, T-X2. Name a test as a sentence about the behavior."
 rule:
   kind: function_item
   has:

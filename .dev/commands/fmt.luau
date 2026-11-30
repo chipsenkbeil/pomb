@@ -1,6 +1,6 @@
 --!strict
 local dev_command = require("@dev/command")
-local lintset: any = require("@dev/lintset")
+local lintset = require("@dev/lintset")
 local dev_os = require("@dev/os")
 
 type Ctx = {
@@ -17,15 +17,19 @@ Nightly rustfmt formats the Rust workspace, stylua formats the Lua under `.dev` 
 `//` one-liner then loses its trailing period. Nightly is needed for the unstable rustfmt.toml
 options.]],
     group = "Check your work",
+    see_also = { "conventions" },
     patch = { job = "fmt", file = "fmt.patch" },
     run = function(_: unknown, _: unknown, ctx: Ctx): number
+        -- Start from the project root
         local root = ctx.root
 
+        -- Format the Rust sources with nightly rustfmt
         local code = dev_os.run({ "cargo", "+nightly", "fmt" }, { cwd = root })
         if code ~= 0 then
             return code or 1
         end
 
+        -- Format the dev Lua files with stylua
         local run = lintset.new(ctx)
         local dev_lua = run:dev_lua()
         if #dev_lua > 0 then
@@ -36,6 +40,7 @@ options.]],
             end
         end
 
+        -- Strip the period from each one-line comment
         for _, file in ipairs(run:files({ "*.rs" })) do
             local ok, err = lintset.fix_comment_periods(root, file)
             if not ok then

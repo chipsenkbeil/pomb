@@ -2,7 +2,7 @@
 local dev_command = require("@dev/command")
 local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
-local lintset: any = require("@dev/lintset")
+local lintset = require("@dev/lintset")
 
 type Ctx = {
     ---absolute path of the project root
@@ -11,8 +11,7 @@ type Ctx = {
     verbose: number,
 }
 
----lintset exports no type, so this takes the one that lintset.new returns
-type Lint = typeof(lintset.new({ root = "", verbose = 0 }))
+type Lint = lintset.Lint
 
 local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
@@ -46,22 +45,62 @@ type Hit = {
     text: string,
 }
 
+local ANNOTATION = [[^\s*---@(class|field|alias|enum|type)\b]]
+
 local lint: Lint
 local root: string
 local rs_files: { string }
 
 local function grep(regex: string, files: { string }): { Hit }
-    -- lintset returns untyped hits
-    return lint:grep(regex, files) :: { Hit }
+    return lint:grep(regex, files)
 end
 
 local function files_of(globs: { string }): { string }
-    -- lintset returns an untyped list
-    return lint:files(globs) :: { string }
+    return lint:files(globs)
 end
 
 local function read(file: string): string
     return fs.read(fs.join(root, file)) or ""
+end
+
+local function directive_problems(text: string): { string }
+    -- Split the text into lines
+    local lines: { string } = {}
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        lines[#lines + 1] = line
+    end
+    local problems: { string } = {}
+
+    -- Check the directive on line 1 and the reason line under a nonstrict one
+    local directive = lines[1] or ""
+    if directive == "--!nonstrict" then
+        if not (lines[2] or ""):find("^%-%- %S") then
+            problems[#problems + 1] =
+                "1: --!nonstrict has no reason line under it, write one or use --!strict"
+        end
+    elseif directive ~= "--!strict" then
+        problems[#problems + 1] =
+            "1: no --!strict directive, open the file with --!strict or --!nonstrict and a reason"
+    end
+
+    -- Fail every nocheck directive
+    for number, line in ipairs(lines) do
+        if line:find("^%-%-!nocheck") then
+            problems[#problems + 1] = `{number}: --!nocheck is never allowed`
+        end
+    end
+    return problems
+end
+
+local function check_strict_directive(files: { string })
+    lint:step("strict directive")
+    for _, file in ipairs(files) do
+        if file:find("%.luau$") then
+            for _, problem in ipairs(directive_problems(read(file))) do
+                lint:fail("strict directive", `{file}:{problem}`)
+            end
+        end
+    end
 end
 
 local function pattern(name: string, regex: string, message: string)
@@ -451,6 +490,21 @@ return dev_command({
             lint:stanza_headers(file)
         end
         lint.skip_hidden = false
+
+        check_strict_directive(lint:dev_lua())
+
+        if lint:have("rg", "brew install ripgrep", "luau annotations") then
+            lint:step("luau annotations")
+            lint.skip_hidden = true
+            local _, luau_files = lintset.split_lua(lint:all_lua())
+            lint.skip_hidden = false
+            for _, hit in ipairs(lint:grep(ANNOTATION, luau_files)) do
+                lint:fail(
+                    "luau annotations",
+                    `{hit.file}:{hit.line}: a ---@ type line in a .luau file, write a type alias`
+                )
+            end
+        end
 
         lint:standalone()
 

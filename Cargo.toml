@@ -8,33 +8,33 @@ license = "AGPL-3.0-only"
 [workspace]
 
 [workspace.lints.rust]
-warnings = "deny"                        # Tooling: deny warnings at every stage
-missing_debug_implementations = "deny"   # Derives: give a public type Debug
-elided_lifetimes_in_paths = "deny"       # Generics: write '_ for an opaque borrow
-unsafe_code = "deny"                     # Unsafe: only crates in allow-unsafe opt out
+warnings = "deny"                        # coding C-R44: deny warnings at every stage
+missing_debug_implementations = "deny"   # coding C-R19: give a public type Debug
+elided_lifetimes_in_paths = "deny"       # style S-R28: write '_ for an opaque borrow
+unsafe_code = "deny"                     # coding C-R24: only crates in allow-unsafe opt out
 
 [workspace.lints.clippy]
-mod_module_files = "deny"                  # Naming: no mod.rs outside tests/
-unwrap_used = "deny"                       # Errors: unwrap only in tests
-undocumented_unsafe_blocks = "deny"        # Unsafe: SAFETY comment above each block
+mod_module_files = "deny"                  # style S-R15: no mod.rs outside tests/
+unwrap_used = "deny"                       # coding C-R4: unwrap only in tests
+undocumented_unsafe_blocks = "deny"        # coding C-R23: SAFETY comment above each block
 # missing_errors_doc and missing_panics_doc apply to library-register crates only, as a
 # crate-root attribute in each published crate's lib.rs.
-missing_safety_doc = "deny"                # Rustdoc: # Safety section
-return_self_not_must_use = "deny"          # Derives: must_use on builder setters
-double_must_use = "deny"                   # Derives: no must_use on a must_use return type
-must_use_unit = "deny"                     # Derives: no must_use on a unit function
-struct_excessive_bools = "deny"            # Signatures: a mode is an enum
-fn_params_excessive_bools = "deny"         # Signatures: a mode is an enum
-non_std_lazy_statics = "deny"              # Constants: LazyLock, not once_cell
-items_after_test_module = "deny"           # Testing: tests module at the bottom
-needless_lifetimes = "deny"                # Generics: elide lifetimes
-elidable_lifetime_names = "deny"           # Generics: '_ in an impl header
-multiple_unsafe_ops_per_block = "deny"     # Unsafe: one operation per block
-allow_attributes = "deny"                  # Tooling: #[expect], never #[allow]
-allow_attributes_without_reason = "deny"   # Tooling: every #[expect] has a reason
-wrong_self_convention = "deny"             # Naming: as_, to_, into_, is_ by ownership
-io_other_error = "deny"                    # Errors: io::Error::other, not ErrorKind::Other
-disallowed_types = "deny"                  # Tooling: clippy.toml type bans
+missing_safety_doc = "deny"                # style S-R11: # Safety section
+return_self_not_must_use = "deny"          # coding C-R22: must_use on builder setters
+double_must_use = "deny"                   # coding C-R22: no must_use on a must_use return type
+must_use_unit = "deny"                     # coding C-R22: no must_use on a unit function
+struct_excessive_bools = "deny"            # coding C-R7: a mode is an enum
+fn_params_excessive_bools = "deny"         # coding C-R7: a mode is an enum
+non_std_lazy_statics = "deny"              # coding C-R16: LazyLock, not once_cell
+items_after_test_module = "deny"           # testing T-R1: tests module at the bottom
+needless_lifetimes = "deny"                # style S-R28: elide lifetimes
+elidable_lifetime_names = "deny"           # style S-R28: '_ in an impl header
+multiple_unsafe_ops_per_block = "deny"     # coding C-R24: one operation per block
+allow_attributes = "deny"                  # coding C-X7: #[expect], never #[allow]
+allow_attributes_without_reason = "deny"   # coding C-X7: every #[expect] has a reason
+wrong_self_convention = "deny"             # style S-R3: as_, to_, into_, is_ by ownership
+io_other_error = "deny"                    # coding C-R2: io::Error::other, not ErrorKind::Other
+disallowed_types = "deny"                  # coding C-X7: clippy.toml type bans
 
 [dependencies]
 ammonia = "4.2.4"
