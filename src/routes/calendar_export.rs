@@ -1,7 +1,7 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, Days, FixedOffset, Months, NaiveDate, SecondsFormat};
 use flate2::Crc;
 
-use super::csv_field;
+use super::{RepeatCadence, csv_field, parse_repeat_cadence};
 use crate::models::{ColumnRow, TaskRow};
 
 /// The column titles of an export.
@@ -10,6 +10,10 @@ const HEADER: [&str; 7] = [
 ];
 /// The most characters an XLSX cell holds.
 const XLSX_CELL_MAX: usize = 32767;
+/// The most instances of a repeating due date an export holds for one task.
+const MAX_INSTANCES: u32 = 400;
+/// The days after a repeating due date an export with no end date reaches.
+const OPEN_RANGE_DAYS: u64 = 366;
 /// The ZIP version needed to extract an XLSX export.
 const ZIP_VERSION: u16 = 20;
 /// The ZIP flag marking entry names as UTF-8.
@@ -103,9 +107,58 @@ impl Range {
         let Ok(due) = chrono::DateTime::parse_from_rfc3339(due_at) else {
             return false;
         };
-        let day = due.date_naive();
+        self.holds_day(due.date_naive())
+    }
+
+    /// Returns whether `day` falls in the range.
+    fn holds_day(self, day: NaiveDate) -> bool {
         self.from.is_none_or(|from| day >= from) && self.to.is_none_or(|to| day <= to)
     }
+}
+
+/// Returns the `n`th instance of `due` for `cadence`, counted from `due` so a month end holds.
+fn instance_of(
+    due: DateTime<FixedOffset>,
+    cadence: RepeatCadence,
+    n: u32,
+) -> Option<DateTime<FixedOffset>> {
+    match cadence {
+        RepeatCadence::Daily => due.checked_add_days(Days::new(u64::from(n))),
+        RepeatCadence::Weekly => due.checked_add_days(Days::new(7 * u64::from(n))),
+        RepeatCadence::Monthly => due.checked_add_months(Months::new(n)),
+        RepeatCadence::Yearly => due.checked_add_months(Months::new(12 * n)),
+    }
+}
+
+/// Returns the due dates after the first that the repeat of a task puts in `range`.
+fn repeat_dates(due_at: &str, repeat: Option<&str>, range: Range) -> Vec<String> {
+    let Some(cadence) = parse_repeat_cadence(repeat) else {
+        return Vec::new();
+    };
+    let Ok(due) = DateTime::parse_from_rfc3339(due_at) else {
+        return Vec::new();
+    };
+    let last = range.to.or_else(|| {
+        due.date_naive()
+            .checked_add_days(Days::new(OPEN_RANGE_DAYS))
+    });
+    let mut dates = Vec::new();
+    for n in 1.. {
+        let Some(next) = instance_of(due, cadence, n) else {
+            break;
+        };
+        let day = next.date_naive();
+        if last.is_some_and(|last| day > last) {
+            break;
+        }
+        if range.holds_day(day) {
+            dates.push(next.to_rfc3339_opts(SecondsFormat::AutoSi, true));
+            if dates.len() >= MAX_INSTANCES as usize {
+                break;
+            }
+        }
+    }
+    dates
 }
 
 /// Returns the header row of an export.
@@ -129,17 +182,21 @@ pub(crate) fn due_rows(
             .find(|column| column.id == task.column_id)
             .map_or("", |column| column.name.as_str());
         if level != Level::Subtask
-            && let Some(due) = task.due_at.as_deref().filter(|due| range.holds(due))
+            && let Some(first) = task.due_at.as_deref()
         {
-            rows.push(vec![
-                board.to_string(),
-                Level::Task.label().to_string(),
-                task.name.clone(),
-                String::new(),
-                column.to_string(),
-                due.to_string(),
-                task.due_repeat.clone().unwrap_or_default(),
-            ]);
+            let later = repeat_dates(first, task.due_repeat.as_deref(), range);
+            let own = Some(first.to_string()).filter(|due| range.holds(due));
+            for due in own.into_iter().chain(later) {
+                rows.push(vec![
+                    board.to_string(),
+                    Level::Task.label().to_string(),
+                    task.name.clone(),
+                    String::new(),
+                    column.to_string(),
+                    due,
+                    task.due_repeat.clone().unwrap_or_default(),
+                ]);
+            }
         }
         if level == Level::Task {
             continue;
@@ -396,6 +453,141 @@ mod tests {
         assert!(csv.contains(
             "\"Board\",\"Level\",\"Task\",\"Subtask\",\"Column\",\"Due date\",\"Repeat\"\r\n"
         ));
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("date")
+    }
+
+    fn through(to: &str) -> Range {
+        Range {
+            from: None,
+            to: Some(day(to)),
+        }
+    }
+
+    #[test]
+    fn monthly_repeat_should_count_from_the_original_day_and_clamp_to_the_month_end() {
+        let dates = repeat_dates(
+            "2030-01-31T10:00:00Z",
+            Some("every month"),
+            through("2030-04-30"),
+        );
+        assert_eq!(
+            dates,
+            [
+                "2030-02-28T10:00:00Z",
+                "2030-03-31T10:00:00Z",
+                "2030-04-30T10:00:00Z"
+            ]
+        );
+        let leap = repeat_dates(
+            "2032-01-31T10:00:00Z",
+            Some("monthly"),
+            through("2032-02-29"),
+        );
+        assert_eq!(leap, ["2032-02-29T10:00:00Z"]);
+    }
+
+    #[test]
+    fn yearly_repeat_should_clamp_a_leap_day_and_return_to_it() {
+        let dates = repeat_dates(
+            "2032-02-29T10:00:00Z",
+            Some("every year"),
+            through("2036-12-31"),
+        );
+        assert_eq!(
+            dates,
+            [
+                "2033-02-28T10:00:00Z",
+                "2034-02-28T10:00:00Z",
+                "2035-02-28T10:00:00Z",
+                "2036-02-29T10:00:00Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn daily_and_weekly_repeats_should_step_by_days() {
+        let daily = repeat_dates(
+            "2030-01-10T10:00:00Z",
+            Some("every day"),
+            through("2030-01-12"),
+        );
+        assert_eq!(daily, ["2030-01-11T10:00:00Z", "2030-01-12T10:00:00Z"]);
+        let weekly = repeat_dates(
+            "2030-01-10T10:00:00Z",
+            Some("every week"),
+            through("2030-01-24"),
+        );
+        assert_eq!(weekly, ["2030-01-17T10:00:00Z", "2030-01-24T10:00:00Z"]);
+    }
+
+    #[test]
+    fn repeat_should_skip_instances_before_the_range_start() {
+        let range = Range {
+            from: Some(day("2030-01-15")),
+            to: Some(day("2030-02-05")),
+        };
+        let dates = repeat_dates("2030-01-10T10:00:00Z", Some("every week"), range);
+        assert_eq!(
+            dates,
+            [
+                "2030-01-17T10:00:00Z",
+                "2030-01-24T10:00:00Z",
+                "2030-01-31T10:00:00Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn open_range_should_end_366_days_after_the_due_date() {
+        let open = Range {
+            from: None,
+            to: None,
+        };
+        let dates = repeat_dates("2030-01-10T10:00:00Z", Some("every day"), open);
+        assert_eq!(dates.len(), 366);
+        assert_eq!(
+            dates.last().map(String::as_str),
+            Some("2031-01-11T10:00:00Z")
+        );
+    }
+
+    #[test]
+    fn repeat_should_keep_the_offset_and_bucket_by_the_local_day() {
+        let dates = repeat_dates(
+            "2030-01-31T23:30:00+02:00",
+            Some("every day"),
+            through("2030-02-01"),
+        );
+        assert_eq!(dates, ["2030-02-01T23:30:00+02:00"]);
+        let before = repeat_dates(
+            "2030-01-31T23:30:00+02:00",
+            Some("every day"),
+            through("2030-01-31"),
+        );
+        assert!(before.is_empty());
+    }
+
+    #[test]
+    fn repeat_should_cap_instances_and_ignore_text_it_does_not_know() {
+        let capped = repeat_dates(
+            "2030-01-01T10:00:00Z",
+            Some("every day"),
+            through("2100-01-01"),
+        );
+        assert_eq!(capped.len(), 400);
+        assert!(
+            repeat_dates(
+                "2030-01-01T10:00:00Z",
+                Some("every other day"),
+                through("2030-02-01")
+            )
+            .is_empty()
+        );
+        assert!(repeat_dates("2030-01-01T10:00:00Z", None, through("2030-02-01")).is_empty());
+        assert!(repeat_dates("not a date", Some("every day"), through("2030-02-01")).is_empty());
     }
 
     #[test]

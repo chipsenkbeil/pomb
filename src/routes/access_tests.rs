@@ -1673,6 +1673,72 @@ async fn calendar_export_should_write_the_due_dates_in_range_for_the_chosen_type
     assert!(!subtasks.contains("2030-01-10T10:00:00Z"), "{subtasks}");
 }
 
+/// Makes A's first task, which is due 2030-01-10, repeat every week.
+fn repeat_weekly_for_a(fx: &Accounts) {
+    let owned = fx.db.account(&fx.a);
+    let proof = owned.task(&fx.a_ids.task).expect("read").expect("task");
+    owned
+        .apply_task_change(&proof, Actor::SYSTEM, |row| {
+            row.due_repeat = Some("every week".to_string());
+            ((), true)
+        })
+        .expect("repeat")
+        .expect("task");
+}
+
+/// A repeating due date adds a row for each later instance that falls in the range.
+#[tokio::test]
+async fn calendar_export_should_list_each_instance_of_a_repeating_due_date() {
+    let fx = accounts().await;
+    due_dates_of_a(&fx);
+    repeat_weekly_for_a(&fx);
+    let uri = format!(
+        "/api/calendar-export?boards={}&format=csv&type=task&from=2030-01-15&to=2030-02-05",
+        fx.a_ids.board
+    );
+    let (status, text) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let rows: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    for (row, due) in rows.iter().zip([
+        "2030-01-17T10:00:00Z",
+        "2030-01-24T10:00:00Z",
+        "2030-01-31T10:00:00Z",
+    ]) {
+        assert!(row.contains(due), "{row}");
+        assert!(row.ends_with("\"every week\""), "{row}");
+    }
+}
+
+/// An export with no end date stops a repeating due date a year after it.
+#[tokio::test]
+async fn calendar_export_should_stop_an_open_range_after_a_year() {
+    let fx = accounts().await;
+    due_dates_of_a(&fx);
+    repeat_weekly_for_a(&fx);
+    let uri = format!(
+        "/api/calendar-export?boards={}&format=csv&type=task",
+        fx.a_ids.board
+    );
+    let (status, text) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let repeats = text
+        .lines()
+        .filter(|row| row.ends_with("\"every week\""))
+        .count();
+    assert_eq!(repeats, 1 + 52, "{text}");
+    assert!(text.contains("2031-01-09T10:00:00Z"), "{text}");
+    assert!(!text.contains("2031-01-16T10:00:00Z"), "{text}");
+
+    let uri = format!(
+        "/api/calendar-export?boards={}&format=csv&type=subtask",
+        fx.a_ids.board
+    );
+    let (_, subtasks) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
+    assert!(!subtasks.contains("every week"), "{subtasks}");
+    assert!(!subtasks.contains("2030-01-17"), "{subtasks}");
+}
+
 /// The Excel export is a zip workbook that holds the same rows.
 #[tokio::test]
 async fn calendar_export_should_write_an_excel_workbook() {
