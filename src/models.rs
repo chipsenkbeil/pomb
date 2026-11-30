@@ -67,6 +67,9 @@ pub const NEEDS_HUMAN_LABEL: &str = "needs:human";
 /// The comment `kind` of a structured question.
 pub const QUESTION_KIND: &str = "question";
 
+/// The comment `kind` of a decision note.
+pub const DECISION_KIND: &str = "decision";
+
 /// The comment `kind` of an escalation's reason.
 pub const BLOCKED_KIND: &str = "blocked";
 

@@ -19,7 +19,7 @@ use crate::db::{
 };
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, ColumnStage, CommentQuestion,
-    HistoryKind, QuestionChoice,
+    DECISION_KIND, HistoryKind, NEEDS_HUMAN_LABEL, QuestionChoice,
 };
 use crate::permissions::{Permission, STANDARD_ROLES};
 
@@ -31,6 +31,7 @@ enum Who {
     Session,
     Token,
     Granted,
+    Decider,
     Lead,
     Bootstrap,
     Role(&'static str),
@@ -54,6 +55,7 @@ struct Fixture {
     cookie: String,
     token: String,
     granted_token: String,
+    decider_token: String,
     lead_token: String,
     stages: BTreeMap<&'static str, String>,
     role_tokens: BTreeMap<&'static str, String>,
@@ -78,6 +80,12 @@ impl Fixture {
             .permissions
             .insert(Permission::TasksEditLocked);
         db.create_api_token(&granted_record).expect("granted token");
+        let (mut decider_record, decider_token) =
+            new_api_token_record(&owner, "decider", AuthScope::Admin, None);
+        decider_record
+            .permissions
+            .insert(Permission::CommentsDecideLocked);
+        db.create_api_token(&decider_record).expect("decider token");
         let (lead_record, lead_token) =
             new_api_token_record(&owner, "lead", AuthScope::Provision, None);
         db.create_api_token(&lead_record).expect("lead token");
@@ -160,6 +168,7 @@ impl Fixture {
             cookie,
             token,
             granted_token,
+            decider_token,
             lead_token,
             stages,
             role_tokens,
@@ -197,6 +206,9 @@ impl Fixture {
             Who::Token => builder.header("authorization", format!("Bearer {}", self.token)),
             Who::Granted => {
                 builder.header("authorization", format!("Bearer {}", self.granted_token))
+            }
+            Who::Decider => {
+                builder.header("authorization", format!("Bearer {}", self.decider_token))
             }
             Who::Lead => builder.header("authorization", format!("Bearer {}", self.lead_token)),
             Who::Bootstrap => builder.header("authorization", format!("Bearer {BOOTSTRAP_TOKEN}")),
@@ -266,7 +278,7 @@ impl Fixture {
     }
 
     async fn locked_task(&self) -> String {
-        self.task(&self.backlog, json!({"labels": ["needs:human"]}))
+        self.task(&self.backlog, json!({"labels": [NEEDS_HUMAN_LABEL]}))
             .await
     }
 
@@ -973,11 +985,6 @@ mod locked {
                 Body::Json(json!({})),
             ),
             (
-                "POST",
-                format!("{task}/comments"),
-                Body::Json(json!({"body": "hi", "kind": "agent"})),
-            ),
-            (
                 "PATCH",
                 format!("{task}/comments/nope"),
                 Body::Json(json!({"body": "hi"})),
@@ -1411,7 +1418,7 @@ mod locked {
             (
                 "POST",
                 format!("/api/tasks/{id}/comments"),
-                json!({"body": "Agent note"}),
+                json!({"body": "Agent note", "kind": DECISION_KIND}),
             ),
         ];
         for (method, uri, body) in writes {
@@ -1464,27 +1471,130 @@ mod locked {
     }
 
     #[tokio::test]
-    async fn token_should_be_refused_other_comment_kinds_on_a_locked_task() {
+    async fn locked_card_should_accept_a_status_comment_from_any_agent() {
         let fx = Fixture::new();
         let task = fx.locked_task().await;
         let uri = format!("/api/tasks/{task}/comments");
-        let (status, text) = fx
-            .json(
-                Who::Session,
-                "POST",
-                &uri,
-                json!({"body": "Partial answer"}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
         for body in [
             json!({"body": "Agent note"}),
             json!({"body": "Agent note", "kind": "agent"}),
+            json!({"body": "Findings", "kind": "status"}),
         ] {
             let (status, text) = fx.json(Who::Token, "POST", &uri, body).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
-            assert_eq!(parse(&text)["code"], "card_locked", "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
         }
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.comments.len(), 3);
+        assert_eq!(row.labels, [NEEDS_HUMAN_LABEL]);
+        assert_eq!(row.column_id, fx.backlog);
+    }
+
+    #[tokio::test]
+    async fn locked_card_should_refuse_a_decision_note_without_decide_locked() {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+        let uri = format!("/api/tasks/{task}/comments");
+
+        // Refuse every spelling of the decision kind
+        for kind in [DECISION_KIND, "Decision", " decision "] {
+            let body = json!({"body": "Chip chose A", "kind": kind});
+            let (status, text) = fx.json(Who::Token, "POST", &uri, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {text}");
+            assert_eq!(parse(&text)["code"], "card_locked", "{kind}: {text}");
+            let message = parse(&text)["message"]
+                .as_str()
+                .expect("message")
+                .to_string();
+            assert!(
+                message.contains(Permission::CommentsDecideLocked.name()),
+                "{message}"
+            );
+        }
+
+        // Nothing was stored and the card stays locked in its column
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert!(row.comments.is_empty());
+        assert_eq!(row.labels, [NEEDS_HUMAN_LABEL]);
+        assert_eq!(row.column_id, fx.backlog);
+    }
+
+    #[tokio::test]
+    async fn locked_card_should_accept_a_decision_note_with_decide_locked() {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+        let uri = format!("/api/tasks/{task}/comments");
+
+        // Both holders of a deciding permission add the note
+        let body = json!({"body": "Chip chose A", "kind": DECISION_KIND});
+        let (status, text) = fx.json(Who::Decider, "POST", &uri, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = fx.json(Who::Granted, "POST", &uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // Both notes are stored and the card stays locked in its column
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.comments.len(), 2);
+        assert_eq!(row.comments[0].kind.as_deref(), Some(DECISION_KIND));
+        assert_eq!(row.labels, [NEEDS_HUMAN_LABEL]);
+        assert_eq!(row.column_id, fx.backlog);
+    }
+
+    #[tokio::test]
+    async fn browser_session_should_add_a_decision_note_to_a_locked_card() {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+        let uri = format!("/api/tasks/{task}/comments");
+        let body = json!({"body": "Chip chose A", "kind": DECISION_KIND});
+        let (status, text) = fx.json(Who::Session, "POST", &uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.comments.len(), 1);
+        assert_eq!(row.comments[0].kind.as_deref(), Some(DECISION_KIND));
+    }
+
+    #[tokio::test]
+    async fn unlocked_card_should_accept_a_decision_note_without_decide_locked() {
+        let fx = Fixture::new();
+        let task = fx.task(&fx.backlog, json!({})).await;
+        let uri = format!("/api/tasks/{task}/comments");
+        let body = json!({"body": "Chose A", "kind": DECISION_KIND});
+        let (status, text) = fx.json(Who::Token, "POST", &uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+
+    #[tokio::test]
+    async fn decide_locked_should_not_move_or_edit_a_locked_card() {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+
+        // A rename and a move are the writes a decider must still be refused
+        let writes = [
+            (
+                "PATCH",
+                format!("/api/tasks/{task}"),
+                json!({"name": "Renamed", "labels": []}),
+            ),
+            (
+                "POST",
+                format!("/api/tasks/{task}/move"),
+                json!({"column_id": fx.ready, "position": 0}),
+            ),
+        ];
+        for (method, uri, body) in writes {
+            let (status, text) = fx.json(Who::Decider, method, &uri, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+            assert_eq!(
+                parse(&text)["code"],
+                "card_locked",
+                "{method} {uri}: {text}"
+            );
+        }
+
+        // The name, label and column are unchanged
+        let row = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(row.name, "Task");
+        assert_eq!(row.labels, [NEEDS_HUMAN_LABEL]);
+        assert_eq!(row.column_id, fx.backlog);
     }
 
     #[tokio::test]
@@ -1669,7 +1779,7 @@ mod locked {
         let (status, text) = fx.json(Who::Token, "PATCH", &uri, json!({"size": 3})).await;
         assert_eq!(status, StatusCode::OK, "{text}");
         let after = fx.db.task(&id).expect("read").expect("task");
-        assert_eq!(after.labels, ["needs:human"]);
+        assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
     }
 
     #[tokio::test]
@@ -1690,7 +1800,7 @@ mod locked {
         assert_eq!(status, StatusCode::OK, "{text}");
         let after = fx.db.task(&id).expect("read").expect("task");
         assert_eq!(after.color_id.as_deref(), Some(color.id.as_str()));
-        assert_eq!(after.labels, ["needs:human"]);
+        assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
     }
 
     #[tokio::test]

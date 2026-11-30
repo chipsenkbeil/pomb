@@ -15237,7 +15237,7 @@ async fn list_comments(
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
         (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, or a kind other than `question`"),
-        (status = 403, description = "`card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`. A question passes when the task's newest comment is the owner's, meaning one written from the browser session, and it does not move the task. Any other comment is refused"),
+        (status = 403, description = "`card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -15257,8 +15257,21 @@ async fn create_comment(
         task.row().comments.last().is_some_and(|comment| {
             comment.actor_kind == ActorKind::User && comment.token_id.is_none()
         });
-    if input.question.is_none() || !newest_by_owner {
-        ensure_unlocked(&account, &user, task.board_id(), task.row())?;
+    let kind = input
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    if input.question.is_some() {
+        if !newest_by_owner {
+            ensure_labels_unlocked(&account, &user, task.board_id(), task.row())?;
+        }
+    } else if kind.is_some_and(|kind| kind.eq_ignore_ascii_case(DECISION_KIND))
+        && !user.has(Permission::CommentsDecideLocked)
+        && !user.has(Permission::TasksEditLocked)
+        && board_rules(&account, task.board_id())?.locks(&task.row().labels)
+    {
+        return Err(decision_locked());
     }
     let fence = write_fence_header(&headers)?;
     let question = input
@@ -15271,11 +15284,6 @@ async fn create_comment(
         _ => input.body.clone(),
     };
     let text = comment_text(&body)?;
-    let kind = input
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|kind| !kind.is_empty());
     if kind.is_some_and(|kind| kind.chars().count() > MAX_COMMENT_KIND_CHARS) {
         return Err(AppError::bad_request(
             "comment kind must be at most 64 characters",
@@ -24375,6 +24383,15 @@ fn ensure_task_id_lane_open(db: &AccountDb, task_id: &str) -> Result<(), AppErro
 fn card_locked() -> AppError {
     AppError::forbidden("this task carries a locking label, so the write needs tasks.edit_locked")
         .with_code(ErrorCode::CardLocked)
+}
+
+/// Returns the refusal of a decision note on a task that carries a locking label.
+#[must_use]
+fn decision_locked() -> AppError {
+    AppError::forbidden(
+        "this task carries a locking label, so a decision note needs comments.decide_locked",
+    )
+    .with_code(ErrorCode::CardLocked)
 }
 
 /// The part of a stored task that tells whether a lane change touches a locked task.

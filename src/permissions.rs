@@ -123,7 +123,7 @@ catalog! {
     TasksCreate, "tasks.create", "tasks", Work, "Create a task or an epic, and turn a subtask into a task.";
     TasksEdit, "tasks.edit", "tasks", Work, "Update a task, tick the boxes in its description, close and reopen an epic, bulk update and restore tasks.";
     TasksMove, "tasks.move", "tasks", Work, "Move a task to another column or position.";
-    TasksEditLocked, "tasks.edit_locked", "tasks", Grant, "Move, edit and comment on a task that carries a locking label, which no preset holds. Without it a token still sizes such a task and reorders it within its column.";
+    TasksEditLocked, "tasks.edit_locked", "tasks", Grant, "Move, edit and add a decision note to a task that carries a locking label, which no preset holds. Without it a token still sizes such a task, reorders it within its column and comments on it.";
     TasksClaim, "tasks.claim", "tasks", Work, "Claim a task, renew or release the claim, and watch the task.";
     TasksBin, "tasks.bin", "tasks", Lead, "Move a task to the recycle bin.";
     TasksDelete, "tasks.delete", "tasks", Admin, "Delete a task from the recycle bin for good.";
@@ -136,6 +136,7 @@ catalog! {
     LinksDelete, "links.delete", "links", Lead, "Delete any task link, whoever created it, and change a task's umbrella.";
     CommentsRead, "comments.read", "comments", Read, "Read comments.";
     CommentsWrite, "comments.write", "comments", Work, "Create comments, and edit or delete your own.";
+    CommentsDecideLocked, "comments.decide_locked", "comments", Grant, "Add a decision note to a task that carries a locking label, which no preset holds. It grants no move or edit of the task.";
     CommentsEditAny, "comments.edit_any", "comments", Admin, "Edit any comment, whoever wrote it.";
     CommentsDelete, "comments.delete", "comments", Admin, "Delete any comment, whoever wrote it.";
     AttachmentsRead, "attachments.read", "attachments", Read, "Download attachments.";
@@ -341,6 +342,7 @@ pub const STANDARD_ROLES: &[StandardRole] = &[
             Permission::RolesGrant,
             Permission::SeatsManage,
             Permission::SeatsTake,
+            Permission::CommentsDecideLocked,
         ],
     },
 ];
@@ -351,7 +353,7 @@ mod tests {
 
     use super::*;
 
-    const NAMES: [&str; 61] = [
+    const NAMES: [&str; 62] = [
         "boards.read",
         "boards.create",
         "boards.configure",
@@ -394,6 +396,7 @@ mod tests {
         "links.delete",
         "comments.read",
         "comments.write",
+        "comments.decide_locked",
         "comments.edit_any",
         "comments.delete",
         "attachments.read",
@@ -449,7 +452,19 @@ mod tests {
 
     #[test]
     fn admin_should_hold_every_permission_except_the_grant_only_ones() {
-        assert_eq!(held(Preset::Admin).len(), Permission::ALL.len() - 2);
+        assert_eq!(held(Preset::Admin).len(), Permission::ALL.len() - 3);
+    }
+
+    #[test]
+    fn decide_locked_should_be_held_by_no_preset() {
+        assert_eq!(Permission::CommentsDecideLocked.lowest_preset(), None);
+        for preset in Preset::ALL {
+            assert!(!preset.contains(Permission::CommentsDecideLocked));
+        }
+        assert_eq!(
+            Permission::named("comments.decide_locked"),
+            Some(Permission::CommentsDecideLocked)
+        );
     }
 
     #[test]
@@ -708,6 +723,7 @@ mod tests {
                 "roles.grant",
                 "seats.manage",
                 "seats.take",
+                "comments.decide_locked",
             ],
         ];
         assert_eq!(STANDARD_ROLES.len(), listed.len());

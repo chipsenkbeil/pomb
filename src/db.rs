@@ -1243,7 +1243,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 105;
+pub const SCHEMA_VERSION: u64 = 106;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1355,6 +1355,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "0dac7123577b4c73909eb74869e163d9295e65bf2a9605edab08ba5e998f6567",
     "7e004966f9f194d6a57a423bf599de2009c88480e47e83ab9b4b5b95a42baee0",
     "df8f3a6bd89ff9b4e14c327593619a59018cae7f01e7c340a76df8abafef9136",
+    "d0552de4baac93898bf137ad20f80d2b9944491958fd33d597a3192a34ef5054",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1587,6 +1588,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 104) {
         txn_recount_board_usage(txn)?;
     }
+    if from.is_none_or(|version| version < 106) {
+        grant_lead_decide_locked(txn)?;
+    }
     Ok(())
 }
 
@@ -1702,7 +1706,7 @@ fn grant_lead_role_links_delete(txn: &WriteTransaction) -> DbResult<()> {
         .filter(|standard| standard.key == StandardKey::Lead)
         .flat_map(|standard| standard.permissions())
         .map(Permission::name)
-        .filter(|name| *name != added)
+        .filter(|name| *name != added && *name != Permission::CommentsDecideLocked.name())
         .collect();
     rewrite_rows(txn, AGENT_ROLES, |_, role| {
         if role.get("standard") != Some(&lead_key) {
@@ -1721,6 +1725,67 @@ fn grant_lead_role_links_delete(txn: &WriteTransaction) -> DbResult<()> {
         held.push(serde_json::Value::from(added));
         true
     })
+}
+
+/// Adds `comments.decide_locked` to each stored role whose standard key is lead and whose
+/// permissions are exactly the lead standard role without it, and to every stored token and device
+/// request issued as one of those roles. A role the owner edited and its tokens keep their sets.
+fn grant_lead_decide_locked(txn: &WriteTransaction) -> DbResult<()> {
+    // Find the lead set as it stood before the new permission
+    let added = Permission::CommentsDecideLocked.name();
+    let lead_key = serde_json::json!(StandardKey::Lead);
+    let old: BTreeSet<&str> = STANDARD_ROLES
+        .iter()
+        .filter(|standard| standard.key == StandardKey::Lead)
+        .flat_map(|standard| standard.permissions())
+        .map(Permission::name)
+        .filter(|name| *name != added)
+        .collect();
+
+    // Grant it to each lead role that still holds exactly that set
+    let mut granted_roles = BTreeSet::new();
+    rewrite_rows(txn, AGENT_ROLES, |id, role| {
+        if role.get("standard") != Some(&lead_key) {
+            return false;
+        }
+        let Some(held) = role
+            .get_mut("permissions")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return false;
+        };
+        let names: BTreeSet<&str> = held.iter().filter_map(serde_json::Value::as_str).collect();
+        if names != old || names.len() != held.len() {
+            return false;
+        }
+        held.push(serde_json::Value::from(added));
+        granted_roles.insert(id.to_owned());
+        true
+    })?;
+
+    // Grant it to the root tokens and device requests issued as those roles
+    for table in TOKEN_TABLES {
+        rewrite_rows(txn, table, |_, row| {
+            let issued_as_granted_role =
+                row.get("parent_id").is_none_or(serde_json::Value::is_null)
+                    && row
+                        .get("role_id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| granted_roles.contains(id));
+            let Some(held) = row
+                .get_mut("permissions")
+                .and_then(serde_json::Value::as_array_mut)
+            else {
+                return false;
+            };
+            if !issued_as_granted_role || held.iter().any(|name| name == added) {
+                return false;
+            }
+            held.push(serde_json::Value::from(added));
+            true
+        })?;
+    }
+    Ok(())
 }
 
 /// The tables whose rows hold a permission set a token acts with.
@@ -16393,6 +16458,7 @@ mod schema_version_tests {
                         Permission::SeatsManage
                             | Permission::SeatsTake
                             | Permission::LinksDelete
+                            | Permission::CommentsDecideLocked
                             | Permission::NotificationsRead
                             | Permission::RolesRead
                     )
@@ -16432,6 +16498,7 @@ mod schema_version_tests {
         split_other.extend(SETTINGS_READ_SPLIT);
         let mut untouched_held = role(&untouched).permissions;
         untouched_held.remove(&Permission::LinksDelete);
+        untouched_held.remove(&Permission::CommentsDecideLocked);
         assert_eq!(untouched_held, widened);
         assert_eq!(role(&owned).permissions, split_edited);
         assert_eq!(role(&other).permissions, split_other);
@@ -16705,6 +16772,7 @@ mod schema_version_tests {
                 .expect("lead");
             let mut held = lead_role_permissions();
             held.remove(&Permission::LinksDelete);
+            held.remove(&Permission::CommentsDecideLocked);
             edit(&mut held);
             db.update_agent_role(account.as_str(), &role.id, None, Some(held))
                 .expect("update");
@@ -16756,6 +16824,163 @@ mod schema_version_tests {
         // Open again and compare the rows
         drop(Db::connect(&path).expect("open again"));
         assert_eq!(stripped, rows_of(&path, AGENT_ROLES));
+    }
+
+    /// A version-105 file whose owner's lead role holds the lead standard role without
+    /// `comments.decide_locked`, after `edit` changes it, with a token issued as that role, plus
+    /// its path, the role's id and the token's id.
+    fn version_105_file_with_lead_role(
+        edit: impl FnOnce(&mut BTreeSet<Permission>),
+    ) -> (tempfile::TempDir, String, String, String) {
+        let (dir, path) = temp_path();
+        let (role, token) = {
+            let db = Db::connect(&path).expect("connect");
+            let account = db.create_user("owner").expect("account");
+            let role = db
+                .list_agent_roles(account.as_str())
+                .expect("roles")
+                .into_iter()
+                .find(|role| role.name == "lead")
+                .expect("lead");
+            let mut held = lead_role_permissions();
+            held.remove(&Permission::CommentsDecideLocked);
+            edit(&mut held);
+            db.update_agent_role(account.as_str(), &role.id, None, Some(held))
+                .expect("update");
+            let (record, _) = new_api_token_record(&account, "lead-token", AuthScope::Work, None);
+            let token = record.id.clone();
+            db.create_owner_token_as_role(&role.id, record)
+                .expect("issue")
+                .expect("role");
+            (role.id, token)
+        };
+        stamp(&path, 105);
+        (dir, path, role, token)
+    }
+
+    #[test]
+    fn open_should_give_a_lead_role_row_and_its_tokens_decide_locked() {
+        let (_dir, path, role, token) = version_105_file_with_lead_role(|_| {});
+        assert!(!holds_named(
+            &path,
+            AGENT_ROLES,
+            &role,
+            Permission::CommentsDecideLocked.name()
+        ));
+        assert!(!holds_named(
+            &path,
+            API_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+
+        drop(Db::connect(&path).expect("open version 105"));
+        assert!(holds_named(
+            &path,
+            AGENT_ROLES,
+            &role,
+            Permission::CommentsDecideLocked.name()
+        ));
+        assert!(holds_named(
+            &path,
+            API_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+    }
+
+    #[test]
+    fn open_should_leave_an_edited_lead_role_row_and_its_tokens_without_decide_locked() {
+        let (_dir, path, role, token) = version_105_file_with_lead_role(|held| {
+            held.remove(&Permission::TasksBin);
+        });
+
+        drop(Db::connect(&path).expect("open version 105"));
+        assert!(!holds_named(
+            &path,
+            AGENT_ROLES,
+            &role,
+            Permission::CommentsDecideLocked.name()
+        ));
+        assert!(!holds_named(
+            &path,
+            API_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+    }
+
+    #[test]
+    fn open_should_not_give_a_child_token_of_a_lead_role_decide_locked() {
+        let (_dir, path, _, token) = version_105_file_with_lead_role(|_| {});
+        edit_raw(&path, API_TOKENS, &token, |object| {
+            object.insert("parent_id".to_string(), serde_json::json!("issuer"));
+        });
+
+        drop(Db::connect(&path).expect("open version 105"));
+        assert!(!holds_named(
+            &path,
+            API_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+    }
+
+    #[test]
+    fn open_should_give_suspended_and_device_tokens_of_a_lead_role_decide_locked_once() {
+        // Suspend the token and add a device request issued as the lead role
+        let (_dir, path, role, token) = version_105_file_with_lead_role(|_| {});
+        let mut held = lead_role_permissions();
+        held.remove(&Permission::CommentsDecideLocked);
+        {
+            let db = Db::connect(&path).expect("connect");
+            let txn = db.db.begin_write().expect("write txn");
+            move_row_to(&txn, API_TOKENS, &token, SUSPENDED_TOKENS, &token).expect("suspend");
+            txn.commit().expect("commit");
+        }
+        put_device_request(&path, AuthScope::Work, held, Some(role.clone()));
+
+        // Strip the permission from the stored rows and stamp the file back to version 105
+        let strip = |object: &mut serde_json::Map<String, serde_json::Value>| {
+            let held = object["permissions"].as_array_mut().expect("permissions");
+            held.retain(|name| name != Permission::CommentsDecideLocked.name());
+        };
+        edit_raw(&path, AGENT_ROLES, &role, strip);
+        edit_raw(&path, SUSPENDED_TOKENS, &token, strip);
+        stamp(&path, 105);
+        assert!(!holds_named(
+            &path,
+            SUSPENDED_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+
+        // The first open grants it to the suspended token and the device request
+        drop(Db::connect(&path).expect("open version 105"));
+        assert!(holds_named(
+            &path,
+            SUSPENDED_TOKENS,
+            &token,
+            Permission::CommentsDecideLocked.name()
+        ));
+        assert!(holds_named(
+            &path,
+            DEVICE_AUTHS,
+            "hash",
+            Permission::CommentsDecideLocked.name()
+        ));
+
+        // A second open at version 105 changes no row
+        let first = (
+            rows_of(&path, AGENT_ROLES),
+            rows_of(&path, SUSPENDED_TOKENS),
+            rows_of(&path, DEVICE_AUTHS),
+        );
+        stamp(&path, 105);
+        drop(Db::connect(&path).expect("open version 105 again"));
+        assert_eq!(first.0, rows_of(&path, AGENT_ROLES));
+        assert_eq!(first.1, rows_of(&path, SUSPENDED_TOKENS));
+        assert_eq!(first.2, rows_of(&path, DEVICE_AUTHS));
     }
 
     #[must_use]
@@ -17103,6 +17328,7 @@ mod schema_version_tests {
                 }
                 let mut held = role(id).permissions;
                 held.remove(&Permission::LinksDelete);
+                held.remove(&Permission::CommentsDecideLocked);
                 assert_eq!(held, upgraded, "{name}");
             }
             assert_eq!(role(&roles.edited).permissions, edited);

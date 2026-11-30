@@ -60,7 +60,7 @@ pub enum ErrorCode {
     /// When the endpoint needs the browser session, not an API token (403).
     SessionRequired,
     /// When the task carries a locking label, which only a credential holding `tasks.edit_locked`
-    /// may write around (403).
+    /// may write around (403). A decision note also clears it with `comments.decide_locked`.
     CardLocked,
     /// When the board's column rules do not let the agent role of the token move a task out of its
     /// column into the one asked for (403).

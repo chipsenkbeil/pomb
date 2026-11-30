@@ -555,6 +555,7 @@ const LOCK_STEPS: &[&str] = &[
     "writable_task(",
     "lock_task(",
     "ensure_unlocked(",
+    "ensure_labels_unlocked(",
     "ensure_task_id_unlocked(",
     "ensure_timer_task_unlocked(",
 ];

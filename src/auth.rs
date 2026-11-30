@@ -1873,6 +1873,7 @@ pub fn session_token_from_headers(headers: &HeaderMap) -> Option<String> {
 fn browser_user(account: UserRow) -> AuthUser {
     let mut permissions = Preset::Admin.permissions();
     permissions.insert(Permission::TasksEditLocked);
+    permissions.insert(Permission::CommentsDecideLocked);
     permissions.insert(Permission::BinEmpty);
     AuthUser {
         account_id: account.account_id(),

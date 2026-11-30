@@ -1292,6 +1292,7 @@ async fn child_of_an_upgraded_lead_role_should_hold_links_delete() {
         .expect("lead");
     let mut held = lead.permissions.clone();
     held.remove(&Permission::LinksDelete);
+    held.remove(&Permission::CommentsDecideLocked);
     fx.db
         .update_agent_role(fx.alice.as_str(), &lead.id, None, Some(held))
         .expect("update");
