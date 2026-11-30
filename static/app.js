@@ -6829,7 +6829,7 @@
       edit.setAttribute('aria-label', 'Edit subtask');
       const fit = () => {
         edit.style.height = 'auto';
-        edit.style.height = edit.scrollHeight + 'px';
+        edit.style.height = edit.scrollHeight + edit.offsetHeight - edit.clientHeight + 'px';
       };
       nameEl.replaceWith(edit);
       fit();

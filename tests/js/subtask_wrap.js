@@ -22,7 +22,7 @@ const created = [];
 const document = {
   createElement: (tag) => {
     const el = {
-      tagName: tag, style: {}, value: '', scrollHeight: 48, listeners: {},
+      tagName: tag, style: {}, value: '', scrollHeight: 60, offsetHeight: 50, clientHeight: 48, listeners: {},
       setAttribute: () => {},
       focus: () => {}, select: () => {},
       addEventListener: (type, fn) => { el.listeners[type] = fn; },
@@ -53,7 +53,7 @@ const nameA = makeName(long);
 startSubtaskEdit(nameA);
 const editA = created[created.length - 1];
 check('the edit field is a textarea', editA.tagName, 'textarea');
-check('the edit field grows to its text', editA.style.height, '48px');
+check('the edit field grows to its text', editA.style.height, '62px');
 editA.value = '  ' + long + ' now\nwith a pasted break  ';
 check('Enter is consumed', key(editA, 'Enter'), true);
 check('Enter saves the trimmed single-line text', calls, [['PATCH', long + ' now with a pasted break']]);
@@ -78,6 +78,13 @@ check('the subtask name has a rule', nameRule !== '', true);
 check('the subtask name does not truncate', /nowrap|ellipsis/.test(nameRule), false);
 check('the subtask name wraps long words', /overflow-wrap:\s*anywhere/.test(nameRule), true);
 check('the subtask row aligns items to the first line', /align-items:\s*flex-start/.test(rule('.tm-subtask')), true);
+
+const lineRules = ['.tm-subtask-name', '.tm-subtask-edit', '.tm-subtask-handle', '.tm-subtask-due', '.tm-subtask-members'];
+check('the shared line height is defined once', /--subtask-line:\s*1\.4rem/.test(css), true);
+for (const sel of lineRules) {
+  check(sel + ' uses the shared line height', /(line-)?height:\s*var\(--subtask-line\)/.test(rule(sel)), true);
+  check(sel + ' holds no literal 1.4rem', /1\.4rem/.test(rule(sel)), false);
+}
 
 Promise.resolve().then(() => {
   finish();
