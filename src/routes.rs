@@ -28911,14 +28911,24 @@ async fn inspect_api_token(
     }))
 }
 
-/// Lists the API tokens, without their secrets.
+/// Query of the token list.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct IncludeExpiredQuery {
+    /// Whether the list includes the expired tokens, which it leaves out when absent or false.
+    include_expired: Option<bool>,
+}
+
+/// Lists the API tokens, without their secrets, and leaves out the expired ones unless
+/// `include_expired` is true.
 #[utoipa::path(
     get,
     path = "/api/v1/auth/tokens",
     operation_id = "list_api_tokens",
     tag = "Tokens",
+    params(IncludeExpiredQuery),
     responses(
-        (status = 200, description = "Active tokens (no secrets)", body = Vec<ApiTokenView>),
+        (status = 200, description = "Active tokens (no secrets), plus the expired ones when `include_expired` is true", body = Vec<ApiTokenView>),
         (status = 403, description = "`session_required`: needs the browser session cookie"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -28926,10 +28936,19 @@ async fn inspect_api_token(
 async fn list_api_tokens(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
+    Query(query): Query<IncludeExpiredQuery>,
 ) -> Result<Json<Vec<ApiTokenView>>, AppError> {
     require_cookie_auth(&user)?;
     let tokens = account.list_api_tokens().map_err(AppError::from)?;
-    Ok(Json(tokens.iter().map(ApiTokenView::from).collect()))
+    let now = chrono::Utc::now().timestamp();
+    let include_expired = query.include_expired.unwrap_or(false);
+    Ok(Json(
+        tokens
+            .iter()
+            .filter(|token| include_expired || !token.is_expired(now))
+            .map(ApiTokenView::from)
+            .collect(),
+    ))
 }
 
 /// Reads a token name: 1 to 80 characters once trimmed.

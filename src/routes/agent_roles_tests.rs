@@ -534,6 +534,59 @@ async fn listed_token(fx: &Fixture, id: &str) -> Value {
         .clone()
 }
 
+async fn listed_ids(fx: &Fixture, uri: &str) -> Vec<String> {
+    let listed = fx.browse(ALICE, "GET", uri, None).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    listed
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|token| token["id"].as_str().expect("id").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_token_list_should_leave_out_expired_tokens_unless_include_expired_is_true() {
+    // Issue one expired and one live token
+    let fx = Fixture::new();
+    let role = fx.create(ALICE, "planner").await;
+    let past = chrono::Utc::now().timestamp() - 2 * 3600;
+    let (live, _) = issue_as(&fx, &role, "fresh");
+    let (expired, _) = issue_as_at(&fx, &role, "stale", past);
+    assert!(expired.is_expired(chrono::Utc::now().timestamp()));
+
+    // A default list leaves out the expired token
+    let default = listed_ids(&fx, "/api/v1/auth/tokens").await;
+    assert!(default.contains(&live.id));
+    assert!(!default.contains(&expired.id));
+
+    // An explicit false matches the default
+    let unset = listed_ids(&fx, "/api/v1/auth/tokens?include_expired=false").await;
+    assert_eq!(unset, default);
+
+    // An explicit true adds the expired token
+    let all = listed_ids(&fx, "/api/v1/auth/tokens?include_expired=true").await;
+    assert!(all.contains(&live.id));
+    assert!(all.contains(&expired.id));
+    assert_eq!(all.len(), default.len() + 1);
+}
+
+#[tokio::test]
+async fn the_openapi_spec_should_list_the_include_expired_parameter() {
+    let fx = Fixture::new();
+    let spec = fx.browse(ALICE, "GET", "/api/v1/openapi.json", None).await;
+    let parameters = spec.body["paths"]["/api/v1/auth/tokens"]["get"]["parameters"]
+        .as_array()
+        .expect("parameters");
+    let parameter = parameters
+        .iter()
+        .find(|parameter| parameter["name"] == "include_expired")
+        .expect("include_expired");
+    assert_eq!(parameter["in"], "query");
+    assert_eq!(parameter["required"], false);
+}
+
 #[tokio::test]
 async fn token_should_carry_its_role_snapshot() {
     let fx = Fixture::new();
