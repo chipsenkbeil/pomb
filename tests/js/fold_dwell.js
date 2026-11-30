@@ -198,6 +198,26 @@ t.page.chrome.refold();
 t.page.tick(1000);
 check('a refold cancels a pending open', t.page.chrome.openedFold, null);
 
+t = folded();
+t.page.chrome.foldDragOver(t.onFold);
+t.page.chrome.openUnderPointer();
+check('fold_should_open_at_once_for_the_fold_under_the_pointer', isOpen(t.fold), true);
+t.page.tick(1000);
+check('fold_should_open_at_once_for_the_fold_under_the_pointer leaves it open', isOpen(t.fold), true);
+
+t = folded();
+t.page.chrome.foldDragOver(t.onFold, true);
+t.page.tick(1000);
+check('fold_should_open_at_once_when_dragover_holds_alt', [isOpen(t.fold), t.page.chrome.openTimer], [true, null]);
+
+t = folded();
+t.page.chrome.openUnderPointer();
+t.page.chrome.foldDragOver(t.onFold);
+t.page.chrome.foldDragOver(t.away);
+t.page.chrome.openUnderPointer();
+t.page.tick(1000);
+check('fold_should_stay_closed_with_no_fold_under_the_pointer', isOpen(t.fold), false);
+
 const withVisible = (...shown) => {
   const page = load();
   page.chrome.filterOnEpic('7');

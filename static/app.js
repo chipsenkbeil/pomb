@@ -347,7 +347,13 @@
   });
 
   document.addEventListener('dragover', function (e) {
-    if (window.BoardChrome && BoardChrome.foldDragOver) BoardChrome.foldDragOver(e.target);
+    if (window.BoardChrome && BoardChrome.foldDragOver) BoardChrome.foldDragOver(e.target, e.altKey);
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (!dragging || e.key !== ' ') return;
+    e.preventDefault();
+    if (window.BoardChrome && BoardChrome.openUnderPointer) BoardChrome.openUnderPointer();
   }, true);
 
   function droppedOnCollapsedStrip() {
@@ -19151,11 +19157,16 @@
       const siblings = Array.prototype.filter.call(row._list.children, (el) => el !== dragged && el.className !== 'filter-fold');
       return siblings[siblings.indexOf(run[run.length - 1]) + 1] || null;
     },
-    foldDragOver: function (target) {
+    foldDragOver: function (target, immediate) {
       if (!target || !target.closest) return;
       var row = target.closest('.filter-fold');
       if (row) {
         if (this.openedFold && this.openedFold !== row) this.scheduleClose();
+        if (immediate) {
+          this.cancelOpen();
+          this.openFold(row);
+          return;
+        }
         this.scheduleOpen(row);
         return;
       }
@@ -19188,6 +19199,12 @@
         this.closeTimer = null;
         this.closeFold();
       }, this.CLOSE_GRACE_MS);
+    },
+    openUnderPointer: function () {
+      const row = this.pendingFold;
+      if (!row) return;
+      this.cancelOpen();
+      this.openFold(row);
     },
     cancelOpen: function () {
       if (this.openTimer) window.clearTimeout(this.openTimer);
