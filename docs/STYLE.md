@@ -965,20 +965,6 @@ Review
 /// Version 7 added labels, version 8 added the bin.
 ```
 
-### P11. Never write `pub(super)`, `pub(self)` or `pub(in path)`
-
-Visibility is private, `pub(crate)` or `pub`.
-
-Review
-
-```rust
-// Good
-pub(crate) fn format_local(at: Timestamp) -> String {
-
-// Bad
-pub(super) fn format_local(at: Timestamp) -> String {
-```
-
 ### P12. Write a person-facing shell message as full sentences
 
 A message a person reads from a `.dev` script is one or more short sentences,
