@@ -24800,6 +24800,18 @@ struct BoardSettingsTemplate {
     rules_label_blank: Vec<RulesLabelMoveView>,
     /// The Labels tab.
     labels_tab: LabelsTabView,
+    /// The Review seats section of the Task settings tab, none without `boards.configure`.
+    seats_tab: Option<SeatsTabView>,
+}
+
+/// What the Review seats section shows.
+struct SeatsTabView {
+    /// The seats the board offers, in order.
+    seats: Vec<SeatSlot>,
+    /// The standard roles a seat may name.
+    roles: Vec<&'static str>,
+    /// Whether the member may remove a seat, which needs `seats.manage`.
+    can_remove: bool,
 }
 
 /// What the Labels tab shows.
@@ -25095,12 +25107,17 @@ struct SettingsLaneView {
 fn board_settings_context(
     state: &AppState,
     db: &AccountDb,
-    username: &str,
+    user: &AuthUser,
     board_id: &str,
     tab: &str,
     saved: bool,
 ) -> Result<BoardSettingsTemplate, AppError> {
     let board = found(db.board(board_id), "board not found")?.into_row();
+    let seats_tab = user.has(Permission::BoardsConfigure).then(|| SeatsTabView {
+        seats: board.seats.clone(),
+        roles: STANDARD_ROLES.iter().map(|role| role.name).collect(),
+        can_remove: user.has(Permission::SeatsManage),
+    });
     let rules = ColumnRules::from_config(&board.config_json);
     let label_settings = LabelSettings::from_config(&board.config_json);
     let label_rows: Vec<LabelRowView> = db
@@ -25273,7 +25290,7 @@ fn board_settings_context(
     let estimate_unit = EstimateUnit::of(&board);
     let numbering = board.numbering().map(NumberingView::from);
     let due_time = board.due_time();
-    let chrome = shell_chrome(state, db, username)?;
+    let chrome = shell_chrome(state, db, &user.username)?;
     let webhooks = if tab == "api" {
         webhook_list(db, board_id, &columns)?
     } else {
@@ -25315,6 +25332,7 @@ fn board_settings_context(
         Vec::new()
     };
     Ok(BoardSettingsTemplate {
+        seats_tab,
         webhooks,
         webhook_form: WebhookFormView::default(),
         tokens,
@@ -25390,7 +25408,7 @@ macro_rules! board_settings_tab {
             board_settings_context(
                 &state,
                 &account,
-                &user.username,
+                &user,
                 &board_id,
                 $tab,
                 query.contains_key("saved"),
@@ -25416,14 +25434,7 @@ async fn board_settings_webhook_new_page(
     Extension(user): Extension<AuthUser>,
     Path(board_id): Path<String>,
 ) -> Result<BoardSettingsTemplate, AppError> {
-    let mut page = board_settings_context(
-        &state,
-        &account,
-        &user.username,
-        &board_id,
-        "webhook",
-        false,
-    )?;
+    let mut page = board_settings_context(&state, &account, &user, &board_id, "webhook", false)?;
     page.webhook_form = WebhookFormView::blank();
     Ok(page)
 }
@@ -25435,14 +25446,7 @@ async fn board_settings_webhook_edit_page(
     Extension(user): Extension<AuthUser>,
     Path((board_id, webhook_id)): Path<(String, String)>,
 ) -> Result<BoardSettingsTemplate, AppError> {
-    let mut page = board_settings_context(
-        &state,
-        &account,
-        &user.username,
-        &board_id,
-        "webhook",
-        false,
-    )?;
+    let mut page = board_settings_context(&state, &account, &user, &board_id, "webhook", false)?;
     let hook = found(account.webhook(&webhook_id), "webhook not found")?;
     if hook.row().board_id != board_id {
         return Err(AppError::not_found("webhook not found"));
@@ -25458,7 +25462,7 @@ async fn board_colors_page(
     Extension(user): Extension<AuthUser>,
     Path(board_id): Path<String>,
 ) -> Result<BoardSettingsTemplate, AppError> {
-    board_settings_context(&state, &account, &user.username, &board_id, "colors", false)
+    board_settings_context(&state, &account, &user, &board_id, "colors", false)
 }
 
 /// Names the board whose palette is copied.

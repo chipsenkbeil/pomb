@@ -327,6 +327,35 @@
         <p class="settings-hint">Tasks completed in the Done column are stamped with a completion date;
           moving them out clears it. Column behavior is configured on the Layout tab.</p>
       </section>
+      {% if let Some(seats) = seats_tab %}
+      <section class="settings-section" id="review-seats">
+        <h2>Review seats</h2>
+        <p class="settings-hint">Each new card starts with these seats. A change here reaches only
+          cards created afterwards, and existing cards keep the seats they hold.</p>
+        <table class="kf-table" id="seat-table">
+          <thead><tr><th>Name</th><th>Role</th><th>Actions</th></tr></thead>
+          <tbody>
+            {% for seat in seats.seats %}
+            <tr data-seat-name="{{ seat.name }}" data-seat-role="{{ seat.role }}">
+              <td>{{ seat.name }}</td>
+              <td>{{ seat.role }}</td>
+              <td><button type="button" class="kf-btn kf-btn-danger seat-remove"{% if !seats.can_remove %} disabled title="Removing a seat needs the seats.manage permission"{% endif %}>Remove</button></td>
+            </tr>
+            {% endfor %}
+            {% if seats.seats.is_empty() %}<tr id="seat-empty"><td colspan="3">No seats. New cards start without any.</td></tr>{% endif %}
+          </tbody>
+        </table>
+        <div class="kf-btn-row">
+          <input type="text" id="seat-name" maxlength="50" placeholder="Seat name" aria-label="Seat name" autocomplete="off">
+          <select id="seat-role" aria-label="Seat role">
+            {% for role in seats.roles %}<option value="{{ role }}">{{ role }}</option>{% endfor %}
+          </select>
+          <button type="button" class="kf-btn kf-btn-success" id="seat-add">Add seat</button>
+        </div>
+        <p id="seat-error" class="form-error" hidden></p>
+        <div hidden data-page="board-settings-seats"></div>
+      </section>
+      {% endif %}
       {% else if tab == "advanced" %}
       <section class="settings-section">
         <h2>Advanced</h2>

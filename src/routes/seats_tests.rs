@@ -4,10 +4,12 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_BODY_4_MIB_BYTES, held_disk};
+use super::test_support::{TEST_BODY_4_MIB_BYTES, call_bearer, held_disk, unique_token_name};
 use crate::AppState;
+use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::{AccountId, Seat, SeatSlot};
+use crate::models::{AccountId, AuthScope, Seat, SeatSlot};
+use crate::permissions::{Permission, STANDARD_ROLES, StandardKey};
 
 struct Fixture {
     db: Db,
@@ -278,4 +280,147 @@ async fn task_detail_should_list_the_card_seats() {
         assert!(seat["verdict"].is_null(), "{seat}");
         assert!(seat["revision"].is_null(), "{seat}");
     }
+}
+
+#[must_use]
+fn role_name(key: StandardKey) -> &'static str {
+    STANDARD_ROLES
+        .iter()
+        .find(|role| role.key == key)
+        .expect("standard role")
+        .name
+}
+
+async fn settings_page(fx: &Fixture) -> String {
+    let uri = format!("/b/{}/settings/task-settings", fx.board_id);
+    let (status, body) = call(fx, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body.as_str().expect("html").to_string()
+}
+
+#[tokio::test]
+async fn board_settings_should_list_the_review_seats() {
+    let (_dir, fx) = fixture();
+    let html = settings_page(&fx).await;
+    assert!(html.contains("id=\"seat-add\""), "{html}");
+    assert!(html.contains("No seats."), "{html}");
+    fx.db
+        .set_board_seats(
+            &fx.board_id,
+            vec![
+                slot("code", role_name(StandardKey::Reviewer)),
+                slot("verify", role_name(StandardKey::Verifier)),
+                slot("a\"<b>&", role_name(StandardKey::Reviewer)),
+            ],
+        )
+        .expect("seats");
+    let html = settings_page(&fx).await;
+    for (name, role) in [
+        ("code", role_name(StandardKey::Reviewer)),
+        ("verify", role_name(StandardKey::Verifier)),
+    ] {
+        assert!(
+            html.contains(&format!("data-seat-name=\"{name}\"")),
+            "{name}: {html}"
+        );
+        assert!(
+            html.contains(&format!("data-seat-role=\"{role}\"")),
+            "{role}: {html}"
+        );
+    }
+    assert!(!html.contains("a\"<b>"), "{html}");
+    assert!(
+        html.contains("existing cards keep the seats they hold"),
+        "{html}"
+    );
+}
+
+fn restricted_token(fx: &Fixture, held: &[Permission]) -> String {
+    let (mut record, raw) = new_api_token_record(
+        &fx.user_id,
+        &unique_token_name(&fx.db, &fx.user_id, "seats"),
+        AuthScope::Read,
+        None,
+    );
+    record.permissions = Permission::with_required(&held.iter().copied().collect());
+    fx.db.create_api_token(&record).expect("token");
+    raw
+}
+
+async fn settings_page_as(fx: &Fixture, token: &str) -> String {
+    let uri = format!("/b/{}/settings/task-settings", fx.board_id);
+    let reply = call_bearer(&fx.app, token, "GET", &uri, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body.as_str().expect("html").to_string()
+}
+
+#[tokio::test]
+async fn board_settings_should_hide_the_review_seats_without_boards_configure() {
+    let (_dir, fx) = fixture();
+    let token = restricted_token(&fx, &[Permission::BoardsRead]);
+    let html = settings_page_as(&fx, &token).await;
+    assert!(!html.contains("id=\"review-seats\""), "{html}");
+}
+
+#[tokio::test]
+async fn board_settings_should_disable_seat_removal_without_seats_manage() {
+    let (_dir, fx) = fixture();
+    fx.db
+        .set_board_seats(
+            &fx.board_id,
+            vec![slot("code", role_name(StandardKey::Reviewer))],
+        )
+        .expect("seats");
+    let configure = restricted_token(&fx, &[Permission::BoardsRead, Permission::BoardsConfigure]);
+    let html = settings_page_as(&fx, &configure).await;
+    assert!(html.contains("id=\"review-seats\""), "{html}");
+    assert!(html.contains("seat-remove\" disabled"), "{html}");
+    let manage = restricted_token(
+        &fx,
+        &[
+            Permission::BoardsRead,
+            Permission::BoardsConfigure,
+            Permission::SeatsManage,
+        ],
+    );
+    let html = settings_page_as(&fx, &manage).await;
+    assert!(html.contains("seat-remove\">Remove"), "{html}");
+}
+
+#[tokio::test]
+async fn board_settings_seat_add_should_reach_new_cards() {
+    let (_dir, fx) = fixture();
+    let uri = format!("/api/boards/{}/seats", fx.board_id);
+    let reviewer = role_name(StandardKey::Reviewer);
+    let (status, body) = call(
+        &fx,
+        "PUT",
+        &uri,
+        Some(json!({"seats": [{"name": "code", "role": reviewer}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = fx
+        .db
+        .create_task(&fx.column_id, None, "Before", 1, None)
+        .expect("task");
+    let (status, body) = call(
+        &fx,
+        "PUT",
+        &uri,
+        Some(json!({"seats": [
+            {"name": "code", "role": reviewer},
+            {"name": "test", "role": reviewer},
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = fx
+        .db
+        .create_task(&fx.column_id, None, "After", 1, None)
+        .expect("task");
+    assert_eq!(names(&seats_of(&fx, &after)), ["code", "test"]);
+    assert_eq!(names(&seats_of(&fx, &before)), ["code"]);
+    let html = settings_page(&fx).await;
+    assert!(html.contains("data-seat-name=\"test\""), "{html}");
 }

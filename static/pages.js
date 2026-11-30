@@ -2472,6 +2472,57 @@
     });
   };
 
+  pages['board-settings-seats'] = function () {
+    const boardId = document.querySelector('.board-settings-page').dataset.boardId;
+    const table = document.getElementById('seat-table');
+    const error = document.getElementById('seat-error');
+    const nameInput = document.getElementById('seat-name');
+    const roleSelect = document.getElementById('seat-role');
+    function current() {
+      return Array.from(table.querySelectorAll('tr[data-seat-name]')).map((row) => ({
+        name: row.dataset.seatName,
+        role: row.dataset.seatRole,
+      }));
+    }
+    function save(seats) {
+      error.hidden = true;
+      fetch('/api/boards/' + encodeURIComponent(boardId) + '/seats', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ seats: seats }),
+      }).then((res) => {
+        if (res.ok) {
+          window.location.reload();
+          return null;
+        }
+        return res.text().then((text) => {
+          let message = text;
+          try { message = JSON.parse(text).message || text; } catch (e) { /* plain text body */ }
+          throw new Error(message || 'Could not save the seats.');
+        });
+      }).catch((e) => {
+        error.textContent = e.message;
+        error.hidden = false;
+      });
+    }
+    document.getElementById('seat-add').addEventListener('click', () => {
+      const name = nameInput.value.trim();
+      if (!name) {
+        error.textContent = 'A seat needs a name.';
+        error.hidden = false;
+        return;
+      }
+      save(current().concat([{ name: name, role: roleSelect.value }]));
+    });
+    table.addEventListener('click', (e) => {
+      const button = e.target.closest('.seat-remove');
+      if (!button || button.disabled) return;
+      const row = button.closest('tr');
+      save(current().filter((seat) => seat.name !== row.dataset.seatName));
+    });
+  };
+
   pages['board-settings-fields'] = function () {
     var boardId = document.querySelector('.board-settings-page').dataset.boardId;
     var errorBox = document.getElementById('bf-error');
