@@ -4156,16 +4156,14 @@
     var id = modalTaskId();
     var board = modalBoardId();
     if (!id || !board) return;
-    apiJson('/api/boards/' + encodeURIComponent(board) + '/export-data', 'GET')
+    apiJson('/api/boards/' + encodeURIComponent(board) + '/reports/time-in-column?task=' + encodeURIComponent(id), 'GET')
       .then(function (res) { return res.ok ? res.json() : Promise.reject(res.status); })
-      .then(function (data) {
-        var task = (data.tasks || []).filter(function (t) { return String(t.id) === String(id); })[0];
-        if (!task) return Promise.reject('missing');
+      .then((report) => {
+        const task = TimeInColumnPage.fromTaskReport(report);
         var body = document.querySelector('#modal-root .task-modal-body');
         if (!body) return;
         var name = (document.getElementById('modal-name') || {}).value || task.name;
-        var now = Date.now() + TimeInColumnPage.clockOffset(data);
-        var rows = TimeInColumnPage.taskRows(data, task, now);
+        const rows = task.rows;
         var html = '<div class="tm-subview" data-task-id="' + escapeHtml(id) + '">' +
           '<button type="button" class="tm-subview-back" data-tm-subview="back" title="Back to task">&larr; ' + escapeHtml(name) + '</button>' +
           '<h3 class="tm-subview-title">Time in column</h3>' +
@@ -4186,7 +4184,7 @@
             r.intervals.forEach(function (iv) {
               html += '<li><span class="tm-tic-start">' + escapeHtml(new Date(iv.start).toLocaleString(undefined, { hour12: accountPrefs.hour12 })) +
                 '</span> &ndash; <span class="tm-tic-end">' + (iv.open ? 'now' : escapeHtml(new Date(iv.end).toLocaleString(undefined, { hour12: accountPrefs.hour12 }))) +
-                '</span> (' + escapeHtml(TimeInColumnPage.fmtDuration(iv.end - iv.start, 'minutes')) + ')</li>';
+                '</span> (' + escapeHtml(TimeInColumnPage.fmtDuration(iv.ms, 'minutes')) + ')</li>';
             });
             html += '</ul></td></tr>';
           });
@@ -4199,7 +4197,7 @@
         body.querySelector('[data-tm-tic-export]').addEventListener('click', function () {
           var kind = body.querySelector('[data-tm-tic-kind]').value;
           TimeInColumnPage.saveExport(TimeInColumnPage.exportFile(
-            TimeInColumnPage.taskExportRows(rows, kind, now),
+            TimeInColumnPage.taskExportRows(rows, kind),
             body.querySelector('[data-tm-tic-format]').value,
             TimeInColumnPage.exportStem('task-time-in-column', kind)));
         });
@@ -12884,13 +12882,17 @@
       }));
     }
 
+    const zoneName = () => {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return zone && zone !== 'Etc/Unknown' ? zone : '';
+    };
+
     function mount(boardId, report, handlers) {
       function qs(id) { return document.getElementById(id); }
       var loaded = false, timer = null, inflight = null;
       function reportUrl() {
-        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
         const query = new URLSearchParams({
-          tz: zone && zone !== 'Etc/Unknown' ? zone : '',
+          tz: zoneName(),
           group: qs('rb-group').value,
           period: qs('rb-period').value,
           from: qs('rb-from').value,
@@ -12960,7 +12962,7 @@
     }
 
     return {
-      mount: mount, tableHtml: tableHtml, matches: matches,
+      mount: mount, tableHtml: tableHtml, matches: matches, zoneName: zoneName,
       fill: fill, fillFilters: fillFilters, parseDay: parseDay, GROUPS: GROUPS, NONE: NONE,
     };
   })();
@@ -14189,14 +14191,13 @@
   })();
 
   // Cycle & lead time report page. Average cycle/lead time per week
-  // (last 12 weeks) with a 3-week moving-average trend line,
-  // rendered from the shared export-data dataset.
+  // (last 12 weeks) with a 3-week moving-average trend line.
+  // The server computes the weeks and the trend and the page draws them.
   // Definitions (KanbanFlow): lead time = creation -> completion; cycle time
   // = first column move -> completion (falls back to creation when the task
   // was never moved).
   var CycleLeadPage = (function () {
     var initialized = false;
-    var WEEKS = 12;
     var WEEK_MS = 7 * 86400000;
     var metric = 'cycle';
     var hidden = {};
@@ -14208,92 +14209,30 @@
       if (el) el.textContent = msg;
     }
 
-    // First day of the account's week (local) containing d.
-    function weekStart(d) {
-      var x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-      x.setDate(x.getDate() - daysIntoWeek(x));
-      return x;
-    }
-
-    function daysBetween(a, b) {
-      var d = (b.getTime() - a.getTime()) / 86400000;
-      return d < 0 ? 0 : d;
-    }
-
-    // Per completed task: completion week + cycle/lead days.
-    function computeTimes(tasks) {
-      var out = [];
-      tasks.forEach(function (t) {
-        if (!t.completed_at) return;
-        var created = new Date(t.created_at);
-        var done = new Date(t.completed_at);
-        if (isNaN(created.getTime()) || isNaN(done.getTime())) return;
-        var started = null;
-        (t.history || []).forEach(function (e) {
-          if (e && e.kind === 'moved') {
-            var d = new Date(e.created_at);
-            if (!isNaN(d.getTime()) && (!started || d.getTime() < started.getTime())) started = d;
-          }
-        });
-        if (!started || started.getTime() < created.getTime()) started = created;
-        out.push({
-          id: t.id,
-          name: t.name,
-          doneAt: done.getTime(),
-          doneWeek: weekStart(done).getTime(),
-          fromAt: { cycle: started.getTime(), lead: created.getTime() },
-          cycle: daysBetween(started, done),
-          lead: daysBetween(created, done),
-        });
-      });
-      return out;
-    }
-
-    // 12 week buckets from the account's first day of the week (oldest first); each holds sum/count
-    // per metric so the weekly average can be computed.
-    function bucketize(times) {
-      var now = weekStart(new Date());
-      var starts = [];
-      for (var i = WEEKS - 1; i >= 0; i--) {
-        var s = new Date(now);
-        s.setDate(s.getDate() - 7 * i);
-        starts.push(s.getTime());
-      }
-      var buckets = starts.map(function () {
-        return { cycleSum: 0, cycleN: 0, leadSum: 0, leadN: 0 };
-      });
-      times.forEach(function (t) {
-        var idx = starts.indexOf(t.doneWeek);
-        if (idx === -1) return;
-        buckets[idx].cycleSum += t.cycle; buckets[idx].cycleN++;
-        buckets[idx].leadSum += t.lead; buckets[idx].leadN++;
-      });
-      var inWindow = times.filter(function (t) { return starts.indexOf(t.doneWeek) !== -1; });
+    // The chart's data from the server's report: each week's start is a local day.
+    const fromReport = (report) => {
       return {
-        starts: starts.map(function (ms) { return new Date(ms); }),
-        tasks: inWindow,
-        avg: buckets.map(function (b) {
+        starts: report.weeks.map((w) => {
+          const parts = w.start.split('-');
+          return new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        }),
+        avg: report.weeks.map((w) => ({ cycle: w.cycle, lead: w.lead, n: w.n })),
+        trend: {
+          cycle: report.weeks.map((w) => w.cycle_trend),
+          lead: report.weeks.map((w) => w.lead_trend),
+        },
+        tasks: report.tasks.map((t) => {
           return {
-            cycle: b.cycleN ? b.cycleSum / b.cycleN : 0,
-            lead: b.leadN ? b.leadSum / b.leadN : 0,
-            n: b.cycleN,
+            id: t.id,
+            name: t.name,
+            doneAt: Date.parse(t.done_at),
+            fromAt: { cycle: Date.parse(t.cycle_from), lead: Date.parse(t.lead_from) },
+            cycle: t.cycle,
+            lead: t.lead,
           };
         }),
       };
-    }
-
-    // Centered moving average over the series (edges use available points).
-    function movingAverage(vals) {
-      var out = [];
-      for (var i = 0; i < vals.length; i++) {
-        var sum = 0, n = 0;
-        for (var j = i - 1; j <= i + 1; j++) {
-          if (j >= 0 && j < vals.length) { sum += vals[j]; n++; }
-        }
-        out.push(n ? sum / n : 0);
-      }
-      return out;
-    }
+    };
 
     function fmtDays(v) {
       return (Math.round(v * 10) / 10) + ' days';
@@ -14325,7 +14264,7 @@
       var W = 720, H = 300, padL = 52, padR = 32, padT = 16, padB = 34;
       var innerW = W - padL - padR, innerH = H - padT - padB;
       var vals = data.avg.map(function (a) { return a[metric]; });
-      var trend = movingAverage(vals);
+      const trend = data.trend[metric];
       var max = 1;
       vals.concat(trend).forEach(function (v) { if (v > max) max = v; });
       tasks.forEach(function (tk) { if (tk[metric] > max) max = tk[metric]; });
@@ -14412,12 +14351,12 @@
       });
       var host = qs('cycle-lead-chart');
       if (host) ReportChart.attachDots(host, '.chart-task-dot', openModal);
-      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
+      const query = new URLSearchParams({ tz: ReportBreakdown.zoneName() });
+      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/reports/cycle-lead?' + query.toString(), 'GET').then((r) => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
-      }).then(function (data) {
-        var times = computeTimes(data.tasks || []);
-        var buckets = bucketize(times);
+      }).then((report) => {
+        const buckets = fromReport(report);
         lastData = buckets;
         renderChart(buckets);
         ReportTools.mount({
@@ -14433,7 +14372,7 @@
               }));
           },
         });
-        var total = times.length;
+        const total = report.completed;
         setStatus(total === 0
           ? 'No completed tasks in the last 12 weeks.'
           : (total === 1 ? '1 task completed in the last 12 weeks.'
@@ -14443,7 +14382,7 @@
       });
     }
 
-    return { init: init, chartSvg: chartSvg, computeTimes: computeTimes, bucketize: bucketize };
+    return { init: init, chartSvg: chartSvg, fromReport: fromReport };
   })();
 
   // Cumulative flow report page — tasks in each column over time
@@ -17192,7 +17131,6 @@
     var MIN_MS = 60000;
     var DAY_MIN = 1440;
     var lastTable = null;
-    var lastNow = 0;
 
     function qs(id) { return document.getElementById(id); }
 
@@ -17216,96 +17154,30 @@
       return m + 'm';
     }
 
-    function columnIdByName(columns) {
-      var byName = {};
-      columns.forEach(function (c) { byName[c.name] = c.id; });
-      columns.forEach(function (c) {
-        (c.former_names || []).forEach(function (old) {
-          if (byName[old] === undefined) byName[old] = c.id;
-        });
-      });
-      return byName;
-    }
+    const stayOf = (s) => {
+      return { start: Date.parse(s.start), end: Date.parse(s.end), open: s.open, ms: s.ms };
+    };
 
-    function timeline(task, current, byName) {
-      var tl = [];
-      (task.history || []).forEach(function (e) {
-        var name = ColumnHistory.recordedDestination(e);
-        var at = Date.parse(e.created_at);
-        if (name == null || isNaN(at)) return;
-        var col = e.column_id || byName[name];
-        if (col !== undefined) tl.push({ at: at, col: col, name: name });
-      });
-      tl.sort(function (a, b) { return a.at - b.at; });
-      var created = Date.parse(task.created_at);
-      if (tl.length === 0 && !isNaN(created)) tl.push({ at: created, col: task.column_id });
-      if (tl.length > 0 && current[task.column_id]) tl[tl.length - 1].col = task.column_id;
-      return tl;
-    }
+    const fromBoardReport = (report) => {
+      return {
+        columns: report.columns,
+        rows: report.rows.map((r) => {
+          const periods = {};
+          Object.keys(r.periods).forEach((id) => { periods[id] = r.periods[id].map(stayOf); });
+          return { id: r.id, name: r.name, ms: r.ms, periods: periods };
+        }),
+      };
+    };
 
-    function intervals(task, current, byName, now, from) {
-      var tl = timeline(task, current, byName);
-      var out = [];
-      tl.forEach(function (p, i) {
-        var end = Math.min(i + 1 < tl.length ? tl[i + 1].at : now, now);
-        var start = Math.max(p.at, from);
-        if (end - start > 0) out.push({ col: p.col, start: start, end: end, open: i + 1 >= tl.length, at: p.at, name: p.name });
-      });
-      return out;
-    }
-
-    function taskRows(data, task, now) {
-      var columns = data.columns || [];
-      var current = {};
-      columns.forEach(function (c) { current[c.id] = true; });
-      var list = intervals(task, current, columnIdByName(columns), now, -Infinity);
-      var rows = [];
-      columns.forEach(function (c) {
-        var mine = list.filter(function (iv) { return iv.col === c.id; });
-        if (!mine.length) return;
-        var ms = 0;
-        mine.forEach(function (iv) { ms += iv.end - iv.start; });
-        rows.push({ id: c.id, name: c.name, ms: ms, intervals: mine });
-      });
-      return rows;
-    }
-
-    function buildTable(data, opts, now) {
-      var allColumns = data.columns || [];
-      var current = {};
-      allColumns.forEach(function (c) { current[c.id] = true; });
-      var byName = columnIdByName(allColumns);
-      var shown = allColumns.filter(function (c) {
-        return !opts.columns || opts.columns.indexOf(c.id) !== -1;
-      });
-      var from = opts.periodDays ? now - opts.periodDays * DAY_MIN * MIN_MS : -Infinity;
-      var rows = [];
-      const deleted = [];
-      const deletedById = {};
-      (data.tasks || []).forEach(function (t) {
-        if (opts.user && (t.member_ids || []).indexOf(opts.user) === -1) return;
-        if (opts.color === 'none' ? t.color_id : (opts.color && t.color_id !== opts.color)) return;
-        if (opts.label && (t.labels || []).indexOf(opts.label) === -1) return;
-        var ms = {};
-        var periods = {};
-        intervals(t, current, byName, now, from).forEach(function (iv) {
-          ms[iv.col] = (ms[iv.col] || 0) + (iv.end - iv.start);
-          (periods[iv.col] = periods[iv.col] || []).push(iv);
-          if (opts.columns || current[iv.col]) return;
-          const known = deletedById[iv.col];
-          if (!known) {
-            deletedById[iv.col] = { id: iv.col, name: iv.name, at: iv.at };
-            deleted.push(deletedById[iv.col]);
-          } else if (iv.at >= known.at) {
-            known.name = iv.name;
-            known.at = iv.at;
-          }
-        });
-        rows.push({ id: t.id, name: t.name, ms: ms, periods: periods });
-      });
-      const columns = shown.concat(deleted.map((d) => ({ id: d.id, name: d.name })));
-      return { columns: columns, rows: rows.filter((r) => columns.some((c) => r.ms[c.id])) };
-    }
+    const fromTaskReport = (report) => {
+      return {
+        id: report.id,
+        name: report.name,
+        rows: report.rows.map((r) => {
+          return { id: r.id, name: r.name, ms: r.ms, intervals: r.intervals.map(stayOf) };
+        }),
+      };
+    };
 
     function render(table, unit) {
       var host = qs('tic-table');
@@ -17373,32 +17245,32 @@
 
     function isoOf(ms) { return new Date(ms).toISOString(); }
 
-    function periodsText(list, now) {
+    function periodsText(list) {
       return (list || []).map(function (iv) {
-        return isoOf(iv.start) + ' - ' + isoOf(iv.open ? now : iv.end);
+        return isoOf(iv.start) + ' - ' + isoOf(iv.end);
       }).join('; ');
     }
 
-    function exportCell(kind, ms, list, unit, now) {
+    function exportCell(kind, ms, list, unit) {
       if (kind === KIND_SECONDS) return Math.round(ms / 1000);
-      if (kind === KIND_PERIODS) return periodsText(list, now);
+      if (kind === KIND_PERIODS) return periodsText(list);
       return fmtDuration(ms, unit);
     }
 
-    function boardExportRows(table, kind, unit, now) {
+    function boardExportRows(table, kind, unit) {
       var rows = [['Task'].concat(table.columns.map(function (c) { return c.name; }))];
       table.rows.forEach(function (r) {
         rows.push([r.name].concat(table.columns.map(function (c) {
-          return exportCell(kind, r.ms[c.id] || 0, r.periods[c.id], unit, now);
+          return exportCell(kind, r.ms[c.id] || 0, r.periods[c.id], unit);
         })));
       });
       return rows;
     }
 
-    function taskExportRows(rows, kind, now) {
+    function taskExportRows(rows, kind) {
       var out = [['Column', EXPORT_KINDS[kind] || EXPORT_KINDS[KIND_HUMAN]]];
       rows.forEach(function (r) {
-        out.push([r.name, exportCell(kind, r.ms, r.intervals, 'minutes', now)]);
+        out.push([r.name, exportCell(kind, r.ms, r.intervals, 'minutes')]);
       });
       return out;
     }
@@ -17466,22 +17338,35 @@
         fill(qs('tic-label'), Object.keys(labels).sort().map(function (l) {
           return { value: l, text: l };
         }));
-        const offset = clockOffset(data);
+        let requestId = 0;
+        const reportUrl = () => {
+          const query = new URLSearchParams({
+            tz: ReportBreakdown.zoneName(),
+            period: qs('tic-period').value,
+          });
+          const columns = selectedColumns();
+          if (columns) query.set('columns', columns.join(','));
+          ['user', 'color', 'label'].forEach((key) => {
+            const value = qs('tic-' + key).value;
+            if (value) query.set(key, value);
+          });
+          return '/api/boards/' + encodeURIComponent(boardId) + '/reports/time-in-column?' + query.toString();
+        };
         function refresh() {
-          var period = qs('tic-period').value;
-          var now = Date.now() + offset;
-          var table = buildTable(data, {
-            columns: selectedColumns(),
-            periodDays: period === 'all' ? null : parseInt(period, 10),
-            user: qs('tic-user').value,
-            color: qs('tic-color').value,
-            label: qs('tic-label').value,
-          }, now);
-          lastTable = table;
-          lastNow = now;
-          render(table, qs('tic-format').value);
-          var n = table.rows.length;
-          setStatus(n + (n === 1 ? ' task' : ' tasks') + ' shown.');
+          const mine = ++requestId;
+          apiJson(reportUrl(), 'GET').then((r) => {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          }).then((report) => {
+            if (mine !== requestId) return;
+            const table = fromBoardReport(report);
+            lastTable = table;
+            render(table, qs('tic-format').value);
+            const n = table.rows.length;
+            setStatus(n + (n === 1 ? ' task' : ' tasks') + ' shown.');
+          }).catch((err) => {
+            if (mine === requestId) setStatus('Could not load time in column data: ' + err.message);
+          });
         }
         ['tic-columns', 'tic-period', 'tic-user', 'tic-color', 'tic-label', 'tic-format']
           .forEach(function (id) { qs(id).addEventListener('change', refresh); });
@@ -17490,7 +17375,7 @@
         qs('tic-export').addEventListener('click', function () {
           var kind = qs('tic-export-kind').value;
           saveExport(exportFile(
-            boardExportRows(lastTable, kind, qs('tic-format').value, lastNow),
+            boardExportRows(lastTable, kind, qs('tic-format').value),
             qs('tic-export-format').value,
             exportStem('time-in-column', kind)));
         });
@@ -17500,14 +17385,9 @@
       });
     }
 
-    const clockOffset = (data) => {
-      const server = Date.parse(data && data.generated_at);
-      return Number.isNaN(server) ? 0 : server - Date.now();
-    };
-
     return {
-      init: init, buildTable: buildTable, taskRows: taskRows, fmtDuration: fmtDuration,
-      clockOffset: clockOffset,
+      init: init, fromBoardReport: fromBoardReport, fromTaskReport: fromTaskReport,
+      fmtDuration: fmtDuration,
       render: render, attachRows: attachRows,
       boardExportRows: boardExportRows, taskExportRows: taskExportRows, exportFile: exportFile,
       exportStem: exportStem, saveExport: saveExport,

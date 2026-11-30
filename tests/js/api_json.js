@@ -40,7 +40,7 @@ const bodyOf = (name) => {
 });
 
 const groupOne = [
-  "apiJson('/api/boards/' + encodeURIComponent(board) + '/export-data', 'GET')",
+  "apiJson('/api/boards/' + encodeURIComponent(board) + '/reports/time-in-column?task=' + encodeURIComponent(id), 'GET')",
   "sidebarFoldLoad = apiJson('/api/settings', 'GET')",
   "apiJson('/api/tasks/' + encodeURIComponent(id), 'PATCH', patch)",
   "apiJson('/api/boards/' + encodeURIComponent(board) + '/epics', 'GET')",
@@ -81,7 +81,7 @@ groupTwo.forEach((call) => {
 
 const groupThree = [
   "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        var state = ReportFilter.open(",
-  "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        var times = computeTimes(",
+  "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/reports/cycle-lead?' + query.toString(), 'GET').then((r) => {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then((report) => {\n        const buckets = fromReport(report);",
   "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        var legend = ",
   "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        render(classify(",
   "const load = () => apiJson(`/api/boards/${encodeURIComponent(boardId)}/export-data`, 'GET')",

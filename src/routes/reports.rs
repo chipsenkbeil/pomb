@@ -1,3 +1,8 @@
+/// The cycle and lead time report.
+pub(crate) mod cycle_lead;
+/// The time in column report.
+pub(crate) mod time_in_column;
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -5,12 +10,15 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{
-    DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
+    DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat,
+    TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use self::cycle_lead::{CycleLead, CycleQuery};
+use self::time_in_column::{TaskTimeInColumn, TimeInColumn, TimeQuery};
 use super::slot::Slot;
 use super::{AppError, found};
 use crate::AppState;
@@ -113,15 +121,22 @@ impl Group {
 #[derive(Clone, Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct ReportParams {
-    /// An IANA time zone such as `America/Chicago`, whose calendar days the period follows. `UTC`
-    /// when absent.
+    /// An IANA time zone such as `America/Chicago`, whose calendar days the period and the weeks
+    /// of `cycle-lead` follow. `UTC` when absent.
     tz: Option<String>,
-    /// What each row stands for: `total` (the default), `color`, `label`, `responsible` or
-    /// `user`.
+    /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
+    /// `color`, `label`, `responsible` or `user`.
     group: Option<String>,
-    /// The days of archived columns to keep: a number of days ending today (`7`, the default),
-    /// `this-month`, `last-month` or `custom`.
+    /// For `task-count` and `time-estimate`, the days of archived columns to keep: a number of
+    /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
+    /// `time-in-column`, the time to count: `all` (the default) or a number of days back from now.
     period: Option<String>,
+    /// For `time-in-column`, the ids of the columns to show, separated by commas. Every column of
+    /// the board when absent.
+    columns: Option<String>,
+    /// For `time-in-column`, the id of one task: the answer then lists the columns that task sat
+    /// in, and the filters do not apply.
+    task: Option<String>,
     /// The first day of a `custom` period, as `YYYY-MM-DD`.
     from: Option<String>,
     /// The last day of a `custom` period, as `YYYY-MM-DD`, never before `from`.
@@ -169,6 +184,16 @@ struct Filter {
 }
 
 impl Filter {
+    /// Returns the filter the query values name.
+    #[must_use]
+    fn new(user: Option<String>, color: Option<String>, label: Option<String>) -> Self {
+        Self {
+            user: Pick::parse(user),
+            color: Pick::parse(color),
+            label: label.filter(|label| !label.is_empty()),
+        }
+    }
+
     /// Returns whether `task` passes the member, color and label filters.
     #[must_use]
     fn keeps(&self, task: &TaskRow) -> bool {
@@ -275,12 +300,7 @@ impl ReportQuery {
     /// custom period ends before it starts.
     pub(crate) fn new(params: ReportParams, now: DateTime<Utc>) -> Result<Self, QueryError> {
         // Resolve the zone, group and period the names stand for
-        let zone = match params.tz.as_deref() {
-            None | Some("") => Tz::UTC,
-            Some(name) => name
-                .parse::<Tz>()
-                .map_err(|_| QueryError(format!("tz must be an IANA time zone, not {name}")))?,
-        };
+        let zone = parse_zone(&params)?;
         let group = match params.group.as_deref() {
             None | Some("") => Group::Total,
             Some(name) => Group::parse(name).ok_or_else(|| {
@@ -295,11 +315,7 @@ impl ReportQuery {
             now,
             group,
             period,
-            filter: Filter {
-                user: Pick::parse(params.user),
-                color: Pick::parse(params.color),
-                label: params.label.filter(|label| !label.is_empty()),
-            },
+            filter: Filter::new(params.user, params.color, params.label),
         })
     }
 
@@ -331,6 +347,33 @@ impl ReportQuery {
             to: calendar.day_end(last),
         }
     }
+}
+
+/// Returns the time zone the parameters name, `UTC` for none.
+fn parse_zone(params: &ReportParams) -> Result<Tz, QueryError> {
+    match params.tz.as_deref() {
+        None | Some("") => Ok(Tz::UTC),
+        Some(name) => name
+            .parse::<Tz>()
+            .map_err(|_| QueryError(format!("tz must be an IANA time zone, not {name}"))),
+    }
+}
+
+/// Returns the milliseconds since the epoch of the RFC3339 time `text`, or [`None`] when it is not
+/// one.
+#[must_use]
+fn parse_ms(text: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// Returns the RFC3339 time of `ms` milliseconds since the epoch, to the millisecond.
+#[must_use]
+fn stamp(ms: i64) -> String {
+    DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Returns the last day of the month of `day`.
@@ -666,12 +709,96 @@ pub(crate) fn build(name: ReportName, rows: &ReportRows, query: &ReportQuery) ->
     }
 }
 
-/// Returns a report of the board: its columns, and for each row of the group the sum of the tasks
-/// or the hours of estimate in each column. `report` is `task-count` or `time-estimate`. `tz`
-/// names the time zone whose calendar days `period`, `from` and `to` follow, and the server reads
-/// the clock itself for today. A task in an archived column counts only when it finished inside
-/// the period. `user`, `color` and `label` narrow the tasks. The server builds 3 whole-board
-/// responses at once, 1 for each account, and one that waits more than 10 seconds gets 503 `busy`.
+/// What a report answers with: the shape depends on the report.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum ReportBody {
+    /// The `task-count` and `time-estimate` reports.
+    Breakdown(Breakdown),
+    /// The `cycle-lead` report.
+    CycleLead(CycleLead),
+    /// The `time-in-column` report of a board.
+    TimeInColumn(TimeInColumn),
+    /// The `time-in-column` report of one task, which `task` asks for.
+    TaskTimeInColumn(TaskTimeInColumn),
+}
+
+/// A request the handler has checked.
+enum Plan {
+    /// A `task-count` or `time-estimate` report.
+    Breakdown(ReportName, ReportQuery),
+    /// A `cycle-lead` report.
+    CycleLead(CycleQuery),
+    /// A `time-in-column` report.
+    TimeInColumn(TimeQuery),
+}
+
+impl Plan {
+    /// Returns the plan for report `report` and `params`, as of `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a 400 [`AppError`] when no report has the name or the query is not valid.
+    fn new(report: &str, params: ReportParams, now: DateTime<Utc>) -> Result<Self, AppError> {
+        let refuse = |error: QueryError| AppError::bad_request(error.to_string());
+        match report {
+            "cycle-lead" => CycleQuery::new(&params, now)
+                .map(Self::CycleLead)
+                .map_err(refuse),
+            "time-in-column" => TimeQuery::new(params, now)
+                .map(Self::TimeInColumn)
+                .map_err(refuse),
+            other => {
+                let name = ReportName::parse(other).ok_or_else(|| {
+                    AppError::bad_request(
+                        "report must be task-count, time-estimate, cycle-lead or time-in-column",
+                    )
+                })?;
+                ReportQuery::new(params, now)
+                    .map(|query| Self::Breakdown(name, query))
+                    .map_err(refuse)
+            }
+        }
+    }
+
+    /// Reads board `board_id` through `account` and adds up the report.
+    fn run(self, account: &AccountDb, board_id: &str) -> Result<ReportBody, String> {
+        let rows = ReportRows::load(account, board_id)?;
+        Ok(match self {
+            Self::Breakdown(name, query) => ReportBody::Breakdown(build(name, &rows, &query)),
+            Self::CycleLead(query) => {
+                let week_start = account
+                    .settings()
+                    .map_err(|error| error.to_string())?
+                    .week_start;
+                ReportBody::CycleLead(cycle_lead::build(&rows, &query, week_start))
+            }
+            Self::TimeInColumn(query) => {
+                ReportBody::TimeInColumn(time_in_column::board_table(&rows, &query))
+            }
+        })
+    }
+}
+
+/// Returns a report of the board. `report` is `task-count`, `time-estimate`, `cycle-lead` or
+/// `time-in-column`.
+///
+/// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
+/// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
+/// follow, and the server reads the clock itself for today. A task in an archived column counts
+/// only when it finished inside the period. `user`, `color` and `label` narrow the tasks.
+///
+/// `cycle-lead` gives the mean cycle and lead days of the tasks that completed in each of the last
+/// 12 weeks, and the tasks behind them. The weeks run from the account's first day of the week in
+/// the zone `tz` names, and the cycle of a task starts at its first move, or at its creation when
+/// it never moved.
+///
+/// `time-in-column` gives the milliseconds each task spent in each column and the stays behind
+/// them. `period` counts the last days only, `columns` narrows the columns and `user`, `color` and
+/// `label` narrow the tasks. With `task`, it lists the columns that one task sat in.
+///
+/// The server builds 3 whole-board responses at once, 1 for each account, and one that waits more
+/// than 10 seconds gets 503 `busy`. A `task` request reads one task and never waits.
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/reports/{report}",
@@ -679,14 +806,14 @@ pub(crate) fn build(name: ReportName, rows: &ReportRows, query: &ReportQuery) ->
     tag = "Boards",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("report" = String, Path, description = "`task-count` or `time-estimate`"),
+        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead` or `time-in-column`"),
         ReportParams,
     ),
     responses(
-        (status = 200, description = "The report", body = Breakdown),
+        (status = 200, description = "The report", body = ReportBody),
         (status = 400, description = "Invalid input: an unknown report, time zone, group or period, a day that is not YYYY-MM-DD, or a custom period that ends before it starts"),
         (status = 401, description = "Missing or invalid credentials"),
-        (status = 404, description = "Board not found"),
+        (status = 404, description = "Board or task not found"),
         (status = 503, description = "`busy`: the server is sending its limit of whole-board reads, or this account is, and this one waited more than 10 seconds for its turn"),
     ),
 )]
@@ -698,11 +825,18 @@ pub(crate) async fn board_report(
     Query(params): Query<ReportParams>,
 ) -> Result<Response, AppError> {
     // Refuse a request that names no report or query before touching the board
-    let name = ReportName::parse(&report)
-        .ok_or_else(|| AppError::bad_request("report must be task-count or time-estimate"))?;
-    let query = ReportQuery::new(params, Utc::now())
-        .map_err(|error| AppError::bad_request(error.to_string()))?;
+    let plan = Plan::new(&report, params, Utc::now())?;
     found(account.board(&id), "board not found")?;
+
+    // Answer a request for one task without a whole-board slot
+    if let Plan::TimeInColumn(query) = &plan
+        && query.task().is_some()
+    {
+        let task = time_in_column::task_report(&account, &id, query)
+            .map_err(AppError::internal)?
+            .ok_or_else(|| AppError::not_found("task not found"))?;
+        return Ok(Json(ReportBody::TaskTimeInColumn(task)).into_response());
+    }
 
     // Hold a whole-board slot until the blocking read ends
     let slot = match Slot::Board(account.account_id().as_str())
@@ -715,12 +849,12 @@ pub(crate) async fn board_report(
 
     // Read the board and add up the report off the async threads
     let reader = account.clone();
-    let breakdown = tokio::task::spawn_blocking(move || {
+    let body = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        ReportRows::load(&reader, &id).map(|rows| build(name, &rows, &query))
+        plan.run(&reader, &id)
     })
     .await
     .map_err(|error| AppError::internal(error.to_string()))?
     .map_err(AppError::internal)?;
-    Ok(Json(breakdown).into_response())
+    Ok(Json(body).into_response())
 }

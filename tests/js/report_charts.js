@@ -61,7 +61,8 @@ check('burndown crosshair tooltip lists the remaining count', BurndownPage.tipFo
 check('burndown draws a hidden crosshair', /<line class="chart-crosshair"[^>]*visibility="hidden"/.test(bd), true);
 
 var VIEW = { metric: 'cycle', hidden: {} };
-var cl = CycleLeadPage.chartSvg({ starts: week, avg: week.map(function () { return { cycle: 1, lead: 2, n: 1 }; }) }, VIEW);
+const flat = week.map(() => 1);
+const cl = CycleLeadPage.chartSvg({ starts: week, avg: week.map(() => ({ cycle: 1, lead: 2, n: 1 })), trend: { cycle: flat, lead: flat } }, VIEW);
 check('cycle axis labels use the short form', ticks(cl).slice(6).every(function (t) { return SHORT.test(t); }), true);
 
 var cf = CumulativeFlowPage.chartSvg({ ends: ends, order: ['A'], counts: [ends.map(function () { return 1; })] });
@@ -73,11 +74,19 @@ function daysAgo(n, h) {
   d.setHours(h, 0, 0, 0);
   return d.toISOString();
 }
-var cyc = CycleLeadPage.bucketize(CycleLeadPage.computeTimes([
-  { id: 't1', name: 'Fix login', created_at: daysAgo(20, 9), completed_at: daysAgo(2, 9),
-    history: [{ kind: 'moved', created_at: daysAgo(10, 9) }] },
-  { id: 't2', name: 'Open task', created_at: daysAgo(5, 9), completed_at: null, history: [] },
-]));
+const dayText = (d) => {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
+const cyc = CycleLeadPage.fromReport({
+  completed: 1,
+  weeks: week.map((d) => ({ start: dayText(d), cycle: 8, lead: 18, cycle_trend: 8, lead_trend: 18, n: 1 })),
+  tasks: [
+    { id: 't1', name: 'Fix login', done_at: daysAgo(2, 9), cycle_from: daysAgo(10, 9), lead_from: daysAgo(20, 9), cycle: 8, lead: 18 },
+  ],
+});
+check('report weeks become local dates', cyc.starts, week);
+check('report weeks keep their averages and trend', [cyc.avg[0], cyc.trend.cycle[0], cyc.trend.lead[0]], [{ cycle: 8, lead: 18, n: 1 }, 8, 18]);
+check('report tasks carry epoch milliseconds', cyc.tasks[0].fromAt, { cycle: Date.parse(daysAgo(10, 9)), lead: Date.parse(daysAgo(20, 9)) });
 function dots(svg) { return svg.match(/<circle[^>]*class="chart-task-dot"[^>]*>/g) || []; }
 function attr(el, name) { var m = new RegExp(' ' + name + '="([^"]*)"').exec(el); return m && m[1]; }
 var cycleDots = dots(CycleLeadPage.chartSvg(cyc, { metric: 'cycle', hidden: {} }));
@@ -140,18 +149,6 @@ currentDocument = pageWith({ '.bshell-report .bshell-back': backLink, '#modal-ro
 check('Esc with the task modal open stays on the report', reportEscapeHref(), null);
 currentDocument = pageWith({});
 check('Esc on another page does not navigate', reportEscapeHref(), null);
-
-var times = CycleLeadPage.computeTimes([
-  { id: 'a', name: 'Moved late', created_at: '2026-01-01T09:00:00Z', completed_at: '2026-01-09T09:00:00Z',
-    history: [{ kind: 'moved', created_at: '2026-01-07T09:00:00Z' }, { kind: 'moved', created_at: '2026-01-05T09:00:00Z' }, { kind: 'created', created_at: '2026-01-02T09:00:00Z' }] },
-  { id: 'b', name: 'Never moved', created_at: '2026-01-01T09:00:00Z', completed_at: '2026-01-09T09:00:00Z', history: [] },
-  { id: 'c', name: 'Moved before creation', created_at: '2026-01-03T09:00:00Z', completed_at: '2026-01-09T09:00:00Z',
-    history: [{ kind: 'moved', created_at: '2026-01-02T09:00:00Z' }] },
-]);
-check('cycle time starts at the first move', [times[0].cycle, times[0].lead], [4, 8]);
-check('cycle time starts at the first move, in the dot', times[0].fromAt, { cycle: Date.parse('2026-01-05T09:00:00Z'), lead: Date.parse('2026-01-01T09:00:00Z') });
-check('a task that never moved starts its cycle at creation', [times[1].cycle, times[1].lead], [8, 8]);
-check('a move dated before creation starts the cycle at creation', [times[2].cycle, times[2].lead], [6, 6]);
 
 var shellPage = { dataset: { boardId: 'abc' }, querySelector: function (sel) { return sel === '.bshell-report' ? {} : null; } };
 currentDocument = pageWith({ '.board-settings-page[data-board-id]': shellPage });

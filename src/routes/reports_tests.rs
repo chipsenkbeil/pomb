@@ -1,17 +1,21 @@
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use chrono_tz::America::{Chicago, Sao_Paulo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use super::reports::cycle_lead::{self, CycleQuery};
+use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_TODO_COLUMN, held_disk};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::{AccountId, AuthScope, ColorRow, ColumnRow, TaskRow, UserRow};
+use crate::models::{AccountId, AuthScope, ColorRow, ColumnRow, TaskRow, UserRow, WeekStart};
 use crate::{AppState, BODY_LIMIT_BYTES};
 
 const GOLDEN: &str = include_str!("../../tests/golden/reports/golden.json");
@@ -226,6 +230,7 @@ struct Fixture {
     db: Db,
     user_id: AccountId,
     board_id: String,
+    task_id: String,
 }
 
 fn fixture() -> (tempfile::TempDir, Fixture) {
@@ -237,7 +242,7 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let column = db
         .create_column(&board_id, TEST_TODO_COLUMN, None)
         .expect("column");
-    db.create_task(&column, None, "One", 1, None).expect("task");
+    let task_id = db.create_task(&column, None, "One", 1, None).expect("task");
     db.create_task(&column, None, "Two", 1, None).expect("task");
     let app = router(
         AppState::new(db.clone(), None, passkey_mode())
@@ -251,6 +256,7 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
             db,
             user_id,
             board_id,
+            task_id,
         },
     )
 }
@@ -296,7 +302,10 @@ async fn task_count_report_should_answer_a_read_token() {
     assert_eq!(json["matched"], 0);
 
     for (refused, reason) in [
-        ("burndown", "report must be task-count or time-estimate"),
+        (
+            "burndown",
+            "report must be task-count, time-estimate, cycle-lead or time-in-column",
+        ),
         ("task-count?tz=Mars/Olympus", "tz must be an IANA time zone"),
     ] {
         let (status, text) = get(&fx, &bearer, &format!("{base}/{refused}")).await;
@@ -305,4 +314,551 @@ async fn task_count_report_should_answer_a_read_token() {
     }
     let (status, _) = get(&fx, &bearer, "/api/boards/nope/reports/task-count").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+const CYCLE_GOLDEN: &str = include_str!("../../tests/golden/reports/cycle_lead_golden.json");
+const TIME_GOLDEN: &str = include_str!("../../tests/golden/reports/time_in_column_golden.json");
+
+fn at_ms(text: &str) -> i64 {
+    DateTime::parse_from_rfc3339(text)
+        .expect("time")
+        .timestamp_millis()
+}
+
+fn history_task(task: &Value) -> TaskRow {
+    let mut row = json!({
+        "column_id": "todo", "swimlane_id": null, "name": task["id"], "description": "",
+        "size": 0, "position": 0.0, "total_minutes": 0,
+    });
+    for (key, value) in task.as_object().expect("task") {
+        row[key] = value.clone();
+    }
+    let events: Vec<Value> = task["history"]
+        .as_array()
+        .expect("history")
+        .iter()
+        .map(|event| {
+            json!({
+                "id": "event", "kind": event["kind"],
+                "detail": event.get("detail").cloned().unwrap_or(json!("")),
+                "actor": "test", "created_at": event["created_at"],
+                "column_id": event.get("column_id").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    row["history"] = Value::Array(events);
+    serde_json::from_value(row).expect("task")
+}
+
+fn query_params(value: Value) -> ReportParams {
+    serde_json::from_value(value).expect("params")
+}
+
+#[derive(Deserialize)]
+struct CycleGolden {
+    tasks: Vec<Value>,
+    cases: Vec<CycleCase>,
+}
+
+#[derive(Deserialize)]
+struct CycleCase {
+    now: String,
+    week_start: WeekStart,
+    expected: CycleWire,
+}
+
+type CycleWeekWire = (String, f64, f64, usize);
+
+type CycleTaskWire = (String, String, i64, i64, i64, f64, f64);
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct CycleWire {
+    completed: usize,
+    weeks: Vec<CycleWeekWire>,
+    tasks: Vec<CycleTaskWire>,
+}
+
+#[derive(Deserialize)]
+struct SeenWeek {
+    start: String,
+    cycle: f64,
+    lead: f64,
+    cycle_trend: f64,
+    lead_trend: f64,
+    n: usize,
+}
+
+#[derive(Deserialize)]
+struct SeenTask {
+    id: String,
+    name: String,
+    done_at: String,
+    cycle_from: String,
+    lead_from: String,
+    cycle: f64,
+    lead: f64,
+}
+
+#[derive(Deserialize)]
+struct SeenCycle {
+    weeks: Vec<SeenWeek>,
+    tasks: Vec<SeenTask>,
+    completed: usize,
+}
+
+fn cycle_wire(body: &impl serde::Serialize) -> CycleWire {
+    let seen: SeenCycle =
+        serde_json::from_value(serde_json::to_value(body).expect("serialize")).expect("cycle");
+    let series = |pick: fn(&SeenWeek) -> f64| seen.weeks.iter().map(pick).collect::<Vec<_>>();
+    assert_eq!(
+        series(|week| week.cycle_trend),
+        cycle_lead::moving_average(&series(|week| week.cycle))
+    );
+    assert_eq!(
+        series(|week| week.lead_trend),
+        cycle_lead::moving_average(&series(|week| week.lead))
+    );
+    CycleWire {
+        completed: seen.completed,
+        weeks: seen
+            .weeks
+            .into_iter()
+            .map(|week| (week.start, week.cycle, week.lead, week.n))
+            .collect(),
+        tasks: seen
+            .tasks
+            .into_iter()
+            .map(|task| {
+                (
+                    task.id,
+                    task.name,
+                    at_ms(&task.done_at),
+                    at_ms(&task.cycle_from),
+                    at_ms(&task.lead_from),
+                    task.cycle,
+                    task.lead,
+                )
+            })
+            .collect(),
+    }
+}
+
+fn task_rows(tasks: &[Value]) -> ReportRows {
+    ReportRows {
+        columns: Vec::new(),
+        colors: Vec::new(),
+        users: Vec::new(),
+        tasks: tasks.iter().map(history_task).collect(),
+    }
+}
+
+#[test]
+fn cycle_lead_report_should_match_the_js_golden() {
+    let golden: CycleGolden = serde_json::from_str(CYCLE_GOLDEN).expect("golden");
+    let rows = task_rows(&golden.tasks);
+    let mut replayed = 0;
+    for case in &golden.cases {
+        let now = DateTime::parse_from_rfc3339(&case.now)
+            .expect("now")
+            .to_utc();
+        let query =
+            CycleQuery::new(&query_params(json!({"tz": "America/Chicago"})), now).expect("query");
+        let built = cycle_lead::build(&rows, &query, case.week_start);
+        assert_eq!(
+            cycle_wire(&built),
+            case.expected,
+            "{} {:?}",
+            case.now,
+            case.week_start
+        );
+        replayed += 1;
+    }
+    assert_eq!(replayed, 8);
+}
+
+#[test]
+fn moving_average_should_match_the_js_golden() {
+    #[derive(Deserialize)]
+    struct Series {
+        input: Vec<f64>,
+        expected: Vec<f64>,
+    }
+    let cases: Vec<Series> = serde_json::from_str(include_str!(
+        "../../tests/golden/reports/moving_average_golden.json"
+    ))
+    .expect("golden");
+    assert_eq!(cases.len(), 8);
+    for case in cases {
+        assert_eq!(cycle_lead::moving_average(&case.input), case.expected);
+    }
+}
+
+#[test]
+fn cycle_lead_weeks_should_follow_week_start() {
+    // Build an empty report for a Chicago query
+    let now = DateTime::parse_from_rfc3339("2026-11-03T18:00:00Z")
+        .expect("now")
+        .to_utc();
+    let query =
+        CycleQuery::new(&query_params(json!({"tz": "America/Chicago"})), now).expect("query");
+    let rows = task_rows(&[]);
+
+    // List the week starts the report gives for a week start
+    let starts = |week_start| -> Vec<NaiveDate> {
+        cycle_wire(&cycle_lead::build(&rows, &query, week_start))
+            .weeks
+            .iter()
+            .map(|week| NaiveDate::parse_from_str(&week.0, "%Y-%m-%d").expect("day"))
+            .collect()
+    };
+
+    // Check each week start gives twelve weeks that begin on its weekday
+    for (week_start, weekday, last) in [
+        (WeekStart::Sunday, Weekday::Sun, "2026-11-01"),
+        (WeekStart::Monday, Weekday::Mon, "2026-11-02"),
+    ] {
+        let days = starts(week_start);
+        assert_eq!(days.len(), 12);
+        assert!(days.iter().all(|day| day.weekday() == weekday));
+        assert_eq!(days[11].to_string(), last);
+        assert!(
+            days.windows(2)
+                .all(|pair| (pair[1] - pair[0]).num_days() == 7)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cycle_lead_report_should_read_the_account_week_start() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let uri = format!("/api/boards/{}/reports/cycle-lead?tz=UTC", fx.board_id);
+    let last_start = |text: &str| -> Weekday {
+        let json: Value = serde_json::from_str(text).expect("json");
+        assert_eq!(json["weeks"].as_array().expect("weeks").len(), 12);
+        assert_eq!(json["completed"], 0);
+        NaiveDate::parse_from_str(
+            json["weeks"][11]["start"].as_str().expect("start"),
+            "%Y-%m-%d",
+        )
+        .expect("day")
+        .weekday()
+    };
+
+    // Read the weeks under the default week start
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(last_start(&text), Weekday::Sun);
+
+    // Read the weeks again after the account moves its week start
+    fx.db
+        .update_settings_with(&fx.user_id, |settings| {
+            settings.week_start = WeekStart::Monday;
+        })
+        .expect("settings");
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(last_start(&text), Weekday::Mon);
+}
+
+#[tokio::test]
+async fn cycle_lead_report_should_refuse_a_bad_zone_and_an_unknown_board() {
+    let (_dir, fx) = fixture();
+
+    // Make a reader token for the board
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+
+    // Refuse a bad zone
+    let uri = format!(
+        "/api/boards/{}/reports/cycle-lead?tz=Mars/Olympus",
+        fx.board_id
+    );
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+    // Refuse an unknown board
+    let (status, text) = get(&fx, &bearer, "/api/boards/nope/reports/cycle-lead").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+}
+
+#[derive(Deserialize)]
+struct TimeGolden {
+    columns: Vec<Value>,
+    tasks: Vec<Value>,
+    boards: Vec<TimeBoardCase>,
+    task_rows: Vec<TimeTaskCase>,
+}
+
+type StayWire = (i64, i64, bool);
+
+type TimeRowWire = (
+    String,
+    String,
+    BTreeMap<String, i64>,
+    BTreeMap<String, Vec<StayWire>>,
+);
+
+#[derive(Deserialize)]
+struct TimeBoardCase {
+    now: i64,
+    opts: Value,
+    expected: TimeBoardWire,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct TimeBoardWire {
+    columns: Vec<(String, String)>,
+    rows: Vec<TimeRowWire>,
+}
+
+#[derive(Deserialize)]
+struct TimeTaskCase {
+    task: String,
+    now: i64,
+    expected: Vec<(String, String, i64, Vec<StayWire>)>,
+}
+
+#[derive(Deserialize)]
+struct SeenStay {
+    start: String,
+    end: String,
+    open: bool,
+    ms: i64,
+}
+
+impl SeenStay {
+    fn wire(self) -> StayWire {
+        let (start, end) = (at_ms(&self.start), at_ms(&self.end));
+        assert_eq!(self.ms, end - start);
+        (start, end, self.open)
+    }
+}
+
+#[derive(Deserialize)]
+struct SeenColumn {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SeenTaskTime {
+    id: String,
+    name: String,
+    ms: BTreeMap<String, i64>,
+    periods: BTreeMap<String, Vec<SeenStay>>,
+}
+
+#[derive(Deserialize)]
+struct SeenBoard {
+    columns: Vec<SeenColumn>,
+    rows: Vec<SeenTaskTime>,
+}
+
+#[derive(Deserialize)]
+struct SeenColumnTime {
+    id: String,
+    name: String,
+    ms: i64,
+    intervals: Vec<SeenStay>,
+}
+
+#[derive(Deserialize)]
+struct SeenTaskRows {
+    rows: Vec<SeenColumnTime>,
+}
+
+fn time_rows(golden: &TimeGolden) -> ReportRows {
+    let columns = golden
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, column)| {
+            serde_json::from_value::<ColumnRow>(json!({
+                "id": column["id"], "board_id": "board", "name": column["name"],
+                "position": position, "wip_limit": null, "is_done": false,
+                "former_names": column["former_names"],
+            }))
+            .expect("column")
+        })
+        .collect();
+    ReportRows {
+        columns,
+        colors: Vec::new(),
+        users: Vec::new(),
+        tasks: golden.tasks.iter().map(history_task).collect(),
+    }
+}
+
+fn time_query(opts: &Value, now: i64) -> TimeQuery {
+    let mut params = json!({});
+    if let Some(ids) = opts["columns"].as_array() {
+        let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+        params["columns"] = json!(ids.join(","));
+    }
+    if let Some(days) = opts["periodDays"].as_u64() {
+        params["period"] = json!(days.to_string());
+    }
+    for key in ["user", "color", "label"] {
+        params[key] = opts[key].clone();
+    }
+    let now = DateTime::from_timestamp_millis(now).expect("now");
+    TimeQuery::new(query_params(params), now).expect("query")
+}
+
+#[test]
+fn time_in_column_report_should_match_the_js_golden() {
+    let golden: TimeGolden = serde_json::from_str(TIME_GOLDEN).expect("golden");
+    let rows = time_rows(&golden);
+    for case in &golden.boards {
+        let table = time_in_column::board_table(&rows, &time_query(&case.opts, case.now));
+        let seen: SeenBoard =
+            serde_json::from_value(serde_json::to_value(&table).expect("serialize"))
+                .expect("board");
+        let wire = TimeBoardWire {
+            columns: seen
+                .columns
+                .into_iter()
+                .map(|column| (column.id, column.name))
+                .collect(),
+            rows: seen
+                .rows
+                .into_iter()
+                .map(|row| {
+                    let periods = row
+                        .periods
+                        .into_iter()
+                        .map(|(id, stays)| (id, stays.into_iter().map(SeenStay::wire).collect()))
+                        .collect();
+                    (row.id, row.name, row.ms, periods)
+                })
+                .collect(),
+        };
+        assert_eq!(wire, case.expected, "{} {}", case.now, case.opts);
+    }
+    assert_eq!(golden.boards.len(), 13);
+}
+
+#[test]
+fn time_in_column_task_rows_should_match_the_js_golden() {
+    let golden: TimeGolden = serde_json::from_str(TIME_GOLDEN).expect("golden");
+    let rows = time_rows(&golden);
+    for case in &golden.task_rows {
+        let task = rows
+            .tasks
+            .iter()
+            .find(|task| task.id == case.task)
+            .expect("task");
+        let query = time_query(&json!({}), case.now);
+        let table = time_in_column::task_table(&rows.columns, task, &query);
+        let seen: SeenTaskRows =
+            serde_json::from_value(serde_json::to_value(&table).expect("serialize"))
+                .expect("task rows");
+        let wire: Vec<_> = seen
+            .rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.id,
+                    row.name,
+                    row.ms,
+                    row.intervals.into_iter().map(SeenStay::wire).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(wire, case.expected, "{}", case.task);
+    }
+    assert_eq!(golden.task_rows.len(), 10);
+}
+
+fn fixed_now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-03-04T12:00:00Z")
+        .expect("time")
+        .to_utc()
+}
+
+#[test]
+fn time_in_column_query_should_refuse_a_bad_period() {
+    for bad in ["0", "soon", "-1", "36501", "this-month"] {
+        let error =
+            TimeQuery::new(query_params(json!({"period": bad})), fixed_now()).expect_err("period");
+        assert_eq!(error.to_string(), "period must be all or a number of days");
+    }
+    for good in [json!({}), json!({"period": "all"}), json!({"period": "30"})] {
+        assert!(TimeQuery::new(query_params(good), fixed_now()).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn time_in_column_report_should_answer_a_board_and_one_task() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let base = format!("/api/boards/{}/reports/time-in-column", fx.board_id);
+
+    // Read the whole board
+    let (status, text) = get(&fx, &bearer, &base).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["columns"][0]["name"], TEST_TODO_COLUMN);
+    assert_eq!(json["rows"].as_array().expect("rows").len(), 2);
+
+    // Read one task
+    let (status, text) = get(&fx, &bearer, &format!("{base}?task={}", fx.task_id)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["id"], fx.task_id.as_str());
+    assert_eq!(json["name"], "One");
+    assert_eq!(json["rows"][0]["name"], TEST_TODO_COLUMN);
+    assert_eq!(json["rows"][0]["intervals"][0]["open"], true);
+
+    // Refuse a missing task and a bad period
+    let (status, text) = get(&fx, &bearer, &format!("{base}?task=missing")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    let (status, text) = get(&fx, &bearer, &format!("{base}?period=soon")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+    // Pass the label and column filters through the query
+    let (status, text) = get(&fx, &bearer, &format!("{base}?label=missing")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["rows"].as_array().expect("rows").len(), 0);
+    let (status, text) = get(&fx, &bearer, &format!("{base}?columns=missing")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["columns"].as_array().expect("columns").len(), 0);
+}
+
+#[tokio::test]
+async fn time_in_column_report_should_not_show_a_task_of_another_board() {
+    let (_dir, fx) = fixture();
+
+    // Put a task on another board
+    let other = fx
+        .db
+        .create_board(&fx.user_id, "Other")
+        .expect("other board");
+    let column = fx
+        .db
+        .create_column(&other, TEST_TODO_COLUMN, None)
+        .expect("column");
+    let elsewhere = fx
+        .db
+        .create_task(&column, None, "Elsewhere", 1, None)
+        .expect("task");
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+
+    // Ask for that task through this board
+    let uri = format!(
+        "/api/boards/{}/reports/time-in-column?task={elsewhere}",
+        fx.board_id
+    );
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
 }
