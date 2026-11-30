@@ -7,3 +7,6 @@ name = "pomb"
 
 [board.land]
 deploys = true
+
+[board.limits]
+stages = ["progress", "review", "verify"]
