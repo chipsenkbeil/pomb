@@ -2439,6 +2439,7 @@ async fn a_refused_timer_stop_should_leave_the_card_a_task_with_its_timer_runnin
                     activity_id: None,
                     role: None,
                     token_name: None,
+                    parent_token: None,
                     role_id: None,
                     role_name: None,
                 },
@@ -2637,6 +2638,7 @@ async fn a_stop_at_the_bytes_margin_should_leave_the_card_a_task() {
         account_id: fx.user_id.as_str().to_string(),
         role: None,
         token_name: None,
+        parent_token: None,
         role_id: None,
         role_name: None,
     };
@@ -2728,6 +2730,7 @@ async fn a_stop_at_the_bytes_margin_should_leave_the_card_a_task() {
                 activity_id: None,
                 role: None,
                 token_name: None,
+                parent_token: None,
                 role_id: None,
                 role_name: None,
             },

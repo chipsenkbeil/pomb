@@ -578,6 +578,7 @@ mod tests {
             size: 0,
             uploaded_by: String::new(),
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
             label: None,

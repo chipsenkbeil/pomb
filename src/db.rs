@@ -136,12 +136,13 @@ use crate::models::{
     HistoryKind, Hours, InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LimitMode,
     LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
-    NUMBERING_KEY, Numbering, Owner, OwnerHolder, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota,
-    Quotas, RateLimits, RecoveryCodeRow, ReportBookmark, Responsible, SECONDS_PER_HOUR, Seat,
-    SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment,
-    TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
-    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
-    is_custom_color, lighter_hex, normalize_hex, standard_color, text_contrast,
+    NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
+    QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, ReportBookmark, Responsible,
+    SECONDS_PER_HOUR, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment,
+    TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow, TextCap,
+    TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks, custom_color_hexes,
+    custom_color_value, format_minutes, is_custom_color, lighter_hex, normalize_hex,
+    standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -679,6 +680,8 @@ pub struct NewTimeEntry<'a> {
     pub role: Option<&'a str>,
     /// Name of the API token that logged the entry.
     pub token_name: Option<&'a str>,
+    /// The token that issued the child token that logged the entry.
+    pub parent_token: Option<&'a ParentToken>,
     /// Id of the agent role of the token that logged the entry.
     pub role_id: Option<&'a str>,
     /// The role's name when the token was issued.
@@ -704,6 +707,7 @@ impl NewTimeEntry<'_> {
             account_id,
             role: self.role.map(str::to_string),
             token_name: self.token_name.map(str::to_string),
+            parent_token: self.parent_token.cloned(),
             role_id: self.role_id.map(str::to_string),
             role_name: self.role_name.map(str::to_string),
         }
@@ -1239,7 +1243,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 104;
+pub const SCHEMA_VERSION: u64 = 105;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1350,6 +1354,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "0dac7123577b4c73909eb74869e163d9295e65bf2a9605edab08ba5e998f6567",
     "0dac7123577b4c73909eb74869e163d9295e65bf2a9605edab08ba5e998f6567",
     "7e004966f9f194d6a57a423bf599de2009c88480e47e83ab9b4b5b95a42baee0",
+    "df8f3a6bd89ff9b4e14c327593619a59018cae7f01e7c340a76df8abafef9136",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -11746,6 +11751,7 @@ impl Db {
             size,
             uploaded_by: uploaded_by.name.to_string(),
             token_name: uploaded_by.token_name.map(str::to_string),
+            parent_token: uploaded_by.parent_token.cloned(),
             role_id: uploaded_by.role_id.map(str::to_string),
             role_name: uploaded_by.role_name.map(str::to_string),
             label: uploaded_by.label.map(str::to_string),
@@ -13163,6 +13169,7 @@ impl Db {
                     activity_id: None,
                     role: None,
                     token_name: None,
+                    parent_token: None,
                     role_id: None,
                     role_name: None,
                 },
@@ -19153,6 +19160,7 @@ mod ownership_tests {
                     activity_id: None,
                     role: None,
                     token_name: None,
+                    parent_token: None,
                     role_id: None,
                     role_name: None,
                 })
@@ -20234,6 +20242,7 @@ mod storage_tests {
             activity_id: None,
             role: None,
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
         };

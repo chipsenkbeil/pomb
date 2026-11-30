@@ -14,7 +14,9 @@ use super::{REQUEST_TIMEOUT_SECS, router};
 use crate::auth::new_api_token_record;
 use crate::db::{Db, NewTaskPlacement, WipCheck};
 use crate::limit::Limits;
-use crate::models::{AccountId, Actor, ActorKind, AuthScope, InstanceMode, RateLimits};
+use crate::models::{
+    API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, InstanceMode, ParentToken, RateLimits,
+};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
 
 /// Seconds a test waits for a reply that should come at once.
@@ -269,6 +271,50 @@ async fn a_wait_should_report_who_commented_and_skip_kinds_it_was_not_asked_for(
     assert_eq!(event["actor_kind"], "api_token");
     assert_eq!(event["token_name"], "agent-1");
     assert_eq!(got.body["cursor"], "3", "the skipped label event is passed");
+}
+
+#[tokio::test]
+async fn board_events_should_name_the_parent_token() {
+    let fx = Fixture::new();
+
+    // Add one task as a child token and one as a person
+    let parent = ParentToken {
+        id: "lead-id".to_string(),
+        name: "lead".to_string(),
+    };
+    let child = Actor {
+        name: API_TOKEN_ACTOR,
+        token_name: Some("kid"),
+        kind: ActorKind::ApiToken,
+        parent_token: Some(&parent),
+        role_id: None,
+        role_name: None,
+        label: None,
+    };
+    let row = Db::new_task_row(&fx.todo, None, "By a child", 0, None);
+    fx.db
+        .insert_task_checked(row, NewTaskPlacement::Bottom, child, WipCheck::Force)
+        .expect("task")
+        .expect("fields");
+    fx.add_task("By a person");
+
+    // Only the child's event in the wait reply names its parent
+    let got = fx.get(&fx.work, "after=0").await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let events = got.body["events"].as_array().expect("events");
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0]["parent_token"],
+        json!({"id": "lead-id", "name": "lead"})
+    );
+    assert!(
+        !events[1]
+            .as_object()
+            .expect("event")
+            .contains_key("parent_token"),
+        "{}",
+        events[1]
+    );
 }
 
 #[tokio::test]

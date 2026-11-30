@@ -213,7 +213,7 @@ mod tests {
         EntryEdit, MAX_TASK_ROW_BYTES, META, NewComment, NewTimeEntry, SCHEMA_VERSION_KEY,
     };
     use crate::models::{
-        Actor, ActorKind, EntryKind, HistoryKind, InstanceMode, Quotas, format_minutes,
+        Actor, ActorKind, EntryKind, HistoryKind, InstanceMode, ParentToken, Quotas, format_minutes,
     };
 
     fn edit(started_at: &str) -> EntryEdit<'_> {
@@ -280,6 +280,7 @@ mod tests {
                 activity_id: None,
                 role: None,
                 token_name,
+                parent_token: None,
                 role_id: None,
                 role_name: None,
             },
@@ -663,9 +664,53 @@ mod tests {
             activity_id: None,
             role: None,
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
         }
+    }
+
+    #[test]
+    fn time_entry_should_record_the_parent_token() {
+        let fx = fixture();
+        let task = board_task(&fx, "Timed");
+
+        // Log one entry as a child token and one as the owner
+        let parent = ParentToken {
+            id: "lead-id".to_string(),
+            name: "lead".to_string(),
+        };
+        let child = NewTimeEntry {
+            parent_token: Some(&parent),
+            token_name: Some("kid"),
+            ..timed(Some(&task), "child")
+        };
+        fx.db
+            .log_task_time(&fx.admin, child, "Logged 5m", Actor::SYSTEM)
+            .expect("log")
+            .expect("task");
+        fx.db
+            .log_task_time(
+                &fx.admin,
+                timed(Some(&task), "own"),
+                "Logged 5m",
+                Actor::SYSTEM,
+            )
+            .expect("log")
+            .expect("task");
+
+        // Only the child's entry names its parent
+        let entries = fx.db.list_entries(&task).expect("entries");
+        let parent_of = |note: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.note == note)
+                .expect("entry")
+                .parent_token
+                .clone()
+        };
+        assert_eq!(parent_of("child"), Some(parent));
+        assert_eq!(parent_of("own"), None);
     }
 
     #[test]

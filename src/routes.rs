@@ -2604,6 +2604,10 @@ struct TimeEntryItem {
     /// Name of the API token that logged the entry, or null for a browser session and for an
     /// entry logged before token names were recorded.
     token_name: Option<String>,
+    /// The lead token that issued the child token that logged the entry. Absent for any other
+    /// entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentToken>,
     /// Id of the agent role of the token that logged the entry. Absent for any other entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -2634,6 +2638,7 @@ impl TimeEntryItem {
             labels: row.labels,
             role: row.role,
             token_name: row.token_name,
+            parent_token: row.parent_token,
             role_id: row.role_id,
             role_name: row.role_name,
         }
@@ -14831,6 +14836,10 @@ struct BoardEvent {
     /// Name of the API token that made the change. Null for the browser, the bootstrap token and
     /// the server.
     token_name: Option<String>,
+    /// The lead token that issued the child token that made the change. Absent for any other
+    /// change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentToken>,
     /// Id of the agent role the token was issued as. Absent for any other actor.
     #[serde(skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -14869,6 +14878,7 @@ fn board_event(seq: u64, row: BoardEventRow) -> BoardEvent {
         labels_removed: row.labels_removed,
         actor_kind: row.actor_kind,
         token_name: row.token_name,
+        parent_token: row.parent_token,
         role_id: row.role_id,
         role_name: row.role_name,
         label: row.label,
@@ -17724,6 +17734,7 @@ async fn log_time(
         activity_id: None,
         role: user.role_name.as_deref().or(role),
         token_name: user.token_name.as_deref(),
+        parent_token: user.parent_token.as_ref(),
         role_id: user.role_id.as_deref(),
         role_name: user.role_name.as_deref(),
     };
@@ -18875,6 +18886,7 @@ async fn create_manual_time(
         activity_id: None,
         role: user.role_name.as_deref(),
         token_name: user.token_name.as_deref(),
+        parent_token: user.parent_token.as_ref(),
         role_id: user.role_id.as_deref(),
         role_name: user.role_name.as_deref(),
     };
@@ -30266,6 +30278,7 @@ fn record_timer_session(
         activity_id,
         role: actor.role_name,
         token_name: actor.token_name,
+        parent_token: actor.parent_token,
         role_id: actor.role_id,
         role_name: actor.role_name,
     };
@@ -31114,6 +31127,7 @@ size edits included) and `system` for a change the server made on its own. `toke
 unless a named API token made the change. A token issued as an agent role also adds `role_id`,
 `role_name` and `label`, the role, its name when the token was issued and the token's `agent-N`
 label, and they are absent for any other change.
+A child token also adds `parent_token`, the id and name of the lead token that issued it.
 
 A cursor is a whole number that counts up per board and survives a restart, so resuming with the
 last `cursor` after any downtime misses nothing. A board keeps its newest 1000 events. An `after`
@@ -32837,6 +32851,7 @@ mod tests {
                     activity_id: None,
                     role: None,
                     token_name: None,
+                    parent_token: None,
                     role_id: None,
                     role_name: None,
                 },
@@ -36608,6 +36623,7 @@ mod tests {
                 activity_id: None,
                 role: None,
                 token_name: None,
+                parent_token: None,
                 role_id: None,
                 role_name: None,
             },
@@ -39288,6 +39304,7 @@ mod tests {
                     activity_id: None,
                     role: None,
                     token_name: None,
+                    parent_token: None,
                     role_id: None,
                     role_name: None,
                 },

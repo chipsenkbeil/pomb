@@ -464,7 +464,7 @@ mod tests {
 
     use super::*;
     use crate::db::{Db, DuplicateAttachment, LEGACY_ATTACHMENT_DATA, OfflineDb, TASKS, rows_in};
-    use crate::models::{Actor, TaskAttachment, TaskRow};
+    use crate::models::{API_TOKEN_ACTOR, Actor, ActorKind, ParentToken, TaskAttachment, TaskRow};
 
     fn store() -> (tempfile::TempDir, AttachmentFiles) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -705,6 +705,48 @@ mod tests {
     }
 
     #[test]
+    fn attachment_should_record_the_parent_token() {
+        let fx = fixture();
+        let (_, task) = task_of(&fx.db);
+
+        // Upload one file as a child token and one as the system
+        let parent = ParentToken {
+            id: "lead-id".to_string(),
+            name: "lead".to_string(),
+        };
+        let child = Actor {
+            name: API_TOKEN_ACTOR,
+            token_name: Some("kid"),
+            kind: ActorKind::ApiToken,
+            parent_token: Some(&parent),
+            ..Actor::SYSTEM
+        };
+        let added = fx
+            .db
+            .add_attachment(&task, "a.bin", "application/octet-stream", b"abc", child)
+            .expect("attach")
+            .expect("task");
+        let own = fx
+            .db
+            .add_attachment(
+                &task,
+                "b.bin",
+                "application/octet-stream",
+                b"abd",
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+
+        // Both the reply and the stored row name the parent of the child's upload only
+        assert_eq!(added.parent_token, Some(parent.clone()));
+        assert_eq!(own.parent_token, None);
+        let stored = fx.db.task(&task).expect("read").expect("task").attachments;
+        assert_eq!(stored[0].parent_token, Some(parent));
+        assert_eq!(stored[1].parent_token, None);
+    }
+
+    #[test]
     fn add_attachment_should_leave_no_file_when_the_task_is_unknown() {
         let fx = fixture();
         let unknown = fx
@@ -834,6 +876,7 @@ mod tests {
                 size: 6,
                 uploaded_by: "chip".to_string(),
                 token_name: None,
+                parent_token: None,
                 role_id: None,
                 role_name: None,
                 label: None,

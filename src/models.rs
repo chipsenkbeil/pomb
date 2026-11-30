@@ -2978,6 +2978,9 @@ pub struct TaskAttachment {
     /// Name of the API token that uploaded it, or null.
     #[serde(default)]
     pub token_name: Option<String>,
+    /// The lead token that issued the child token that uploaded it, or null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_token: Option<ParentToken>,
     /// Id of the agent role the token was issued as, or null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
@@ -3512,6 +3515,9 @@ pub struct BoardEventRow {
     /// Name of the API token that made the change, or null.
     #[serde(default)]
     pub token_name: Option<String>,
+    /// The lead token that issued the child token that made the change, or null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_token: Option<ParentToken>,
     /// Id of the agent role the token was issued as, or null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
@@ -3548,6 +3554,7 @@ impl BoardEventRow {
             labels_removed: Vec::new(),
             actor_kind,
             token_name,
+            parent_token: None,
             role_id: None,
             role_name: None,
             label: None,
@@ -3696,6 +3703,10 @@ pub struct TimeEntryRow {
     /// written before token names were recorded.
     #[serde(default)]
     pub token_name: Option<String>,
+    /// The lead token that issued the child token that logged the entry. [`None`] for any other
+    /// author and for an older row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_token: Option<ParentToken>,
     /// Id of the agent role of the token that logged the entry. [`None`] for a roleless token and
     /// for an older row.
     #[serde(default, skip_serializing_if = "Option::is_none")]

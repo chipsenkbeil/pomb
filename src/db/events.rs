@@ -165,6 +165,7 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
     let token_name = actor.token_name.map(str::to_string);
     let at = Utc::now().to_rfc3339();
     let event = |kind| BoardEventRow {
+        parent_token: actor.parent_token.cloned(),
         role_id: actor.role_id.map(str::to_string),
         role_name: actor.role_name.map(str::to_string),
         label: actor.label.map(str::to_string),
@@ -222,6 +223,7 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
 fn comment_event(task: &TaskRow, comment: &TaskComment, at: &str) -> BoardEventRow {
     BoardEventRow {
         comment_id: Some(comment.id.clone()),
+        parent_token: comment.parent_token.clone(),
         role_id: comment.role_id.clone(),
         role_name: comment.role_name.clone(),
         label: comment.label.clone(),
@@ -314,7 +316,7 @@ mod tests {
         BOARD_EVENTS, EVENT_WAKEUPS, META, MoveGuards, NewComment, NewTaskPlacement,
         SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event, read_schema_version,
     };
-    use crate::models::{API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind};
+    use crate::models::{API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken};
 
     /// A board with a Todo and a Done column.
     struct Fixture {
@@ -409,6 +411,28 @@ mod tests {
             (event.actor_kind, event.token_name.as_deref()),
             (ActorKind::User, None)
         );
+    }
+
+    #[test]
+    fn board_event_should_record_the_parent_token() {
+        let fx = fixture();
+
+        // Add one task as a child token and one as a person
+        let parent = ParentToken {
+            id: "lead-id".to_string(),
+            name: "lead".to_string(),
+        };
+        let child = Actor {
+            parent_token: Some(&parent),
+            ..TOKEN
+        };
+        fx.task_by("Child", child);
+        fx.task("Own");
+
+        // Only the child's event names its parent
+        let events = fx.events();
+        assert_eq!(events[0].1.parent_token, Some(parent));
+        assert_eq!(events[1].1.parent_token, None);
     }
 
     #[test]
@@ -706,6 +730,36 @@ mod tests {
         assert_eq!(event.comment_id.as_deref(), Some(comment.as_str()));
         assert_eq!(event.actor_kind, ActorKind::ApiToken);
         assert_eq!(event.token_name.as_deref(), Some("ci"));
+    }
+
+    #[test]
+    fn board_event_should_record_the_parent_token_of_a_comment() {
+        let fx = fixture();
+        let task = fx.task("Talk");
+
+        // Comment as a child token
+        let parent = ParentToken {
+            id: "lead-id".to_string(),
+            name: "lead".to_string(),
+        };
+        let new = NewComment {
+            author: "agent",
+            body: "hello",
+            actor_kind: ActorKind::ApiToken,
+            token_name: Some("ci"),
+            token_id: None,
+            kind: None,
+        };
+        let child = Actor {
+            parent_token: Some(&parent),
+            ..TOKEN
+        };
+        fx.db.add_comment(&task, new, child, None).expect("comment");
+
+        // The comment event names the parent
+        let events = fx.events_after(1, &EventKind::ALL);
+        assert_eq!(events[0].1.kind, EventKind::CommentAdded);
+        assert_eq!(events[0].1.parent_token, Some(parent));
     }
 
     #[test]

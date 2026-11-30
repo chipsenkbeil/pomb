@@ -1265,6 +1265,7 @@ impl Builder<'_> {
                 size: attachment.size,
                 uploaded_by: attachment.uploaded_by,
                 token_name: attachment.token_name,
+                parent_token: None,
                 role_id: attachment.role_id,
                 role_name: attachment.role_name,
                 label: attachment.label,
@@ -1548,6 +1549,7 @@ impl Builder<'_> {
                 account_id: self.importer.account.as_str().to_string(),
                 role: entry.role,
                 token_name: entry.token_name,
+                parent_token: None,
                 role_id: entry.role_id,
                 role_name: entry.role_name,
             });

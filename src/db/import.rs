@@ -270,6 +270,7 @@ mod tests {
             size: 4096,
             uploaded_by: "chip".to_string(),
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
             label: None,
@@ -295,6 +296,7 @@ mod tests {
             account_id: owner.as_str().to_string(),
             role: None,
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
         };
@@ -347,6 +349,7 @@ mod tests {
             size: 16,
             uploaded_by: "chip".to_string(),
             token_name: None,
+            parent_token: None,
             role_id: None,
             role_name: None,
             label: None,

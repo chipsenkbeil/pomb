@@ -762,8 +762,8 @@ mod tests {
     use super::*;
     use crate::db::{
         ColumnDeleteOutcome, ColumnPatch, EntryEdit, FieldCreateOutcome, META, NewTimeEntry,
-        NewWebhook, OwnerChange, SCHEMA_VERSION, SCHEMA_VERSION_KEY, SwimlanePatch, WebhookPatch,
-        WipCheck, mutate_task_as, push_column_event,
+        NewWebhook, OwnerChange, SCHEMA_VERSION_KEY, SwimlanePatch, WebhookPatch, WipCheck,
+        mutate_task_as, push_column_event,
     };
     use crate::models::{
         AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, EntryKind, FieldColumn, FieldKind,
@@ -1350,6 +1350,7 @@ mod tests {
 
     #[test]
     fn board_usage_should_be_filled_when_an_older_file_opens() {
+        const LAST_VERSION_WITHOUT_BOARD_USAGE: u64 = 103;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("upgrade.redb");
         let path = path.to_str().expect("utf8");
@@ -1375,12 +1376,12 @@ mod tests {
             txn.delete_table(BOARD_USAGE).expect("drop table");
             txn.open_table(META)
                 .expect("meta")
-                .insert(SCHEMA_VERSION_KEY, SCHEMA_VERSION - 1)
+                .insert(SCHEMA_VERSION_KEY, LAST_VERSION_WITHOUT_BOARD_USAGE)
                 .expect("stamp");
             txn.commit().expect("commit");
             board
         };
-        let db = Db::connect(path).expect("upgrade from the previous version");
+        let db = Db::connect(path).expect("upgrade from before the byte table");
         let scanned = scanned_board_bytes(&db, &board);
         assert!(scanned >= 512, "the attachment file counts");
         assert_eq!(db.stored_board_usage(&board).expect("read"), scanned);
@@ -1734,6 +1735,7 @@ mod tests {
                 activity_id: None,
                 role: None,
                 token_name: None,
+                parent_token: None,
                 role_id: None,
                 role_name: None,
             },

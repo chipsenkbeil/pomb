@@ -15289,6 +15289,185 @@ async fn a_change_by_a_child_should_show_the_child_and_its_parent_in_history() {
 }
 
 #[tokio::test]
+async fn time_entry_should_record_the_parent_token_of_a_child_over_http() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["tasks.read", "time.write"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+
+    // Log time as the child
+    let uri = format!("/api/tasks/{task}/time");
+    let (status, text) = bearer_json(&fx, &kid, "POST", &uri, json!({"minutes": 5})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The stored entry names the lead
+    let entries = fx.db.list_entries(&task).expect("entries");
+    let parent = entries[0].parent_token.as_ref().expect("parent");
+    assert_eq!(
+        (parent.id.as_str(), parent.name.as_str()),
+        (lead_id.as_str(), "lead")
+    );
+}
+
+#[tokio::test]
+async fn time_entry_should_record_the_parent_token_of_a_child_on_the_manual_route() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["tasks.read", "time.write"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+
+    // Add one entry by hand
+    let manual = json!({"task_id": task, "date": "2020-01-01", "from": "08:00", "to": "08:30"});
+    let (status, text) = bearer_json(&fx, &kid, "POST", "/api/time/manual", manual).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The stored entry names the lead
+    let entries = fx.db.list_entries(&task).expect("entries");
+    assert_eq!(entries.len(), 1);
+    let parent = entries[0].parent_token.as_ref().expect("parent");
+    assert_eq!(
+        (parent.id.as_str(), parent.name.as_str()),
+        (lead_id.as_str(), "lead")
+    );
+}
+
+#[tokio::test]
+async fn time_entry_should_record_the_parent_token_of_a_child_on_the_timer_route() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["tasks.read", "time.write"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+
+    // Stop a running timer
+    let timer = ActiveTimer {
+        task_id: Some(task.clone()),
+        mode: TimerMode::Stopwatch,
+        started_at: chrono::Utc::now().timestamp() - 120,
+        duration_secs: None,
+    };
+    fx.db.set_active_timer(&fx.user_id, &timer).expect("timer");
+    let (status, text) = bearer_json(&fx, &kid, "POST", "/api/timer/stop", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The stored entry names the lead
+    let entries = fx.db.list_entries(&task).expect("entries");
+    assert_eq!(entries.len(), 1);
+    let parent = entries[0].parent_token.as_ref().expect("parent");
+    assert_eq!(
+        (parent.id.as_str(), parent.name.as_str()),
+        (lead_id.as_str(), "lead")
+    );
+}
+
+#[tokio::test]
+async fn time_entries_json_should_name_the_parent_token() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["tasks.read", "time.read", "time.write"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+
+    // Log time as the child and as a plain token, then list the entries
+    let (_, plain) = token_record(&fx, "plain", AuthScope::Work);
+    let uri = format!("/api/tasks/{task}/time");
+    let (status, text) = bearer_json(&fx, &kid, "POST", &uri, json!({"minutes": 5})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = bearer_json(&fx, &plain, "POST", &uri, json!({"minutes": 7})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = bare(&fx, &kid, "GET", &uri).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let entries: Value = serde_json::from_str(&text).expect("json");
+    let entries = entries.as_array().expect("entries");
+    assert_eq!(entries.len(), 2);
+
+    // Only the child's entry names its parent
+    let with: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .as_object()
+                .expect("entry")
+                .contains_key("parent_token")
+        })
+        .collect();
+    assert_eq!(with.len(), 1, "{entries:?}");
+    assert_eq!(
+        with[0]["parent_token"],
+        json!({"id": lead_id, "name": "lead"})
+    );
+}
+
+#[tokio::test]
+async fn attachments_json_should_name_the_parent_token() {
+    let (_dir, fx) = fixture();
+    let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["attachments.write", "tasks.read"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+
+    // Upload as the child and as a plain token
+    let (_, plain) = token_record(&fx, "plain", AuthScope::Work);
+    let uri = format!("/api/tasks/{task}/attachments");
+    let (status, text) = bearer_json(
+        &fx,
+        &kid,
+        "POST",
+        &uri,
+        json!({"name": "a.txt", "data": "aGVsbG8="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let from_child: Value = serde_json::from_str(&text).expect("json");
+    let (status, text) = bearer_json(
+        &fx,
+        &plain,
+        "POST",
+        &uri,
+        json!({"name": "b.txt", "data": "d29ybGQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let from_plain: Value = serde_json::from_str(&text).expect("json");
+
+    // Only the child's attachment names its parent
+    assert_eq!(
+        from_child["parent_token"],
+        json!({"id": lead_id, "name": "lead"})
+    );
+    assert!(
+        !from_plain
+            .as_object()
+            .expect("attachment")
+            .contains_key("parent_token")
+    );
+    let (status, text) = bare(&fx, &plain, "GET", &uri).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let listed: Value = serde_json::from_str(&text).expect("json");
+    let listed = listed.as_array().expect("attachments");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["parent_token"]["name"], "lead");
+    assert!(
+        !listed[1]
+            .as_object()
+            .expect("attachment")
+            .contains_key("parent_token")
+    );
+}
+
+#[tokio::test]
 async fn a_child_named_like_an_existing_token_should_be_refused() {
     let (_dir, fx) = fixture();
     let (_, lead) = token_record(&fx, "lead", AuthScope::Provision);

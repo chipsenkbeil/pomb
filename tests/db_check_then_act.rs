@@ -206,6 +206,7 @@ fn create_entry_should_never_log_onto_a_deleted_task() {
                             activity_id: None,
                             role: None,
                             token_name: None,
+                            parent_token: None,
                             role_id: None,
                             role_name: None,
                         },
