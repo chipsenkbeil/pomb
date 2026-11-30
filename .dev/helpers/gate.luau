@@ -1,7 +1,7 @@
 --!nonstrict
 -- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
 ---Run one dev gate on ci and fail unless ci tested the worktree.
----Usage: dev -l gate.luau <worktree> <verb> <log>. Exactly one new ci run must appear whose source is local@ plus the first 12 characters of the worktree's HEAD and, when DEV_AGENT is set, whose creator is that agent, and it must have passed.
+---Usage: dev -l gate.luau <worktree> <command> <log>. Exactly one new ci run must appear whose source is local@ plus the first 12 characters of the worktree's HEAD and, when DEV_AGENT is set, whose creator is that agent, and it must have passed.
 local dev_command = require("@dev/command")
 local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
@@ -27,9 +27,9 @@ local function runs(wt, source, agent)
     return rows
 end
 
-local wt, verb, log = words[1], words[2], words[3]
-if not (wt and verb and log) or wt == "" or verb == "" or log == "" then
-    return fail("usage: gate.luau <worktree> <verb> <log>")
+local wt, command, log = words[1], words[2], words[3]
+if not (wt and command and log) or wt == "" or command == "" or log == "" then
+    return fail("usage: gate.luau <worktree> <command> <log>")
 end
 
 local head = vcs.head(wt)
@@ -48,11 +48,11 @@ for _, row in ipairs(runs(wt, source, agent)) do
 end
 fs.remove(log)
 local status = dev_os.run(
-    { "dev", "--remote", verb },
+    { "dev", "--remote", command },
     { cwd = wt, stdout = log, stderr = "stdout" }
 )
 if status ~= 0 then
-    return fail("The command dev ", verb, " --remote failed in ", wt, ".")
+    return fail("The command dev ", command, " --remote failed in ", wt, ".")
 end
 
 local fresh = {}
@@ -64,7 +64,7 @@ end
 if #fresh ~= 1 then
     return fail(
         "The command dev ",
-        verb,
+        command,
         " --remote left ",
         #fresh,
         " new ci runs from ",

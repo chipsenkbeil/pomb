@@ -232,7 +232,7 @@ minified files:
 
 `pomb.app` runs tagged releases and `nightly.pomb.app` runs builds of `main`,
 on one box where each channel is a systemd unit behind its own update timer.
-`dev site <verb>` drives the box over ssh with the key `~/.ssh/pomb_app`; the
+`dev site <command>` drives the box over ssh with the key `~/.ssh/pomb_app`; the
 box address and the admin address that sshd exempts from its penalties are read
 from the password store (`Agents/Linode/pomb.app-host` and
 `Agents/Linode/pomb.app-admin-ip`), never from the repository.
@@ -254,7 +254,7 @@ from the password store (`Agents/Linode/pomb.app-host` and
   polls for up to 20 minutes. Run it after each version tag and each push to
   `main`.
 - `dev site firewall` closes port 22 to the public once the tunnel works.
-- The site verbs reach the box as the user from the `pass` entry at `ssh.pomb.app`,
+- The site commands reach the box as the user from the `pass` entry at `ssh.pomb.app`,
   so `~/.ssh/config` needs a `Host ssh.pomb.app` block whose `ProxyCommand` runs
   `cloudflared access ssh --hostname %h`.
 - `dev site status`, `setupcode` and `restage nightly [--bad]` show the box,

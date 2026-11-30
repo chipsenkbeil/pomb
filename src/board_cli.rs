@@ -77,21 +77,21 @@ const SIZES: [(&str, &str); 5] = [
     (UNSIZED, WHITE),
 ];
 
-/// What `pomb board` takes before its verb.
+/// What `pomb board` takes before its subcommand.
 #[derive(Debug, clap::Args)]
 pub struct BoardArgs {
     /// Name of the board to read. Optional while the account has exactly one board.
     #[arg(long, env = "POMB_BOARD", value_name = "NAME", global = true)]
     pub board: Option<String>,
 
-    /// The verb to run.
+    /// The subcommand to run.
     #[command(subcommand)]
-    pub verb: BoardVerb,
+    pub command: BoardCommand,
 }
 
-/// The verbs of `pomb board`.
+/// The subcommands of `pomb board`.
 #[derive(Debug, Subcommand)]
-pub enum BoardVerb {
+pub enum BoardCommand {
     /// Lists the cards that are not done, one line each.
     ///
     /// Each line holds the first 8 characters of the card id, its column, its size, its labels,
@@ -410,19 +410,19 @@ pub fn execute(args: &BoardArgs) -> i32 {
     }
 }
 
-/// Runs the verb against the server `client` reaches and returns what it prints. A claim counts
-/// as live when it expires after `now`.
+/// Runs the subcommand against the server `client` reaches and returns what it prints. A claim
+/// counts as live when it expires after `now`.
 pub fn run(client: &Client, args: &BoardArgs, now: DateTime<Utc>) -> Result<String, Error> {
-    match &args.verb {
-        BoardVerb::Ls(ls) => list(client, args.board.as_deref(), ls, now),
-        BoardVerb::Show(show) => show_card(client, args.board.as_deref(), show, now),
-        BoardVerb::Add(add) => add_card(client, args.board.as_deref(), add),
-        BoardVerb::Move(target) => move_card(client, args.board.as_deref(), target, now),
-        BoardVerb::Note(note) => note_card(client, args.board.as_deref(), note, now),
-        BoardVerb::Outcome(outcome) => outcome_card(client, args.board.as_deref(), outcome, now),
-        BoardVerb::Link(link) => link_cards(client, args.board.as_deref(), link, now),
-        BoardVerb::Label(label) => label_card(client, args.board.as_deref(), label, now),
-        BoardVerb::Attach(attach) => attach_file(client, args.board.as_deref(), attach, now),
+    match &args.command {
+        BoardCommand::Ls(ls) => list(client, args.board.as_deref(), ls, now),
+        BoardCommand::Show(show) => show_card(client, args.board.as_deref(), show, now),
+        BoardCommand::Add(add) => add_card(client, args.board.as_deref(), add),
+        BoardCommand::Move(target) => move_card(client, args.board.as_deref(), target, now),
+        BoardCommand::Note(note) => note_card(client, args.board.as_deref(), note, now),
+        BoardCommand::Outcome(outcome) => outcome_card(client, args.board.as_deref(), outcome, now),
+        BoardCommand::Link(link) => link_cards(client, args.board.as_deref(), link, now),
+        BoardCommand::Label(label) => label_card(client, args.board.as_deref(), label, now),
+        BoardCommand::Attach(attach) => attach_file(client, args.board.as_deref(), attach, now),
     }
 }
 

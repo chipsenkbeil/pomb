@@ -1,4 +1,4 @@
--- Run the dev verbs on an Arch Linux container, one job per verb
+-- Run the dev commands on an Arch Linux container, one job per command
 --
 --   ci run --local --job lint -f
 --   ci run --local --job test -f

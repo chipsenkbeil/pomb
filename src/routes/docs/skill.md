@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "45"
+  version: "46"
 ---
 
 # Pomb
@@ -30,7 +30,7 @@ sha256sum -c pomb-x86_64-unknown-linux-musl.sha256
 mkdir -p ~/.local/bin && install -m 755 pomb-x86_64-unknown-linux-musl ~/.local/bin/pomb
 ```
 
-Elsewhere, `cargo install --git https://github.com/chipsenkbeil/pomb`. `pomb board --help` lists the verbs.
+Elsewhere, `cargo install --git https://github.com/chipsenkbeil/pomb`. `pomb board --help` lists the subcommands.
 
 ## Setup
 

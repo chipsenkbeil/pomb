@@ -20,7 +20,7 @@ devos.defaults.env = gitenv.env
 local CARD = ""
 local BOARD = "land"
 local LINT, TEST = "dev --remote lint", "dev --remote test"
-local VERBS = {
+local COMMANDS = {
     "commands/land.luau",
     "helpers/gate.luau",
     "helpers/push_main.luau",
@@ -217,10 +217,10 @@ local function fixture()
     )
     assert(fs.write(work .. "/Cargo.toml", manifest("1.0.0")))
     assert(fs.write(work .. "/Cargo.lock", lock("1.0.0")))
-    for _, verb in ipairs(VERBS) do
-        local to = work .. "/.dev/" .. verb
+    for _, command in ipairs(COMMANDS) do
+        local to = work .. "/.dev/" .. command
         assert(fs.mkdir(fs.dirname(to), { parents = true }))
-        assert(fs.write(to, assert(fs.read(ROOT .. "/.dev/" .. verb))))
+        assert(fs.write(to, assert(fs.read(ROOT .. "/.dev/" .. command))))
     end
     assert(fs.write(work .. "/.luaurc", assert(fs.read(ROOT .. "/.luaurc"))))
     git(work, "add", "-f", ".")

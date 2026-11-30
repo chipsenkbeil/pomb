@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{
-    AddArgs, AttachArgs, BoardArgs, BoardVerb, Card, CommentKind, Error, LabelArgs, LinkArgs,
+    AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, Error, LabelArgs, LinkArgs,
     LinkKind, LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, resolve, run,
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
@@ -23,7 +23,7 @@ use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits};
 use crate::routes::test_support::{held_disk, refuse_over_limits};
-use crate::{AppState, Args, BODY_LIMIT_BYTES, Verb, routes};
+use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 
 const BOARD: &str = "Pomb";
 const BACKLOG: &str = "Backlog";
@@ -291,7 +291,7 @@ impl Server {
 fn ls(column: Option<&str>, label: Option<&str>, size: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Ls(LsArgs {
+        command: BoardCommand::Ls(LsArgs {
             column: column.map(str::to_string),
             label: label.map(str::to_string),
             size: size.map(str::to_string),
@@ -302,7 +302,7 @@ fn ls(column: Option<&str>, label: Option<&str>, size: Option<&str>) -> BoardArg
 fn show(card: &str) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Show(ShowArgs {
+        command: BoardCommand::Show(ShowArgs {
             card: card.to_string(),
         }),
     }
@@ -311,7 +311,7 @@ fn show(card: &str) -> BoardArgs {
 fn add(name: &str, column: Option<&str>, size: Option<&str>, labels: &[&str]) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Add(AddArgs {
+        command: BoardCommand::Add(AddArgs {
             name: name.to_string(),
             column: column.map(str::to_string),
             size: size.map(str::to_string),
@@ -324,7 +324,7 @@ fn add(name: &str, column: Option<&str>, size: Option<&str>, labels: &[&str]) ->
 fn move_to(card: &str, column: &str) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Move(MoveArgs {
+        command: BoardCommand::Move(MoveArgs {
             card: card.to_string(),
             column: column.to_string(),
         }),
@@ -338,7 +338,7 @@ fn kind_of(word: &str) -> CommentKind {
 fn note(card: &str, text: &str, kind: &str, role: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Note(NoteArgs {
+        command: BoardCommand::Note(NoteArgs {
             card: card.to_string(),
             text: text.to_string(),
             kind: kind_of(kind),
@@ -355,7 +355,7 @@ fn outcome(
 ) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Outcome(OutcomeArgs {
+        command: BoardCommand::Outcome(OutcomeArgs {
             card: card.to_string(),
             text: text.map(str::to_string),
             tick,
@@ -367,7 +367,7 @@ fn outcome(
 fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Link(LinkArgs {
+        command: BoardCommand::Link(LinkArgs {
             card: card.to_string(),
             kind,
             other: other.to_string(),
@@ -378,7 +378,7 @@ fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
 fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Label(LabelArgs {
+        command: BoardCommand::Label(LabelArgs {
             card: card.to_string(),
             add: add.iter().map(ToString::to_string).collect(),
             remove: remove.iter().map(ToString::to_string).collect(),
@@ -389,7 +389,7 @@ fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
 fn attach(card: &str, file: &Path, mime: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
-        verb: BoardVerb::Attach(AttachArgs {
+        command: BoardCommand::Attach(AttachArgs {
             card: card.to_string(),
             file: file.to_path_buf(),
             mime: mime.map(str::to_string),
@@ -860,11 +860,11 @@ fn board_cli_should_parse_its_flags_and_name_the_environment_in_its_help() {
         "3+",
     ])
     .expect("parse");
-    let Some(Verb::Board(board)) = args.verb else {
+    let Some(Command::Board(board)) = args.command else {
         panic!("not a board command");
     };
     assert_eq!(board.board.as_deref(), Some("Pomb"));
-    let BoardVerb::Ls(ls) = board.verb else {
+    let BoardCommand::Ls(ls) = board.command else {
         panic!("not ls");
     };
     assert_eq!(ls.column.as_deref(), Some("Doing"));
@@ -911,7 +911,7 @@ fn board_cli_should_keep_database_path_on_the_server_and_archive_only() {
         "dir",
     ])
     .expect("parse");
-    let Some(Verb::Archive(archive)) = after.verb else {
+    let Some(Command::Archive(archive)) = after.command else {
         panic!("not archive");
     };
     assert_eq!(archive.database_path, Some("a.redb".into()));

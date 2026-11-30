@@ -162,12 +162,12 @@ struct Args {
 
     /// A command to run instead of the server.
     #[command(subcommand)]
-    verb: Option<Verb>,
+    command: Option<Command>,
 }
 
 /// The commands that run instead of the server.
 #[derive(Subcommand)]
-enum Verb {
+enum Command {
     /// Writes every board of every account in a database file as a `.tar.gz` of `board.json` and
     /// the board's attachment files, without a server.
     Archive(ArchiveArgs),
@@ -403,12 +403,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Args::command().get_matches();
     let public_url_source = PublicUrlSource::of(&matches);
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
-    match args.verb {
-        Some(Verb::Archive(archive)) => {
+    match args.command {
+        Some(Command::Archive(archive)) => {
             run_archive(args.database_path, archive);
             return Ok(());
         }
-        Some(Verb::Board(board)) => std::process::exit(board_cli::execute(&board)),
+        Some(Command::Board(board)) => std::process::exit(board_cli::execute(&board)),
         None => {}
     }
 

@@ -15,12 +15,12 @@ Set `POMB_GOLDENS` to use another folder.
 styles file of every golden the manifest reads and prints one `source path`
 line each. An entry may carry a `card` field, the id of the kf-parity card whose
 attachments hold its styles file (named like the golden's whole path with the slashes turned into dashes, plus
-`.styles.json`, so `dark/board/02-x` is `dark-board-02-x.styles.json`). The verb downloads the file from that card with
+`.styles.json`, so `dark/board/02-x` is `dark-board-02-x.styles.json`). The command downloads the file from that card with
 `dev board download`, and the source reads `attachment`. When the entry names
 no card, or the card holds no such file (any other download failure stops the
-verb with its reason), the verb copies the file from the
+command with its reason), the command copies the file from the
 goldens folder above, which is the fallback, and the source reads `folder`. A
-golden found in neither place reads `missing` and the verb exits 1. Run
+golden found in neither place reads `missing` and the command exits 1. Run
 `dev parity run` with `POMB_GOLDENS=DIR` afterwards.
 
 `manifest.json` and `entries/`
