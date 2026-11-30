@@ -340,6 +340,13 @@ var window = { setTimeout: function () {}, BoardChrome: BoardChrome };
 var markDoneTarget = function () {};
 var droppedOnCollapsedStrip = function () { return true; };
 var toast = function () {};
+var lastDragPoint = null;
+var pointed = null;
+var document = { elementFromPoint: function () { return pointed; } };
+var foldStart = src.indexOf('const foldUnderPointer = ');
+var foldStop = src.indexOf('\n  };', foldStart);
+if (foldStart < 0 || foldStop < foldStart) throw new Error('foldUnderPointer not found');
+var foldUnderPointer = eval('(' + src.slice(foldStart + 'const foldUnderPointer = '.length, foldStop + '\n  }'.length) + ')');
 var onEnd = eval('(function (evt) {' + src.slice(endStart + 'onEnd: function (evt) {'.length, endStop) + '})');
 var strip = page.list;
 strip.querySelectorAll = function () {
@@ -360,5 +367,40 @@ strip.children.splice(strip.children.indexOf(moved), 1);
 strip.children.push(moved);
 onEnd({ item: moved, to: strip, from: strip, oldIndex: 5, oldDraggableIndex: 3 });
 check('a drop on a collapsed strip restores the card by its index among cards, not fold rows', strip.children.map(function (el) { return el.dataset.taskId; }), ['1', '2', '3', '4', '5', '6', '7']);
+
+droppedOnCollapsedStrip = function () { return false; };
+
+function dropOnFold(mover, y, setup, sorted) {
+  var p = collapsed();
+  if (setup) setup(p);
+  BoardChrome = p.chrome;
+  window.BoardChrome = p.chrome;
+  p.list.insertBefore = function (el, ref) {
+    var at = p.list.children.indexOf(el);
+    if (at !== -1) p.list.children.splice(at, 1);
+    p.list.children.splice(ref ? p.list.children.indexOf(ref) : p.list.children.length, 0, el);
+  };
+  if (sorted) p.list.dataset.sorted = '1';
+  var fold = p.folds()[0];
+  fold.getBoundingClientRect = function () { return { top: 0, bottom: 50 }; };
+  pointed = y === null ? null : fold;
+  lastDragPoint = { x: 0, y: y };
+  var item = p.cards[mover];
+  onEnd({ item: item, to: p.list, from: p.list, oldDraggableIndex: 0, newDraggableIndex: 0 });
+  return layout(p);
+}
+
+var shrink = function (p) {
+  p.cards[2].remove();
+  p.chrome.refold();
+};
+
+check('fold_edge a drop on the top half of a fold lands above its cards', dropOnFold(3, 10), ['1', '4', '2', '3', '5', '6', '7']);
+check('fold_edge a drop on the bottom half of a fold lands below its cards', dropOnFold(0, 40), ['2', '3', '1', '4', '5', '6', '7']);
+check('fold_edge a drop on the top half of a one-card fold lands above it', dropOnFold(3, 10, shrink), ['1', '4', '2', '5', '6', '7']);
+check('fold_edge a drop on the bottom half of a one-card fold lands below it', dropOnFold(0, 40, shrink), ['2', '1', '4', '5', '6', '7']);
+check('fold_edge a drop on a fold in a sorted column moves nothing', dropOnFold(3, 10, null, true), ['1', '2', '3', '4', '5', '6', '7']);
+
+check('fold_edge a drop off every fold moves nothing', dropOnFold(3, null), ['1', '2', '3', '4', '5', '6', '7']);
 
 finish();

@@ -179,11 +179,13 @@
         onEnd: function (evt) {
           window.setTimeout(function () { dragging = false; }, 80);
           markDoneTarget(null);
+          const card = evt.item;
+          const foldDrop = foldUnderPointer(card);
           if (window.BoardChrome && BoardChrome.unfold) {
             BoardChrome.unfold();
             window.setTimeout(function () { BoardChrome.refold(); }, 0);
           }
-          var card = evt.item;
+          if (foldDrop && evt.to.dataset.sorted !== '1') foldDrop.list.insertBefore(card, foldDrop.place);
           var toList = evt.to;
           var fromList = evt.from;
           // a collapsed strip takes no cards, so a drop on it puts
@@ -353,6 +355,14 @@
     var el = document.elementFromPoint(lastDragPoint.x, lastDragPoint.y);
     return !!(el && el.closest('td.board-cell--collapsed, th.columnHeader--collapsed'));
   }
+
+  const foldUnderPointer = (card) => {
+    if (!lastDragPoint || !window.BoardChrome || !BoardChrome.foldDropPlace) return null;
+    const el = document.elementFromPoint(lastDragPoint.x, lastDragPoint.y);
+    const row = el && el.closest('.filter-fold');
+    if (!row) return null;
+    return { list: row._list, place: BoardChrome.foldDropPlace(row, lastDragPoint.y, card) };
+  };
 
   // a card's hour estimate in minutes (0 when unset).
   function cardEstimateMinutes(card) {
@@ -19133,6 +19143,13 @@
         row.style.display = '';
       });
       this.openedFold = null;
+    },
+    foldDropPlace: (row, clientY, dragged) => {
+      const rect = row.getBoundingClientRect();
+      const run = row._run;
+      if (clientY < (rect.top + rect.bottom) / 2) return run[0];
+      const siblings = Array.prototype.filter.call(row._list.children, (el) => el !== dragged && el.className !== 'filter-fold');
+      return siblings[siblings.indexOf(run[run.length - 1]) + 1] || null;
     },
     foldDragOver: function (target) {
       if (!target || !target.closest) return;

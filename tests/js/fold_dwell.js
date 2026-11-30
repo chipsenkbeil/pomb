@@ -198,4 +198,33 @@ t.page.chrome.refold();
 t.page.tick(1000);
 check('a refold cancels a pending open', t.page.chrome.openedFold, null);
 
+const withVisible = (...shown) => {
+  const page = load();
+  page.chrome.filterOnEpic('7');
+  page.cards[7].style.display = 'none';
+  shown.forEach((i) => { page.cards[i].style.display = ''; });
+  page.chrome.refold();
+  const fold = page.list.children.find((el) => el.className === 'filter-fold');
+  const rect = fold.getBoundingClientRect();
+  return { page, fold, top: rect.top + 1, bottom: rect.bottom - 1 };
+};
+
+t = withVisible(5);
+check('fold_edge a top-half drop places the card before the first folded card', t.page.chrome.foldDropPlace(t.fold, t.top, null), t.page.cards[0]);
+check('fold_edge a bottom-half drop places the card after the last folded card', t.page.chrome.foldDropPlace(t.fold, t.bottom, null), t.page.cards[5]);
+check('fold_edge a bottom-half drop skips the dragged card', t.page.chrome.foldDropPlace(t.fold, t.bottom, t.page.cards[5]), t.page.cards[6]);
+
+t = withVisible(1, 3);
+check('fold_edge a bottom-half drop skips the dragged card and the next fold row', t.page.chrome.foldDropPlace(t.fold, t.bottom, t.page.cards[1]), t.page.cards[2]);
+
+t = withVisible(9);
+check('fold_edge a bottom-half drop of the last card appends', t.page.chrome.foldDropPlace(t.fold, t.bottom, t.page.cards[9]), null);
+
+t = withVisible(1);
+check('fold_edge a fold of one card places before it on the top half', t.page.chrome.foldDropPlace(t.fold, t.top, null), t.page.cards[0]);
+check('fold_edge a fold of one card places after it on the bottom half', t.page.chrome.foldDropPlace(t.fold, t.bottom, null), t.page.cards[1]);
+
+t = withVisible();
+check('fold_edge a fold that ends the list appends on the bottom half', t.page.chrome.foldDropPlace(t.fold, t.bottom, null), null);
+
 finish();
