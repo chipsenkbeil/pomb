@@ -1534,6 +1534,7 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
         "group_id" => &sub.limit_group,
         "webhook_id" => &sub.webhook,
         "index" => "0",
+        "report" => "task-count",
         "id" => match class {
             RouteClass::Board => &main.board,
             RouteClass::Task => &main.task,

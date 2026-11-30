@@ -1984,6 +1984,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
     (
         Method::GET,
+        "/api/boards/:id/reports/:report",
+        BoardRole::Viewer,
+        [200, 200, 200],
+    ),
+    (
+        Method::GET,
         "/api/boards/:id/archive",
         BoardRole::Viewer,
         [200, 200, 200],

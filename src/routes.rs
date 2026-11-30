@@ -6,6 +6,7 @@ mod inbound;
 mod limit_groups;
 mod local_time;
 mod multipart;
+mod reports;
 mod slot;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -390,6 +391,10 @@ pub fn router(state: AppState) -> Router {
     // Board export dataset for the Export report
     let router = router.route("/api/boards/:id/export-data", get(board_export_data));
     let router = router.route("/api/boards/:id/history", get(board_history_rows));
+    let router = router.route(
+        "/api/boards/:id/reports/:report",
+        get(reports::board_report),
+    );
     let router = router.route("/api/boards/:id/archive", get(board_archive));
 
     let router = router.route(
@@ -1439,6 +1444,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::No,
         ),
         (Method::GET, "/api/boards/:id/history", Rc::Board, Wr::No),
+        (
+            Method::GET,
+            "/api/boards/:id/reports/:report",
+            Rc::Board,
+            Wr::No,
+        ),
         (Method::GET, "/api/boards/:id/archive", Rc::Board, Wr::No),
         (
             Method::GET,
@@ -31643,6 +31654,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         test_webhook_request,
         board_export_data,
         board_history_rows,
+        reports::board_report,
         board_archive,
         import_board,
         list_calendar_feeds,
@@ -32053,6 +32065,9 @@ mod limits_tests;
 
 #[cfg(test)]
 mod limit_groups_tests;
+
+#[cfg(test)]
+mod reports_tests;
 
 #[cfg(test)]
 mod members_tests;

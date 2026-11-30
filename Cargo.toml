@@ -43,6 +43,7 @@ askama_axum = { version = "0.4", default-features = false }
 axum = "0.7"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 directories = "6"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
@@ -67,8 +68,8 @@ uuid = { version = "1", features = ["v4"] }
 webauthn-rs = { version = "=0.6.2", default-features = false, features = ["conditional-ui"] }
 
 [dev-dependencies]
-chrono-tz = "0.10"
 p256 = { version = "0.14", features = ["ecdsa"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["test-util"] }
 

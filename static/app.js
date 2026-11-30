@@ -121,15 +121,16 @@
     return text || document.title.replace(/ — Pomb$/, '');
   }
 
-  function api(path, method, data, extra) {
+  function api(path, method, data, extra, signal) {
     return fetch(path, {
       method: method,
       headers: Object.assign({ 'Content-Type': 'application/json' }, extra),
       body: data === undefined ? undefined : JSON.stringify(data),
+      signal: signal,
     });
   }
 
-  const apiJson = (path, method, data, extra) => api(path, method, data, Object.assign({ Accept: 'application/json' }, extra));
+  const apiJson = (path, method, data, extra, signal) => api(path, method, data, Object.assign({ Accept: 'application/json' }, extra), signal);
 
   // read the response body before the page reloads, so the reload
   // does not abort the request ("net::ERR_ABORTED" in the browser).
@@ -12837,48 +12838,12 @@
 
     var NONE = 'none';
     var DEFAULT_RANGE_DAYS = 6;
+    var DEBOUNCE_MS = 250;
 
     function parseDay(str) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(str || '')) return null;
       var parts = str.split('-');
       return new Date(+parts[0], +parts[1] - 1, +parts[2]).getTime();
-    }
-
-    function periodRange(value, fromStr, toStr, now) {
-      var y = now.getFullYear(), m = now.getMonth();
-      if (value === 'this-month') return { from: new Date(y, m, 1).getTime(), to: new Date(y, m + 1, 1).getTime() };
-      if (value === 'last-month') return { from: new Date(y, m - 1, 1).getTime(), to: new Date(y, m, 1).getTime() };
-      if (value === 'custom') {
-        var a = parseDay(fromStr), b = parseDay(toStr);
-        if (a === null || b === null || b < a) return null;
-        var after = new Date(b);
-        after.setDate(after.getDate() + 1);
-        return { from: a, to: after.getTime() };
-      }
-      var to = new Date(y, m, now.getDate() + 1);
-      return { from: new Date(y, m, now.getDate() + 1 - parseInt(value, 10)).getTime(), to: to.getTime() };
-    }
-
-    function groupsOf(t, mode, ctx) {
-      if (mode === 'total') return [{ key: 'total', label: 'Total', dot: null }];
-      if (mode === 'color') {
-        var c = ctx.colorById[t.color_id];
-        return [{ key: t.color_id || '', label: c ? (c.label || c.value) : 'No color', dot: c ? (/^custom\d+$/.test(c.value) ? c.background_hex : c.value) : null }];
-      }
-      if (mode === 'label') {
-        var labels = t.labels || [];
-        return labels.length ? labels.map(function (l) { return { key: l, label: l, dot: null }; })
-          : [{ key: '', label: 'No label', dot: null }];
-      }
-      if (mode === 'responsible') {
-        var r = t.responsible;
-        if (r && r.kind === 'member') return [{ key: 'u:' + r.id, label: ctx.userName(r.id), dot: null }];
-        if (r && r.kind === 'session') return [{ key: 's:' + r.name, label: r.name, dot: null }];
-        return [{ key: '', label: 'Unassigned', dot: null }];
-      }
-      var ids = t.member_ids || [];
-      return ids.length ? ids.map(function (id) { return { key: id, label: ctx.userName(id), dot: null }; })
-        : [{ key: '', label: 'Unassigned', dot: null }];
     }
 
     function matches(t, f) {
@@ -12894,43 +12859,6 @@
         return false;
       }
       return !f.label || (t.labels || []).indexOf(f.label) !== -1;
-    }
-
-    function passes(t, opts) {
-      if (t.completed_at && opts.range) {
-        var at = Date.parse(t.completed_at);
-        if (!isNaN(at) && (at < opts.range.from || at >= opts.range.to)) return false;
-      }
-      return matches(t, opts);
-    }
-
-    function build(data, opts, valueOf) {
-      var columns = data.columns || [];
-      var colIndex = {};
-      columns.forEach(function (c, i) { colIndex[c.id] = i; });
-      var colorById = {}, userById = {};
-      (data.colors || []).forEach(function (c) { colorById[c.id] = c; });
-      (data.users || []).forEach(function (u) { userById[u.id] = u.username; });
-      var ctx = { colorById: colorById, userName: function (id) { return userById[id] || 'Unknown user'; } };
-      var rows = [], byKey = Object.create(null);
-      function rowFor(g) {
-        if (!byKey[g.key]) {
-          byKey[g.key] = { label: g.label, value: g.dot, sums: columns.map(function () { return 0; }) };
-          rows.push(byKey[g.key]);
-        }
-        return byKey[g.key];
-      }
-      if (opts.group === 'total') rowFor({ key: 'total', label: 'Total', dot: null });
-      var matched = 0, total = 0;
-      (data.tasks || []).forEach(function (t) {
-        var i = colIndex[t.column_id];
-        if (i === undefined || !passes(t, opts)) return;
-        var v = valueOf(t);
-        if (v > 0) matched++;
-        total += v;
-        groupsOf(t, opts.group, ctx).forEach(function (g) { rowFor(g).sums[i] += v; });
-      });
-      return { columns: columns, rows: rows, matched: matched, total: total, group: opts.group };
     }
 
     function fill(select, items) {
@@ -12956,21 +12884,39 @@
       }));
     }
 
-    function mount(boardId, handlers) {
+    function mount(boardId, report, handlers) {
       function qs(id) { return document.getElementById(id); }
-      var data = null;
-      function options() {
-        return {
+      var loaded = false, timer = null, inflight = null;
+      function reportUrl() {
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const query = new URLSearchParams({
+          tz: zone && zone !== 'Etc/Unknown' ? zone : '',
           group: qs('rb-group').value,
-          range: periodRange(qs('rb-period').value, qs('rb-from').value, qs('rb-to').value, new Date()),
+          period: qs('rb-period').value,
+          from: qs('rb-from').value,
+          to: qs('rb-to').value,
           user: qs('rb-user').value,
           color: qs('rb-color').value,
           label: qs('rb-label').value,
-        };
+        });
+        return '/api/boards/' + encodeURIComponent(boardId) + '/reports/' + report + '?' + query.toString();
+      }
+      function load() {
+        if (inflight) inflight.abort();
+        var mine = inflight = new AbortController();
+        apiJson(reportUrl(), 'GET', undefined, undefined, mine.signal).then(function (r) {
+          if (r.ok) return r.json().then(handlers.render);
+          return refusalMessage(r).then(handlers.invalid);
+        }).catch(function (err) {
+          if (mine.signal.aborted) return;
+          handlers.error(err);
+        });
       }
       function refresh() {
         qs('rb-custom').hidden = qs('rb-period').value !== 'custom';
-        if (data) handlers.render(data, options());
+        if (!loaded) return;
+        clearTimeout(timer);
+        timer = setTimeout(load, DEBOUNCE_MS);
       }
       var today = new Date();
       var from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - DEFAULT_RANGE_DAYS);
@@ -12982,10 +12928,10 @@
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
-      }).then(function (loaded) {
-        data = loaded;
+      }).then(function (data) {
         fillFilters(data, 'rb-');
-        refresh();
+        loaded = true;
+        load();
       }).catch(function (err) {
         handlers.error(err);
       });
@@ -13014,14 +12960,14 @@
     }
 
     return {
-      build: build, mount: mount, tableHtml: tableHtml, periodRange: periodRange, matches: matches,
+      mount: mount, tableHtml: tableHtml, matches: matches,
       fill: fill, fillFilters: fillFilters, parseDay: parseDay, GROUPS: GROUPS, NONE: NONE,
     };
   })();
 
   // Task count report page — number of tasks in each column,
   // broken down by color (KanbanFlow's "Time estimate & Task count" layout).
-  // Renders client-side from the shared export-data dataset.
+  // The server computes the table and the page draws it.
   var TaskCountPage = (function () {
     var initialized = false;
 
@@ -13032,12 +12978,7 @@
       if (el) el.textContent = msg;
     }
 
-    function render(data, opts) {
-      if (!opts.range) {
-        setStatus('Pick a start date that is on or before the end date.');
-        return;
-      }
-      var table = ReportBreakdown.build(data, opts, function () { return 1; });
+    function render(table) {
       qs('taskcount-table').innerHTML = ReportBreakdown.tableHtml(table, function (n) { return n; });
       var total = table.matched;
       setStatus(total === 1 ? '1 task.' : total + ' tasks.');
@@ -13046,8 +12987,9 @@
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      ReportBreakdown.mount(boardId, {
+      ReportBreakdown.mount(boardId, 'task-count', {
         render: render,
+        invalid: setStatus,
         error: function (err) { setStatus('Could not load task data: ' + err.message); },
       });
     }
@@ -17180,7 +17122,7 @@
   // Time estimate report page — estimated workload by color and
   // column, summed from each task's time estimate (KanbanFlow's Time
   // estimate report: "an overview of the estimated workload on your
-  // board"). Renders client-side from the shared export-data dataset.
+  // board"). The server computes the table and the page draws it.
   var TimeEstimatePage = (function () {
     var initialized = false;
     var lastTable = null;
@@ -17197,11 +17139,6 @@
       var totalMin = Math.round(hours * 60);
       var h = Math.floor(totalMin / 60), m = totalMin % 60;
       return h + 'h ' + (m < 10 ? '0' : '') + m + 'm';
-    }
-
-    function estimateOf(t) {
-      var est = parseFloat(t.estimate_hours);
-      return !isNaN(est) && est > 0 ? est : 0;
     }
 
     function exportRows(table, seconds) {
@@ -17221,13 +17158,12 @@
         new Blob([bytes], { type: ReportFile.XLSX_MIME }));
     }
 
-    function render(data, opts) {
-      if (!opts.range) {
-        lastTable = null;
-        setStatus('Pick a start date that is on or before the end date.');
-        return;
-      }
-      var table = ReportBreakdown.build(data, opts, estimateOf);
+    function invalid(message) {
+      lastTable = null;
+      setStatus(message);
+    }
+
+    function render(table) {
       lastTable = table;
       qs('time-estimate-table').innerHTML = ReportBreakdown.tableHtml(table, fmtEstimate);
       setStatus(table.matched === 0
@@ -17241,8 +17177,9 @@
       initialized = true;
       qs('te-export-human').addEventListener('click', function () { exportExcel(false); });
       qs('te-export-seconds').addEventListener('click', function () { exportExcel(true); });
-      ReportBreakdown.mount(boardId, {
+      ReportBreakdown.mount(boardId, 'time-estimate', {
         render: render,
+        invalid: invalid,
         error: function (err) { setStatus('Could not load time estimate data: ' + err.message); },
       });
     }

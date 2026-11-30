@@ -1297,6 +1297,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     ),
     (
         Method::GET,
+        "/api/boards/:id/reports/:report",
+        Permission::BoardsRead,
+    ),
+    (
+        Method::GET,
         "/api/boards/:id/report-bookmarks",
         Permission::BoardsRead,
     ),

@@ -41,6 +41,7 @@ ignores:
   - src/routes/prune_tests.rs
   - src/routes/questions_tests.rs
   - src/routes/reauth_tests.rs
+  - src/routes/reports_tests.rs
   - src/routes/search_tests.rs
   - src/routes/rules_tests.rs
   - src/routes/seat_api_tests.rs
