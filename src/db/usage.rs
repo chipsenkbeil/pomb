@@ -10,8 +10,8 @@ use super::events::txn_record_events;
 use super::notifications::txn_record_task_notifications;
 use super::outbox::txn_queue_events;
 use super::{
-    ACCOUNT_USAGE, AVATARS, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD, Db,
-    DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES, MAX_FIELD_DEF_ROW_BYTES,
+    ACCOUNT_USAGE, AVATARS, BOARD_USAGE, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD,
+    Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES, MAX_FIELD_DEF_ROW_BYTES,
     MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES, SWIMLANES_BY_BOARD, Store, TASK_COLORS,
     TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES, WEBHOOKS, board_use_in, read_in, rows_in,
     txn_member_quotas, txn_mmap_get, txn_refuse_over_quota,
@@ -232,6 +232,24 @@ pub(crate) fn txn_count_usage(
     let held = txn_usage(txn, owner)?;
     let bytes = held.saturating_add(added).saturating_sub(removed);
     txn.open_table(ACCOUNT_USAGE)?.insert(owner, bytes)?;
+    Ok(())
+}
+
+/// Adds `added` bytes to what board `board_id` holds and takes `removed` away, inside an open
+/// write transaction. The count never drops below zero.
+pub(crate) fn txn_count_board_usage(
+    txn: &WriteTransaction,
+    board_id: &str,
+    added: u64,
+    removed: u64,
+) -> DbResult<()> {
+    if added == removed {
+        return Ok(());
+    }
+    let mut table = txn.open_table(BOARD_USAGE)?;
+    let held = table.get(board_id)?.map_or(0, |bytes| bytes.value());
+    let bytes = held.saturating_add(added).saturating_sub(removed);
+    table.insert(board_id, bytes)?;
     Ok(())
 }
 
@@ -669,6 +687,18 @@ pub(crate) fn txn_recount_usage(txn: &WriteTransaction) -> DbResult<()> {
     for (owner, bytes) in usage {
         table.insert(owner.as_str(), bytes)?;
     }
+    txn_recount_board_usage(txn)
+}
+
+/// Rebuilds what every board holds in task rows, attachment files and its recycle bin, inside an
+/// open write transaction.
+pub(crate) fn txn_recount_board_usage(txn: &WriteTransaction) -> DbResult<()> {
+    txn.open_table(BOARD_USAGE)?.retain(|_, _| false)?;
+    let boards: Vec<BoardRow> = rows_in(&txn.open_table(BOARDS)?)?;
+    for board in boards {
+        let held = board_use_in(txn, &board.id)?;
+        txn_count_board_usage(txn, &board.id, held.bytes, 0)?;
+    }
     Ok(())
 }
 
@@ -701,6 +731,16 @@ impl Db {
         Ok(largest)
     }
 
+    /// Returns the bytes board `board_id` holds in task rows, attachment files and its recycle
+    /// bin, as kept. A board with no row holds nothing.
+    pub fn stored_board_usage(&self, board_id: &str) -> DbResult<u64> {
+        let txn = self.db.begin_read()?;
+        Ok(txn
+            .open_table(BOARD_USAGE)?
+            .get(board_id)?
+            .map_or(0, |bytes| bytes.value()))
+    }
+
     /// Returns the bytes each account stores in boards and their layout, task rows, time entries,
     /// saved templates and attachment files, keyed by account id. An account missing from the
     /// map stores nothing.
@@ -722,8 +762,8 @@ mod tests {
     use super::*;
     use crate::db::{
         ColumnDeleteOutcome, ColumnPatch, EntryEdit, FieldCreateOutcome, META, NewTimeEntry,
-        NewWebhook, OwnerChange, SCHEMA_VERSION_KEY, SwimlanePatch, WebhookPatch, WipCheck,
-        mutate_task_as, push_column_event,
+        NewWebhook, OwnerChange, SCHEMA_VERSION, SCHEMA_VERSION_KEY, SwimlanePatch, WebhookPatch,
+        WipCheck, mutate_task_as, push_column_event,
     };
     use crate::models::{
         AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, EntryKind, FieldColumn, FieldKind,
@@ -1256,6 +1296,94 @@ mod tests {
             "a board and its column count"
         );
         assert_counts_match(&db);
+    }
+
+    /// Returns the bytes board `board_id` holds as a full scan counts them.
+    fn scanned_board_bytes(db: &Db, board_id: &str) -> u64 {
+        let txn = db.db.begin_read().expect("read");
+        board_use_in(&txn, board_id).expect("scan").bytes
+    }
+
+    #[test]
+    fn board_usage_should_match_a_scan_after_a_recount() {
+        let fx = fixture();
+        let empty = fx.db.create_board(&fx.member, "Empty").expect("board");
+        let kept = fx
+            .db
+            .create_task(&fx.column, None, "Kept", 1, None)
+            .expect("task");
+        let binned = fx
+            .db
+            .create_task(&fx.column, None, "Binned", 1, None)
+            .expect("task");
+        for task in [&kept, &binned] {
+            fx.db
+                .add_attachment(
+                    task,
+                    "a.bin",
+                    "application/octet-stream",
+                    &[7; 1024],
+                    Actor::SYSTEM,
+                )
+                .expect("attach")
+                .expect("task");
+        }
+        assert!(fx.db.delete_task(&binned, Actor::SYSTEM).expect("delete"));
+        let txn = fx.db.db.begin_write().expect("write");
+        {
+            let mut table = txn.open_table(BOARD_USAGE).expect("table");
+            table.insert(fx.board.as_str(), 1).expect("wrong count");
+            table.insert("gone", 99).expect("stale row");
+        }
+        txn_recount_board_usage(&txn).expect("recount");
+        txn.commit().expect("commit");
+
+        let scanned = scanned_board_bytes(&fx.db, &fx.board);
+        assert!(
+            scanned >= 2048,
+            "both attachment files count, binned one included"
+        );
+        assert_eq!(fx.db.stored_board_usage(&fx.board).expect("read"), scanned);
+        assert_eq!(fx.db.stored_board_usage(&empty).expect("read"), 0);
+        assert_eq!(fx.db.stored_board_usage("gone").expect("read"), 0);
+    }
+
+    #[test]
+    fn board_usage_should_be_filled_when_an_older_file_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("upgrade.redb");
+        let path = path.to_str().expect("utf8");
+        let board = {
+            let db = Db::connect(path).expect("db");
+            let board = db
+                .create_board(&AccountId::ownerless(), "Old")
+                .expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            let task = db
+                .create_task(&column, None, "Task", 1, None)
+                .expect("task");
+            db.add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &[1; 512],
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+            let txn = db.db.begin_write().expect("write");
+            txn.delete_table(BOARD_USAGE).expect("drop table");
+            txn.open_table(META)
+                .expect("meta")
+                .insert(SCHEMA_VERSION_KEY, SCHEMA_VERSION - 1)
+                .expect("stamp");
+            txn.commit().expect("commit");
+            board
+        };
+        let db = Db::connect(path).expect("upgrade from the previous version");
+        let scanned = scanned_board_bytes(&db, &board);
+        assert!(scanned >= 512, "the attachment file counts");
+        assert_eq!(db.stored_board_usage(&board).expect("read"), scanned);
     }
 
     #[test]

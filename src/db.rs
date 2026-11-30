@@ -111,8 +111,9 @@ pub use self::store::{Store, WriteTxn};
 pub use self::usage::LargestUse;
 use self::usage::{
     OverQuota, mutate_owned, read_refuse_over_bytes, refuse_row_past, txn_column_owner,
-    txn_count_usage, txn_recount_usage, txn_refuse_over_bytes, txn_remove_entry, txn_remove_owned,
-    txn_rows_bytes, txn_store_entry, txn_store_owned, txn_store_task, txn_task_bytes,
+    txn_count_usage, txn_recount_board_usage, txn_recount_usage, txn_refuse_over_bytes,
+    txn_remove_entry, txn_remove_owned, txn_rows_bytes, txn_store_entry, txn_store_owned,
+    txn_store_task, txn_task_bytes,
 };
 pub use self::webhooks::{NewWebhook, WebhookColumnMissing, WebhookPatch};
 use crate::api_error::{ErrorCode, coded_response};
@@ -1214,6 +1215,9 @@ const SUSPENDED_TOKENS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new(
 /// account id -> bytes of task rows, time entries, saved templates and attachment files the
 /// account stores, kept in step by every write that changes them.
 const ACCOUNT_USAGE: TableDefinition<'_, &str, u64> = TableDefinition::new("account_usage");
+/// board id -> bytes of the board's task rows, attachment files and recycle bin, which is what
+/// [`board_use_in`] counts as `bytes`.
+const BOARD_USAGE: TableDefinition<'_, &str, u64> = TableDefinition::new("board_usage");
 /// board id and sequence number -> JSON [`BoardEventRow`]; the board's oldest go past
 /// [`MAX_EVENTS_PER_BOARD`], and all of them go with the board.
 const BOARD_EVENTS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("board_events");
@@ -1235,7 +1239,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 103;
+pub const SCHEMA_VERSION: u64 = 104;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1345,6 +1349,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "33f036c3ff0c265822716200837fcc5a5b7be51ce19a93b65e7917944c7b02c7",
     "0dac7123577b4c73909eb74869e163d9295e65bf2a9605edab08ba5e998f6567",
     "0dac7123577b4c73909eb74869e163d9295e65bf2a9605edab08ba5e998f6567",
+    "7e004966f9f194d6a57a423bf599de2009c88480e47e83ab9b4b5b95a42baee0",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1573,6 +1578,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 103) {
         txn_reindex_entries(txn)?;
+    }
+    if from.is_none_or(|version| version < 104) {
+        txn_recount_board_usage(txn)?;
     }
     Ok(())
 }
@@ -6804,6 +6812,7 @@ impl Db {
             txn.open_table(SUSPENDED_TOKENS)?;
             txn.open_table(BOARD_ACTIVITY)?;
             txn.open_table(ACCOUNT_USAGE)?;
+            txn.open_table(BOARD_USAGE)?;
             txn.open_multimap_table(ENTRIES_BY_ACCOUNT)?;
             txn.open_multimap_table(ENTRIES_BY_DAY)?;
             txn.open_multimap_table(PASSKEYS_BY_USER)?;
@@ -18641,6 +18650,7 @@ mod schema_fingerprint_tests {
             table(SUSPENDED_TOKENS),
             table(BOARD_ACTIVITY),
             table(ACCOUNT_USAGE),
+            table(BOARD_USAGE),
             table(BOARD_EVENTS),
             table(EVENT_WAKEUPS),
             table(NOTIFICATIONS),
