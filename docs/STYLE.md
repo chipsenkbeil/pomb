@@ -46,7 +46,7 @@ pub struct ConnectionRetryAttemptCounterState {
 Say what the code is and why, in the module's own vocabulary. Never narrate
 history, speculate about the future, name the code that calls it, or point at a
 file, a line or a task id. Every comment, `//`, `///` and `//!` alike, also
-follows the `prose-review` skill.
+follows the project's prose rules.
 
 A pointer to another place in the code rots the moment that code moves. A module
 doc never names the code it was ported from. Agent directives never go into
@@ -91,7 +91,7 @@ A person-facing message is a refusal, a hint or a nothing-changed note that a
 CLI prints for a person. Write it as full sentences: capitalized, ending in a
 period, with no semicolon and no program prefix. Split a reason from its
 consequence into two sentences. A usage synopsis line, such as
-`usage: tool <verb> ...`, is exempt from this rule and stays lowercase. It names
+`usage: tool <command> ...`, is exempt from this rule and stays lowercase. It names
 a form, not a sentence.
 
 An error `Display` message stays a lowercase phrase with no period (S-R6).
@@ -200,8 +200,8 @@ namespace and `clippy::module_name_repetitions` stays off.
 
 A type that never reaches the crate root (private, or `pub(crate)` used only
 inside its module) is named for its role in its own file, with no module
-prefix: `wire.rs` holds `WireTask` and `WireComment` (agentctl
-`src/board/pomb/wire.rs:115`). The prefix keeps a name unambiguous at the root,
+prefix: `wire.rs` holds `WireTask` and `WireComment`
+(`src/board/api/wire.rs:115`). The prefix keeps a name unambiguous at the root,
 and a type that stays in its file never meets another there. Once a type is
 re-exported at the root, the module-path prefix applies and it takes the full
 path (`BoardRemote`).
@@ -557,7 +557,7 @@ pub struct Parser {
 ### S-R17. Glob-import only preludes, macro packs, the domain module and a test module's parent
 
 Every other import names its items. A `#[cfg(test)]` module may glob-import its
-parent with `use super::*`, as `testing` T-R1 shows.
+parent with `use super::*` (`testing` T-R1).
 
 Review (`clippy::wildcard_imports` stays off)
 
@@ -691,7 +691,7 @@ pub const MAX_FRAME_SIZE: usize = 16 * 1024;
 
 ### S-R24. Declare a type's own value as an associated const
 
-A value that describes one type goes in that type's `impl`, as std moved
+A value that describes one type goes in that type's `impl`, like std's move of
 `u32::MAX` onto `u32`.
 
 Review

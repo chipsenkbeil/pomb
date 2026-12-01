@@ -2,6 +2,7 @@
 local dev_command = require("@dev/command")
 local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
+local runtime = require("@dev/runtime")
 
 type Ctx = {
     ---absolute path of the project root
@@ -10,8 +11,11 @@ type Ctx = {
 
 local LONG = [[
 nextest skips doctests, so they get their own step. Arguments go to nextest (`dev test -- -j 1
-module`), and doctests run only when there are none. nextest runs with `INSTA_UPDATE=new`, so a
-failed run prints the path and text of each pending `.snap.new` file.]]
+module`), and doctests run only when there are none. A run with a filter word (one that
+does not start with `-`) in a project with a `.dev/project/test.luau` passes `--no-tests=pass`, so
+words that match only project suites do not fail nextest. A run with no filter word still fails
+when nextest finds no tests. nextest runs with
+`INSTA_UPDATE=new`, so a failed run prints the path and text of each pending `.snap.new` file.]]
 
 local function find_pending_snapshots(root: string): { string }
     local found = dev_os.capture({
@@ -56,7 +60,18 @@ return dev_command({
     run = function(_: unknown, args: { nextest: { string }? }, ctx: Ctx): number
         local root = ctx.root
         local words = args.nextest or {}
+        local extra = fs.join(root, ".dev/project/test.luau")
         local argv = { "cargo", "nextest", "run", "--all-features" }
+        local filtered = false
+        for _, word in ipairs(words) do
+            if word:sub(1, 1) ~= "-" then
+                filtered = true
+                break
+            end
+        end
+        if filtered and fs.is_file(extra) then
+            argv[#argv + 1] = "--no-tests=pass"
+        end
         for _, word in ipairs(words) do
             argv[#argv + 1] = word
         end
@@ -75,25 +90,12 @@ return dev_command({
             end
         end
 
+        if fs.is_file(extra) then
+            local run_project: (ctx: Ctx, args: { string }) -> number? = runtime.dofile(extra)
+            code = run_project(ctx, words) or 0
+        end
+
         -- --- project-specific tests below ---
-
-        local names, message = fs.list(root .. "/tests/js")
-        if not names then
-            dev_command.die(message or "cannot list tests/js")
-        end
-        for _, name: string in ipairs(names :: { string }) do
-            if name:sub(1, 1) ~= "." and name:match("%.js$") then
-                local failed = dev_os.run(
-                    { "node", "tests/js/" .. name, "static/app.js" },
-                    { cwd = root }
-                )
-                if failed ~= 0 then
-                    return failed or 1
-                end
-            end
-        end
-
-        code = require("@dev/testrun").run(root)
 
         return code
     end,

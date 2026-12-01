@@ -2,6 +2,8 @@
 local dev_command = require("@dev/command")
 local lintset = require("@dev/lintset")
 local dev_os = require("@dev/os")
+local fs = require("@dev/fs")
+local runtime = require("@dev/runtime")
 
 type Ctx = {
     ---absolute path of the project root
@@ -46,6 +48,13 @@ options.]],
             if not ok then
                 dev_command.die(tostring(err))
             end
+        end
+
+        -- Run the project's own formatting steps
+        local extra = fs.join(root, ".dev/project/fmt.luau")
+        if fs.is_file(extra) then
+            local run_project: (ctx: Ctx) -> number? = runtime.dofile(extra)
+            return run_project(ctx) or 0
         end
         return 0
     end,
