@@ -7,7 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use super::reports::cumulative_flow::{self, FlowQuery};
 use super::reports::cycle_lead::{self, CycleQuery};
+use super::reports::throughput::{self, ThroughputQuery};
 use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
 use super::router;
@@ -304,7 +306,7 @@ async fn task_count_report_should_answer_a_read_token() {
     for (refused, reason) in [
         (
             "burndown",
-            "report must be task-count, time-estimate, cycle-lead or time-in-column",
+            "report must be task-count, time-estimate, cycle-lead, time-in-column, throughput or cumulative-flow",
         ),
         ("task-count?tz=Mars/Olympus", "tz must be an IANA time zone"),
     ] {
@@ -861,4 +863,336 @@ async fn time_in_column_report_should_not_show_a_task_of_another_board() {
     );
     let (status, text) = get(&fx, &bearer, &uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+}
+
+const FLOW_FIXTURE: &str = include_str!("../../tests/golden/reports/flow_fixture.json");
+const THROUGHPUT_GOLDEN: &str = include_str!("../../tests/golden/reports/throughput_golden.json");
+const FLOW_GOLDEN: &str = include_str!("../../tests/golden/reports/cumulative_flow_golden.json");
+
+#[must_use]
+fn flow_rows() -> ReportRows {
+    let fixture: Value = serde_json::from_str(FLOW_FIXTURE).expect("fixture");
+    let list = |name: &str| fixture[name].as_array().expect("array").clone();
+
+    // Read the columns, with the names they had before
+    let columns = list("columns")
+        .iter()
+        .enumerate()
+        .map(|(position, column)| {
+            serde_json::from_value::<ColumnRow>(json!({
+                "id": column["id"], "board_id": "board", "name": column["name"],
+                "position": position, "wip_limit": null, "is_done": column["is_done"],
+                "former_names": column["former_names"],
+            }))
+            .expect("column")
+        })
+        .collect();
+
+    // Read the colors
+    let colors = list("colors")
+        .iter()
+        .enumerate()
+        .map(|(order, color)| {
+            serde_json::from_value::<ColorRow>(json!({
+                "id": color["id"], "board_id": "board", "value": color["value"],
+                "label": color["label"], "description": "",
+                "background_hex": color["background_hex"], "border_hex": "", "light_hex": "",
+                "enabled": true, "is_default": false, "sort_order": order,
+            }))
+            .expect("color")
+        })
+        .collect();
+
+    // Read the users and the tasks with their history
+    let users = list("users")
+        .iter()
+        .map(|user| {
+            serde_json::from_value::<UserRow>(json!({
+                "id": user["id"], "username": user["username"], "role": "member",
+                "status": "active", "created_at": 0,
+            }))
+            .expect("user")
+        })
+        .collect();
+    let tasks = list("tasks").iter().map(history_task).collect();
+    ReportRows {
+        columns,
+        colors,
+        users,
+        tasks,
+    }
+}
+
+#[must_use]
+fn instant(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text).expect("now").to_utc()
+}
+
+#[derive(Deserialize)]
+struct ThroughputCase {
+    now: String,
+    week_start: WeekStart,
+    query: Value,
+    expected: Option<ThroughputWire>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct ThroughputWire {
+    matched: usize,
+    starts: Vec<String>,
+    values: Vec<f64>,
+}
+
+#[test]
+fn throughput_report_should_match_the_js_golden() {
+    // Replay each case and expect the old output, or a refusal where the old page refused
+    let cases: Vec<ThroughputCase> = serde_json::from_str(THROUGHPUT_GOLDEN).expect("golden");
+    let rows = flow_rows();
+    let mut answered = 0;
+    for case in &cases {
+        let label = format!("{} {:?} {}", case.now, case.week_start, case.query);
+        let query = ThroughputQuery::new(&query_params(case.query.clone()), instant(&case.now))
+            .and_then(|query| throughput::build(&rows, &query, case.week_start));
+        match (&case.expected, query) {
+            (Some(expected), Ok(built)) => {
+                let wire: ThroughputWire =
+                    serde_json::from_value(serde_json::to_value(&built).expect("serialize"))
+                        .expect("wire");
+                assert_eq!(&wire, expected, "{label}");
+                answered += 1;
+            }
+            (None, Err(_)) => {}
+            (expected, built) => panic!("{label}: expected {expected:?}, got {built:?}"),
+        }
+    }
+
+    // Keep the golden whole
+    assert_eq!(cases.len(), 46);
+    assert!(answered > 30);
+}
+
+#[derive(Deserialize)]
+struct FlowCase {
+    now: String,
+    query: Value,
+    expected: Option<FlowWire>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct FlowWire {
+    matched: usize,
+    days: FlowDays,
+    bands: Vec<FlowWireBand>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct FlowDays {
+    from: String,
+    n: usize,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct FlowWireBand {
+    key: String,
+    name: String,
+    counts: Vec<f64>,
+}
+
+#[derive(Deserialize)]
+struct SeenFlow {
+    matched: usize,
+    days: Vec<String>,
+    bands: Vec<FlowWireBand>,
+}
+
+#[test]
+fn cumulative_flow_report_should_match_the_js_golden() {
+    // Replay each case and expect the old output, or a refusal where the old page refused
+    let cases: Vec<FlowCase> = serde_json::from_str(FLOW_GOLDEN).expect("golden");
+    let rows = flow_rows();
+    let mut answered = 0;
+    for case in &cases {
+        let label = format!("{} {}", case.now, case.query);
+        let query = FlowQuery::new(&query_params(case.query.clone()), instant(&case.now))
+            .and_then(|query| cumulative_flow::build(&rows, &query));
+        match (&case.expected, query) {
+            (Some(expected), Ok(built)) => {
+                let seen: SeenFlow =
+                    serde_json::from_value(serde_json::to_value(&built).expect("serialize"))
+                        .expect("wire");
+                let wire = FlowWire {
+                    matched: seen.matched,
+                    days: FlowDays {
+                        from: seen.days[0].clone(),
+                        n: seen.days.len(),
+                    },
+                    bands: seen.bands,
+                };
+                assert_eq!(&wire, expected, "{label}");
+                answered += 1;
+            }
+            (None, Err(_)) => {}
+            (expected, built) => panic!("{label}: expected {expected:?}, got {built:?}"),
+        }
+    }
+
+    // Keep the golden whole
+    assert_eq!(cases.len(), 29);
+    assert!(answered > 20);
+}
+
+#[test]
+fn cumulative_flow_should_follow_a_column_by_id_through_a_rename() {
+    let mut rows = flow_rows();
+    rows.columns[1].name = "Building".to_string();
+    let query = FlowQuery::new(
+        &query_params(json!({"tz": "America/Chicago", "period": "30"})),
+        instant("2026-11-03T18:00:00Z"),
+    )
+    .expect("query");
+    let built = serde_json::to_value(cumulative_flow::build(&rows, &query).expect("build"))
+        .expect("serialize");
+    let doing = &built["bands"][1];
+    assert_eq!(doing["key"], "doing");
+    assert_eq!(doing["name"], "Building");
+    let counts: Vec<f64> = serde_json::from_value(doing["counts"].clone()).expect("counts");
+    let expected: [u8; 30] = [
+        0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(counts, expected.map(f64::from));
+}
+
+#[test]
+fn cumulative_flow_should_join_a_name_only_event_to_a_deleted_column_by_its_recorded_name() {
+    let created = |column_id: Option<&str>, at: &str| {
+        json!({"kind": "created", "detail": "Task created in Temp", "created_at": at,
+            "column_id": column_id})
+    };
+    let moved = |at: &str| {
+        json!({"kind": "moved", "detail": "Moved from Temp to To do", "created_at": at,
+            "column_id": "todo"})
+    };
+    let task = |id: &str, column_id: Option<&str>, created_at: &str, moved_at: &str| {
+        json!({"id": id, "column_id": "todo", "created_at": created_at,
+            "history": [created(column_id, created_at), moved(moved_at)]})
+    };
+    let mut rows = flow_rows();
+    rows.tasks = [
+        task(
+            "named",
+            None,
+            "2026-11-01T12:00:00Z",
+            "2026-11-02T12:00:00Z",
+        ),
+        task(
+            "by-id",
+            Some("temp"),
+            "2026-11-01T13:00:00Z",
+            "2026-11-02T13:00:00Z",
+        ),
+    ]
+    .iter()
+    .map(history_task)
+    .collect();
+    let query = FlowQuery::new(
+        &query_params(json!({"tz": "America/Chicago", "period": "7"})),
+        instant("2026-11-03T18:00:00Z"),
+    )
+    .expect("query");
+    let built = serde_json::to_value(cumulative_flow::build(&rows, &query).expect("build"))
+        .expect("serialize");
+    let keys: Vec<&str> = built["bands"]
+        .as_array()
+        .expect("bands")
+        .iter()
+        .filter_map(|band| band["key"].as_str())
+        .collect();
+    assert_eq!(keys, ["todo", "doing", "review", "done", "temp"]);
+    assert_eq!(built["bands"][4]["name"], "Temp");
+    assert_eq!(
+        built["bands"][4]["counts"],
+        json!([0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0])
+    );
+}
+
+#[test]
+fn throughput_and_flow_queries_should_refuse_a_bad_request() {
+    let now = instant("2026-11-03T18:00:00Z");
+    let both = [
+        json!({"value_type": "nothing"}),
+        json!({"period": "soon"}),
+        json!({"period": "0"}),
+        json!({"period": "custom", "from": "2026-11-04", "to": "2026-11-05"}),
+        json!({"period": "custom", "from": "2020-01-01", "to": "2026-11-01"}),
+        json!({"labels": "not json"}),
+        json!({"label_mode": "xor"}),
+        json!({"tz": "Mars/Olympus"}),
+    ];
+    for params in both {
+        assert!(
+            ThroughputQuery::new(&query_params(params.clone()), now).is_err(),
+            "throughput {params}"
+        );
+        assert!(
+            FlowQuery::new(&query_params(params.clone()), now).is_err(),
+            "flow {params}"
+        );
+    }
+    let error =
+        ThroughputQuery::new(&query_params(json!({"group": "decade"})), now).expect_err("group");
+    assert_eq!(
+        error.to_string(),
+        "group must be day, week, 2w, 3w, 4w or month"
+    );
+}
+
+#[tokio::test]
+async fn throughput_and_flow_reports_should_answer_over_the_api() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let base = format!("/api/boards/{}/reports", fx.board_id);
+
+    // Put a task on another board, which neither report may count
+    let other = fx
+        .db
+        .create_board(&fx.user_id, "Other")
+        .expect("other board");
+    let column = fx
+        .db
+        .create_column(&other, TEST_TODO_COLUMN, None)
+        .expect("column");
+    fx.db
+        .create_task(&column, None, "Elsewhere", 1, None)
+        .expect("task");
+
+    // Count the two tasks of the board
+    let (status, text) = get(&fx, &bearer, &format!("{base}/throughput?group=week")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 2);
+    assert_eq!(json["group"], "week");
+    assert_eq!(
+        json["values"].as_array().expect("values").last(),
+        Some(&json!(2.0))
+    );
+
+    let (status, text) = get(&fx, &bearer, &format!("{base}/cumulative-flow?period=7")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["days"].as_array().expect("days").len(), 7);
+    assert_eq!(json["bands"][0]["name"], TEST_TODO_COLUMN);
+    assert_eq!(json["bands"][0]["counts"][6], 2.0);
+
+    // Refuse a bad group and a bad value type
+    let (status, text) = get(&fx, &bearer, &format!("{base}/throughput?group=decade")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/cumulative-flow?value_type=x"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
 }

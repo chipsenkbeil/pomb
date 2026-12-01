@@ -208,7 +208,7 @@ impl<'a> Names<'a> {
 /// Returns the name of the column `event` recorded the task arriving in, or [`None`] for another
 /// event.
 #[must_use]
-fn recorded_destination(event: &TaskEvent) -> Option<&str> {
+pub(crate) fn recorded_destination(event: &TaskEvent) -> Option<&str> {
     match event.kind {
         HistoryKind::Created => event.detail.strip_prefix("Task created in "),
         HistoryKind::Moved => {

@@ -12999,8 +12999,53 @@
     return { init: init };
   })();
 
+  // The throughput and cumulative flow pages ask the server for their data. This module turns the
+  // filter values into the server's query and keeps one request in flight.
+  var ReportFetch = (function () {
+    const INVALID = 'Pick a valid period of at most ' + ReportRange.MAX_YEARS + ' years that starts on or before today.';
+
+    const period = (values, absolute, relative) => {
+      if (values.period === absolute) return { period: 'custom', from: values.from, to: values.to };
+      if (values.period === relative) return { period: String(parseInt(values.days, 10)) };
+      return { period: values.period };
+    };
+
+    const filters = (values) => {
+      const out = { label_mode: values.labelMode || ReportFilter.MODE_ALL };
+      if (values.color) out.color = values.color;
+      if (values.labels && values.labels.length) out.labels = JSON.stringify(values.labels);
+      return out;
+    };
+
+    const user = (value) => {
+      if (!value) return {};
+      return { user: value === ReportFilter.UNASSIGNED ? ReportBreakdown.NONE : value };
+    };
+
+    const loader = (boardId, report) => {
+      let inflight = null;
+      return (params, handlers) => {
+        if (inflight) inflight.abort();
+        const mine = inflight = new AbortController();
+        const query = new URLSearchParams(Object.assign({ tz: ReportBreakdown.zoneName() }, params));
+        const url = '/api/boards/' + encodeURIComponent(boardId) + '/reports/' + report + '?' + query.toString();
+        apiJson(url, 'GET', undefined, undefined, mine.signal).then((r) => {
+          if (r.ok) return r.json().then(handlers.render);
+          if (r.status === 400) return handlers.invalid(INVALID);
+          throw new Error('HTTP ' + r.status);
+        }).catch((err) => {
+          if (mine.signal.aborted) return;
+          handlers.error(err);
+        });
+      };
+    };
+
+    return { period: period, filters: filters, user: user, loader: loader };
+  })();
+
   // Throughput report page. Counts the tasks that arrive in a target
   // column, or their time estimate, per day, week, several weeks or month.
+  // The server computes the buckets and the page draws them.
   var ThroughputPage = (function () {
     var initialized = false;
     var GEO = { W: 720, H: 300, padL: 46, padR: 32, padT: 16, padB: 34 };
@@ -13008,15 +13053,11 @@
       WEEKS_12: '12w', WEEKS_24: '24w', THIS_YEAR: 'this-year', LAST_YEAR: 'last-year',
       ABSOLUTE: 'absolute', RELATIVE: 'relative',
     };
-    var WEEKS_12 = 12;
-    var WEEKS_24 = 24;
     var DEFAULT_DAYS_BACK = 84;
     var DEFAULT_VALUE_TYPE = 'count';
     var DEFAULT_GROUP = 'week';
-    var MONTH = 'month';
-    var DAYS_PER_WEEK = 7;
     var MAX_TICKS = 12;
-    var HOLDER = { HUMAN: 'human', AGENT: 'agent' };
+    var HOLDER = { AGENT: 'agent' };
     var VALUE_TYPES = ['count', 'estimate'];
     var GROUPS = {
       day: { text: 'Day', weeks: 0 },
@@ -13039,114 +13080,30 @@
       if (el) el.textContent = msg;
     }
 
-    function weekStart(d) {
-      var x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-      x.setDate(x.getDate() - daysIntoWeek(x));
-      return x;
-    }
-
     function daysAfter(d, n) {
       return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
     }
 
-    function periodRange(values, now) {
-      var today = ReportChart.dayStart(now);
-      var y = today.getFullYear();
-      var range;
-      var n;
-      if (values.period === PERIOD.THIS_YEAR) {
-        range = { start: new Date(y, 0, 1), end: today };
-      } else if (values.period === PERIOD.LAST_YEAR) {
-        range = { start: new Date(y - 1, 0, 1), end: new Date(y - 1, 11, 31) };
-      } else if (values.period === PERIOD.ABSOLUTE) {
-        var a = ReportBreakdown.parseDay(values.from), b = ReportBreakdown.parseDay(values.to);
-        if (a === null || b === null || b < a) return null;
-        range = { start: new Date(a), end: new Date(Math.min(b, today.getTime())) };
-        if (range.end < range.start) return null;
-      } else if (values.period === PERIOD.RELATIVE) {
-        n = parseInt(values.days, 10);
-        if (!(n >= 1)) return null;
-        range = { start: daysAfter(today, 1 - n), end: today };
-      } else {
-        n = values.period === PERIOD.WEEKS_24 ? WEEKS_24 : WEEKS_12;
-        range = { start: daysAfter(weekStart(today), -DAYS_PER_WEEK * (n - 1)), end: today };
-      }
-      if ((range.end - range.start) / ReportRange.DAY_MS > ReportRange.MAX_DAYS) return null;
-      return range;
-    }
-
-    function nextStart(start, group) {
-      if (group === MONTH) return new Date(start.getFullYear(), start.getMonth() + 1, 1);
-      return daysAfter(start, GROUPS[group].weeks ? DAYS_PER_WEEK * GROUPS[group].weeks : 1);
-    }
-
-    function firstStart(range, group) {
-      if (group === MONTH) return new Date(range.start.getFullYear(), range.start.getMonth(), 1);
-      return GROUPS[group].weeks ? weekStart(range.start) : range.start;
-    }
-
-    function bucketValues(arrivals, range, group) {
-      var starts = [];
-      var at = firstStart(range, group);
-      while (at.getTime() <= range.end.getTime()) {
-        starts.push(at);
-        at = nextStart(at, group);
-      }
-      var values = starts.map(function () { return 0; });
-      var from = range.start.getTime();
-      var to = daysAfter(range.end, 1).getTime();
-      arrivals.forEach(function (a) {
-        if (a.at < from || a.at >= to) return;
-        var i = starts.length - 1;
-        while (i > 0 && starts[i].getTime() > a.at) i--;
-        values[i] += a.value;
-      });
-      return { starts: starts, values: values };
-    }
-
-    function arrivals(data, tasks, targetId, valueOf) {
-      var cols = ColumnHistory.lookup(data);
-      var out = [];
-      tasks.forEach(function (t) {
-        var tl = ColumnHistory.timelineFor(t, cols);
-        var value = valueOf(t);
-        tl.forEach(function (step, i) {
-          if (step.col === targetId && (i === 0 || tl[i - 1].col !== targetId)) {
-            out.push({ at: step.at, value: value });
-          }
-        });
-      });
-      return out;
-    }
-
-    function ownerMatches(task, chosen) {
-      if (!chosen) return true;
-      var holder = task.owner && task.owner.holder;
-      if (chosen === UNASSIGNED) return !holder;
-      if (!holder) return false;
-      if (holder.kind === HOLDER.HUMAN) return chosen === OWNER_PREFIX_HUMAN + holder.id;
-      return chosen === OWNER_PREFIX_AGENT + holder.name;
-    }
-
-    function selectTasks(data, values) {
-      var rest = { user: '', color: values.color, labels: values.labels, labelMode: values.labelMode };
-      return ReportFilter.filterTasks(data.tasks || [], rest).filter(function (t) {
-        return ownerMatches(t, values.user);
-      });
-    }
-
-    function series(data, values, now) {
-      var range = periodRange(values, now);
-      if (!range) return null;
-      var type = ReportValue[values.valueType] ? values.valueType : DEFAULT_VALUE_TYPE;
-      var group = GROUPS[values.group] ? values.group : DEFAULT_GROUP;
-      var tasks = selectTasks(data, values);
-      var buckets = bucketValues(
-        arrivals(data, tasks, values.target, ReportValue[type].valueOf), range, group);
+    // The chart's data from the server's report: each bucket's start is a local day.
+    const fromReport = (report) => {
       return {
-        starts: buckets.starts, values: buckets.values, type: type, group: group, matched: tasks.length,
+        starts: report.starts.map((day) => new Date(ReportBreakdown.parseDay(day))),
+        values: report.values,
+        type: report.value_type,
+        group: report.group,
+        matched: report.matched,
+        boardTasks: report.board_tasks,
       };
-    }
+    };
+
+    const reportParams = (values) => {
+      return Object.assign({
+        value_type: values.valueType,
+        target: values.target,
+        group: values.group,
+        owner: values.user,
+      }, ReportFetch.period(values, PERIOD.ABSOLUTE, PERIOD.RELATIVE), ReportFetch.filters(values));
+    };
 
     function unitText(type, n) {
       var unit = ReportValue[type].unit;
@@ -13275,31 +13232,36 @@
         }]);
     }
 
-    function render(data, values) {
-      var s = series(data, values, new Date());
-      if (!s) {
-        current = null;
-        var blank = qs('throughput-chart');
-        if (blank) blank.innerHTML = '';
-        setStatus('Pick a valid period of at most ' + ReportRange.MAX_YEARS + ' years that starts on or before today.');
-        return;
-      }
+    const show = (report) => {
+      const s = fromReport(report);
       renderChart(s);
-      var total = s.values.reduce(function (a, b) { return a + b; }, 0);
-      if ((data.tasks || []).length === 0) setStatus('No tasks on this board.');
+      const total = s.values.reduce((a, b) => a + b, 0);
+      if (s.boardTasks === 0) setStatus('No tasks on this board.');
       else if (s.matched === 0) setStatus('No tasks match the filter.');
       else setStatus(unitText(s.type, total) + ' reached the target column in the period.');
-    }
+    };
+
+    const invalid = (message) => {
+      current = null;
+      const blank = qs('throughput-chart');
+      if (blank) blank.innerHTML = '';
+      setStatus(message);
+    };
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
+      const load = ReportFetch.loader(boardId, 'throughput');
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (data) {
         var state = ReportFilter.open(qs('report-filter'), controls(data, new Date()), function (values) {
-          render(data, values);
+          load(reportParams(values), {
+            render: show,
+            invalid: invalid,
+            error: (err) => setStatus('Could not load the report: ' + err.message),
+          });
         }, function (err) {
           setStatus('Could not draw the chart: ' + err.message);
         });
@@ -13313,8 +13275,8 @@
     }
 
     return {
-      init: init, chartSvg: chartSvg, tipFor: tipFor, series: series, periodRange: periodRange,
-      bucketValues: bucketValues, arrivals: arrivals, controls: controls, render: render,
+      init: init, chartSvg: chartSvg, tipFor: tipFor, fromReport: fromReport,
+      reportParams: reportParams, controls: controls,
     };
   })();
 
@@ -13881,7 +13843,7 @@
     return {
       create: create, mount: mount, open: open, matches: matches, filterTasks: filterTasks,
       taskControls: taskControls, colorControl: colorControl, labelControls: labelControls,
-      MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY,
+      MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED,
     };
   })();
 
@@ -14409,88 +14371,25 @@
       if (el) el.textContent = msg;
     }
 
-    // Band order: the board's runtime columns first, then any deleted
-    // columns history still names, in first-appearance order, so the chart
-    // always sums to the true total.
-    function columnOrder(data, cols) {
-      var order = (data.columns || []).map(function (c) { return c.id; });
-      var seen = {};
-      order.forEach(function (k) { seen[k] = true; });
-      (data.tasks || []).forEach(function (t) {
-        (t.history || []).forEach(function (e) {
-          var key = ColumnHistory.eventKey(e, cols);
-          if (key && !seen[key]) { seen[key] = true; order.push(key); }
-        });
-      });
-      return order;
-    }
-
-    function lastDays(n, now) {
-      var start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (n - 1));
-      return { start: start, end: now };
-    }
-
-    function periodRange(values, now) {
-      var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      var y = today.getFullYear(), m = today.getMonth();
-      var range;
-      if (values.period === PERIOD.THIS_MONTH) {
-        range = { start: new Date(y, m, 1), end: today };
-      } else if (values.period === PERIOD.LAST_MONTH) {
-        range = { start: new Date(y, m - 1, 1), end: new Date(y, m, 0) };
-      } else if (values.period === PERIOD.ABSOLUTE) {
-        var a = ReportBreakdown.parseDay(values.from), b = ReportBreakdown.parseDay(values.to);
-        if (a === null || b === null || b < a) return null;
-        range = { start: new Date(a), end: new Date(Math.min(b, today.getTime())) };
-        if (range.end < range.start) return null;
-      } else if (values.period === PERIOD.RELATIVE) {
-        var n = parseInt(values.days, 10);
-        if (!(n >= 1)) return null;
-        range = lastDays(n, today);
-      } else {
-        range = lastDays(parseInt(values.period, 10) || DAYS, today);
-      }
-      if ((range.end - range.start) / ReportRange.DAY_MS > ReportRange.MAX_DAYS) return null;
-      return range;
-    }
-
-    function seriesByDay(data, counted, range, type) {
-      var valueOf = (ReportValue[type] || ReportValue.count).valueOf;
-      var span = range || lastDays(DAYS, new Date());
-      var ends = ReportRange.dayEnds(span.start, span.end);
-      var cols = ColumnHistory.lookup(data);
-      var order = columnOrder(data, cols);
-      var idx = {};
-      order.forEach(function (key, k) { idx[key] = k; });
-      var counts = order.map(function () {
-        return ends.map(function () { return 0; });
-      });
-      (counted || data.tasks || []).forEach(function (t) {
-        var tl = ColumnHistory.timelineFor(t, cols);
-        if (tl.length === 0) return;
-        var value = valueOf(t);
-        var p = 0;
-        ends.forEach(function (e, di) {
-          var ms = e.getTime();
-          while (p + 1 < tl.length && tl[p + 1].at <= ms) p++;
-          if (tl[p].at <= ms && idx[tl[p].col] !== undefined) counts[idx[tl[p].col]][di] += value;
-        });
-      });
-      // a band only history knows (a deleted column, or a name no
-      // column claims) that holds no task in the window is dropped, so the
-      // chart, legend and status show only real bands.
-      var keep = order.map(function (key, k) {
-        return cols.current[key] || counts[k].some(function (c) { return c > 0; });
-      });
+    // The chart's data from the server's report: each day is a local day and the bands run in the
+    // server's order, the board's columns first.
+    const fromReport = (report) => {
       return {
-        ends: ends,
-        keys: order.filter(function (_, k) { return keep[k]; }),
-        order: order.filter(function (_, k) { return keep[k]; })
-          .map(function (key) { return cols.label[key]; }),
-        counts: counts.filter(function (_, k) { return keep[k]; }),
-        type: type,
+        ends: report.days.map((day) => new Date(ReportBreakdown.parseDay(day))),
+        keys: report.bands.map((b) => b.key),
+        order: report.bands.map((b) => b.name),
+        counts: report.bands.map((b) => b.counts),
+        type: report.value_type,
+        matched: report.matched,
+        boardTasks: report.board_tasks,
       };
-    }
+    };
+
+    const reportParams = (values) => {
+      return Object.assign({ value_type: values.valueType },
+        ReportFetch.period(values, PERIOD.ABSOLUTE, PERIOD.RELATIVE),
+        ReportFetch.user(values.user), ReportFetch.filters(values));
+    };
 
     function shownBands(s) {
       var shown = [];
@@ -14651,33 +14550,32 @@
       }].concat(ReportFilter.taskControls(data));
     }
 
-    function render(data, values) {
-      var range = periodRange(values, new Date());
-      if (!range) {
-        current = null;
-        var blank = qs('cumulative-flow-chart');
-        if (blank) blank.innerHTML = '';
-        var emptyLegend = qs('cumulative-flow-legend');
-        if (emptyLegend) emptyLegend.innerHTML = '';
-        setStatus('Pick a valid period of at most ' + ReportRange.MAX_YEARS + ' years that starts on or before today.');
-        return;
-      }
-      var tasks = ReportFilter.filterTasks(data.tasks || [], values);
-      var s = seriesByDay(data, tasks, range, values.valueType);
+    const show = (report) => {
+      const s = fromReport(report);
       renderChart(s);
-      var total = 0;
+      let total = 0;
       if (s.ends.length) {
-        var last = s.ends.length - 1;
-        s.counts.forEach(function (c) { total += c[last]; });
+        const last = s.ends.length - 1;
+        s.counts.forEach((c) => { total += c[last]; });
       }
-      if ((data.tasks || []).length === 0) setStatus('No tasks on this board.');
-      else if (tasks.length === 0) setStatus('No tasks match the filter.');
+      if (s.boardTasks === 0) setStatus('No tasks on this board.');
+      else if (s.matched === 0) setStatus('No tasks match the filter.');
       else setStatus(unitText(s.type, total) + ' across ' + s.order.length + ' columns on the last day of the period.');
-    }
+    };
+
+    const invalid = (message) => {
+      current = null;
+      const blank = qs('cumulative-flow-chart');
+      if (blank) blank.innerHTML = '';
+      const emptyLegend = qs('cumulative-flow-legend');
+      if (emptyLegend) emptyLegend.innerHTML = '';
+      setStatus(message);
+    };
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
+      const load = ReportFetch.loader(boardId, 'cumulative-flow');
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -14690,7 +14588,11 @@
           });
         }
         var state = ReportFilter.open(qs('report-filter'), controls(data), function (values) {
-          render(data, values);
+          load(reportParams(values), {
+            render: show,
+            invalid: invalid,
+            error: (err) => setStatus('Could not load the report: ' + err.message),
+          });
         }, function (err) {
           setStatus('Could not draw the chart: ' + err.message);
         });
@@ -14703,10 +14605,9 @@
       });
     }
 
-    // seriesByDay is pure; exposed for the series check.
     return {
-      init: init, seriesByDay: seriesByDay, chartSvg: chartSvg, tipFor: tipFor,
-      periodRange: periodRange, controls: controls, render: render, pruneHidden: pruneHidden,
+      init: init, fromReport: fromReport, reportParams: reportParams, chartSvg: chartSvg,
+      tipFor: tipFor, controls: controls, pruneHidden: pruneHidden,
     };
   })();
 

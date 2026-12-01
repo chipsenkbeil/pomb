@@ -129,7 +129,7 @@ impl Finished {
 
 /// Returns the first day of the week that holds `day`.
 #[must_use]
-fn week_of(day: NaiveDate, week_start: WeekStart) -> NaiveDate {
+pub(crate) fn week_of(day: NaiveDate, week_start: WeekStart) -> NaiveDate {
     let first = match week_start {
         WeekStart::Monday => Weekday::Mon,
         WeekStart::Sunday => Weekday::Sun,

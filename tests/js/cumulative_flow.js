@@ -1,127 +1,41 @@
-// Cumulative flow bands follow columns by id through renames and
-// deletes. Run with node against static/app.js; exits 1 on any
-// failure:
+// The cumulative flow chart draws the server's report: the tooltip, the crosshair, the pointer
+// maths, the axis labels and the toggled bands. The bands themselves are checked against goldens in
+// src/routes/reports_tests.rs. Run with node against static/app.js; exits 1 on any failure:
 //   node tests/js/cumulative_flow.js static/app.js
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const prelude = require('./support/report_prelude.js');
-const { fn } = prelude.extractors(src);
-var start = src.indexOf('  var CumulativeFlowPage = (function () {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('CumulativeFlowPage not found');
-var document = {
-  getElementById: function () { return null; },
-  createElement: function () { return { style: {}, offsetWidth: 100, hidden: false }; },
+const { block } = prelude.extractors(src);
+globalThis.document = {
+  getElementById: () => null,
+  createElement: () => ({ style: {}, offsetWidth: 100, hidden: false }),
 };
-globalThis.document = document;
-const { ColumnHistory, LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml } = require('../../static/pure.js');
+const { LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 const accountPrefs = prelude.accountPrefs(1);
 LocalTime.use(accountPrefs);
-eval(fn('  function daysIntoWeek(d) {'));
-eval(src.slice(start, end));
-
-function at(offset, h) {
-  var d = new Date();
-  d.setDate(d.getDate() + offset);
-  d.setHours(h, 0, 0, 0);
-  return d.toISOString();
-}
-function created(column, columnId, when) {
-  var e = { kind: 'created', detail: 'Task created in ' + column, created_at: when };
-  if (columnId) e.column_id = columnId;
-  return e;
-}
-function moved(from, to, columnId, when) {
-  var e = { kind: 'moved', detail: 'Moved from ' + from + ' to ' + to, created_at: when };
-  if (columnId) e.column_id = columnId;
-  return e;
-}
+eval(block('  var ReportBreakdown = (function () {'));
+eval(block('  var CumulativeFlowPage = (function () {'));
 
 const { check, finish } = require('./support/check.js');
 
-function flowCheck(name, s, want) {
-  var last = s.ends.length - 1;
-  var band = function (label, back) {
-    var k = s.order.indexOf(label);
-    return k < 0 ? null : s.counts[k][last - back];
-  };
-  var problems = [];
-  if (s.order.join('|') !== want.order) problems.push('bands ' + s.order.join('|'));
-  (want.counts || []).forEach(function (c) {
-    var got = band(c[0], c[1]);
-    if (got !== c[2]) problems.push(c[0] + '@-' + c[1] + '=' + got + ' want ' + c[2]);
-  });
-  check(name, problems, []);
-}
+const colors = (html) => (html.match(/chart-tip-swatch" style="background:[^"]+"/g) || []).length;
 
-var board = [{ id: 'todo', name: 'To-do', former_names: [] },
-  { id: 'done', name: 'Done', former_names: [] }];
-
-// Column Temp gets a task, is renamed Temp2, gets another, both leave,
-// then the column is deleted: one band, under the newest name.
-flowCheck('renamed then deleted column keeps one band', CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [
-    { id: 'a', column_id: 'todo', created_at: at(-3, 10), history: [
-      created('Temp', 'temp', at(-3, 10)), moved('Temp2', 'To-do', 'todo', at(-1, 10))] },
-    { id: 'b', column_id: 'done', created_at: at(-2, 10), history: [
-      created('Temp2', 'temp', at(-2, 10)), moved('Temp2', 'Done', 'done', at(-1, 11))] },
-  ],
-}), { order: 'To-do|Done|Temp2',
-  counts: [['Temp2', 3, 1], ['Temp2', 2, 2], ['Temp2', 1, 0], ['To-do', 0, 1], ['Done', 0, 1]] });
-
-// A live column renamed after events keeps one band under its current
-// name, with ids and through former_names for name-only history.
-[true, false].forEach(function (withIds) {
-  flowCheck('renamed live column, ' + (withIds ? 'column ids' : 'name-only history'),
-    CumulativeFlowPage.seriesByDay({
-      columns: [board[0], { id: 'rev', name: 'Reviewing', former_names: ['In Review'] }, board[1]],
-      tasks: [{ id: 't', column_id: 'done', created_at: at(-1, 10), history: [
-        created('In Review', withIds && 'rev', at(-1, 10)),
-        moved('In Review', 'Done', withIds && 'done', at(0, 0))] }],
-    }), { order: 'To-do|Reviewing|Done',
-      counts: [['Reviewing', 1, 1], ['Reviewing', 0, 0], ['Done', 0, 1]] });
+const days = [];
+for (let i = 0; i < 30; i++) days.push(isoDate(new Date(2026, 9, 17 + i)));
+const band = (key, name, fill) => ({ key, name, counts: days.map(() => fill) });
+const report = (type, bands) => CumulativeFlowPage.fromReport({
+  value_type: type, matched: 1, board_tasks: 1, days, bands,
 });
+const flow = report('count', [band('todo', 'To-do', 0), band('done', 'Done', 1)]);
+check('the report becomes one local day per entry', [flow.ends.length, isoDate(flow.ends[0])], [30, '2026-10-17']);
+check('the bands keep the server order and keys', [flow.keys, flow.order], [['todo', 'done'], ['To-do', 'Done']]);
 
-// Name-only history of a deleted column still gets a band by its name.
-flowCheck('deleted column with name-only history', CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [{ id: 'c', column_id: 'todo', created_at: at(-2, 10), history: [
-    created('Old', null, at(-2, 10)), moved('Old', 'To-do', null, at(-1, 10))] }],
-}), { order: 'To-do|Done|Old', counts: [['Old', 2, 1], ['To-do', 0, 1]] });
-
-// Name-only history joins a deleted column's band when an id-bearing
-// event recorded that name for it.
-flowCheck('name-only event joins deleted column by recorded name', CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [
-    { id: 'd', column_id: 'todo', created_at: at(-3, 10), history: [
-      created('Temp', null, at(-3, 10)), moved('Temp', 'To-do', null, at(-1, 10))] },
-    { id: 'e', column_id: 'todo', created_at: at(-2, 10), history: [
-      created('Temp', 'temp', at(-2, 10)), moved('Temp', 'To-do', 'todo', at(-1, 10))] },
-  ],
-}), { order: 'To-do|Done|Temp', counts: [['Temp', 2, 2], ['To-do', 0, 2]] });
-
-// A deleted column that held nothing in the window leaves no band.
-flowCheck('empty history-only band is dropped', CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [{ id: 'f', column_id: 'todo', created_at: at(-60, 10), history: [
-    created('Gone', 'gone', at(-60, 10)), moved('Gone', 'To-do', 'todo', at(-59, 10))] }],
-}), { order: 'To-do|Done', counts: [['To-do', 0, 1]] });
-
-
-function colors(html) {
-  return (html.match(/chart-tip-swatch" style="background:[^"]+"/g) || []).length;
-}
-
-var flow = CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [{ id: 'g', column_id: 'done', created_at: at(-2, 10), history: [
-    created('To-do', 'todo', at(-2, 10)), moved('To-do', 'Done', 'done', at(-1, 10))] }],
-});
-var GEO = { W: 720, H: 320, padL: 46, padR: 32, padT: 16, padB: 34 };
-var rect = { left: 100, top: 50, width: 360, height: 160 };
-function at2x(px, py) { return [rect.left + px / 2, rect.top + py / 2]; }
-function idx(px, py) { var p = at2x(px, py); return ReportChart.pointIndex(GEO, 30, rect, p[0], p[1]); }
+const GEO = { W: 720, H: 320, padL: 46, padR: 32, padT: 16, padB: 34 };
+const rect = { left: 100, top: 50, width: 360, height: 160 };
+const at2x = (px, py) => [rect.left + px / 2, rect.top + py / 2];
+const idx = (px, py) => {
+  const p = at2x(px, py);
+  return ReportChart.pointIndex(GEO, 30, rect, p[0], p[1]);
+};
 
 check('pointer at the left edge of the plot', idx(46, 100), 0);
 check('pointer at the right edge of the plot', idx(688, 100), 29);
@@ -130,30 +44,30 @@ check('pointer left of the plot', idx(20, 100), -1);
 check('pointer above the plot', idx(300, 4), -1);
 check('pointer below the plot', idx(300, 300), -1);
 
-var tip = CumulativeFlowPage.tipFor(flow, 28);
+const tip = CumulativeFlowPage.tipFor(flow, 28);
 check('tooltip title is the long date', /^\d{1,2} [A-Z][a-z]+ 12:00 AM$/.test(tip.title), true);
-check('tooltip has one row per column', tip.rows.map(function (r) { return r.label + '=' + r.value; }), ['To-do=0', 'Done=1']);
+check('tooltip has one row per column', tip.rows.map((r) => r.label + '=' + r.value), ['To-do=0', 'Done=1']);
 check('tooltip rows are coloured', colors(ReportChart.tipHtml(tip)), 2);
 
-var svg = CumulativeFlowPage.chartSvg(flow);
+const svg = CumulativeFlowPage.chartSvg(flow);
 check('chart draws a hidden crosshair', /<line class="chart-crosshair"[^>]*visibility="hidden"/.test(svg), true);
 
-var handlers = {};
-var attrs = {};
-var line = { setAttribute: function (k, v) { attrs[k] = v; } };
-var box = null;
-var svgEl = {
-  querySelector: function () { return line; },
-  addEventListener: function (type, fn) { handlers[type] = fn; },
-  getBoundingClientRect: function () { return rect; },
+const handlers = {};
+const attrs = {};
+const line = { setAttribute: (k, v) => { attrs[k] = v; } };
+let box = null;
+const svgEl = {
+  querySelector: () => line,
+  addEventListener: (type, fn) => { handlers[type] = fn; },
+  getBoundingClientRect: () => rect,
 };
-var host = {
-  querySelector: function (sel) { return sel === 'svg' ? svgEl : box; },
-  appendChild: function (el) { box = el; },
-  getBoundingClientRect: function () { return { left: 90, top: 40, width: 400, height: 200 }; },
+const host = {
+  querySelector: (sel) => (sel === 'svg' ? svgEl : box),
+  appendChild: (el) => { box = el; },
+  getBoundingClientRect: () => ({ left: 90, top: 40, width: 400, height: 200 }),
 };
-ReportChart.attachCrosshair(host, GEO, 30, function (i) { return CumulativeFlowPage.tipFor(flow, i); });
-var p = at2x(46 + 642 / 29 * 10.4, 100);
+ReportChart.attachCrosshair(host, GEO, 30, (i) => CumulativeFlowPage.tipFor(flow, i));
+let p = at2x(46 + 642 / 29 * 10.4, 100);
 handlers.pointermove({ clientX: p[0], clientY: p[1] });
 check('crosshair follows the pointer to the nearest day', attrs.x1, ReportChart.pointX(GEO, 30, 10).toFixed(1));
 check('crosshair is shown', attrs.visibility, 'visible');
@@ -164,10 +78,26 @@ check('leaving the plot hides the tooltip', box.hidden, true);
 p = at2x(10, 100);
 handlers.pointermove({ clientX: p[0], clientY: p[1] });
 check('pointer outside the plot shows nothing', box.hidden, true);
-var kept = CumulativeFlowPage.seriesByDay({
-  columns: board,
-  tasks: [{ id: 'a', column_id: 'todo', created_at: at(-3, 10), history: [created('To-do', 'todo', at(-3, 10))] }],
-}, []);
-check('a filter that keeps no task keeps every column band', kept.order.join('|'), 'To-do|Done');
-check('a filter that keeps no task counts nothing', kept.counts[0][kept.ends.length - 1], 0);
+
+const empty = report('count', [band('todo', 'To-do', 0), band('done', 'Done', 0)]);
+check('a report with no match keeps every band', empty.order.join('|'), 'To-do|Done');
+
+const axis = (type) => CumulativeFlowPage.chartSvg(report(type, [band('todo', 'To-do', 1)]));
+check('time estimate labels the axis in hours', />Time estimate \(hours\)<\/text>/.test(axis('estimate')), true);
+check('points mode labels the axis in points', />Points<\/text>/.test(axis('points')), true);
+check('count mode labels the axis', />Task count<\/text>/.test(axis('count')), true);
+
+const names = (series) => CumulativeFlowPage.tipFor(series, 0).rows.map((r) => r.label);
+flow.hidden = { todo: true };
+check('a toggled off column leaves the tooltip', names(flow), ['Done']);
+check('a toggled off column leaves the chart', /To-do/.test(CumulativeFlowPage.chartSvg(flow)), false);
+flow.hidden = {};
+check('a shown column is in the tooltip', names(flow), ['To-do', 'Done']);
+check('the tooltip rows carry no toggle control', /data-band|button/.test(JSON.stringify(CumulativeFlowPage.tipFor(flow, 0))), false);
+
+const twins = report('count', [band('c1', 'Review', 1), band('c2', 'Review', 1)]);
+twins.hidden = { c1: true };
+check('cumulative-flow-same-name-columns-toggle-apart', [twins.keys, CumulativeFlowPage.tipFor(twins, 0).rows.length], [['c1', 'c2'], 1]);
+check('cumulative-flow-prune-drops-deleted-columns',
+  CumulativeFlowPage.pruneHidden({ c1: true, gone: true, 'name:x': true }, ['c1', 'c2']), { c1: true });
 finish();

@@ -1,5 +1,10 @@
+mod column_history;
+/// The cumulative flow report.
+pub(crate) mod cumulative_flow;
 /// The cycle and lead time report.
 pub(crate) mod cycle_lead;
+/// The throughput report.
+pub(crate) mod throughput;
 /// The time in column report.
 pub(crate) mod time_in_column;
 
@@ -17,17 +22,28 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use self::cumulative_flow::{CumulativeFlow, FlowQuery};
 use self::cycle_lead::{CycleLead, CycleQuery};
+use self::throughput::{Throughput, ThroughputQuery};
 use self::time_in_column::{TaskTimeInColumn, TimeInColumn, TimeQuery};
 use super::slot::Slot;
 use super::{AppError, found};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::db::AccountDb;
-use crate::models::{ColorRow, ColumnRow, Responsible, TaskRow, UserRow};
+use crate::models::{ColorRow, ColumnRow, Responsible, TaskRow, UserRow, WeekStart};
 
 /// Days a period for archived columns may reach back.
 const MAX_PERIOD_DAYS: u64 = 36_500;
+
+/// Days a flow report may span from its first day to its last.
+const MAX_SPAN_DAYS: f64 = 1095.0;
+
+/// Milliseconds in a day.
+const MS_PER_DAY: f64 = 86_400_000.0;
+
+/// The period a flow report gets when it names none, in days.
+const DEFAULT_FLOW_DAYS: u64 = 30;
 
 /// The period a request gets when it names none, in days.
 const DEFAULT_PERIOD_DAYS: u64 = 7;
@@ -117,6 +133,60 @@ impl Group {
     }
 }
 
+/// What a flow report adds up for each task.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ValueType {
+    /// One for each task.
+    Count,
+    /// The task's hours of estimate.
+    Estimate,
+    /// The task's points.
+    Points,
+}
+
+impl ValueType {
+    /// Returns the value type the query value names, [`ValueType::Count`] for none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when no value type has the name.
+    fn parse(name: Option<&str>) -> Result<Self, QueryError> {
+        match name {
+            None | Some("" | "count") => Ok(Self::Count),
+            Some("estimate") => Ok(Self::Estimate),
+            Some("points") => Ok(Self::Points),
+            Some(_) => Err(QueryError(
+                "value_type must be count, estimate or points".to_string(),
+            )),
+        }
+    }
+
+    /// Returns what `task` adds.
+    #[must_use]
+    fn measure(self, task: &TaskRow) -> f64 {
+        let positive = |amount: Option<f64>| {
+            amount
+                .filter(|amount| amount.is_finite() && *amount > 0.0)
+                .unwrap_or(0.0)
+        };
+        match self {
+            Self::Count => 1.0,
+            Self::Estimate => positive(task.estimate_hours),
+            Self::Points => positive(task.points),
+        }
+    }
+}
+
+/// The days a flow report covers, both ends included.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct DayRange {
+    /// The first day.
+    first: NaiveDate,
+    /// The last day.
+    last: NaiveDate,
+}
+
 /// Query of `GET /api/boards/{id}/reports/{report}`.
 #[derive(Clone, Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -125,12 +195,33 @@ pub(crate) struct ReportParams {
     /// of `cycle-lead` follow. `UTC` when absent.
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
-    /// `color`, `label`, `responsible` or `user`.
+    /// `color`, `label`, `responsible` or `user`. For `throughput`, the days each value adds up:
+    /// `day`, `week` (the default), `2w`, `3w`, `4w` or `month`.
     group: Option<String>,
     /// For `task-count` and `time-estimate`, the days of archived columns to keep: a number of
     /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
     /// `time-in-column`, the time to count: `all` (the default) or a number of days back from now.
+    /// For `cumulative-flow`, a number of days ending today (`30`, the default), `this-month`,
+    /// `last-month` or `custom`, which ends no later than today. For `throughput`, `12w` (the
+    /// default) or `24w` for that many weeks ending with this one, `this-year`, `last-year`, a
+    /// number of days ending today, or `custom`, which ends no later than today. No flow period
+    /// spans more than 3 years.
     period: Option<String>,
+    /// For `throughput` and `cumulative-flow`, what each task adds: `count` (the default),
+    /// `estimate` for its hours of estimate or `points`.
+    value_type: Option<String>,
+    /// For `throughput`, the id of the column whose arrivals are counted. The first done column
+    /// when absent, or the last column when none is done.
+    target: Option<String>,
+    /// For `throughput`, keeps the tasks one holder owns: `u:USER_ID`, `a:AGENT_NAME`, or
+    /// `unassigned` for the tasks nobody owns.
+    owner: Option<String>,
+    /// For `throughput` and `cumulative-flow`, keeps the tasks that carry these labels, as a JSON
+    /// array of label names such as `["bug","ui"]`.
+    labels: Option<String>,
+    /// How `labels` match: `and` (the default) keeps a task that carries every label and `or`
+    /// keeps one that carries any.
+    label_mode: Option<String>,
     /// For `time-in-column`, the ids of the columns to show, separated by commas. Every column of
     /// the board when absent.
     columns: Option<String>,
@@ -181,6 +272,19 @@ struct Filter {
     color: Pick,
     /// The label a task carries.
     label: Option<String>,
+    /// The labels a task carries, all of them or any one.
+    labels: Vec<String>,
+    /// How a task matches `labels`.
+    mode: LabelMode,
+}
+
+/// How a task matches a list of labels.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum LabelMode {
+    /// The task carries every label.
+    All,
+    /// The task carries at least one label.
+    Any,
 }
 
 impl Filter {
@@ -191,7 +295,43 @@ impl Filter {
             user: Pick::parse(user),
             color: Pick::parse(color),
             label: label.filter(|label| !label.is_empty()),
+            labels: Vec::new(),
+            mode: LabelMode::All,
         }
+    }
+
+    /// Returns the filter the query values name, with the labels and mode of a flow report.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when `labels` is not a JSON array of names or the mode is neither
+    /// `and` nor `or`.
+    fn for_flow(params: &ReportParams) -> Result<Self, QueryError> {
+        // Read the labels
+        let labels = match params.labels.as_deref() {
+            None | Some("") => Vec::new(),
+            Some(text) => serde_json::from_str::<Vec<String>>(text).map_err(|_| {
+                QueryError("labels must be a JSON array of label names".to_string())
+            })?,
+        };
+
+        // Read how the labels match
+        let mode = match params.label_mode.as_deref() {
+            None | Some("" | "and") => LabelMode::All,
+            Some("or") => LabelMode::Any,
+            Some(_) => return Err(QueryError("label_mode must be and or or".to_string())),
+        };
+
+        // Add them to the member and color filters
+        Ok(Self {
+            labels,
+            mode,
+            ..Self::new(
+                params.user.clone(),
+                params.color.clone(),
+                params.label.clone(),
+            )
+        })
     }
 
     /// Returns whether `task` passes the member, color and label filters.
@@ -211,7 +351,13 @@ impl Filter {
             .label
             .as_ref()
             .is_none_or(|label| task.labels.contains(label));
-        user && color && label
+        let held = |label: &String| task.labels.contains(label);
+        let labels = self.labels.is_empty()
+            || match self.mode {
+                LabelMode::All => self.labels.iter().all(held),
+                LabelMode::Any => self.labels.iter().any(held),
+            };
+        user && color && label && labels
     }
 }
 
@@ -274,6 +420,27 @@ impl LocalCalendar {
     pub(crate) fn day_end(self, day: NaiveDate) -> DateTime<Utc> {
         self.day_start(day.succ_opt().unwrap_or(day))
     }
+
+    /// Returns the days from `first` to `last`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when the days last more than 3 years.
+    fn range(self, first: NaiveDate, last: NaiveDate) -> Result<DayRange, QueryError> {
+        let elapsed = (self.day_start(last) - self.day_start(first)).num_milliseconds();
+        if elapsed as f64 / MS_PER_DAY > MAX_SPAN_DAYS {
+            return Err(QueryError(
+                "period must cover at most 3 years and start on or before today".to_string(),
+            ));
+        }
+        Ok(DayRange { first, last })
+    }
+}
+
+/// Returns the first day of the month of `day`.
+#[must_use]
+fn first_of_month(day: NaiveDate) -> NaiveDate {
+    day.with_day(1).unwrap_or(day)
 }
 
 /// What a request asks a report for.
@@ -307,7 +474,7 @@ impl ReportQuery {
                 QueryError("group must be total, color, label, responsible or user".to_string())
             })?,
         };
-        let period = parse_period(&params)?;
+        let period = parse_period(&params, DEFAULT_PERIOD_DAYS)?;
 
         // Gather the filters
         Ok(Self {
@@ -324,7 +491,6 @@ impl ReportQuery {
     fn span(&self) -> Span {
         let calendar = self.calendar;
         let today = calendar.day_of(self.now);
-        let first_of = |day: NaiveDate| day.with_day(1).unwrap_or(day);
         let (first, last) = match self.period {
             Period::Days(days) => (
                 today
@@ -333,12 +499,12 @@ impl ReportQuery {
                     .unwrap_or(today),
                 today,
             ),
-            Period::ThisMonth => (first_of(today), month_end(today)),
+            Period::ThisMonth => (first_of_month(today), month_end(today)),
             Period::LastMonth => {
-                let last_month = first_of(today)
+                let last_month = first_of_month(today)
                     .checked_sub_months(Months::new(1))
                     .unwrap_or(today);
-                (first_of(last_month), month_end(last_month))
+                (first_of_month(last_month), month_end(last_month))
             }
             Period::Custom(from, to) => (from, to),
         };
@@ -385,26 +551,31 @@ fn month_end(day: NaiveDate) -> NaiveDate {
         .unwrap_or(day)
 }
 
-/// Returns the period the parameters name.
-fn parse_period(params: &ReportParams) -> Result<Period, QueryError> {
-    let day = |name: &str, value: Option<&str>| {
-        value
-            .filter(|value| value.len() == DAY_LEN)
-            .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-            .ok_or_else(|| QueryError(format!("{name} must be a day as YYYY-MM-DD")))
-    };
+/// Returns the day the parameter `name` holds as `YYYY-MM-DD`.
+fn parse_day(name: &str, value: Option<&str>) -> Result<NaiveDate, QueryError> {
+    value
+        .filter(|value| value.len() == DAY_LEN)
+        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .ok_or_else(|| QueryError(format!("{name} must be a day as YYYY-MM-DD")))
+}
+
+/// Returns the first and last day of the custom period the parameters name.
+fn parse_custom(params: &ReportParams) -> Result<(NaiveDate, NaiveDate), QueryError> {
+    let from = parse_day("from", params.from.as_deref())?;
+    let to = parse_day("to", params.to.as_deref())?;
+    if to < from {
+        return Err(QueryError("from must be on or before to".to_string()));
+    }
+    Ok((from, to))
+}
+
+/// Returns the period the parameters name, `default_days` days for none.
+fn parse_period(params: &ReportParams, default_days: u64) -> Result<Period, QueryError> {
     match params.period.as_deref() {
-        None | Some("") => Ok(Period::Days(DEFAULT_PERIOD_DAYS)),
+        None | Some("") => Ok(Period::Days(default_days)),
         Some("this-month") => Ok(Period::ThisMonth),
         Some("last-month") => Ok(Period::LastMonth),
-        Some("custom") => {
-            let from = day("from", params.from.as_deref())?;
-            let to = day("to", params.to.as_deref())?;
-            if to < from {
-                return Err(QueryError("from must be on or before to".to_string()));
-            }
-            Ok(Period::Custom(from, to))
-        }
+        Some("custom") => parse_custom(params).map(|(from, to)| Period::Custom(from, to)),
         Some(days) => days
             .parse::<u64>()
             .ok()
@@ -721,6 +892,18 @@ pub(crate) enum ReportBody {
     TimeInColumn(TimeInColumn),
     /// The `time-in-column` report of one task, which `task` asks for.
     TaskTimeInColumn(TaskTimeInColumn),
+    /// The `throughput` report.
+    Throughput(Throughput),
+    /// The `cumulative-flow` report.
+    CumulativeFlow(CumulativeFlow),
+}
+
+/// Returns the first day of the week the account's settings name.
+fn week_start_of(account: &AccountDb) -> Result<WeekStart, String> {
+    account
+        .settings()
+        .map(|settings| settings.week_start)
+        .map_err(|error| error.to_string())
 }
 
 /// A request the handler has checked.
@@ -731,6 +914,10 @@ enum Plan {
     CycleLead(CycleQuery),
     /// A `time-in-column` report.
     TimeInColumn(TimeQuery),
+    /// A `throughput` report.
+    Throughput(ThroughputQuery),
+    /// A `cumulative-flow` report.
+    CumulativeFlow(FlowQuery),
 }
 
 impl Plan {
@@ -748,10 +935,17 @@ impl Plan {
             "time-in-column" => TimeQuery::new(params, now)
                 .map(Self::TimeInColumn)
                 .map_err(refuse),
+            "throughput" => ThroughputQuery::new(&params, now)
+                .map(Self::Throughput)
+                .map_err(refuse),
+            "cumulative-flow" => FlowQuery::new(&params, now)
+                .map(Self::CumulativeFlow)
+                .map_err(refuse),
             other => {
                 let name = ReportName::parse(other).ok_or_else(|| {
                     AppError::bad_request(
-                        "report must be task-count, time-estimate, cycle-lead or time-in-column",
+                        "report must be task-count, time-estimate, cycle-lead, time-in-column, \
+                         throughput or cumulative-flow",
                     )
                 })?;
                 ReportQuery::new(params, now)
@@ -767,21 +961,24 @@ impl Plan {
         Ok(match self {
             Self::Breakdown(name, query) => ReportBody::Breakdown(build(name, &rows, &query)),
             Self::CycleLead(query) => {
-                let week_start = account
-                    .settings()
-                    .map_err(|error| error.to_string())?
-                    .week_start;
-                ReportBody::CycleLead(cycle_lead::build(&rows, &query, week_start))
+                ReportBody::CycleLead(cycle_lead::build(&rows, &query, week_start_of(account)?))
             }
             Self::TimeInColumn(query) => {
                 ReportBody::TimeInColumn(time_in_column::board_table(&rows, &query))
             }
+            Self::Throughput(query) => ReportBody::Throughput(
+                throughput::build(&rows, &query, week_start_of(account)?)
+                    .map_err(|error| error.to_string())?,
+            ),
+            Self::CumulativeFlow(query) => ReportBody::CumulativeFlow(
+                cumulative_flow::build(&rows, &query).map_err(|error| error.to_string())?,
+            ),
         })
     }
 }
 
-/// Returns a report of the board. `report` is `task-count`, `time-estimate`, `cycle-lead` or
-/// `time-in-column`.
+/// Returns a report of the board. `report` is `task-count`, `time-estimate`, `cycle-lead`,
+/// `time-in-column`, `throughput` or `cumulative-flow`.
 ///
 /// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
 /// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
@@ -797,6 +994,18 @@ impl Plan {
 /// them. `period` counts the last days only, `columns` narrows the columns and `user`, `color` and
 /// `label` narrow the tasks. With `task`, it lists the columns that one task sat in.
 ///
+/// `throughput` adds up what arrives in the column `target` names, for each bucket of `group`
+/// between the first and last day of `period`. A task arrives when its history first puts it in the
+/// column, and again each time it comes back. `value_type` picks whether a task adds 1, its hours
+/// of estimate or its points. `owner`, `color`, `labels` and `label_mode` narrow the tasks, and the
+/// weeks run from the account's first day of the week in the zone `tz` names.
+///
+/// `cumulative-flow` gives, for each day of `period` in the zone `tz` names, what the tasks held in
+/// each column at the end of that day, rebuilt from their history. A column follows its id through
+/// a rename. A column deleted since keeps a band under its newest recorded name, and a band
+/// appears only for a deleted column that held a task in the period. `value_type`, `user`,
+/// `color`, `labels` and `label_mode` narrow and weigh the tasks.
+///
 /// The server builds 3 whole-board responses at once, 1 for each account, and one that waits more
 /// than 10 seconds gets 503 `busy`. A `task` request reads one task and never waits.
 #[utoipa::path(
@@ -806,12 +1015,12 @@ impl Plan {
     tag = "Boards",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead` or `time-in-column`"),
+        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead`, `time-in-column`, `throughput` or `cumulative-flow`"),
         ReportParams,
     ),
     responses(
         (status = 200, description = "The report", body = ReportBody),
-        (status = 400, description = "Invalid input: an unknown report, time zone, group or period, a day that is not YYYY-MM-DD, or a custom period that ends before it starts"),
+        (status = 400, description = "Invalid input: an unknown report, time zone, group, period, value type or label mode, labels that are not a JSON array, a day that is not YYYY-MM-DD, a custom period that ends before it starts, or a flow period of more than 3 years"),
         (status = 401, description = "Missing or invalid credentials"),
         (status = 404, description = "Board or task not found"),
         (status = 503, description = "`busy`: the server is sending its limit of whole-board reads, or this account is, and this one waited more than 10 seconds for its turn"),

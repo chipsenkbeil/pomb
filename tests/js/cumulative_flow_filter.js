@@ -1,127 +1,122 @@
-var fs = require('fs');
-var src = fs.readFileSync(process.argv[2], 'utf8');
+// The cumulative flow page's controls, the query it sends and how it shows a refusal. The math
+// behind the bands is checked against goldens in src/routes/reports_tests.rs. Run with node
+// against static/app.js; exits 1 on any failure:
+//   node tests/js/cumulative_flow_filter.js static/app.js
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const prelude = require('./support/report_prelude.js');
-const { block, fn } = prelude.extractors(src);
-const { ColumnHistory, LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
-var page = {};
-var document = {
-  getElementById: function (id) {
-    if (!page[id]) page[id] = { innerHTML: '', textContent: '', addEventListener: function () {} };
+const { block } = prelude.extractors(src);
+const page = {};
+const document = {
+  getElementById: (id) => {
+    if (!page[id]) page[id] = { innerHTML: '', textContent: '', addEventListener: () => {} };
     return page[id];
   },
 };
+const { LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 const accountPrefs = prelude.accountPrefs(1);
 LocalTime.use(accountPrefs);
-eval(fn('  function daysIntoWeek(d) {'));
+const requests = [];
+let reply = { ok: false, status: 400 };
+const apiJson = (url, method, body, headers, signal) => {
+  requests.push({ url, signal });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(reply), 0);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    });
+  });
+};
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var ReportFilter = (function () {'));
+eval(block('  var ReportFetch = (function () {'));
 eval(block('  var CumulativeFlowPage = (function () {'));
 
 const { check, finish } = require('./support/check.js');
-function at(offset, h) {
-  var d = new Date();
-  d.setDate(d.getDate() + offset);
-  d.setHours(h, 0, 0, 0);
-  return d.toISOString();
-}
-function day(offset) {
-  var d = new Date();
-  d.setDate(d.getDate() + offset);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
 
-var now = new Date(2026, 10, 15, 14, 0, 0);
-function span(values) {
-  var r = CumulativeFlowPage.periodRange(values, now);
-  return r && [isoDate(r.start), isoDate(r.end)];
-}
-check('last 7 days', span({ period: '7' }), ['2026-11-09', '2026-11-15']);
-check('last 30 days', span({ period: '30' }), ['2026-10-17', '2026-11-15']);
-check('this month', span({ period: 'this-month' }), ['2026-11-01', '2026-11-15']);
-check('last month', span({ period: 'last-month' }), ['2026-10-01', '2026-10-31']);
-check('custom absolute', span({ period: 'absolute', from: '2026-10-01', to: '2026-10-10' }), ['2026-10-01', '2026-10-10']);
-check('custom absolute ends no later than today', span({ period: 'absolute', from: '2026-11-01', to: '2026-12-31' }), ['2026-11-01', '2026-11-15']);
-check('custom absolute needs from before to', span({ period: 'absolute', from: '2026-10-10', to: '2026-10-01' }), null);
-check('custom absolute needs both dates', span({ period: 'absolute', from: '', to: '2026-10-01' }), null);
-check('custom relative counts days back from today', span({ period: 'relative', days: '10' }), ['2026-11-06', '2026-11-15']);
-check('custom relative needs a positive number', span({ period: 'relative', days: '0' }), null);
-check('a range over three years is refused', span({ period: 'absolute', from: '2020-01-01', to: '2026-10-01' }), null);
-
-var data = {
+const data = {
   columns: [
     { id: 'todo', name: 'To-do', former_names: [], is_done: false },
     { id: 'done', name: 'Done', former_names: [], is_done: true },
   ],
-  tasks: [
-    { id: 'a', column_id: 'todo', created_at: at(-5, 9), estimate_hours: 2.5, points: 3 },
-    { id: 'b', column_id: 'done', created_at: at(-5, 9), estimate_hours: 4, points: 8 },
-  ],
+  users: [{ id: 'u1', username: 'ana' }],
+  colors: [],
+  tasks: [{ id: 'a', column_id: 'todo', labels: ['x', 'y'] }],
 };
-var range = { start: day(-1), end: day(0) };
-var counts = CumulativeFlowPage.seriesByDay(data, data.tasks, range, 'count');
-check('count mode counts tasks per column', [counts.order, counts.counts], [['To-do', 'Done'], [[1, 1], [1, 1]]]);
-var hours = CumulativeFlowPage.seriesByDay(data, data.tasks, range, 'estimate');
-check('time estimate mode sums hours per column', hours.counts, [[2.5, 2.5], [4, 4]]);
-check('time estimate labels the axis in hours', />Time estimate \(hours\)<\/text>/.test(CumulativeFlowPage.chartSvg(hours)), true);
-var points = CumulativeFlowPage.seriesByDay(data, data.tasks, range, 'points');
-check('points mode sums points per column', points.counts, [[3, 3], [8, 8]]);
-check('points mode labels the axis in points', />Points<\/text>/.test(CumulativeFlowPage.chartSvg(points)), true);
-check('count mode labels the axis', />Task count<\/text>/.test(CumulativeFlowPage.chartSvg(counts)), true);
-
-check('bands carry their column ids as keys', counts.keys, ['todo', 'done']);
-counts.hidden = { todo: true };
-check('a toggled off column leaves the tooltip', CumulativeFlowPage.tipFor(counts, 0).rows.map(function (r) { return r.label; }), ['Done']);
-check('a toggled off column leaves the chart', /To-do/.test(CumulativeFlowPage.chartSvg(counts)), false);
-counts.hidden = {};
-check('a shown column is in the tooltip', CumulativeFlowPage.tipFor(counts, 0).rows.map(function (r) { return r.label; }), ['To-do', 'Done']);
-check('the tooltip rows carry no toggle control', /data-band|button/.test(JSON.stringify(CumulativeFlowPage.tipFor(counts, 0))), false);
-
-var twins = {
-  columns: [
-    { id: 'c1', name: 'Review', former_names: [], is_done: false },
-    { id: 'c2', name: 'Review', former_names: [], is_done: false },
-  ],
-  tasks: [
-    { id: 'a', column_id: 'c1', created_at: at(-5, 9) },
-    { id: 'b', column_id: 'c2', created_at: at(-5, 9) },
-  ],
-};
-var twinSeries = CumulativeFlowPage.seriesByDay(twins, twins.tasks, range, 'count');
-twinSeries.hidden = { c1: true };
-check('cumulative-flow-same-name-columns-toggle-apart', [twinSeries.keys, CumulativeFlowPage.tipFor(twinSeries, 0).rows.length], [['c1', 'c2'], 1]);
-check('cumulative-flow-prune-drops-deleted-columns',
-  CumulativeFlowPage.pruneHidden({ c1: true, gone: true, 'name:x': true }, ['c1', 'c2']), { c1: true });
-
-var controls = CumulativeFlowPage.controls(data);
-function control(id) { return controls.filter(function (c) { return c.id === id; })[0]; }
-check('period choices', control('period').options.map(function (o) { return o.text; }),
+const controls = CumulativeFlowPage.controls(data);
+const control = (id) => controls.filter((c) => c.id === id)[0];
+check('period choices', control('period').options.map((o) => o.text),
   ['Last 7 days', 'Last 30 days', 'This month', 'Last month', 'Custom absolute', 'Custom relative']);
-check('value types', control('valueType').options.map(function (o) { return o.text; }), ['Task count', 'Time estimate', 'Points']);
+check('value types', control('valueType').options.map((o) => o.text), ['Task count', 'Time estimate', 'Points']);
 check('the pickers show for their period only',
-  [control('from').when, control('to').when, control('days').when].map(function (w) { return w.value; }),
+  [control('from').when, control('to').when, control('days').when].map((w) => w.value),
   ['absolute', 'absolute', 'relative']);
 
-var handlers = {};
-var picker = { hidden: true, getAttribute: function (n) { return n === 'data-when' ? 'period' : 'absolute'; } };
-var host = {
+const handlers = {};
+const picker = { hidden: true, getAttribute: (n) => (n === 'data-when' ? 'period' : 'absolute') };
+const host = {
   innerHTML: '',
-  addEventListener: function (type, fn) { handlers[type] = fn; },
-  querySelectorAll: function (sel) { return sel === '[data-when]' ? [picker] : []; },
+  addEventListener: (type, fn) => { handlers[type] = fn; },
+  querySelectorAll: (sel) => (sel === '[data-when]' ? [picker] : []),
 };
-ReportFilter.mount(host, ReportFilter.create(controls, function () {}));
+ReportFilter.mount(host, ReportFilter.create(controls, () => {}));
 check('a picker starts hidden', /data-when-value="absolute" hidden/.test(host.innerHTML), true);
-handlers.change({ target: { getAttribute: function () { return 'period'; }, type: 'select-one', value: 'absolute' } });
+handlers.change({ target: { getAttribute: () => 'period', type: 'select-one', value: 'absolute' } });
 check('choosing its period shows the picker', picker.hidden, false);
-handlers.change({ target: { getAttribute: function () { return 'period'; }, type: 'select-one', value: '7' } });
+handlers.change({ target: { getAttribute: () => 'period', type: 'select-one', value: '7' } });
 check('choosing another period hides it again', picker.hidden, true);
 
-page['cumulative-flow-status'] = { textContent: '' };
-page['cumulative-flow-chart'] = { innerHTML: 'old' };
-page['cumulative-flow-legend'] = { innerHTML: 'old' };
-CumulativeFlowPage.render(data, { period: 'absolute', from: '2026-10-10', to: '2026-10-01', valueType: 'count',
-  user: '', color: '', labels: [], labelMode: 'and' });
-check('an invalid period clears the chart, legend and says why',
-  [page['cumulative-flow-status'].textContent, page['cumulative-flow-chart'].innerHTML, page['cumulative-flow-legend'].innerHTML],
-  ['Pick a valid period of at most 3 years that starts on or before today.', '', '']);
+const base = { period: '30', days: '10', from: '2026-10-01', to: '2026-10-10', valueType: 'estimate',
+  user: '', color: '', labels: [], labelMode: 'and' };
+const params = (over) => CumulativeFlowPage.reportParams(Object.assign({}, base, over));
+check('a preset period and no filter', params({}), { value_type: 'estimate', period: '30', label_mode: 'and' });
+check('an absolute period sends its days', params({ period: 'absolute' }),
+  { value_type: 'estimate', period: 'custom', from: '2026-10-01', to: '2026-10-10', label_mode: 'and' });
+check('a relative period sends its number of days', params({ period: 'relative' }),
+  { value_type: 'estimate', period: '10', label_mode: 'and' });
+check('unassigned becomes none', params({ user: 'unassigned' }).user, 'none');
+check('a user is passed as it is', params({ user: 'u1' }).user, 'u1');
+check('a color is passed as it is', params({ color: 'red' }).color, 'red');
+check('labels go as a JSON array with their mode', [params({ labels: ['x', 'a,b'], labelMode: 'or' }).labels,
+  params({ labels: ['x'], labelMode: 'or' }).label_mode], ['["x","a,b"]', 'or']);
+check('no label sends no list', 'labels' in params({}), false);
 
-finish();
+const report = CumulativeFlowPage.fromReport({
+  value_type: 'points', matched: 2, board_tasks: 3, days: ['2026-10-01', '2026-10-02'],
+  bands: [{ key: 'todo', name: 'To-do', counts: [1, 2] }],
+});
+check('the report keeps its totals', [report.type, report.matched, report.boardTasks], ['points', 2, 3]);
+check('the report days are local dates', report.ends.map(isoDate), ['2026-10-01', '2026-10-02']);
+
+const load = ReportFetch.loader('b1', 'cumulative-flow');
+const shown = [];
+const handlersOf = {
+  render: (r) => shown.push(['render', r]),
+  invalid: (m) => shown.push(['invalid', m]),
+  error: (e) => shown.push(['error', e.message]),
+};
+const of = (kind) => shown.filter((s) => s[0] === kind);
+load({ period: '7' }, handlersOf);
+const first = requests[0];
+load({ period: '30' }, handlersOf);
+check('the loader asks for the report with the zone and its query',
+  /^\/api\/boards\/b1\/reports\/cumulative-flow\?tz=.*&period=7$/.test(first.url), true);
+check('a newer request aborts the one in flight', first.signal.aborted, true);
+reply = { ok: false, status: 400 };
+load({ period: '99999' }, handlersOf);
+setTimeout(() => {
+  check('a refusal shows the period message', of('invalid'),
+    [['invalid', 'Pick a valid period of at most 3 years that starts on or before today.']]);
+  check('an aborted request shows nothing', of('error'), []);
+  reply = { ok: false, status: 500 };
+  load({ period: '7' }, handlersOf);
+  setTimeout(() => {
+    check('another failure is reported', of('error'), [['error', 'HTTP 500']]);
+    reply = { ok: true, json: () => Promise.resolve({ days: [] }) };
+    load({ period: '7' }, handlersOf);
+    setTimeout(() => {
+      check('an answer is handed to the page', of('render'), [['render', { days: [] }]]);
+      finish();
+    }, 0);
+  }, 0);
+}, 0);
