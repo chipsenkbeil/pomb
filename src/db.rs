@@ -6692,6 +6692,17 @@ fn layout_snapshot(layout: &Layout) -> serde_json::Value {
     snapshot
 }
 
+/// Returns the unarchived lane of `lanes` nearest to the one at index `at`, which it skips, and
+/// the earlier of two lanes equally near.
+fn nearest_unarchived_lane(lanes: &[SwimlaneRow], at: usize) -> Option<&SwimlaneRow> {
+    lanes
+        .iter()
+        .enumerate()
+        .filter(|(index, other)| *index != at && !other.archived)
+        .min_by_key(|(index, _)| index.abs_diff(at))
+        .map(|(_, other)| other)
+}
+
 /// Config-bag update that names `lane_id` as a board's main swimlane.
 fn main_swimlane_entry(lane_id: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut entry = serde_json::Map::new();
@@ -8699,13 +8710,26 @@ impl Db {
         if let Some(archived) = patch.archived {
             // Refuse an archive that leaves no visible lane or strands a running timer
             if archived && !lane.archived {
-                let lanes: Vec<SwimlaneRow> =
+                let mut lanes: Vec<SwimlaneRow> =
                     txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, &lane.board_id, SWIMLANES)?;
+                lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
                 if lanes.iter().all(|other| other.id == id || other.archived) {
                     return Ok(SwimlaneUpdateOutcome::LastUnarchived);
                 }
                 if let Some(name) = txn_timer_card_in_lane(&txn, id)? {
                     return Ok(SwimlaneUpdateOutcome::TimerRunning(name));
+                }
+
+                // Archiving the main lane hands the role to the nearest unarchived lane
+                let board = txn_read_one::<BoardRow>(&txn, BOARDS, &lane.board_id)
+                    .context("Failed to read the board of the swimlane")?;
+                let at = lanes.iter().position(|row| row.id == id);
+                if let (Some(board), Some(at)) = (board, at)
+                    && board.main_swimlane(&lanes).as_deref() == Some(id)
+                    && let Some(heir) = nearest_unarchived_lane(&lanes, at)
+                {
+                    txn_merge_board_config(&txn, &lane.board_id, main_swimlane_entry(&heir.id))
+                        .context("Failed to hand the main swimlane on")?;
                 }
             }
             lane.archived = archived;
@@ -8822,14 +8846,7 @@ impl Db {
         let target = lanes
             .get(neighbor)
             .filter(|next| lane.archived || !next.archived)
-            .or_else(|| {
-                lanes
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, other)| *index != at && !other.archived)
-                    .min_by_key(|(index, _)| index.abs_diff(at))
-                    .map(|(_, other)| other)
-            });
+            .or_else(|| nearest_unarchived_lane(&lanes, at));
         let Some(target) = target else {
             return Ok(SwimlaneDeleteOutcome::RefusedLast);
         };
@@ -8857,10 +8874,11 @@ impl Db {
         txn_remove_owned::<SwimlaneRow>(&txn, SWIMLANES, id)?;
         mmap_remove(&txn, SWIMLANES_BY_BOARD, &lane.board_id, id)?;
 
-        // Deleting the main lane hands the role to the next lane
+        // Deleting the main lane hands the role to the nearest unarchived lane
         let board = txn_read_one::<BoardRow>(&txn, BOARDS, &lane.board_id)?;
         if board.is_some_and(|board| board.main_swimlane_id().as_deref() == Some(id)) {
-            txn_merge_board_config(&txn, &lane.board_id, main_swimlane_entry(&target.id))?;
+            let heir = nearest_unarchived_lane(&lanes, at).unwrap_or(target);
+            txn_merge_board_config(&txn, &lane.board_id, main_swimlane_entry(&heir.id))?;
         }
         txn.commit()?;
         Ok(SwimlaneDeleteOutcome::Deleted)
@@ -14104,6 +14122,69 @@ mod main_swimlane_tests {
         assert_eq!(main_of(&db, &board_id), Some(second));
     }
 
+    fn archive(db: &Db, lane_id: &str) {
+        let patch = SwimlanePatch {
+            archived: Some(true),
+            ..SwimlanePatch::default()
+        };
+        let outcome = db.update_swimlane(lane_id, &patch).expect("archive");
+        assert_eq!(outcome, SwimlaneUpdateOutcome::Updated);
+    }
+
+    #[test]
+    fn main_swimlane_id_should_skip_an_archived_lane_on_delete() {
+        let (_dir, db, board_id) = test_db();
+        let first = db.list_swimlanes(&board_id).expect("lanes")[0].id.clone();
+        let second = db.create_swimlane(&board_id, "Second").expect("lane");
+        let third = db.create_swimlane(&board_id, "Third").expect("lane");
+
+        // Archive the first two lanes and make the first lane main again
+        archive(&db, &first);
+        archive(&db, &second);
+        db.set_board_config(&board_id, &main_swimlane_entry(&first))
+            .expect("main");
+
+        // Delete the main lane
+        db.delete_swimlane(&first).expect("delete");
+
+        // The role skips the archived lane
+        assert_eq!(main_of(&db, &board_id), Some(third));
+    }
+
+    #[test]
+    fn main_swimlane_id_should_leave_an_archived_main_lane() {
+        let (_dir, db, board_id) = test_db();
+        let first = db.list_swimlanes(&board_id).expect("lanes")[0].id.clone();
+        let second = db.create_swimlane(&board_id, "Second").expect("lane");
+        let third = db.create_swimlane(&board_id, "Third").expect("lane");
+
+        // Archive the second lane
+        archive(&db, &second);
+
+        // Archive the main lane
+        archive(&db, &first);
+
+        // The role skips the archived lane
+        assert_eq!(main_of(&db, &board_id), Some(third));
+    }
+
+    #[test]
+    fn main_swimlane_id_should_pass_to_the_earlier_of_two_equally_near_lanes() {
+        // Make the middle of three lanes main
+        let (_dir, db, board_id) = test_db();
+        let first = db.list_swimlanes(&board_id).expect("lanes")[0].id.clone();
+        let middle = db.create_swimlane(&board_id, "Middle").expect("lane");
+        db.create_swimlane(&board_id, "Last").expect("lane");
+        db.set_board_config(&board_id, &main_swimlane_entry(&middle))
+            .expect("main");
+
+        // Archive the main lane between two unarchived lanes
+        archive(&db, &middle);
+
+        // The earlier lane takes the role
+        assert_eq!(main_of(&db, &board_id), Some(first));
+    }
+
     fn clear_main(db: &Db, board_id: &str) {
         let mut cleared = serde_json::Map::new();
         cleared.insert(
@@ -14290,6 +14371,10 @@ mod swimlane_tests {
     fn merge_should_unarchive_an_archived_main_lane() {
         let board = board_with_lanes(&["Two"]);
         archive_lane(&board, 0);
+        board
+            .db
+            .set_board_config(&board.id, &main_swimlane_entry(&board.lanes[0]))
+            .expect("main");
         let task = add_task(&board, 0, 1, "task");
         board
             .db

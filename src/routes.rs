@@ -19340,7 +19340,8 @@ struct UpdateSwimlaneInput {
     /// Whether the swimlane is archived. An archived lane stays on the board's lane list
     /// with `archived` true, and a task created or moved to another board with no `swimlane_id`
     /// lands in the first unarchived lane. Archiving the board's last unarchived lane, or a lane
-    /// holding a card a timer runs on, is refused with 409.
+    /// holding a card a timer runs on, is refused with 409. Archiving the main lane hands the main
+    /// role to the nearest unarchived lane.
     archived: Option<bool>,
     /// Height in pixels of the swimlane's row, from 100 to 4000. Null returns it to the default,
     /// and absent leaves it unchanged.
