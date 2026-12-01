@@ -470,7 +470,7 @@ local function review_problem(repo, wt, card, sha)
             comments[#comments + 1] = { body = trim(body) }
         end
     end
-    local state = { commit = sha, change = "-" }
+    local state = board_land.resolved(comments, { commit = sha, change = "-" }, wt)
     local found = board_land.missing_reviews(comments, state, wt)
     for _, refused in ipairs(board_land.refused_reviews(comments, state, wt)) do
         found[#found + 1] = refused

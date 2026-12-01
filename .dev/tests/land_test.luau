@@ -292,13 +292,15 @@ local function mark(fix, name)
     assert(fs.write(fix.dir .. "/" .. name, ""))
 end
 
-local function record_reviews(fix, commit, records)
+local function record_reviews(fix, commit, records, change)
+    change = change or "-"
     local text = fs.read(fix.dir .. "/reviews") or ""
     for _, record in ipairs(records) do
-        text ..= ("2d2adabc  agents  review  -  2026-11-09 18:58  dev-review: kind=%s by=pomb/reviewer/abc123/%s commit=%s change=-%s verdict=clean\n"):format(
+        text ..= ("2d2adabc  agents  review  -  2026-11-09 18:58  dev-review: kind=%s by=pomb/reviewer/abc123/%s commit=%s change=%s%s verdict=clean\n"):format(
             record.kind,
             record.kind,
             commit,
+            change,
             if record.of then " of=" .. record.of else ""
         )
         board_note(
@@ -306,7 +308,7 @@ local function record_reviews(fix, commit, records)
             board_review.record(
                 record.kind,
                 ("pomb/reviewer/%s/%s"):format(fix.card, record.kind),
-                { commit = commit, change = "-" },
+                { commit = commit, change = change },
                 "clean",
                 record.of
             )
@@ -315,11 +317,15 @@ local function record_reviews(fix, commit, records)
     assert(fs.write(fix.dir .. "/reviews", text))
 end
 
-local function record_clean_reviews(fix, commit)
-    record_reviews(fix, commit, { { kind = "code" }, { kind = "style" } })
+local function record_clean_reviews_of(fix, commit, change)
+    record_reviews(fix, commit, { { kind = "code" }, { kind = "style" } }, change)
 end
 
-local function candidate(fix, files, message, unreviewed)
+local function record_clean_reviews(fix, commit)
+    record_clean_reviews_of(fix, commit, "-")
+end
+
+local function candidate(fix, files, message, unreviewed, change)
     git(fix.work, "checkout", "-q", "-B", "card", fix.name .. "/main")
     for name, body in pairs(files) do
         assert(fs.mkdir(fs.dirname(fix.work .. "/" .. name), { parents = true }))
@@ -333,7 +339,7 @@ local function candidate(fix, files, message, unreviewed)
     for i, command in ipairs({ LINT, TEST }) do
         rows[i] = { run = command, result = board_check.Result.PASS, run_id = "34b701" }
     end
-    board_note(fix, board_check.record({ commit = sha, change = "-" }, rows, false))
+    board_note(fix, board_check.record({ commit = sha, change = change or "-" }, rows, false))
     if not unreviewed then
         record_clean_reviews(fix, sha)
     end
@@ -1076,6 +1082,39 @@ t.test("land forgets the jj workspace and deletes the bookmark of the card workt
     t.ok(not text:find("bookmark delete main", 1, true), text)
     done(fix)
 end)
+
+local JJ_CHANGE = "kkmpptxz"
+local OTHER_CHANGE = "zzzzzzzz"
+
+t.test(
+    "land should accept reviews recorded for the jj change id its commit's records name",
+    function()
+        local fix = fixture()
+        local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true, JJ_CHANGE)
+        record_clean_reviews_of(fix, cand, JJ_CHANGE)
+        local _, code, err = land(fix, cand)
+        t.ok(code == 0, err)
+        t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+        done(fix)
+    end
+)
+
+t.test(
+    "land should refuse a kind whose review names another change than the newest record",
+    function()
+        local fix = fixture()
+        local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true, JJ_CHANGE)
+        record_reviews(fix, cand, { { kind = "code" } }, JJ_CHANGE)
+        record_reviews(fix, cand, { { kind = "style" } }, OTHER_CHANGE)
+        local before = remote_main(fix)
+        local _, code, err = land(fix, cand)
+        t.ok(code ~= 0, err)
+        t.ok(err:find("No code review of change " .. OTHER_CHANGE, 1, true), err)
+        t.eq(#lines(fix, "pushes"), 0)
+        t.eq(remote_main(fix), before)
+        done(fix)
+    end
+)
 
 t.test("land keeps the worktrees it did not land from", function()
     local fix = fixture()
