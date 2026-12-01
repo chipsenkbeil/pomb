@@ -86,8 +86,8 @@ use crate::db::{
     SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome,
     TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange,
     UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused,
-    carry_fields, clean_labels, labels_event, local_day, merge_metadata, push_change_event,
-    push_column_event, push_event, round_estimate,
+    carry_fields, clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
+    push_change_event, push_column_event, push_event, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -9822,12 +9822,8 @@ enum ResponsibleInput {
 
 /// Returns the id of the board's first unarchived swimlane, or none when every lane is archived.
 fn first_open_swimlane(db: &AccountDb, board_id: &str) -> Result<Option<String>, AppError> {
-    Ok(db
-        .list_swimlanes(board_id)
-        .map_err(AppError::from)?
-        .into_iter()
-        .find(|lane| !lane.archived)
-        .map(|lane| lane.id))
+    let lanes = db.list_swimlanes(board_id).map_err(AppError::from)?;
+    Ok(first_unarchived_lane_id(&lanes))
 }
 
 /// Gives `row` the board's default members when they all belong to the caller, and clears the
@@ -11047,12 +11043,7 @@ async fn move_task(
             .is_some_and(|c| c.row().board_id != to_column.row().board_id);
         let lane = match swimlane_id.clone() {
             Some(lane) => Some(lane),
-            None if crosses_boards => db
-                .list_swimlanes(&to_column.row().board_id)
-                .map_err(AppError::from)?
-                .into_iter()
-                .find(|lane| !lane.archived)
-                .map(|lane| lane.id),
+            None if crosses_boards => first_open_swimlane(db, &to_column.row().board_id)?,
             None => before.row().swimlane_id.clone(),
         };
         let mut held: Vec<CellTask> = Vec::new();
@@ -19338,7 +19329,7 @@ struct UpdateSwimlaneInput {
     limits: Option<Vec<LaneLimit>>,
     /// Folds the swimlane into one thin row, or unfolds it. The board remembers it.
     collapsed: Option<bool>,
-    /// Archives the swimlane, or unarchives it. An archived lane stays on the board's lane list
+    /// Whether the swimlane is archived. An archived lane stays on the board's lane list
     /// with `archived` true, and a task created or moved to another board with no `swimlane_id`
     /// lands in the first unarchived lane. Archiving the board's last unarchived lane, or a lane
     /// holding a card a timer runs on, is refused with 409.
@@ -39564,6 +39555,8 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let (first, second) = two_lanes(&fx);
         let archive = Some(serde_json::json!({"archived": true}));
+
+        // Archive the first lane
         let (status, _) = send(
             &fx,
             "PATCH",
@@ -39572,8 +39565,12 @@ mod tests {
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
+
+        // Archive the last unarchived lane
         let (status, text) = send(&fx, "PATCH", &format!("/api/swimlanes/{second}"), archive).await;
         assert_eq!(status, axum::http::StatusCode::CONFLICT, "{text}");
+
+        // The lane stays unarchived
         assert!(
             !fx.db
                 .swimlane(&second)

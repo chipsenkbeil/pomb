@@ -6307,6 +6307,15 @@ fn first_board(boards: &[BoardRow]) -> Option<String> {
     first.map(|board| board.id.clone())
 }
 
+/// Returns the id of the first unarchived lane of `lanes`, which arrive in board order, or none
+/// when every lane is archived.
+pub(crate) fn first_unarchived_lane_id(lanes: &[SwimlaneRow]) -> Option<String> {
+    lanes
+        .iter()
+        .find(|lane| !lane.archived)
+        .map(|lane| lane.id.clone())
+}
+
 /// Inserts a bare board row for `owner` inside an open write transaction, joining the set of the
 /// API token `joining_token`, and returns its id.
 fn txn_insert_board(
@@ -6668,7 +6677,7 @@ pub struct SwimlanePatch<'a> {
     pub limits: Option<&'a [LaneLimit]>,
     /// Folds or unfolds the lane.
     pub collapsed: Option<bool>,
-    /// Archives or unarchives the lane.
+    /// Whether the lane is archived.
     pub archived: Option<bool>,
     /// `Some(None)` returns the lane to its default height.
     pub height: Option<Option<i64>>,
@@ -12824,10 +12833,7 @@ impl Db {
                 let mut lanes: Vec<SwimlaneRow> =
                     txn_indexed_rows(txn, SWIMLANES_BY_BOARD, &target.board_id, SWIMLANES)?;
                 lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
-                lanes
-                    .into_iter()
-                    .find(|lane| !lane.archived)
-                    .map(|lane| lane.id)
+                first_unarchived_lane_id(&lanes)
             }
             None => old_swimlane_id.clone(),
         };
@@ -18826,6 +18832,32 @@ mod first_board_tests {
             db.first_board_id(&AccountId::ownerless()).expect("first"),
             Some("live".to_string())
         );
+    }
+
+    fn lane_row(id: &str, archived: bool) -> SwimlaneRow {
+        SwimlaneRow {
+            id: id.to_string(),
+            board_id: "board".to_string(),
+            name: id.to_string(),
+            position: 0,
+            description: String::new(),
+            limits: Vec::new(),
+            collapsed: false,
+            archived,
+            height: None,
+        }
+    }
+
+    #[test]
+    fn first_unarchived_lane_id_should_skip_archived_lanes() {
+        let lanes = [
+            lane_row("a", true),
+            lane_row("b", false),
+            lane_row("c", false),
+        ];
+        assert_eq!(first_unarchived_lane_id(&lanes), Some("b".to_string()));
+        assert_eq!(first_unarchived_lane_id(&[lane_row("a", true)]), None);
+        assert_eq!(first_unarchived_lane_id(&[]), None);
     }
 
     #[test]
