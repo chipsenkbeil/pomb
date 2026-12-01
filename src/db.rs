@@ -1243,7 +1243,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 107;
+pub const SCHEMA_VERSION: u64 = 108;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1357,6 +1357,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "df8f3a6bd89ff9b4e14c327593619a59018cae7f01e7c340a76df8abafef9136",
     "d0552de4baac93898bf137ad20f80d2b9944491958fd33d597a3192a34ef5054",
     "ca0a21c7cba93d0cfad5e4875aa60c1c4e67dfae585294b86551f13283634611",
+    "75b46749080be5bf2e1be918dd52c99e4575a9d0db3e2937b5c0a72aceb1cfc2",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -4261,6 +4262,20 @@ fn record_change(task: &mut TaskRow, change: EventChange) {
         event.from = change.from.as_deref().map(history_text);
         event.to = change.to.as_deref().map(history_text);
     }
+    if let Some(previous) = change.from {
+        record_description(task, previous);
+    }
+}
+
+/// Keeps `previous` whole on the newest history event of `task` when it is a description update.
+fn record_description(task: &mut TaskRow, previous: String) {
+    if let Some(event) = task
+        .history
+        .last_mut()
+        .filter(|event| event.kind == HistoryKind::DescriptionUpdated)
+    {
+        event.previous_description = Some(previous);
+    }
 }
 
 /// Append a history event, dropping the oldest past the cap.
@@ -4292,6 +4307,7 @@ pub fn push_column_event(
         role_name: actor.role_name.map(history_text),
         label: actor.label.map(history_text),
         paid_by: None,
+        previous_description: None,
     });
     let len = task.history.len();
     if len > Db::MAX_HISTORY_EVENTS {
@@ -18125,6 +18141,7 @@ mod schema_version_tests {
                         role_name: None,
                         label: None,
                         paid_by: None,
+                        previous_description: None,
                     });
                 }
             })
@@ -20739,6 +20756,7 @@ mod responsible_fill_tests {
                 role_name: None,
                 label: None,
                 paid_by: None,
+                previous_description: None,
             });
         })
         .expect("log");

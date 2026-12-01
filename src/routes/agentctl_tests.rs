@@ -9426,6 +9426,94 @@ async fn ticking_a_checklist_box_should_rewrite_only_that_box_and_record_history
     );
 }
 
+async fn patch_description(fx: &Fixture, id: &str, description: &str) {
+    let uri = format!("/api/tasks/{id}");
+    let (status, task) = call(fx, "PATCH", &uri, Some(json!({"description": description}))).await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+}
+
+#[tokio::test]
+async fn description_edit_should_keep_the_full_previous_text() {
+    let (_dir, fx) = fixture();
+
+    // Create a task holding the first description
+    let id = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Job", "description": "first"}),
+    )
+    .await;
+
+    // Replace the description
+    patch_description(&fx, &id, "second").await;
+
+    // Read the newest history event back
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let last = row.history.last().expect("history");
+    assert_eq!(last.kind, HistoryKind::DescriptionUpdated);
+    assert_eq!(last.previous_description.as_deref(), Some("first"));
+}
+
+#[tokio::test]
+async fn long_description_edit_should_not_cut_the_previous_text() {
+    let (_dir, fx) = fixture();
+
+    // Create a task holding a description past the preview length
+    let long = "word ".repeat(300);
+    let id = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Job", "description": long}),
+    )
+    .await;
+
+    // Replace the description
+    patch_description(&fx, &id, "short").await;
+
+    // Read the newest history event back
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let last = row.history.last().expect("history");
+    assert_eq!(last.previous_description.as_deref(), Some(long.as_str()));
+    assert_eq!(
+        last.from.as_deref().map(|from| from.chars().count()),
+        Some(200)
+    );
+}
+
+#[tokio::test]
+async fn first_description_should_leave_no_previous_text() {
+    let (_dir, fx) = fixture();
+
+    // Create a task with no description
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+
+    // Add a description
+    patch_description(&fx, &id, "added").await;
+
+    // Read the newest history event back
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let last = row.history.last().expect("history");
+    assert_eq!(last.kind, HistoryKind::DescriptionUpdated);
+    assert_eq!(last.previous_description, None);
+}
+
+#[tokio::test]
+async fn checklist_tick_should_keep_the_previous_description() {
+    let (_dir, fx) = fixture();
+
+    // Create a task holding a checklist
+    let id = checklist_task(&fx).await;
+    let body = json!({"checked": true, "description_hash": markdown::hash(CHECKLIST)});
+
+    // Tick one box
+    let (status, text) = post_tick(&fx, As::Admin, &id, 2, body).await;
+
+    // Read the newest history event back
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let last = row.history.last().expect("history");
+    assert_eq!(last.kind, HistoryKind::DescriptionUpdated);
+    assert_eq!(last.previous_description.as_deref(), Some(CHECKLIST));
+}
+
 #[tokio::test]
 async fn ticking_a_box_already_in_that_state_should_write_nothing() {
     let (_dir, fx) = fixture();

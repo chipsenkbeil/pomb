@@ -3445,6 +3445,10 @@ pub struct TaskEvent {
     /// board owner and for older events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_by: Option<String>,
+    /// The whole description a description update replaced, uncut. Null for other kinds, for an
+    /// update that replaced an empty description and for older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_description: Option<String>,
 }
 
 /// The values a history event replaced and set, before they are cut for storage.

@@ -113,6 +113,7 @@ fn event(kind: HistoryKind, detail: &str, actor: &str, at: &str) -> TaskEvent {
         role_name: None,
         label: None,
         paid_by: None,
+        previous_description: None,
     }
 }
 

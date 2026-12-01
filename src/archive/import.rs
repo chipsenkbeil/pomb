@@ -1467,6 +1467,7 @@ impl Builder<'_> {
                     role_name: event.role_name,
                     label: event.label,
                     paid_by: None,
+                    previous_description: None,
                 })
             })
             .collect()

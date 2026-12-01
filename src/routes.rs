@@ -12296,13 +12296,17 @@ async fn set_checklist_item(
             };
             match rewrite() {
                 Ok(Some(next)) => {
+                    let change = EventChange {
+                        from: event_value(&task.description),
+                        to: event_value(&next),
+                    };
                     task.description = next;
                     let detail = format!(
                         "{} checklist item {}",
                         if input.checked { "Ticked" } else { "Cleared" },
                         index + 1
                     );
-                    push_event(task, HistoryKind::DescriptionUpdated, detail, actor);
+                    push_change_event(task, HistoryKind::DescriptionUpdated, detail, actor, change);
                     (Ok(task.description.clone()), true)
                 }
                 Ok(None) => (Ok(task.description.clone()), false),
@@ -38881,6 +38885,7 @@ mod tests {
             role_name: None,
             label: None,
             paid_by: None,
+            previous_description: None,
         };
         let view = super::HistoryEventView::new(&event);
         assert_eq!(view.from, None);
@@ -38904,6 +38909,7 @@ mod tests {
             role_name: None,
             label: None,
             paid_by: None,
+            previous_description: None,
         };
         let history = [
             event("2026-11-18T14:34:56.789012+02:00"),
