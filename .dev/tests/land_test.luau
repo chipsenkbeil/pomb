@@ -35,6 +35,7 @@ local COMMANDS = {
 local STUB_DEV = [[
 case "$1" in -l) exec '@dev@' "$@";; esac
 [ "$1" != --remote ] || shift
+[ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
 if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
 if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
 if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi
@@ -65,6 +66,18 @@ if [ -e '@dir@/fail-'"$1" ]; then status=failed; code=1; fi
 printf '{"run":"r%s","repo":"%s-0123456789abcdef","source":"local@%s","created_by":"%s","status":"%s"}\n' "$(wc -l <'@dir@/runs.jsonl' | tr -d ' ')" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$status" >>'@dir@/runs.jsonl'
 exit $code
 ]]
+
+local STUB_WS = table.concat({
+    "echo \"$*\" >>'@dir@/wscalls'",
+    "if [ \"$2\" = ls ]; then cat '@dir@/ws-list' 2>/dev/null; exit 0; fi",
+    "if [ -e '@dir@/ws-refuse' ]; then",
+    "echo 'The folder holds changes that are in no commit.'",
+    "exit 1",
+    "fi",
+    [[rm -rf "$(awk -F'\t' -v n="$3" '$1 == n { print $2 }' '@dir@/ws-list')"]],
+    'echo "Moved $3 to the trash."',
+    "",
+}, "\n")
 
 local STUB_CI = [[
 if [ "$1 $2 $3" = 'fleet drain --json' ]; then
@@ -233,6 +246,7 @@ local function fixture()
     local fix = { dir = dir, work = work, remote = dir .. "/remote.git", name = "origin" }
     make_board(fix)
     stub(dir, "dev", STUB_DEV)
+    stub(dir, "ws-stub", STUB_WS)
     fix.mirror = true
     return fix
 end
@@ -1080,6 +1094,70 @@ t.test("land forgets the jj workspace and deletes the bookmark of the card workt
     t.ok(not text:find("forget default", 1, true), text)
     t.ok(contains(jj, "--no-pager bookmark delete card"), text)
     t.ok(not text:find("bookmark delete main", 1, true), text)
+    done(fix)
+end)
+
+local function ws_workspace(fix, name)
+    local path = fix.dir .. "/workspaces-root/" .. name
+    assert(fs.mkdir(path, { parents = true }))
+    assert(fs.write(path .. "/file.txt", "x"))
+    local text = fs.read(fix.dir .. "/ws-list") or ""
+    assert(fs.write(fix.dir .. "/ws-list", text .. name .. "\t" .. path .. "\n"))
+    return path
+end
+
+t.test("land removes the dev ws workspace of the card and its bookmark", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local name = CARD:sub(1, 8)
+    local path = ws_workspace(fix, name)
+    local other = ws_workspace(fix, "other")
+    jj_repo(fix, { { "default", fix.work }, { name, path } }, { "main", name })
+    local out, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.ok(not fs.exists(path))
+    t.ok(fs.exists(other))
+    local ws = lines(fix, "wscalls")
+    t.ok(contains(ws, "ws rm " .. name), table.concat(ws, "\n"))
+    t.ok(not contains(ws, "ws rm other"), table.concat(ws, "\n"))
+    local jj = lines(fix, "jjcalls")
+    t.ok(contains(jj, "--no-pager bookmark delete " .. name), table.concat(jj, "\n"))
+    t.ok(out:find("Removed " .. path .. " and deleted its bookmark.", 1, true), out)
+    done(fix)
+end)
+
+t.test("land keeps a dev ws workspace that dev ws rm refuses and says why", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local name = CARD:sub(1, 8)
+    local path = ws_workspace(fix, name)
+    jj_repo(fix, { { "default", fix.work }, { name, path } }, { "main", name })
+    mark(fix, "ws-refuse")
+    local out, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.ok(fs.exists(path))
+    t.ok(
+        out:find(
+            "Kept "
+                .. path
+                .. " because dev ws rm refused it: The folder holds changes that are in no commit.",
+            1,
+            true
+        ),
+        out
+    )
+    t.ok(not table.concat(lines(fix, "jjcalls"), "\n"):find("bookmark delete", 1, true))
+    done(fix)
+end)
+
+t.test("land leaves other dev ws workspaces alone when the card has none", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local other = ws_workspace(fix, "other")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.ok(fs.exists(other))
+    t.ok(not contains(lines(fix, "wscalls"), "ws rm other"))
     done(fix)
 end)
 

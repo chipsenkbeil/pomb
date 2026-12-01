@@ -85,13 +85,66 @@ local function login_probe()
     return login_case(public, location)
 end
 
-local function cleanup_worktree(worktree, opts)
+local function retire_branch(branch, opts)
     local repo, remote_name, forced = opts.repo, opts.remote_name, opts.forced
+    local ancestor = git(repo, { "merge-base", "--is-ancestor", branch, remote_name .. "/main" })
+    local deleted = false
+    if devos.run(ancestor) == 0 then
+        if devos.run(git(repo, { "branch", "-q", "-d", branch })) == 0 then
+            dev_command.say(("Deleted branch %s, which was merged."):format(branch))
+            deleted = true
+        end
+    elseif forced[branch] then
+        if devos.run(git(repo, { "branch", "-q", "-D", branch })) == 0 then
+            dev_command.say(("Deleted branch %s by force."):format(branch))
+            deleted = true
+        end
+    else
+        dev_command.say(
+            ("Kept branch %s, which is not merged, so pass --delete-branch %s to delete it."):format(
+                branch,
+                branch
+            )
+        )
+    end
+    return deleted
+end
+
+local function cleanup_workspace(name, path, opts)
+    local removed, why = vcs.remove_workspace(opts.repo, name)
+    if not removed then
+        dev_command.say(
+            ("Skipped %s, which could not be removed, and dev ws rm said: %s."):format(path, why)
+        )
+        return
+    end
+    dev_command.say(("Removed %s."):format(path))
+    local ref =
+        devos.run(git(opts.repo, { "show-ref", "--verify", "-q", "refs/heads/" .. name }), QUIET)
+    if ref == 0 and retire_branch(name, opts) then
+        local problem = vcs.delete_bookmark(opts.repo, name)
+        if problem then
+            dev_command.note(problem)
+        end
+    end
+end
+
+local function cleanup_worktree(worktree, opts)
+    local repo = opts.repo
     worktree = worktree:gsub("/+$", "")
+    local ws_name, ws_path = vcs.named_workspace(repo, worktree)
+    if ws_name then
+        cleanup_workspace(ws_name, ws_path, opts)
+        return
+    end
     local under = worktree:sub(1, #WORKTREES) == WORKTREES
         or worktree:sub(1, #repo + 1 + #WORKTREES) == repo .. "/" .. WORKTREES
     if not under then
-        dev_command.say(("Skipped %s, which is not under .dev/worktrees."):format(worktree))
+        dev_command.say(
+            ("Skipped %s, which is not under .dev/worktrees or a dev ws workspace."):format(
+                worktree
+            )
+        )
         return
     end
     local path = worktree:sub(1, 1) == "/" and worktree or repo .. "/" .. worktree
@@ -107,25 +160,8 @@ local function cleanup_worktree(worktree, opts)
         return
     end
     dev_command.say(("Removed %s."):format(worktree))
-    if branch == "" then
-        return
-    end
-    local ancestor = git(repo, { "merge-base", "--is-ancestor", branch, remote_name .. "/main" })
-    if devos.run(ancestor) == 0 then
-        if devos.run(git(repo, { "branch", "-q", "-d", branch })) == 0 then
-            dev_command.say(("Deleted branch %s, which was merged."):format(branch))
-        end
-    elseif forced[branch] then
-        if devos.run(git(repo, { "branch", "-q", "-D", branch })) == 0 then
-            dev_command.say(("Deleted branch %s by force."):format(branch))
-        end
-    else
-        dev_command.say(
-            ("Kept branch %s, which is not merged, so pass --delete-branch %s to delete it."):format(
-                branch,
-                branch
-            )
-        )
+    if branch ~= "" then
+        retire_branch(branch, opts)
     end
 end
 
@@ -143,7 +179,7 @@ return dev_command({
             name = "cleanup",
             kind = "string",
             repeatable = true,
-            help = "a .dev/worktrees/* worktree to remove, and more after the sha",
+            help = "a .dev/worktrees/* worktree or a dev ws workspace to remove, and more after the sha",
         },
         {
             name = "delete-branch",
@@ -158,7 +194,7 @@ return dev_command({
     },
     long = [[
 Read-only checks against the live service over ssh, each printed as PASS or FAIL: build_sha equals the release sha, prod app.js equals the release tree's, a cross-site POST gets 403, the journal shows the schema and listening lines, public /login answers as an install should, OpenAPI servers[0].url is the public URL, and a bad Bearer token gets code token_invalid. --backup takes a file name or a path under /var/lib/pomb-backups/, and also checks that the named database copy exists on the host. Any FAIL exits non-zero and nothing else happens.
-The --cleanup flag removes the named .dev/worktrees/* and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. Words after the sha that follow --cleanup name more worktrees.
+The --cleanup flag removes the named .dev/worktrees/* worktrees and the named dev ws workspaces (a name or a path that dev ws ls lists, removed with dev ws rm, which keeps one holding unsaved changes and says why), and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. Words after the sha that follow --cleanup name more worktrees or workspaces.
 ]],
     run = function(opts, args, ctx)
         -- Collect the arguments and the cleanup lists

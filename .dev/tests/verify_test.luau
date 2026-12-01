@@ -3,6 +3,7 @@
 local backup = require("@lib/pomb/backup")
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
+local runtime = require("@dev/runtime")
 local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
 local gitenv = require("@lib/pomb/gitenv")
@@ -262,6 +263,55 @@ case("verify messages are full sentences when a real worktree is cleaned up", fu
     for _, line in ipairs(expected) do
         t.ok(text:find(line, 1, true) ~= nil, text)
     end
+    assert_every_line_is_a_sentence(text)
+end)
+
+local function ws_setup(refuse)
+    return function(work)
+        local dir = fs.dirname(work)
+        local ws = dir .. "/ws/card1234"
+        assert(fs.mkdir(ws, { parents = true }))
+        assert(fs.mkdir(dir .. "/bin", { parents = true }))
+        git(work, "branch", "card1234", "HEAD")
+        local refusal = "echo 'The folder holds changes that are in no commit.'; exit 1"
+        local stub = table.concat({
+            "#!/bin/sh",
+            ('[ "$1" = ws ] || exec \'%s\' "$@"'):format(runtime.exe),
+            ("if [ \"$2\" = ls ]; then printf 'card1234\\t%s\\n'; exit 0; fi"):format(ws),
+            refuse and refusal or ("rm -rf '%s'; exit 0"):format(ws),
+            "",
+        }, "\n")
+        assert(fs.write(dir .. "/bin/dev", stub))
+        assert(devos.run({ "chmod", "755", dir .. "/bin/dev" }) == 0)
+    end
+end
+
+case("verify cleans up a dev ws workspace by name and deletes its merged branch", function(kind)
+    local code, text = verify_on_release_fixture(
+        kind,
+        { "HEAD", "--cleanup", "card1234" },
+        passing_ssh_body,
+        ws_setup(false)
+    )
+    t.eq(code, 0, text)
+    t.ok(text:find("/ws/card1234.", 1, true) ~= nil, text)
+    t.ok(text:find("Removed ", 1, true) ~= nil, text)
+    t.ok(text:find("Deleted branch card1234, which was merged.", 1, true) ~= nil, text)
+    assert_every_line_is_a_sentence(text)
+end)
+
+case("verify keeps a dev ws workspace that dev ws rm refuses and says why", function(kind)
+    local code, text = verify_on_release_fixture(
+        kind,
+        { "HEAD", "--cleanup", "card1234" },
+        passing_ssh_body,
+        ws_setup(true)
+    )
+    t.eq(code, 0, text)
+    local why =
+        "which could not be removed, and dev ws rm said: The folder holds changes that are in no commit."
+    t.ok(text:find(why, 1, true) ~= nil, text)
+    t.ok(text:find("Deleted branch", 1, true) == nil, text)
     assert_every_line_is_a_sentence(text)
 end)
 

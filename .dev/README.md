@@ -352,7 +352,8 @@ the bound.
 
 A push refused after main moved is applied again on the new main, 3
 attempts in all, and never forced. On success the card moves to Release and
-its worktree and branch are removed.
+its worktree and branch are removed, and so is its `dev ws` workspace
+unless that holds unsaved changes.
 
 Example:
 
@@ -563,8 +564,9 @@ Check a release on green-box and clean up its worktrees.
 - `SHA`: positional, the release sha
 - `--backup FILE`: a file name or a path under `/var/lib/pomb-backups/`, also
   checks that the named database copy exists on the host
-- `--cleanup WORKTREE...`: remove the named `.dev/worktrees/*` and delete
-  their branches when fully merged into main
+- `--cleanup WORKTREE...`: remove the named `.dev/worktrees/*` or `dev ws`
+  workspace (a name or a path) and delete their branches when fully merged
+  into main
 - `--delete-branch BRANCH`: also delete the named branch when unmerged
   (repeatable)
 

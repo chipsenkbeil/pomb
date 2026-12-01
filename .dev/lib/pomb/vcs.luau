@@ -235,6 +235,92 @@ function M.last_tag(root, rev, glob)
     return code == 0 and out:match("^[^\n]+") or nil
 end
 
+---Find a workspace that `dev ws ls` lists for the repository at `root`.
+---@param root absolute path of the repository
+---@param matches tells whether a workspace name and path are the one wanted
+---@return name the workspace folder's name, nil when none matches
+---@return path absolute path of the workspace
+local function listed_workspace(
+    root: string,
+    matches: (string, string) -> boolean
+): (string?, string?)
+    local out, code = devos.capture({ "dev", "ws", "ls" }, quiet(root))
+    if code ~= 0 then
+        return nil, nil
+    end
+    for line in out:gmatch("[^\n]+") do
+        local name, path = line:match("^([^\t]+)\t(.+)$")
+        if name and matches(name, path) then
+            return name, path
+        end
+    end
+    return nil, nil
+end
+
+---Find the `dev ws` workspace named for a card.
+---@param root absolute path of the repository
+---@param card the card id, in full or as a prefix
+---@return name the workspace folder's name, nil when the card has none
+---@return path absolute path of the workspace
+function M.card_workspace(root: string, card: string): (string?, string?)
+    return listed_workspace(root, function(name)
+        return name:sub(1, #card) == card or card:sub(1, #name) == name
+    end)
+end
+
+---Find the `dev ws` workspace that a name or a path points at.
+---@param root absolute path of the repository
+---@param word a workspace folder's name or its path
+---@return name the workspace folder's name, nil when none matches
+---@return path absolute path of the workspace
+function M.named_workspace(root: string, word: string): (string?, string?)
+    word = word:gsub("/+$", "")
+    return listed_workspace(root, function(name, path)
+        return name == word or path == word
+    end)
+end
+
+---Remove a `dev ws` workspace with `dev ws rm`, which keeps a folder holding unsaved changes.
+---@param root absolute path of the repository
+---@param name the workspace folder's name
+---@return removed false when dev ws rm refused
+---@return why the first line dev ws rm printed, without its final period
+function M.remove_workspace(root: string, name: string): (boolean, string?)
+    local out, code = devos.capture({ "dev", "ws", "rm", name }, { cwd = root, stderr = "stdout" })
+    if code == 0 then
+        return true, nil
+    end
+    local first = out:match("^[^\n]+") or "it printed nothing"
+    return false, (first:gsub("%.$", ""))
+end
+
+---Delete the jj bookmark `name` when the repository lists it.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@param name the bookmark name
+---@return problem what went wrong, nil when the bookmark is gone or never existed
+function M.delete_bookmark(root: string, name: string): string?
+    if not is_jj(root) then
+        return nil
+    end
+    local listing, code = devos.capture(
+        { "jj", "--no-pager", "bookmark", "list", "-T", 'name ++ "\\n"' },
+        quiet(root)
+    )
+    if code ~= 0 then
+        return ("Could not list jj bookmarks, so the bookmark %s is left in jj."):format(name)
+    end
+    for found in listing:gmatch("[^\n]+") do
+        if found == name then
+            local delete = { "jj", "--no-pager", "bookmark", "delete", name }
+            if devos.run(delete, { cwd = root }) ~= 0 then
+                return ("Could not delete jj bookmark %s."):format(name)
+            end
+            return nil
+        end
+    end
+    return nil
+end
+
 ---Count the commits reachable from `to` and not from `from`.
 ---@param root string absolute path of the repository
 ---@param from string revision to exclude, a tag name or a full commit id
