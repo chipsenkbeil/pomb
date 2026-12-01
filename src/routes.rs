@@ -3222,6 +3222,8 @@ struct CommentView {
     author_initials: String,
     /// Tag shown beside the date, e.g. "agent".
     kind: Option<String>,
+    /// Who a question asks, shown as "Asks <name>" beside the tag, or `None` for the owner.
+    addressee: Option<String>,
     /// The role name of a role token's comment, else the name of the API token that wrote it, shown
     /// as "via <name>".
     via_token: Option<String>,
@@ -4240,6 +4242,10 @@ impl TaskView {
                 created_display: LocalTime::of(Shape::Comment, &c.created_at),
                 author_initials: user_initials(&c.author),
                 kind: c.kind.clone(),
+                addressee: c
+                    .question
+                    .as_ref()
+                    .and_then(|question| question.addressee.clone()),
                 via_token: c
                     .token_name
                     .as_deref()
@@ -15062,6 +15068,9 @@ struct QuestionInput {
     recommended: Option<u32>,
     /// Why you cannot decide alone.
     why: Option<String>,
+    /// Who the question asks: free text such as an agent name, a role name or a member handle, at
+    /// most 100 bytes. Leave it out or empty to ask the owner.
+    addressee: Option<String>,
 }
 
 /// One choice of a structured question.
@@ -15082,6 +15091,12 @@ const MAX_QUESTION_CHOICES: usize = 10;
 
 /// Longest choice label, in characters.
 const MAX_QUESTION_LABEL_CHARS: usize = 200;
+
+/// Longest question addressee, in bytes.
+const MAX_QUESTION_ADDRESSEE_BYTES: usize = 100;
+
+/// The addressee that names the owner, which a question with no addressee also has.
+const OWNER_ADDRESSEE: &str = "owner";
 
 /// Returns the question `input` describes, or the 400 that names its first missing or invalid
 /// part. A column a choice names is on board `board_id`.
@@ -15147,11 +15162,22 @@ fn question_from_input(
         )));
     }
     let why = required(&input.why, "why")?;
+    let addressee = input
+        .addressee
+        .as_deref()
+        .map(str::trim)
+        .filter(|addressee| !addressee.is_empty());
+    if addressee.is_some_and(|addressee| addressee.len() > MAX_QUESTION_ADDRESSEE_BYTES) {
+        return Err(AppError::bad_request(format!(
+            "question.addressee is too long (max {MAX_QUESTION_ADDRESSEE_BYTES} bytes)"
+        )));
+    }
     Ok(CommentQuestion {
         text,
         choices,
         recommended,
         why,
+        addressee: addressee.map(str::to_string),
         answer: None,
     })
 }
@@ -15198,13 +15224,23 @@ fn question_comment(written: QuestionWrite) -> Result<TaskComment, AppError> {
     }
 }
 
-/// Lists a task's comments as JSON, oldest first.
+/// Query of the comment list.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ListCommentsQuery {
+    /// The addressee whose questions the list keeps, matched exactly. `owner` matches a question
+    /// with no addressee. Absent lists every comment.
+    addressee: Option<String>,
+}
+
+/// Lists a task's comments as JSON, oldest first. With `addressee`, lists only the questions that
+/// ask that addressee.
 #[utoipa::path(
     get,
     path = "/api/tasks/{id}/comments",
     operation_id = "list_comments",
     tag = "Tasks",
-    params(("id" = String, Path, description = "Task id")),
+    params(("id" = String, Path, description = "Task id"), ListCommentsQuery),
     responses(
         (status = 200, description = "Task comments, oldest first", body = Vec<TaskComment>),
         (status = 404, description = "Task not found"),
@@ -15215,9 +15251,22 @@ async fn list_comments(
     account: AccountDb,
     Extension(_user): Extension<AuthUser>,
     Path(id): Path<String>,
+    Query(query): Query<ListCommentsQuery>,
 ) -> Result<Json<Vec<TaskComment>>, AppError> {
     let task = found(account.task(&id), "task not found")?;
-    Ok(Json(task.into_row().comments))
+    let mut comments = task.into_row().comments;
+    if let Some(wanted) = query.addressee.as_deref().map(str::trim) {
+        comments.retain(|comment| {
+            comment
+                .question
+                .as_ref()
+                .is_some_and(|question| match question.addressee.as_deref() {
+                    Some(addressee) => addressee == wanted,
+                    None => wanted == OWNER_ADDRESSEE,
+                })
+        });
+    }
+    Ok(Json(comments))
 }
 
 /// Adds a comment to a task. Returns the created comment. A comment from the browser session also

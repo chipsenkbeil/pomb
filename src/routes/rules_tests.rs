@@ -1667,6 +1667,7 @@ mod locked {
             ],
             recommended: 2,
             why: "Because".to_string(),
+            addressee: None,
             answer: None,
         }
     }

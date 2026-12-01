@@ -102,6 +102,7 @@
                   <span class="tm-comment-who"><strong class="tm-comment-author">{{ c.author }}</strong>{% if let Some(token) = c.via_token %}<small class="tm-comment-via"{% if let Some(title) = c.via_title %} title="{{ title }}"{% endif %}>via {{ token }}</small>{% endif %}</span>
                   <span class="tm-comment-date">{{ c.created_display|safe }}</span>
                   {% if let Some(kind) = c.kind %}<span class="tm-comment-kind" title="{{ kind }}">{{ kind }}</span>{% endif %}
+                  {% if let Some(addressee) = c.addressee %}<span class="tm-comment-kind tm-comment-addressee">Asks {{ addressee }}</span>{% endif %}
                 </div>
                 <div class="tm-comment-tools">
                   <button type="button" class="tm-ctool" data-comment-emoji title="Add reaction" aria-label="Add reaction"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.6" cy="6.5" r="1.1" fill="currentColor"/><circle cx="10.4" cy="6.5" r="1.1" fill="currentColor"/><path d="M4.9 9.3c0.8 1.5 1.9 2.2 3.1 2.2s2.3-0.7 3.1-2.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>

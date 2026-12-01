@@ -1339,3 +1339,174 @@ async fn a_choice_column_on_another_board_should_be_refused() {
     );
     assert_eq!(after.column_id, fx.blocked);
 }
+
+fn question_to(fx: &Fixture, addressee: Option<&str>) -> Value {
+    let mut asked = question(fx);
+    if let Some(addressee) = addressee {
+        asked["addressee"] = json!(addressee);
+    }
+    asked
+}
+
+async fn ask_as_browser(fx: &Fixture, task: &str, question: Value) -> Value {
+    let (status, comment) = send(
+        fx,
+        Caller::Browser,
+        "POST",
+        &format!("/api/tasks/{task}/comments"),
+        Some(json!({"question": question})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+    comment
+}
+
+#[tokio::test]
+async fn a_question_should_return_its_trimmed_addressee_or_null_for_the_owner() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let named = card(&fx, json!({})).await;
+    let unnamed = card(&fx, json!({})).await;
+    let blank = card(&fx, json!({})).await;
+
+    // Ask one question per addressee form
+    let (status, with) = ask(&fx, &named, question_to(&fx, Some("  pomb/lead "))).await;
+    assert_eq!(status, StatusCode::OK, "{with}");
+    let (status, without) = ask(&fx, &unnamed, question_to(&fx, None)).await;
+    assert_eq!(status, StatusCode::OK, "{without}");
+    let (status, empty) = ask(&fx, &blank, question_to(&fx, Some("   "))).await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+
+    // Read the returned and stored addressees
+    assert_eq!(with["question"]["addressee"], "pomb/lead");
+    assert_eq!(without["question"]["addressee"], Value::Null);
+    assert_eq!(empty["question"]["addressee"], Value::Null);
+    let stored = row(&fx, &named)
+        .comments
+        .remove(0)
+        .question
+        .expect("question");
+    assert_eq!(stored.addressee.as_deref(), Some("pomb/lead"));
+}
+
+#[tokio::test]
+async fn an_addressee_over_100_bytes_should_be_refused_and_100_bytes_accepted() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+
+    // Refuse a value over the limit and leave the card untouched
+    let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&"a".repeat(101)))).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"], "question.addressee is too long (max 100 bytes)",
+        "{refused}"
+    );
+    assert_untouched(&fx, &task, &fx.todo).await;
+
+    // Count bytes rather than characters
+    let wide = "é".repeat(51);
+    let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&wide))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // Measure the limit after trimming
+    let padded = format!("   {}   ", "a".repeat(100));
+    let (status, accepted) = ask(&fx, &task, question_to(&fx, Some(&padded))).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["question"]["addressee"], "a".repeat(100));
+}
+
+#[tokio::test]
+async fn the_comment_list_addressee_filter_should_return_only_the_matching_questions() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let lead = ask(&fx, &task, question_to(&fx, Some("pomb/lead"))).await.1;
+    let owner = ask_as_browser(&fx, &task, question_to(&fx, None)).await;
+    let role = ask_as_browser(&fx, &task, question_to(&fx, Some("reviewer"))).await;
+    let named_owner = ask_as_browser(&fx, &task, question_to(&fx, Some("owner"))).await;
+    let (status, plain) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        &format!("/api/tasks/{task}/comments"),
+        Some(json!({"body": "just a note"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+
+    // Match a named addressee exactly
+    assert_eq!(
+        filtered_ids(&fx, &task, "pomb%2Flead").await,
+        [lead["id"].clone()]
+    );
+    assert_eq!(
+        filtered_ids(&fx, &task, "reviewer").await,
+        [role["id"].clone()]
+    );
+
+    // Match owner against a null addressee and an addressee named owner
+    let owners = [owner["id"].clone(), named_owner["id"].clone()];
+    assert_eq!(filtered_ids(&fx, &task, "owner").await, owners);
+    assert_eq!(filtered_ids(&fx, &task, "%20owner%20").await, owners);
+
+    // Refuse a partial or differently cased match
+    assert!(filtered_ids(&fx, &task, "lead").await.is_empty());
+    assert!(filtered_ids(&fx, &task, "Owner").await.is_empty());
+    assert_eq!(comments(&fx, &task).await.len(), 5);
+}
+
+async fn filtered_ids(fx: &Fixture, task: &str, addressee: &str) -> Vec<Value> {
+    let (status, list) = send(
+        fx,
+        Caller::Browser,
+        "GET",
+        &format!("/api/tasks/{task}/comments?addressee={addressee}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .expect("comments")
+        .iter()
+        .map(|comment| comment["id"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_modal_should_show_asks_and_the_addressee_only_on_a_question_that_has_one() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let named = card(&fx, json!({})).await;
+    let unnamed = card(&fx, json!({})).await;
+    let odd = card(&fx, json!({})).await;
+    ask(&fx, &named, question_to(&fx, Some("pomb/lead"))).await;
+    ask(&fx, &unnamed, question_to(&fx, None)).await;
+    ask(&fx, &odd, question_to(&fx, Some("<b>&\"x\""))).await;
+
+    // Render the modal of each card
+    let modal = |task: String| {
+        let fx = &fx;
+        async move {
+            let (_, html) = send(
+                fx,
+                Caller::Browser,
+                "GET",
+                &format!("/api/tasks/{task}/modal"),
+                None,
+            )
+            .await;
+            html.as_str().expect("html").to_string()
+        }
+    };
+    let with = modal(named).await;
+    let without = modal(unnamed).await;
+    let escaped = modal(odd).await;
+
+    // Show the name only where a question has one, escaped
+    assert!(with.contains(">Asks pomb/lead</span>"), "{with}");
+    assert!(!without.contains(">Asks "), "{without}");
+    assert!(escaped.contains(">Asks &"), "{escaped}");
+    assert!(!escaped.contains("<b>&\"x\""), "{escaped}");
+}

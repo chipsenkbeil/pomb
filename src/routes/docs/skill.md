@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "46"
+  version: "47"
 ---
 
 # Pomb
@@ -152,7 +152,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
    a task to `"kind": "epic"`. Link a child with `POST /api/tasks/{id}/links` on it and `{"kind": "parent", "target_id": "<epic>"}`, and any other parent is a 400 `not_epic`. An epic's own subtasks are its acceptance conditions across its cards, so a step goes on a child card.
 8. `GET /api/boards/{id}/epics` shows progress. Finished children never close an epic: a lead token or
    the owner does with `POST /api/tasks/{id}/close`, or a move into Done does, and a move out reopens it.
-9. On a decision you cannot make alone, add a `question` to `POST /api/tasks/{id}/comments`. Relay the owner's
+9. On a decision you cannot make alone, add a `question` to `POST /api/tasks/{id}/comments`. Set `question.addressee` to ask someone other than the owner. Relay the owner's
    pick with `POST /api/tasks/{id}/comments/{comment_id}/answer`, `{"choice": N, "quote": "<his words>"}` or `{"other": "<his words>", "quote": "<his words>"}`. A choice's `column_id` may be null, so accept that when reading a question.
 
 ## Reviewing a task

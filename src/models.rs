@@ -2903,6 +2903,10 @@ pub struct CommentQuestion {
     pub recommended: u32,
     /// Why the agent cannot decide alone.
     pub why: String,
+    /// Who the question asks, as free text such as an agent name, a role name or a member handle,
+    /// or null for the owner.
+    #[serde(default)]
+    pub addressee: Option<String>,
     /// The answer, or null while the question is open.
     #[serde(default)]
     pub answer: Option<QuestionAnswer>,
