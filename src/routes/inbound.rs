@@ -10,17 +10,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    AppError, WipWarning, check_board_column, check_members, ensure_entry_allowed, found,
-    new_task_color, new_task_placement, parse_body, required,
+    AppError, WipWarning, apply_default_members, check_board_column, ensure_entry_allowed,
+    first_open_swimlane, found, new_task_color, new_task_placement, parse_body, required,
 };
 use crate::db::{
     AccountDb, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement, OwnedColumn,
     PublicDb, WipCheck, push_column_event,
 };
 use crate::limit::{ClientIp, IpScope, rate_limited_response};
-use crate::models::{
-    Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, Responsible, TaskRow, TextCap,
-};
+use crate::models::{Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, TaskRow, TextCap};
 use crate::text::cut_to_bytes;
 use crate::{AppState, api_error};
 
@@ -499,12 +497,7 @@ fn mail_task(
     mail: &InboundMail,
 ) -> Result<(TaskRow, NewTaskPlacement), AppError> {
     let board_id = column.row().board_id.clone();
-    let swimlane_id = account
-        .list_swimlanes(&board_id)
-        .map_err(AppError::from)?
-        .into_iter()
-        .find(|lane| !lane.archived)
-        .map(|lane| lane.id);
+    let swimlane_id = first_open_swimlane(account, &board_id)?;
     let (size, color_id) = new_task_color(account, &board_id, None, None)?;
     let placement = new_task_placement(account, &board_id)?;
     let mut row = AccountDb::new_task_row(
@@ -520,18 +513,7 @@ fn mail_task(
             row.fields.entry(def.key).or_insert(default);
         }
     }
-    let board = found(account.board(&board_id), "board not found")?;
-    let defaults = board
-        .row()
-        .default_member_ids(account.account_id().as_str());
-    if check_members(account, &defaults).is_ok() {
-        row.set_members(defaults);
-        if !board.row().default_member_responsible()
-            && matches!(row.responsible, Some(Responsible::Member { .. }))
-        {
-            row.responsible = None;
-        }
-    }
+    apply_default_members(account, &board_id, &mut row)?;
     ensure_entry_allowed(account, column.row(), &board_id, &row)?;
     push_column_event(
         &mut row,

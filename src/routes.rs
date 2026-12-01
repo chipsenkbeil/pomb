@@ -9569,12 +9569,7 @@ async fn create_task(
     // Default to the board's first unarchived swimlane when none is given
     let swimlane_id = match input.swimlane_id.filter(|s| !s.is_empty()) {
         Some(id) => Some(lane_on_board(db, &id, &column.row().board_id)?),
-        None => db
-            .list_swimlanes(&column.row().board_id)
-            .map_err(AppError::from)?
-            .into_iter()
-            .find(|lane| !lane.archived)
-            .map(|lane| lane.id),
+        None => first_open_swimlane(db, &column.row().board_id)?,
     };
 
     let (size, color_id) = new_task_color(
@@ -9641,18 +9636,7 @@ async fn create_task(
             check_members(db, member_ids)?;
             row.set_members(clean_labels(member_ids));
         }
-        None => {
-            let board = found(db.board(&column.row().board_id), "board not found")?;
-            let defaults = board.row().default_member_ids(db.account_id().as_str());
-            if check_members(db, &defaults).is_ok() {
-                row.set_members(defaults);
-                if !board.row().default_member_responsible()
-                    && matches!(row.responsible, Some(Responsible::Member { .. }))
-                {
-                    row.responsible = None;
-                }
-            }
-        }
+        None => apply_default_members(db, &column.row().board_id, &mut row)?,
     }
     for (key, value) in field_values {
         if !value.is_null() {
@@ -9829,6 +9813,36 @@ enum ResponsibleInput {
     Member { id: String },
     /// A named agent session.
     Session { name: String },
+}
+
+/// Returns the id of the board's first unarchived swimlane, or none when every lane is archived.
+fn first_open_swimlane(db: &AccountDb, board_id: &str) -> Result<Option<String>, AppError> {
+    Ok(db
+        .list_swimlanes(board_id)
+        .map_err(AppError::from)?
+        .into_iter()
+        .find(|lane| !lane.archived)
+        .map(|lane| lane.id))
+}
+
+/// Gives `row` the board's default members when they all belong to the caller, and clears the
+/// responsible member unless the board keeps it.
+fn apply_default_members(
+    db: &AccountDb,
+    board_id: &str,
+    row: &mut TaskRow,
+) -> Result<(), AppError> {
+    let board = found(db.board(board_id), "board not found")?;
+    let defaults = board.row().default_member_ids(db.account_id().as_str());
+    if check_members(db, &defaults).is_ok() {
+        row.set_members(defaults);
+        if !board.row().default_member_responsible()
+            && matches!(row.responsible, Some(Responsible::Member { .. }))
+        {
+            row.responsible = None;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses member ids that name an account other than the caller's.
