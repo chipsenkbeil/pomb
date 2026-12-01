@@ -1870,6 +1870,9 @@ pub struct FeedTask {
     /// Repeat cadence for the due date, e.g. "every week", or null.
     #[serde(default)]
     pub due_repeat: Option<String>,
+    /// The task's kind.
+    #[serde(default)]
+    pub kind: TaskKind,
 }
 
 /// What links and their checks read of the task a link names.

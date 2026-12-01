@@ -15,7 +15,7 @@ use super::{ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::AppState;
 use crate::auth::{PENDING_ROUTES, new_api_token_record, required_permission, required_role};
 use crate::db::{BootstrapToken, Change, Db};
-use crate::models::{AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole};
+use crate::models::{AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, TaskKind};
 use crate::permissions::Permission;
 
 /// Largest response body a test reads.
@@ -1607,11 +1607,17 @@ async fn calendar_export_should_leave_out_cards_in_archived_lanes() {
 #[tokio::test]
 async fn calendar_feed_should_leave_out_cards_in_archived_lanes() {
     let fx = accounts().await;
+    name_and_date_the_tasks_of_a(&fx, ["Feed live", "Feed frozen"]);
+    archive_lane_of_a_second_task(&fx).await;
+    let ical = read_feed_of_a(&fx).await;
+    assert!(ical.contains("SUMMARY:Feed live"), "{ical}");
+    assert!(!ical.contains("Feed frozen"), "{ical}");
+}
+
+/// Gives A's two tasks the names `names` and the due date 2030-01-01.
+fn name_and_date_the_tasks_of_a(fx: &Accounts, names: [&str; 2]) {
     let owned = fx.db.account(&fx.a);
-    for (task, name) in [
-        (&fx.a_ids.task, "Feed live"),
-        (&fx.a_ids.task2, "Feed frozen"),
-    ] {
+    for (task, name) in [&fx.a_ids.task, &fx.a_ids.task2].into_iter().zip(names) {
         let proof = owned.task(task).expect("read").expect("task");
         owned
             .apply_task_change(&proof, Actor::SYSTEM, |row| {
@@ -1622,7 +1628,10 @@ async fn calendar_feed_should_leave_out_cards_in_archived_lanes() {
             .expect("due")
             .expect("task");
     }
-    archive_lane_of_a_second_task(&fx).await;
+}
+
+/// Makes a calendar feed for A's board and returns the iCal text an anonymous caller reads.
+async fn read_feed_of_a(fx: &Accounts) -> String {
     let link = format!("/api/boards/{}/calendar-feeds", fx.a_ids.board);
     let label = Payload::Json(json!({"label": "Phone"}));
     let (status, text) = send(
@@ -1638,8 +1647,47 @@ async fn calendar_feed_should_leave_out_cards_in_archived_lanes() {
     let path = feed["path"].as_str().expect("feed path").to_string();
     let (status, ical) = send(&fx.app, Who::Anonymous, &Method::GET, &path, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(ical.contains("SUMMARY:Feed live"), "{ical}");
-    assert!(!ical.contains("Feed frozen"), "{ical}");
+    ical
+}
+
+/// Makes A's second task an epic.
+fn make_second_task_of_a_an_epic(fx: &Accounts) {
+    let owned = fx.db.account(&fx.a);
+    let proof = owned.task(&fx.a_ids.task2).expect("read").expect("task");
+    owned
+        .apply_task_change(&proof, Actor::SYSTEM, |row| {
+            row.kind = TaskKind::Epic;
+            ((), true)
+        })
+        .expect("epic")
+        .expect("task");
+}
+
+/// The calendar export leaves out the due date of an epic.
+#[tokio::test]
+async fn calendar_export_should_leave_out_epics() {
+    let fx = accounts().await;
+    due_dates_of_a(&fx);
+    make_second_task_of_a_an_epic(&fx);
+    let uri = format!(
+        "/api/calendar-export?boards={}&format=csv&type=task",
+        fx.a_ids.board
+    );
+    let (status, text) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("2030-01-10T10:00:00Z"), "{text}");
+    assert!(!text.contains("2030-03-01T10:00:00Z"), "{text}");
+}
+
+/// The iCal calendar feed leaves out an epic.
+#[tokio::test]
+async fn calendar_feed_should_leave_out_epics() {
+    let fx = accounts().await;
+    name_and_date_the_tasks_of_a(&fx, ["Feed plain", "Feed epic"]);
+    make_second_task_of_a_an_epic(&fx);
+    let ical = read_feed_of_a(&fx).await;
+    assert!(ical.contains("SUMMARY:Feed plain"), "{ical}");
+    assert!(!ical.contains("Feed epic"), "{ical}");
 }
 
 /// The export holds a board's due dates in the range for the chosen due date type, as CSV.

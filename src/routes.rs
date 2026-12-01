@@ -20899,9 +20899,10 @@ async fn export_calendar(
                 .map_err(|error| error.to_string())?;
             let mut tasks = reader.board_tasks(id).map_err(|error| error.to_string())?;
             tasks.retain(|task| {
-                !board
-                    .lane_of(&lanes, task.swimlane_id.as_deref())
-                    .is_some_and(|lane| lane.archived)
+                task.is_work()
+                    && !board
+                        .lane_of(&lanes, task.swimlane_id.as_deref())
+                        .is_some_and(|lane| lane.archived)
             });
             calendar_export::due_rows(&mut rows, &board.name, &columns, &tasks, level, range);
         }
@@ -34707,6 +34708,7 @@ mod tests {
             swimlane_id: None,
             due_at: due_at.map(Into::into),
             due_repeat: repeat.map(Into::into),
+            kind: TaskKind::Task,
         }
     }
 

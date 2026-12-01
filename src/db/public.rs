@@ -280,9 +280,10 @@ impl PublicDb {
         let mut tasks = Vec::new();
         for id in self.db.board_task_ids(&board.id)? {
             tasks.extend(self.db.task_as::<FeedTask>(&id)?.filter(|task| {
-                !board
-                    .lane_of(&lanes, task.swimlane_id.as_deref())
-                    .is_some_and(|lane| lane.archived)
+                task.kind.is_work()
+                    && !board
+                        .lane_of(&lanes, task.swimlane_id.as_deref())
+                        .is_some_and(|lane| lane.archived)
             }));
         }
         Ok(Some(FeedBoard {
