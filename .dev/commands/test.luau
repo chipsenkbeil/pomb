@@ -11,11 +11,88 @@ type Ctx = {
 
 local LONG = [[
 nextest skips doctests, so they get their own step. Arguments go to nextest (`dev test -- -j 1
-module`), and doctests run only when there are none. A run with a filter word (one that
-does not start with `-`) in a project with a `.dev/project/test.luau` passes `--no-tests=pass`, so
-words that match only project suites do not fail nextest. A run with no filter word still fails
-when nextest finds no tests. nextest runs with
+module`), and doctests run only when there are none. A run with a filter word (one that does not
+start with `-` and is not the value of a nextest flag such as `-j 1`) in a project with a
+`.dev/project/test.luau` passes `--no-tests=pass`, so words that match only project suites do not
+fail nextest. A run with no filter word still fails when nextest finds no tests. nextest runs with
 `INSTA_UPDATE=new`, so a failed run prints the path and text of each pending `.snap.new` file.]]
+
+---Flags that take a separate value word
+local VALUE_FLAGS: { [string]: boolean } = {}
+for _, flag in ipairs({
+    "-p",
+    "--package",
+    "--exclude",
+    "--bin",
+    "--example",
+    "--test",
+    "--bench",
+    "-F",
+    "--features",
+    "--build-jobs",
+    "--cargo-profile",
+    "--target",
+    "--target-dir",
+    "--manifest-path",
+    "--cargo-message-format",
+    "--config",
+    "-Z",
+    "--color",
+    "-R",
+    "--rerun",
+    "--run-ignored",
+    "--partition",
+    "-E",
+    "--filterset",
+    "-j",
+    "--test-threads",
+    "--jobs",
+    "--retries",
+    "--flaky-result",
+    "--max-fail",
+    "--debugger",
+    "--tracer",
+    "--no-tests",
+    "--stress-count",
+    "--stress-duration",
+    "--failure-output",
+    "--success-output",
+    "--status-level",
+    "--final-status-level",
+    "--show-progress",
+    "--max-progress-running",
+    "--message-format",
+    "--message-format-version",
+    "--archive-file",
+    "--archive-format",
+    "--extract-to",
+    "--cargo-metadata",
+    "--workspace-remap",
+    "--binaries-metadata",
+    "--target-dir-remap",
+    "--build-dir-remap",
+    "--config-file",
+    "--user-config-file",
+    "--tool-config-file",
+    "-P",
+    "--profile",
+}) do
+    VALUE_FLAGS[flag] = true
+end
+
+local function has_filter(words: { string }): boolean
+    local skip = false
+    for _, word in ipairs(words) do
+        if skip then
+            skip = false
+        elseif word:sub(1, 1) ~= "-" then
+            return true
+        else
+            skip = VALUE_FLAGS[word] == true
+        end
+    end
+    return false
+end
 
 local function find_pending_snapshots(root: string): { string }
     local found = dev_os.capture({
@@ -62,14 +139,7 @@ return dev_command({
         local words = args.nextest or {}
         local extra = fs.join(root, ".dev/project/test.luau")
         local argv = { "cargo", "nextest", "run", "--all-features" }
-        local filtered = false
-        for _, word in ipairs(words) do
-            if word:sub(1, 1) ~= "-" then
-                filtered = true
-                break
-            end
-        end
-        if filtered and fs.is_file(extra) then
+        if has_filter(words) and fs.is_file(extra) then
             argv[#argv + 1] = "--no-tests=pass"
         end
         for _, word in ipairs(words) do

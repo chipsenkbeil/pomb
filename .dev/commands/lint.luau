@@ -37,28 +37,11 @@ local THISERROR = [=[[.dependencies, ((.target // {}) | .[] | .dependencies)]
 local ALLOWED_UNSAFE = [=[.workspace.metadata.style["allow-unsafe"] // [] | .[]
     | sub("^\./", "") | sub("/$", "")]=]
 
-type Hit = {
-    ---the path as ripgrep printed it
-    file: string,
-    ---the line number
-    line: number,
-    ---the matching line
-    text: string,
-}
-
 local ANNOTATION = [[^\s*---@(class|field|alias|enum|type)\b]]
 
 local lint: Lint
 local root: string
 local rs_files: { string }
-
-local function grep(regex: string, files: { string }): { Hit }
-    return lint:grep(regex, files)
-end
-
-local function files_of(globs: { string }): { string }
-    return lint:files(globs)
-end
 
 local function read(file: string): string
     return fs.read(fs.join(root, file)) or ""
@@ -109,7 +92,7 @@ local function pattern(name: string, regex: string, message: string)
         return
     end
     lint:step(name)
-    for _, hit in ipairs(grep(regex, rs_files)) do
+    for _, hit in ipairs(lint:grep(regex, rs_files)) do
         lint:fail(name, `{hit.file}:{hit.line}: {message}`)
     end
 end
@@ -238,7 +221,7 @@ end
 
 local function check_derive_order()
     lint:step("derive order")
-    for _, hit in ipairs(grep([[derive\(]], rs_files)) do
+    for _, hit in ipairs(lint:grep([[derive\(]], rs_files)) do
         if not derive_in_order(hit.text) then
             lint:fail(
                 "derive order",
@@ -314,7 +297,7 @@ local function check_unsafe()
         allowed[crate] = true
     end
     local regex = [[^\s*#!?\[.*\b(allow|expect)\s*\([^)]*\bunsafe_code\b]]
-    for _, hit in ipairs(grep(regex, rs_files)) do
+    for _, hit in ipairs(lint:grep(regex, rs_files)) do
         local file = hit.file:gsub("^%./", "")
         local crate = crate_of(file)
         if not allowed[crate] then
@@ -403,7 +386,7 @@ end
 
 local function check_manifests()
     if lint:have("yq", "brew install yq", "manifests") then
-        local manifests = files_of({ "Cargo.toml" })
+        local manifests = lint:files({ "Cargo.toml" })
         table.sort(manifests)
         lint:step("manifests")
         for _, manifest in ipairs(manifests) do
@@ -453,7 +436,7 @@ local function check_sources()
         )
 
         lint:step("comment spacing")
-        for _, file in ipairs(files_of({ "*.rs", "*.lua", "*.luau", "*.sh" })) do
+        for _, file in ipairs(lint:files({ "*.rs", "*.lua", "*.luau", "*.sh" })) do
             if file:find("%.rs$") then
                 lint:comment_spacing(file, "//")
             elseif file:find("%.luau?$") then
@@ -479,7 +462,7 @@ return dev_command({
     run = function(_: unknown, _: unknown, ctx: Ctx): number
         lint = lintset.new(ctx)
         root = ctx.root
-        rs_files = files_of({ "*.rs" })
+        rs_files = lint:files({ "*.rs" })
 
         check_rust_tools()
         check_manifests()

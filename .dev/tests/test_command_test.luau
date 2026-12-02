@@ -46,9 +46,9 @@ end)
 
 t.test("the test command passes flags after -- on to nextest", function()
     local root = project({})
-    local _, code, err = testenv.command(root, { "test", "--", "--no-fail-fast" }, LOCAL)
+    local _, code, err = testenv.command(root, { "test", "--", "-j", "1", "--no-fail-fast" }, LOCAL)
     t.eq(code, 0, err)
-    t.eq(testenv.calls(root, "cargo"), { "nextest run --all-features --no-fail-fast" })
+    t.eq(testenv.calls(root, "cargo"), { "nextest run --all-features -j 1 --no-fail-fast" })
 end)
 
 t.test("the test command stops at the first failing step", function()
