@@ -5,7 +5,7 @@ mod tar;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::{fmt, vec};
 
@@ -1033,10 +1033,14 @@ enum Stage {
     Files,
     /// The bytes of an attachment file not yet written.
     File {
-        /// The file's bytes.
-        data: Vec<u8>,
+        /// The attachment's id, which names it in an error.
+        id: String,
+        /// The open file, read from where the last chunk ended.
+        file: File,
+        /// The file's length when its header was written.
+        len: u64,
         /// How many bytes are written.
-        offset: usize,
+        written: u64,
     },
     /// Every byte is out, or a step failed.
     Done,
@@ -1062,6 +1066,8 @@ pub struct Archive {
     mtime: u64,
     /// Compresses the tar stream into a buffer that each chunk empties.
     encoder: GzEncoder<Vec<u8>>,
+    /// The buffer every chunk of an attachment file is read into.
+    buffer: Vec<u8>,
     /// What the archive writes next.
     stage: Stage,
 }
@@ -1142,6 +1148,7 @@ impl Archive {
             json_written: 0,
             mtime: u64::try_from(now.timestamp()).unwrap_or(0),
             encoder: GzEncoder::new(Vec::new(), Compression::default()),
+            buffer: vec![0; CHUNK_BYTES],
             stage: Stage::Start,
             snapshot,
             lookup,
@@ -1200,29 +1207,50 @@ impl Archive {
             }
             Stage::Files => match self.files.next() {
                 Some(file) => {
-                    let data = self.snapshot.attachment(&file.id)?.ok_or_else(|| {
+                    let (handle, len) = self.snapshot.open_attachment(&file.id)?.ok_or_else(|| {
                         ArchiveError::new(format!(
                             "attachment {} was removed while the archive was written; export the board again",
                             file.id
                         ))
                     })?;
-                    let header = tar::entry_header(&file.path, data.len() as u64, self.mtime)?;
+                    let header = tar::entry_header(&file.path, len, self.mtime)?;
                     self.encoder.write_all(&header)?;
-                    self.stage = Stage::File { data, offset: 0 };
+                    self.stage = Stage::File {
+                        id: file.id,
+                        file: handle,
+                        len,
+                        written: 0,
+                    };
                 }
                 None => {
                     self.encoder.write_all(&tar::ZEROS)?;
                     self.encoder.try_finish()?;
                 }
             },
-            Stage::File { data, offset } => {
-                let end = data.len().min(offset + CHUNK_BYTES);
-                self.encoder.write_all(&data[offset..end])?;
-                if end == data.len() {
-                    self.pad(data.len() as u64)?;
+            Stage::File {
+                id,
+                mut file,
+                len,
+                written,
+            } => {
+                let read = file.read(&mut self.buffer)?;
+                let total = written + read as u64;
+                if total > len || (read == 0 && written != len) {
+                    return Err(ArchiveError::new(format!(
+                        "attachment {id} changed size while the archive was written; export the board again"
+                    )));
+                }
+                if read == 0 {
+                    self.pad(len)?;
                     self.stage = Stage::Files;
                 } else {
-                    self.stage = Stage::File { data, offset: end };
+                    self.encoder.write_all(&self.buffer[..read])?;
+                    self.stage = Stage::File {
+                        id,
+                        file,
+                        len,
+                        written: total,
+                    };
                 }
             }
             Stage::Done => {}
@@ -2319,6 +2347,105 @@ mod tests {
             .find(|(path, _)| path.ends_with("/big.bin"))
             .expect("big file");
         assert_eq!(stored.1, &big);
+    }
+
+    #[test]
+    fn archive_should_stream_an_attachment_larger_than_one_chunk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let big: Vec<u8> = (0..3 * CHUNK_BYTES + 5).map(|i| (i % 251) as u8).collect();
+
+        // Store an attachment larger than one chunk
+        let id = seeded
+            .db
+            .add_attachment(
+                &seeded.task,
+                "big.bin",
+                "application/octet-stream",
+                &big,
+                Actor::SYSTEM,
+            )
+            .expect("attachment")
+            .expect("task")
+            .id;
+
+        // Write the archive
+        let files = archive_of(&seeded);
+
+        // The file comes out whole
+        assert_eq!(files[&format!("attachments/{id}/big.bin")], big);
+    }
+
+    #[test]
+    fn archive_should_stream_an_attachment_that_fills_whole_chunks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let whole: Vec<u8> = (0..2 * CHUNK_BYTES).map(|i| (i % 251) as u8).collect();
+
+        // Store an attachment that is a whole number of chunks
+        let id = seeded
+            .db
+            .add_attachment(
+                &seeded.task,
+                "whole.bin",
+                "application/octet-stream",
+                &whole,
+                Actor::SYSTEM,
+            )
+            .expect("attachment")
+            .expect("task")
+            .id;
+
+        // Write the archive
+        let files = archive_of(&seeded);
+
+        // The file comes out whole
+        assert_eq!(files[&format!("attachments/{id}/whole.bin")], whole);
+    }
+
+    fn failure_after_resizing_the_file(resize: impl FnOnce(u64) -> u64) -> (String, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (seeded, mut archive) = seeded_archive(dir.path());
+
+        // Stop with the attachment file open
+        while !matches!(archive.stage, Stage::File { .. }) {
+            archive.step().expect("step");
+        }
+
+        // Resize the stored file
+        let stored = seeded.db.attachments_dir().join(&seeded.attachment);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(stored)
+            .expect("open");
+        let len = file.metadata().expect("metadata").len();
+        file.set_len(resize(len)).expect("resize");
+
+        // Finish the archive
+        let error = failure_of(&mut archive);
+        (seeded.attachment, error)
+    }
+
+    #[test]
+    fn archive_should_refuse_an_attachment_that_shrinks_while_written() {
+        let (attachment, error) = failure_after_resizing_the_file(|len| len - 1);
+
+        assert!(
+            error.contains("changed size while the archive was written"),
+            "{error}"
+        );
+        assert!(error.contains(&attachment), "{error}");
+    }
+
+    #[test]
+    fn archive_should_refuse_an_attachment_that_grows_while_written() {
+        let (attachment, error) = failure_after_resizing_the_file(|len| len + 1);
+
+        assert!(
+            error.contains("changed size while the archive was written"),
+            "{error}"
+        );
+        assert!(error.contains(&attachment), "{error}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::fs::File;
 use std::path::Path;
 
 use redb::{ReadOnlyDatabase, ReadTransaction, ReadableDatabase};
@@ -233,9 +234,10 @@ impl BoardSnapshot {
         self.files.exists(id)
     }
 
-    /// Returns the bytes of attachment `id`, or [`None`] when none are stored.
-    pub fn attachment(&self, id: &str) -> DbResult<Option<Vec<u8>>> {
-        self.files.read(id)
+    /// Opens attachment `id` for reading and returns it with its length, or [`None`] when none
+    /// are stored.
+    pub fn open_attachment(&self, id: &str) -> DbResult<Option<(File, u64)>> {
+        self.files.open_file(id)
     }
 }
 
