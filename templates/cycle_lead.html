@@ -5,8 +5,8 @@
 {% block shell_body %}
 <!-- Cycle & lead time report page. Full-page report (KanbanFlow parity:
      Cycle & lead time is a destination in the 15-item Reports menu); a chart
-     of the average time between two points of a task per week with a
-     moving-average trend line. -->
+     of the average time between two points of a task per week with
+     percentile or average lines. -->
 <p class="settings-hint">
   How long tasks take to get from one point to another on
   <strong>{{ board_name }}</strong>: the page measures from the point you
@@ -23,7 +23,7 @@
     <div id="cycle-lead-chart" class="chart-host" role="group" aria-label="Cycle and lead time chart"></div>
     <div class="chart-legend">
       <button type="button" class="chart-legend-item" data-series="metric" aria-pressed="true"><span class="chart-legend-dot chart-legend-green"></span>Time from one point to another</button>
-      <button type="button" class="chart-legend-item" data-series="trend" aria-pressed="true"><span class="chart-legend-line chart-legend-trend"></span>Trend (moving average)</button>
+      <button type="button" class="chart-legend-item" data-series="lines" aria-pressed="true"><span class="chart-legend-line chart-legend-trend"></span><span id="cycle-lead-lines-name">Moving percentiles</span></button>
     </div>
     <p id="cycle-lead-status" class="settings-hint" role="status"></p>
   </div>

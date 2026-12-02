@@ -18664,9 +18664,8 @@ fn modal_colors(db: &AccountDb, board_id: &str) -> Result<Vec<ColorView>, AppErr
         .collect())
 }
 
-/// Cycle & lead time report page: average cycle/lead time per week as a line chart with a
-/// moving-average trend (KanbanFlow's Cycle & lead time chart). Renders client-side from the shared
-/// export-data dataset.
+/// Cycle & lead time report page: average cycle/lead time per week as a line chart with percentile
+/// or average lines (KanbanFlow's Cycle & lead time chart). Draws the report the server computes.
 #[derive(Template)]
 #[template(path = "cycle_lead.html")]
 struct CycleLeadTemplate {

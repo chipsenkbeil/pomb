@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
-use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc, Weekday};
 use chrono_tz::America::{Chicago, Sao_Paulo};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -720,7 +720,6 @@ impl CycleWire {
 struct SeenWeek {
     start: String,
     span: f64,
-    trend: f64,
     n: usize,
 }
 
@@ -743,9 +742,6 @@ struct SeenCycle {
 fn cycle_wire(body: &impl serde::Serialize) -> SpanWire {
     let seen: SeenCycle =
         serde_json::from_value(serde_json::to_value(body).expect("serialize")).expect("cycle");
-    let spans: Vec<f64> = seen.weeks.iter().map(|week| week.span).collect();
-    let trend: Vec<f64> = seen.weeks.iter().map(|week| week.trend).collect();
-    assert_eq!(trend, cycle_lead::moving_average(&spans));
     SpanWire {
         completed: seen.completed,
         weeks: seen
@@ -1027,6 +1023,12 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
     // Narrow by each filter, and let the weekly average follow
     let built = cycle_report(&rows, json!({"user": "u1"}));
     assert_eq!(ids(&built), ["p", "r"]);
+    let static_p50 = |params: Value| built_p50(&cycle_report(&rows, params));
+    assert_eq!(static_p50(json!({"lines": "static"})), json!(4.0));
+    assert_eq!(
+        static_p50(json!({"lines": "static", "user": "u1"})),
+        json!(2.0)
+    );
     assert_eq!(cycle_week(&built, "2026-10-05")["span"], json!(8.0));
     assert_eq!(built["completed"], 2);
     let built = cycle_report(&rows, json!({"color": "blue"}));
@@ -1047,21 +1049,191 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
     assert!(CycleQuery::new(&bad, instant("2026-10-12T12:00:00Z")).is_err());
 }
 
+#[must_use]
+fn built_p50(built: &Value) -> Value {
+    built["lines"][0]["p50"].clone()
+}
+
+#[must_use]
+fn spans_rows(spans: &[(&str, i64)]) -> ReportRows {
+    let mut rows = flow_rows();
+    rows.tasks = spans
+        .iter()
+        .enumerate()
+        .map(|(at, (done, days))| {
+            let done = instant(done);
+            history_task(&json!({
+                "id": format!("t{at}"), "column_id": "done",
+                "created_at": (done - TimeDelta::days(*days)).to_rfc3339(),
+                "completed_at": done.to_rfc3339(), "history": [],
+            }))
+        })
+        .collect();
+    rows
+}
+
+#[must_use]
+fn line_values(built: &Value, day: &str, keys: &[&str]) -> Vec<Value> {
+    let point = built["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .find(|line| line["day"] == day)
+        .expect("day");
+    keys.iter().map(|key| point[*key].clone()).collect()
+}
+
 #[test]
-fn moving_average_should_match_the_js_golden() {
-    #[derive(Deserialize)]
-    struct Series {
-        input: Vec<f64>,
-        expected: Vec<f64>,
+fn cycle_lead_lines_should_match_a_hand_computed_example() {
+    // End one task on each of ten days, with spans that are not in order
+    let rows = spans_rows(&[
+        ("2026-10-01T12:00:00Z", 3),
+        ("2026-10-02T12:00:00Z", 9),
+        ("2026-10-03T12:00:00Z", 1),
+        ("2026-10-04T12:00:00Z", 7),
+        ("2026-10-05T12:00:00Z", 5),
+        ("2026-10-06T12:00:00Z", 10),
+        ("2026-10-07T12:00:00Z", 2),
+        ("2026-10-08T12:00:00Z", 8),
+        ("2026-10-09T12:00:00Z", 4),
+        ("2026-10-10T12:00:00Z", 6),
+    ]);
+    let period = |lines: &str| {
+        cycle_report(
+            &rows,
+            json!({"period": "custom", "from": "2026-10-01", "to": "2026-10-10",
+                "lines": lines, "window": "7"}),
+        )
+    };
+    let percentiles = ["p50", "p85", "p95"];
+    let ranks = |p50: f64, p85: f64, p95: f64| vec![json!(p50), json!(p85), json!(p95)];
+
+    // Take the 5th, 9th and 10th of the ten spans on every day with the static lines
+    let built = period("static");
+    assert_eq!(built["lines"].as_array().expect("lines").len(), 10);
+    for day in ["2026-10-01", "2026-10-05", "2026-10-10"] {
+        assert_eq!(
+            line_values(&built, day, &percentiles),
+            ranks(5.0, 9.0, 10.0),
+            "{day}"
+        );
     }
-    let cases: Vec<Series> = serde_json::from_str(include_str!(
-        "../../tests/golden/reports/moving_average_golden.json"
-    ))
-    .expect("golden");
-    assert_eq!(cases.len(), 8);
-    for case in cases {
-        assert_eq!(cycle_lead::moving_average(&case.input), case.expected);
+
+    // Take the nearest rank of the spans in the 7 days that end with the day
+    let built = period("moving");
+    let moving = |day: &str| line_values(&built, day, &percentiles);
+    assert_eq!(moving("2026-10-01"), ranks(3.0, 3.0, 3.0));
+    assert_eq!(moving("2026-10-02"), ranks(3.0, 9.0, 9.0));
+    assert_eq!(moving("2026-10-07"), ranks(5.0, 9.0, 10.0));
+    assert_eq!(moving("2026-10-08"), ranks(7.0, 9.0, 10.0));
+    assert_eq!(moving("2026-10-10"), ranks(6.0, 8.0, 10.0));
+    assert_eq!(built["lines"][0].get("mean"), None);
+
+    // Average the spans in the same window
+    let built = period("average");
+    let mean = |day: &str| line_values(&built, day, &["mean"]);
+    assert_eq!(mean("2026-10-02"), [json!(6.0)]);
+    assert_eq!(mean("2026-10-04"), [json!(5.0)]);
+    assert_eq!(mean("2026-10-10"), [json!(6.0)]);
+    assert_eq!(built["lines"][0].get("p50"), None);
+
+    // Move the lines by default, over 30 days
+    let built = cycle_report(
+        &rows,
+        json!({"period": "custom", "from": "2026-10-01", "to": "2026-10-10"}),
+    );
+    assert_eq!(
+        line_values(&built, "2026-10-10", &percentiles),
+        ranks(5.0, 9.0, 10.0)
+    );
+
+    // Leave a day null when the window holds no span
+    let rows = spans_rows(&[("2026-10-01T12:00:00Z", 3)]);
+    let built = cycle_report(
+        &rows,
+        json!({"period": "custom", "from": "2026-10-01", "to": "2026-10-10",
+            "lines": "moving", "window": "7"}),
+    );
+    assert_eq!(line_values(&built, "2026-10-07", &["p50"]), [json!(3.0)]);
+    assert_eq!(
+        line_values(&built, "2026-10-08", &percentiles),
+        vec![Value::Null; 3]
+    );
+}
+
+#[test]
+fn cycle_lead_lines_should_reach_back_before_the_period_and_stop_at_today() {
+    let percentiles = ["p50", "p95"];
+
+    // Let a moving window hold a span from before the period, and a static line never
+    let rows = spans_rows(&[("2026-09-30T12:00:00Z", 8), ("2026-10-01T12:00:00Z", 2)]);
+    let period = |lines: &str| {
+        cycle_report(
+            &rows,
+            json!({"period": "custom", "from": "2026-10-01", "to": "2026-10-03",
+                "lines": lines, "window": "7"}),
+        )
+    };
+    assert_eq!(
+        line_values(&period("moving"), "2026-10-01", &percentiles),
+        [json!(2.0), json!(8.0)]
+    );
+    assert_eq!(
+        line_values(&period("static"), "2026-10-01", &percentiles),
+        [json!(2.0), json!(2.0)]
+    );
+
+    // Give a day after today no value, in the week that runs past it
+    let rows = spans_rows(&[("2026-10-10T12:00:00Z", 3)]);
+    let built = cycle_report(&rows, json!({"lines": "static", "window": "7"}));
+    assert_eq!(line_values(&built, "2026-10-12", &["p50"]), [json!(3.0)]);
+    assert_eq!(line_values(&built, "2026-10-13", &["p50"]), [Value::Null]);
+    assert_eq!(line_values(&built, "2026-10-18", &["p50"]), [Value::Null]);
+    let average = cycle_report(&rows, json!({"lines": "average"}));
+    assert_eq!(
+        line_values(&average, "2026-10-13", &["mean"]),
+        [Value::Null]
+    );
+
+    // Count a span that ends at 23:30 Chicago time on the day it ends there, not the next UTC day
+    let rows = spans_rows(&[("2026-10-10T04:30:00Z", 3)]);
+    let built = cycle_report(
+        &rows,
+        json!({"tz": "America/Chicago", "period": "custom", "from": "2026-10-09",
+            "to": "2026-10-09", "lines": "moving"}),
+    );
+    assert_eq!(line_values(&built, "2026-10-09", &["p50"]), [json!(3.0)]);
+}
+
+#[test]
+fn cycle_lead_query_should_refuse_a_window_outside_7_to_90_days() {
+    let now = instant("2026-10-12T12:00:00Z");
+    let refusal = |params: Value| {
+        CycleQuery::new(&query_params(params), now)
+            .expect_err("refused")
+            .to_string()
+    };
+
+    // Refuse a window outside the bounds and one that is not a number
+    for window in ["6", "91", "0", "-7", "week", "7.5"] {
+        assert_eq!(
+            refusal(json!({"window": window})),
+            "window must be a number of days from 7 to 90",
+            "{window}"
+        );
     }
+
+    // Accept both bounds and an empty window
+    for window in ["7", "90", ""] {
+        let params = query_params(json!({"window": window}));
+        assert!(CycleQuery::new(&params, now).is_ok(), "{window}");
+    }
+
+    // Refuse lines that are none of the three
+    assert_eq!(
+        refusal(json!({"lines": "daily"})),
+        "lines must be moving, static or average"
+    );
 }
 
 #[test]

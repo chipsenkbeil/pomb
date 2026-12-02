@@ -3,6 +3,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::column_history::Bands;
+use super::monte_carlo::percentile;
 use super::throughput::{Bucket, Window, bucket_starts};
 use super::{
     Filter, LocalCalendar, QueryError, ReportParams, ReportRows, parse_ms, parse_zone, stamp,
@@ -11,6 +12,15 @@ use crate::models::{HistoryKind, TaskRow, WeekStart};
 
 /// Days in a week.
 const DAYS_PER_WEEK: u64 = 7;
+
+/// The fewest days a trailing window may hold.
+const MIN_TRAILING_DAYS: u64 = 7;
+
+/// The most days a trailing window may hold.
+const MAX_TRAILING_DAYS: u64 = 90;
+
+/// The days of a trailing window when the request names none.
+const DEFAULT_TRAILING_DAYS: u64 = 30;
 
 /// Milliseconds in a day.
 const MS_PER_DAY: f64 = 86_400_000.0;
@@ -58,6 +68,55 @@ impl SpanTo {
     }
 }
 
+/// What the lines of a cycle and lead time report summarize.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Lines {
+    /// The percentiles of the spans that ended in the trailing window of each day.
+    Moving,
+    /// The percentiles of every span of the period, the same on each day.
+    Static,
+    /// The mean of the spans that ended in the trailing window of each day.
+    Average,
+}
+
+impl Lines {
+    /// Returns the lines the query value names, [`Lines::Moving`] for none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when the value names no lines.
+    fn parse(name: Option<&str>) -> Result<Self, QueryError> {
+        match name {
+            None | Some("" | "moving") => Ok(Self::Moving),
+            Some("static") => Ok(Self::Static),
+            Some("average") => Ok(Self::Average),
+            Some(_) => Err(QueryError(
+                "lines must be moving, static or average".to_string(),
+            )),
+        }
+    }
+}
+
+/// Returns the days of the trailing window the query value names, 30 for none.
+///
+/// # Errors
+///
+/// Returns [`QueryError`] when the value is not a number from 7 to 90.
+fn parse_trailing(value: Option<&str>) -> Result<u64, QueryError> {
+    match value {
+        None | Some("") => Ok(DEFAULT_TRAILING_DAYS),
+        Some(days) => days
+            .parse::<u64>()
+            .ok()
+            .filter(|days| (MIN_TRAILING_DAYS..=MAX_TRAILING_DAYS).contains(days))
+            .ok_or_else(|| {
+                QueryError(format!(
+                    "window must be a number of days from {MIN_TRAILING_DAYS} to {MAX_TRAILING_DAYS}"
+                ))
+            }),
+    }
+}
+
 /// What a cycle and lead time request asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CycleQuery {
@@ -74,6 +133,10 @@ pub(crate) struct CycleQuery {
     window: Window,
     /// The member, color, label and swimlane filters.
     filter: Filter,
+    /// What the lines summarize.
+    lines: Lines,
+    /// The days a moving or average line looks back over, the day itself included.
+    trailing: u64,
 }
 
 impl CycleQuery {
@@ -81,8 +144,8 @@ impl CycleQuery {
     ///
     /// # Errors
     ///
-    /// Returns [`QueryError`] when a name or day is not valid, or the period reaches back more
-    /// than 3 years or starts after today.
+    /// Returns [`QueryError`] when a name, day, lines value or window is not valid, or the period
+    /// reaches back more than 3 years or starts after today.
     pub(crate) fn new(params: &ReportParams, now: DateTime<Utc>) -> Result<Self, QueryError> {
         let query = Self {
             calendar: LocalCalendar::new(parse_zone(params)?),
@@ -91,6 +154,8 @@ impl CycleQuery {
             to: SpanTo::parse(params.span_to.as_deref()),
             window: Window::parse(params)?,
             filter: Filter::for_flow(params)?,
+            lines: Lines::parse(params.lines.as_deref())?,
+            trailing: parse_trailing(params.window.as_deref())?,
         };
 
         // Refuse a period no first day of the week can make valid
@@ -110,10 +175,54 @@ pub(crate) struct CycleWeek {
     /// The mean days from the start of a task's span to its end, for the tasks that reached the end
     /// in the week. Zero for a week with none.
     span: f64,
-    /// The `span` of the week averaged with the weeks beside it, which draws the trend line.
-    trend: f64,
     /// The tasks that reached the end of their span in the week.
     n: usize,
+}
+
+/// One day of the lines the chart draws. A field is null for a day with no span to summarize.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum CycleLine {
+    /// A day of the `moving` or `static` lines, with the days at each percentile of the spans.
+    Percentiles {
+        /// The day as `YYYY-MM-DD`, in the zone of the request.
+        day: String,
+        /// The 50th percentile by the nearest-rank rule.
+        p50: Option<f64>,
+        /// The 85th percentile by the nearest-rank rule.
+        p85: Option<f64>,
+        /// The 95th percentile by the nearest-rank rule.
+        p95: Option<f64>,
+    },
+    /// A day of the `average` line.
+    Mean {
+        /// The day as `YYYY-MM-DD`, in the zone of the request.
+        day: String,
+        /// The mean days of the spans in the trailing window.
+        mean: Option<f64>,
+    },
+}
+
+impl CycleLine {
+    /// Returns the percentile line of `day` over `sorted`, which runs from the shortest span up.
+    #[must_use]
+    fn percentiles(day: NaiveDate, sorted: &[f64]) -> Self {
+        Self::Percentiles {
+            day: day.format("%Y-%m-%d").to_string(),
+            p50: percentile(sorted, 50),
+            p85: percentile(sorted, 85),
+            p95: percentile(sorted, 95),
+        }
+    }
+
+    /// Returns the mean line of `day` over `spans`.
+    #[must_use]
+    fn mean(day: NaiveDate, spans: &[f64]) -> Self {
+        Self::Mean {
+            day: day.format("%Y-%m-%d").to_string(),
+            mean: (!spans.is_empty()).then(|| spans.iter().sum::<f64>() / spans.len() as f64),
+        }
+    }
 }
 
 /// A task that reached the end of its span inside the period.
@@ -138,6 +247,9 @@ pub(crate) struct CycleLead {
     weeks: Vec<CycleWeek>,
     /// The tasks that reached the end of their span inside the period, in board order.
     tasks: Vec<CycleTask>,
+    /// One point for each day of the period, oldest first, which draws the percentile or average
+    /// lines the request chose with `lines` and `window`.
+    lines: Vec<CycleLine>,
     /// The tasks that reached the end of their span at any time, the ones outside the period
     /// included.
     completed: usize,
@@ -251,6 +363,7 @@ pub(crate) fn build(
     // Put each task in the week its span ended in, and drop the ones outside the period
     let mut sums = vec![(0.0, 0_usize); starts.len()];
     let mut tasks = Vec::new();
+    let mut ended = Vec::new();
     for task in &measured {
         if !(from..to).contains(&task.to) {
             continue;
@@ -263,6 +376,7 @@ pub(crate) fn build(
             sum.0 += days;
             sum.1 += 1;
         }
+        ended.push((task.to, days));
         tasks.push(CycleTask {
             id: task.id.clone(),
             name: task.name.clone(),
@@ -272,12 +386,26 @@ pub(crate) fn build(
         });
     }
 
-    // Average each week, and smooth the averages into the trend
+    // Average each week
     let spans: Vec<f64> = sums
         .iter()
         .map(|(sum, n)| if *n == 0 { 0.0 } else { sum / *n as f64 })
         .collect();
-    let trend = moving_average(&spans);
+
+    // Summarize the spans of each day of the period, as the chosen lines say. A moving window may
+    // reach back before the period, so it sees every span that ended before the period's end.
+    let mut reach: Vec<(i64, f64)> = measured
+        .iter()
+        .filter(|task| task.to < to)
+        .map(|task| (task.to, task.days()))
+        .collect();
+    reach.sort_by_key(|(at, _)| *at);
+    let points = LinePoints {
+        days: range.first.iter_days().take_while(|day| *day <= last_day),
+        today: range.last,
+        period: ended.iter().map(|(_, span)| *span).collect(),
+        reach,
+    };
     Ok(CycleLead {
         weeks: starts
             .iter()
@@ -285,23 +413,67 @@ pub(crate) fn build(
             .map(|(at, start)| CycleWeek {
                 start: start.format("%Y-%m-%d").to_string(),
                 span: spans[at],
-                trend: trend[at],
                 n: sums[at].1,
             })
             .collect(),
         tasks,
+        lines: lines(points, query),
         completed: measured.len(),
     })
 }
 
-/// Returns each value averaged with its neighbours on both sides. A value at an edge averages the
-/// ones it has.
+/// What the lines of a report are drawn from.
+struct LinePoints<I> {
+    /// The days to give a point to.
+    days: I,
+    /// The last day that is not after today, which is the last day a point holds a value on.
+    today: NaiveDate,
+    /// The spans that ended inside the period.
+    period: Vec<f64>,
+    /// The spans that ended before the period's end with the instant each one ended at, in order of
+    /// that instant.
+    reach: Vec<(i64, f64)>,
+}
+
+/// Returns the line point of each of the days of `points`, as `query` asks.
 #[must_use]
-pub(crate) fn moving_average(values: &[f64]) -> Vec<f64> {
-    (0..values.len())
-        .map(|at| {
-            let window = &values[at.saturating_sub(1)..(at + 2).min(values.len())];
-            window.iter().sum::<f64>() / window.len() as f64
-        })
-        .collect()
+fn lines(
+    points: LinePoints<impl Iterator<Item = NaiveDate>>,
+    query: &CycleQuery,
+) -> Vec<CycleLine> {
+    let LinePoints {
+        days,
+        today,
+        mut period,
+        reach: ended,
+    } = points;
+    period.sort_by(f64::total_cmp);
+    let back = Days::new(query.trailing - 1);
+    days.map(|day| {
+        if day > today {
+            return match query.lines {
+                Lines::Average => CycleLine::mean(day, &[]),
+                Lines::Moving | Lines::Static => CycleLine::percentiles(day, &[]),
+            };
+        }
+        if query.lines == Lines::Static {
+            return CycleLine::percentiles(day, &period);
+        }
+
+        // Take the spans that ended in the window that ends with the day
+        let first = query
+            .calendar
+            .day_start(day.checked_sub_days(back).unwrap_or(day))
+            .timestamp_millis();
+        let last = query.calendar.day_end(day).timestamp_millis();
+        let begin = ended.partition_point(|(at, _)| *at < first);
+        let end = ended.partition_point(|(at, _)| *at < last);
+        let mut inside: Vec<f64> = ended[begin..end].iter().map(|(_, span)| *span).collect();
+        if query.lines == Lines::Average {
+            return CycleLine::mean(day, &inside);
+        }
+        inside.sort_by(f64::total_cmp);
+        CycleLine::percentiles(day, &inside)
+    })
+    .collect()
 }

@@ -272,6 +272,14 @@ pub(crate) struct ReportParams {
     /// For `cycle-lead`, where a task's span ends: `done` (the default) for its completion, or the
     /// id of a column, for its first arrival there at or after the start of the span.
     span_to: Option<String>,
+    /// For `cycle-lead`, the lines the chart draws: `moving` (the default) for the 50th, 85th and
+    /// 95th percentiles of the spans that ended in the trailing window of each day, `static` for
+    /// the percentiles of the whole period on every day, or `average` for the mean of the trailing
+    /// window.
+    lines: Option<String>,
+    /// For `cycle-lead`, the days the `moving` and `average` lines look back over, from 7 to 90.
+    /// 30 by default.
+    window: Option<String>,
     /// For `burndown`, the first day of the chart as `YYYY-MM-DD`, on or before today and within
     /// 3 years of it. For `monte-carlo`, the day the forecast starts, today when absent.
     start: Option<String>,
@@ -1134,7 +1142,10 @@ impl Plan {
 /// and the tasks behind them. `span_from` picks where the span starts (the task's creation, its
 /// first move, or its first arrival in a column) and `span_to` where it ends (its completion, or
 /// its first arrival in a column after the start). A task with no such point is skipped, and the
-/// report keeps the tasks whose span ends in the period. `user`, `color`, `label`, `labels`,
+/// report keeps the tasks whose span ends in the period. `lines` and `window` add a point for each
+/// day of the period up to today, with the percentiles or the mean of the spans that ended in the
+/// trailing window of the day (a window may reach back before the period), or of the whole period
+/// for static percentiles. `user`, `color`, `label`, `labels`,
 /// `label_mode` and `swimlane` narrow the tasks, and the weeks run from the account's first day of
 /// the week in the zone `tz` names.
 ///

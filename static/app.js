@@ -13998,7 +13998,7 @@
       if (c.type === 'date' || c.type === 'number') {
         return '<label' + whenAttrs(c, values) + '>' + escapeHtml(c.label) + '<input type="' + c.type +
           '" id="' + id + '" data-control="' + escapeHtml(c.id) + '"' +
-          (c.type === 'number' ? ' min="1" max="' + c.max + '"' : '') +
+          (c.type === 'number' ? ' min="' + (c.min || 1) + '" max="' + c.max + '"' : '') +
           ' value="' + escapeHtml(values[c.id] || '') + '"></label>';
       }
       html = '<label' + whenAttrs(c, values) + '>' + escapeHtml(c.label) + '<select id="' + id +
@@ -14318,8 +14318,8 @@
   })();
 
   // Cycle & lead time report page. The average days between two points of
-  // a task per week of the chosen period, with a 3-week moving-average trend
-  // line and a dot per task. The server computes the weeks, the trend and
+  // a task per week of the chosen period, with percentile or average lines
+  // and a dot per task. The server computes the weeks, the lines and
   // each task's span and the page draws them. Created to any done column is
   // the lead time, and the first column move to any done column is the
   // cycle time.
@@ -14329,6 +14329,16 @@
     const FROM_CREATED = 'created';
     const FROM_FIRST_MOVE = 'first-move';
     const TO_DONE = 'done';
+    const LINES = Object.freeze({ MOVING: 'moving', STATIC: 'static', AVERAGE: 'average' });
+    const MIN_WINDOW_DAYS = 7;
+    const MAX_WINDOW_DAYS = 90;
+    const DEFAULT_WINDOW_DAYS = 30;
+    const LINE_NAMES = Object.freeze({ p50: '50th', p85: '85th', p95: '95th' });
+    const LINES_TEXT = Object.freeze({
+      [LINES.MOVING]: 'Moving percentiles',
+      [LINES.STATIC]: 'Static percentiles',
+      [LINES.AVERAGE]: 'Average',
+    });
     var hidden = {};
 
     function qs(id) { return document.getElementById(id); }
@@ -14346,7 +14356,7 @@
           return new Date(+parts[0], +parts[1] - 1, +parts[2]);
         }),
         avg: report.weeks.map((w) => ({ span: w.span, n: w.n })),
-        trend: report.weeks.map((w) => w.trend),
+        lines: report.lines,
         tasks: report.tasks.map((t) => {
           return {
             id: t.id,
@@ -14370,13 +14380,25 @@
       }, {
         id: 'spanTo', label: 'To', value: TO_DONE,
         options: [{ value: TO_DONE, text: 'Any done column' }].concat(columns),
+      }, {
+        id: 'lines', label: 'Lines', value: LINES.MOVING,
+        options: [
+          { value: LINES.MOVING, text: LINES_TEXT[LINES.MOVING] },
+          { value: LINES.STATIC, text: LINES_TEXT[LINES.STATIC] },
+          { value: LINES.AVERAGE, text: LINES_TEXT[LINES.AVERAGE] },
+        ],
+      }, {
+        id: 'window', label: 'Window in days', type: 'number', min: MIN_WINDOW_DAYS, max: MAX_WINDOW_DAYS,
+        value: String(DEFAULT_WINDOW_DAYS),
       }].concat(ThroughputPage.periodControls(now))
         .concat(ReportFilter.taskControls(data));
     };
 
     const reportParams = (values) => {
       const period = ThroughputPage.PERIOD;
-      return Object.assign({ span_from: values.spanFrom, span_to: values.spanTo },
+      return Object.assign({
+        span_from: values.spanFrom, span_to: values.spanTo, lines: values.lines, window: values.window,
+      },
         ReportFetch.period(values, period.ABSOLUTE, period.RELATIVE),
         ReportFetch.user(values.user), ReportFetch.filters(values));
     };
@@ -14404,15 +14426,59 @@
       return out;
     }
 
+    const lineKeys = (lines) => {
+      return lines.length && 'mean' in lines[0] ? ['mean'] : ['p50', 'p85', 'p95'];
+    };
+
+    const lineX = (data, day, x) => {
+      const parts = day.split('-');
+      const at = new Date(+parts[0], +parts[1] - 1, +parts[2]).getTime();
+      const n = data.starts.length;
+      return x(Math.min(n - 1, Math.max(0, (at - data.starts[0].getTime()) / (n * WEEK_MS) * (n - 1))));
+    };
+
+    const linesSvg = (data, keys, x, y) => {
+      let svg = '';
+      keys.forEach((key) => {
+        let run = [];
+        let end = null;
+        const flush = () => {
+          if (run.length) {
+            svg += '<polyline points="' + run.join(' ') + '" class="chart-trend" data-line="' + key +
+              '" fill="none"/>';
+          }
+          run = [];
+        };
+        data.lines.forEach((line) => {
+          const v = line[key];
+          if (v === null || v === undefined) {
+            flush();
+            return;
+          }
+          end = { x: lineX(data, line.day, x), y: y(v), v: v };
+          run.push(end.x.toFixed(1) + ',' + end.y.toFixed(1));
+        });
+        flush();
+        if (LINE_NAMES[key] && end) {
+          svg += '<text x="' + (end.x + 6).toFixed(1) + '" y="' + (end.y + 4).toFixed(1) +
+            '" class="chart-line-label" data-line-label="' + key + '">' + LINE_NAMES[key] + ' ' +
+            escapeHtml(fmtDays(end.v)) + '</text>';
+        }
+      });
+      return svg;
+    };
+
     function chartSvg(data, view) {
       var hidden = view.hidden;
       var tasks = data.tasks || [];
-      var W = 720, H = 300, padL = 52, padR = 32, padT = 16, padB = 34;
+      var W = 720, H = 300, padL = 52, padR = 100, padT = 16, padB = 34;
       var innerW = W - padL - padR, innerH = H - padT - padB;
       const vals = data.avg.map((a) => a.span);
-      const trend = data.trend;
+      const lines = data.lines || [];
+      const keys = lineKeys(lines);
       var max = 1;
-      vals.concat(trend).forEach(function (v) { if (v > max) max = v; });
+      vals.forEach((v) => { if (v > max) max = v; });
+      lines.forEach((line) => keys.forEach((key) => { if (line[key] > max) max = line[key]; }));
       tasks.forEach(function (tk) { if (tk.span > max) max = tk.span; });
       max = Math.ceil(max / 10) * 10 || 10;
 
@@ -14439,13 +14505,7 @@
           '" text-anchor="middle" class="chart-tick">' +
           escapeHtml(ReportChart.shortDate(data.starts[i])) + '</text>';
       }
-      if (!hidden.trend) {
-        var tp = [];
-        for (j = 0; j < n; j++) {
-          tp.push(x(j).toFixed(1) + ',' + y(trend[j]).toFixed(1));
-        }
-        svg += '<polyline points="' + tp.join(' ') + '" class="chart-trend" fill="none"/>';
-      }
+      if (!hidden.lines) svg += linesSvg(data, keys, x, y);
       if (!hidden.metric) {
         var pts = [];
         for (j = 0; j < n; j++) {
@@ -14478,7 +14538,9 @@
       if (lastData) renderChart(lastData);
     }
 
-    const draw = (report) => {
+    const draw = (report, lines) => {
+      const name = qs('cycle-lead-lines-name');
+      if (name) name.textContent = LINES_TEXT[lines] || LINES_TEXT[LINES.MOVING];
       lastData = fromReport(report);
       renderChart(lastData);
       const total = report.tasks.length;
@@ -14517,7 +14579,7 @@
       }).then((data) => {
         const state = ReportFilter.open(qs('report-filter'), controls(data, new Date()), (values) => {
           load(reportParams(values), {
-            render: draw,
+            render: (report) => draw(report, values.lines),
             invalid: invalid,
             error: (err) => setStatus('Could not load the report: ' + err.message),
           });

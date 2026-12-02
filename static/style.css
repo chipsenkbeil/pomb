@@ -4797,12 +4797,16 @@ body.dark #timer-pill.timer-pill--idle { color: var(--on-color); }
   border-radius: 2px;
 }
 
-/* Cycle & lead time report — moving-average trend line (dashed gray,
-   matching KanbanFlow's "Trend (moving average)" series). */
+/* Cycle & lead time report: percentile and average lines (dashed gray). */
 .chart-trend {
   stroke: var(--chart-gray);
   stroke-width: 2;
   stroke-dasharray: 6 4;
+}
+
+.chart-line-label {
+  fill: var(--text-gray);
+  font-size: 11px;
 }
 
 /* Cycle & lead time report — legend under the chart. */
