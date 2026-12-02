@@ -2,8 +2,8 @@ use chrono::Utc;
 use redb::{ReadableTable, WriteTransaction};
 
 use super::{
-    ACCOUNT_SETTINGS, BOARDS, COLUMNS, Db, DbResult, MAX_HISTORY_TEXT_CHARS, NOTIFICATIONS,
-    cut_text, read_in,
+    ACCOUNT_SETTINGS, BOARDS, COLUMNS, Db, DbContext, DbResult, MAX_HISTORY_TEXT_CHARS, META,
+    NOTIFICATIONS, cut_text, read_in,
 };
 use crate::models::{
     AccountId, Actor, ActorKind, BoardRow, ColumnRow, NotificationKind, NotificationRow, Settings,
@@ -43,6 +43,12 @@ pub struct NotificationPage {
     pub next_before: Option<u64>,
     /// How many notifications the account has not read, across every page.
     pub unread: usize,
+}
+
+/// Returns the key in [`META`] of the highest sequence number handed out to `account`, which
+/// never decreases while the account exists.
+fn seq_meta_key(account: &str) -> String {
+    format!("notification_seq|{account}")
 }
 
 /// Returns the key of notification `seq` of `account`.
@@ -113,12 +119,21 @@ fn txn_append(txn: &WriteTransaction, account: &str, rows: &[NotificationRow]) -
     }
     let mut table = txn.open_table(NOTIFICATIONS)?;
     let (first, last) = account_keys(account);
+    let mut meta = txn
+        .open_table(META)
+        .context("Failed to open the meta table")?;
+    let meta_key = seq_meta_key(account);
+    let issued = meta
+        .get(meta_key.as_str())
+        .context("Failed to read the notification sequence")?
+        .map_or(0, |value| value.value());
     let mut seq = table
         .range(first.as_str()..=last.as_str())?
         .next_back()
         .transpose()?
         .and_then(|(key, _)| seq_of(key.value()))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(issued);
     for row in rows {
         seq += 1;
         let raw = serde_json::to_vec(row)?;
@@ -130,6 +145,8 @@ fn txn_append(txn: &WriteTransaction, account: &str, rows: &[NotificationRow]) -
             table.remove(notification_key(account, dropped).as_str())?;
         }
     }
+    meta.insert(meta_key.as_str(), seq)
+        .context("Failed to store the notification sequence")?;
     Ok(())
 }
 
@@ -216,6 +233,10 @@ pub(crate) fn txn_remove_notifications(txn: &WriteTransaction, account: &str) ->
     for key in keys {
         table.remove(key.as_str())?;
     }
+    txn.open_table(META)
+        .context("Failed to open the meta table")?
+        .remove(seq_meta_key(account).as_str())
+        .context("Failed to clear the notification sequence")?;
     Ok(())
 }
 
@@ -660,6 +681,55 @@ mod tests {
         let page = fx.page(None, MAX_NOTIFICATIONS_PER_ACCOUNT + 1);
         assert_eq!(page.items.len(), MAX_NOTIFICATIONS_PER_ACCOUNT);
         assert_eq!(page.items.last().map(|(seq, _)| *seq), Some(2));
+    }
+
+    #[test]
+    fn a_notification_id_should_not_be_reused_after_the_newest_is_dismissed() {
+        let fx = fixture();
+        let task = fx.followed();
+        fx.comment(&task, TOKEN);
+        fx.comment(&task, TOKEN);
+        assert_eq!(
+            fx.db.delete_notification(&fx.owner, 2).expect("delete"),
+            Some(1)
+        );
+        fx.comment(&task, TOKEN);
+        assert_eq!(seqs(&fx.page(None, 10)), [3, 1]);
+    }
+
+    #[test]
+    fn a_notification_id_should_not_be_reused_after_every_notification_is_cleared() {
+        let fx = fixture();
+        let task = fx.followed();
+        fx.comment(&task, TOKEN);
+        fx.comment(&task, TOKEN);
+        fx.db
+            .delete_all_notifications(&fx.owner)
+            .expect("delete all");
+        fx.comment(&task, TOKEN);
+        assert_eq!(seqs(&fx.page(None, 10)), [3]);
+    }
+
+    #[test]
+    fn deleting_an_account_should_leave_no_notification_sequence_key() {
+        let fx = fixture();
+        let board = fx.db.create_board(&fx.other, "Theirs").expect("board");
+        let row = fx.db.board(&board).expect("read").expect("board");
+        fx.db
+            .notify(Change::BoardDeleted(&row), TOKEN)
+            .expect("notify");
+        let key = seq_meta_key(fx.other.as_str());
+        let held = |fx: &Fixture| {
+            let txn = fx.db.db.begin_read().expect("read");
+            let table = txn.open_table(META).expect("meta");
+            table
+                .get(key.as_str())
+                .expect("get")
+                .map(|value| value.value())
+        };
+        assert_eq!(held(&fx), Some(1));
+        fx.db.delete_member(fx.other.as_str()).expect("delete");
+        assert_eq!(held(&fx), None);
     }
 
     #[test]
