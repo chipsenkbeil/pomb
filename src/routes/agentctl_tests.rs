@@ -15501,6 +15501,53 @@ async fn time_entries_json_should_name_the_parent_token() {
 }
 
 #[tokio::test]
+async fn time_log_should_show_child_and_parent() {
+    let (_dir, fx) = fixture();
+    let (_, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["tasks.read", "time.write"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+    let uri = format!("/api/tasks/{task}/time");
+    let (status, text) = bearer_json(&fx, &kid, "POST", &uri, json!({"minutes": 5})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Both pages show the child beside its lead
+    for page in ["time-log-view", "time"] {
+        let uri = format!("/api/tasks/{task}/{page}");
+        let (status, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(
+            html.contains(r#"<span class="entry-token">kid &lt;- lead</span>"#),
+            "{page}: {html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn time_log_should_show_a_plain_token_alone() {
+    let (_dir, fx) = fixture();
+    let (_, plain) = token_record(&fx, "plain", AuthScope::Work);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let uri = format!("/api/tasks/{task}/time");
+    let (status, text) = bearer_json(&fx, &plain, "POST", &uri, json!({"minutes": 7})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Both pages show the name with no arrow
+    for page in ["time-log-view", "time"] {
+        let uri = format!("/api/tasks/{task}/{page}");
+        let (status, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(
+            html.contains(r#"<span class="entry-token">plain</span>"#),
+            "{page}: {html}"
+        );
+        assert!(!html.contains("&lt;-"), "{page}: {html}");
+    }
+}
+
+#[tokio::test]
 async fn attachments_json_should_name_the_parent_token() {
     let (_dir, fx) = fixture();
     let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);

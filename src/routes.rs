@@ -5676,7 +5676,8 @@ struct TimeEntryView {
     labels: Vec<String>,
     /// Role the time was logged in.
     role: Option<String>,
-    /// Name of the API token that logged the entry.
+    /// Name of the API token that logged the entry, with the lead token that issued it after `<-`
+    /// for a child token.
     token_name: Option<String>,
 }
 
@@ -6124,7 +6125,10 @@ fn fetch_entries(
                 member_initial,
                 labels: row.labels.clone(),
                 role: row.role.clone(),
-                token_name: row.token_name.clone(),
+                token_name: row
+                    .token_name
+                    .as_deref()
+                    .map(|name| delegation_label(name, row.parent_token.as_ref())),
             }
         })
         .collect())
