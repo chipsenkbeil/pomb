@@ -2,15 +2,6 @@
 local dev_command = require("@dev/command")
 local lintset = require("@dev/lintset")
 local dev_os = require("@dev/os")
-local fs = require("@dev/fs")
-local runtime = require("@dev/runtime")
-
-type Ctx = {
-    ---absolute path of the project root
-    root: string,
-    ---verbosity from 0 to 4
-    verbose: number,
-}
 
 return dev_command({
     summary = "Format the Rust workspace and the Lua under .dev and .ci",
@@ -21,7 +12,7 @@ options.]],
     group = "Check your work",
     see_also = { "conventions" },
     patch = { job = "fmt", file = "fmt.patch" },
-    run = function(_: unknown, _: unknown, ctx: Ctx): number
+    run = function(_: unknown, _: unknown, ctx: lintset.FmtCtx): number
         -- Start from the project root
         local root = ctx.root
 
@@ -51,9 +42,8 @@ options.]],
         end
 
         -- Run the project's own formatting steps
-        local extra = fs.join(root, ".dev/project/fmt.luau")
-        if fs.is_file(extra) then
-            local run_project: (ctx: Ctx) -> number? = runtime.dofile(extra)
+        local run_project: lintset.FmtProject? = lintset.project_module(root, "fmt")
+        if run_project then
             return run_project(ctx) or 0
         end
         return 0

@@ -2,12 +2,7 @@
 local dev_command = require("@dev/command")
 local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
-local runtime = require("@dev/runtime")
-
-type Ctx = {
-    ---absolute path of the project root
-    root: string,
-}
+local lintset = require("@dev/lintset")
 
 local LONG = [[
 nextest skips doctests, so they get their own step. Arguments go to nextest (`dev test -- -j 1
@@ -134,12 +129,12 @@ return dev_command({
     long = LONG,
     group = "Check your work",
     args = { { name = "nextest", list = true, rest = true, help = "arguments for nextest" } },
-    run = function(_: unknown, args: { nextest: { string }? }, ctx: Ctx): number
+    run = function(_: unknown, args: { nextest: { string }? }, ctx: lintset.TestCtx): number
         local root = ctx.root
         local words = args.nextest or {}
-        local extra = fs.join(root, ".dev/project/test.luau")
+        local run_project: lintset.TestProject? = lintset.project_module(root, "test")
         local argv = { "cargo", "nextest", "run", "--all-features" }
-        if has_filter(words) and fs.is_file(extra) then
+        if has_filter(words) and run_project then
             argv[#argv + 1] = "--no-tests=pass"
         end
         for _, word in ipairs(words) do
@@ -160,8 +155,7 @@ return dev_command({
             end
         end
 
-        if fs.is_file(extra) then
-            local run_project: (ctx: Ctx, args: { string }) -> number? = runtime.dofile(extra)
+        if run_project then
             code = run_project(ctx, words) or 0
         end
 

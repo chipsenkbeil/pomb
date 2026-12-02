@@ -3,14 +3,6 @@ local dev_command = require("@dev/command")
 local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
 local lintset = require("@dev/lintset")
-local runtime = require("@dev/runtime")
-
-type Ctx = {
-    ---absolute path of the project root
-    root: string,
-    ---verbosity from 0 to 4
-    verbose: number,
-}
 
 type Lint = lintset.Lint
 
@@ -459,7 +451,7 @@ return dev_command({
     summary = "Lint the Rust workspace",
     long = LONG,
     group = "Check your work",
-    run = function(_: unknown, _: unknown, ctx: Ctx): number
+    run = function(_: unknown, _: unknown, ctx: lintset.LintCtx): number
         lint = lintset.new(ctx)
         root = ctx.root
         rs_files = lint:files({ "*.rs" })
@@ -492,16 +484,15 @@ return dev_command({
 
         lint:standalone()
 
-        local extra = fs.join(root, ".dev/project/lint.luau")
-        if fs.is_file(extra) then
-            local ok, err = pcall(function()
-                local run_project: (lint: Lint, ctx: Ctx) -> () = runtime.dofile(extra)
+        local ok, err = pcall(function()
+            local run_project: lintset.LintProject? = lintset.project_module(root, "lint")
+            if run_project then
                 run_project(lint, ctx)
-            end)
-            if not ok then
-                lint:step("project lint")
-                lint:fail("project lint", `.dev/project/lint.luau: {tostring(err)}`)
             end
+        end)
+        if not ok then
+            lint:step("project lint")
+            lint:fail("project lint", `.dev/project/lint.luau: {tostring(err)}`)
         end
 
         -- --- project-specific checks below ---
