@@ -21,7 +21,7 @@ pub enum Size {
 }
 
 impl Size {
-    /// Convert a stored integer to a [`Size`], defaulting to [`Size::One`].
+    /// Converts a stored integer to a [`Size`], defaulting to [`Size::One`].
     pub fn from_i64(value: i64) -> Self {
         match value {
             2 => Size::Two,
@@ -829,7 +829,7 @@ pub struct ColumnRow {
     pub name: String,
     pub position: i64,
     pub wip_limit: Option<i64>,
-    /// When true, moving a task into this column stamps `completed_at`;
+    /// Whether moving a task into this column stamps `completed_at`;
     /// moving out clears it. (Replaces the old name-based "Done" check.)
     pub is_done: bool,
     /// Column description shown in the column dialog/settings.
@@ -3034,9 +3034,9 @@ pub struct TaskAttachment {
 /// Whether a task's image attachment becomes its cover or stops being it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CoverChange {
-    /// Make the attachment the cover.
+    /// Makes the attachment the cover.
     Set,
-    /// Stop the attachment being the cover.
+    /// Stops the attachment being the cover.
     Clear,
 }
 
@@ -4971,9 +4971,9 @@ pub struct Settings {
     pub pomodoro_minutes: u32,
     pub short_break_minutes: u32,
     pub long_break_minutes: u32,
-    /// Take a long break every N completed pomodori.
+    /// Number of completed pomodori between long breaks.
     pub long_break_every: u32,
-    /// Show a browser notification when a pomodoro or break ends.
+    /// Whether a browser notification shows when a pomodoro or break ends.
     pub notifications_enabled: bool,
     /// Preset answers for "Why did you stop?", editable on /settings.
     pub interrupt_reasons: Vec<String>,
