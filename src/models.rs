@@ -1920,6 +1920,9 @@ pub struct TaskBrief {
     /// Per-board task color id, or null for rows written before colors existed.
     #[serde(default)]
     pub color_id: Option<String>,
+    /// The swimlane the task sits in, or null for a task in the board's main lane.
+    #[serde(default)]
+    pub swimlane_id: Option<String>,
     /// The board the task sits on, filled in after it is read.
     #[serde(skip)]
     pub board_id: String,

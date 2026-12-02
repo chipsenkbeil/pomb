@@ -19085,6 +19085,9 @@ struct TimeSpentQuery {
     board_id: Option<String>,
     /// Filter to one task color id.
     color_id: Option<String>,
+    /// Filter to one lane of the board named by `board_id`, where tasks with no lane count in
+    /// the board's main lane. Empty means every lane.
+    swimlane_id: Option<String>,
     /// Filter by entry kind: tasks | breaks | all. "tasks" = pomodoro/stopwatch/manual,
     /// "breaks" = short_break/long_break.
     entry_type: Option<String>,
@@ -19104,6 +19107,45 @@ fn check_report_range(from: chrono::NaiveDate, to: chrono::NaiveDate) -> Result<
     Ok(())
 }
 
+/// The swimlane a Time spent report keeps, with the board's main lane for tasks that have none.
+struct SpentLane {
+    /// The id of the kept lane.
+    lane: String,
+    /// The id of the board's main lane.
+    main: Option<String>,
+}
+
+impl SpentLane {
+    /// Returns the filter for `swimlane_id` on `board_id`, nothing when no lane was asked for, or
+    /// a 400 when a lane comes without a board or the board lacks it.
+    fn resolve(
+        account: &AccountDb,
+        board_id: Option<&str>,
+        swimlane_id: Option<String>,
+    ) -> Result<Option<Self>, AppError> {
+        let Some(lane) = swimlane_id else {
+            return Ok(None);
+        };
+        let Some(board_id) = board_id else {
+            return Err(AppError::bad_request("swimlane_id needs a board_id"));
+        };
+        let lanes = account.list_swimlanes(board_id).map_err(AppError::from)?;
+        if lanes.iter().all(|row| row.id != lane) {
+            return Err(AppError::bad_request("the board has no such swimlane"));
+        }
+        let main = account
+            .board(board_id)
+            .map_err(AppError::from)?
+            .and_then(|board| board.row().main_swimlane(&lanes));
+        Ok(Some(Self { lane, main }))
+    }
+
+    /// Returns whether a task in `task_lane`, or in no lane, belongs to the kept lane.
+    fn keeps(&self, task_lane: Option<&str>) -> bool {
+        task_lane.or(self.main.as_deref()) == Some(self.lane.as_str())
+    }
+}
+
 /// Returns daily time totals for the Time spent report.
 #[utoipa::path(
     get,
@@ -19113,7 +19155,7 @@ fn check_report_range(from: chrono::NaiveDate, to: chrono::NaiveDate) -> Result<
     params(TimeSpentQuery),
     responses(
         (status = 200, description = "Daily time totals, and the same minutes grouped by agent role", body = TimeSpentReport),
-        (status = 400, description = "Invalid date, an end before the start, or a range of more than 3660 days"),
+        (status = 400, description = "Invalid date, an end before the start, a range of more than 3660 days, or a swimlane_id without a board_id or naming a lane the board lacks"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -19141,6 +19183,9 @@ async fn api_time_spent(
     let board_id = q.board_id.filter(|s| !s.is_empty());
     let color_id = q.color_id.filter(|s| !s.is_empty());
     let entry_type = q.entry_type.filter(|s| !s.is_empty());
+    let swimlane_id = q.swimlane_id.filter(|s| !s.is_empty());
+
+    let lane_filter = SpentLane::resolve(&account, board_id.as_deref(), swimlane_id)?;
 
     let db = &account;
     let entries = db.all_entries().map_err(AppError::from)?;
@@ -19187,6 +19232,11 @@ async fn api_time_spent(
             }
             if let Some(ref cid) = color_id
                 && task.and_then(|t| t.color_id.as_deref()) != Some(cid.as_str())
+            {
+                continue;
+            }
+            if let Some(filter) = &lane_filter
+                && !filter.keeps(task.and_then(|t| t.swimlane_id.as_deref()))
             {
                 continue;
             }

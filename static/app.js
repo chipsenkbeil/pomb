@@ -12062,6 +12062,42 @@
       return days[d.getDay()] + ', ' + d.getDate() + ' ' + months[d.getMonth()] + ' ' + d.getFullYear();
     }
 
+    function showSpentLanes(options) {
+      const select = qs('spent-swimlane');
+      select.innerHTML = '';
+      options.forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.value;
+        opt.textContent = item.text;
+        select.appendChild(opt);
+      });
+      select.parentNode.hidden = !options.length;
+    }
+
+    function syncSpentLanes() {
+      const board = qs('spent-board').value;
+      showSpentLanes([]);
+      if (!board) {
+        loadSpent();
+        return;
+      }
+      fetchJson('/api/boards/' + encodeURIComponent(board))
+        .then((detail) => ReportLanes.options({ swimlanes: detail.swimlanes }))
+        .catch(() => [])
+        .then((options) => {
+          if (qs('spent-board').value !== board) return;
+          showSpentLanes(options);
+          loadSpent();
+        });
+    }
+
+    function spentLaneParams(p) {
+      const board = qs('spent-board') && qs('spent-board').value;
+      if (board) p.set('board_id', board);
+      const lane = qs('spent-swimlane') && qs('spent-swimlane').value;
+      if (board && lane) p.set('swimlane_id', lane);
+    }
+
     function loadSpent() {
       var list = qs('spent-list');
       if (!list) return;
@@ -12069,8 +12105,7 @@
       var p = new URLSearchParams({ from: range[0], to: range[1] });
       var color = qs('spent-color').value;
       if (color) p.set('color_id', color);
-      var board = qs('spent-board') && qs('spent-board').value;
-      if (board) p.set('board_id', board);
+      spentLaneParams(p);
       var entryType = qs('spent-entry-type') && qs('spent-entry-type').value;
       if (entryType) p.set('entry_type', entryType);
       list.innerHTML = '<p class="settings-hint">Loading&hellip;</p>';
@@ -12378,7 +12413,7 @@
         this.fields.forEach(function (id) {
           if (bookmark.filters && id in bookmark.filters) qs(id).value = bookmark.filters[id];
         });
-        loadSpent();
+        syncSpentLanes();
       },
       init: function () {
         var self = this;
@@ -12400,7 +12435,8 @@
       SpentBookmarks.init();
       qs('spent-reload').addEventListener('click', loadSpent);
       qs('spent-period').addEventListener('change', loadSpent);
-      qs('spent-board').addEventListener('change', loadSpent);
+      qs('spent-board').addEventListener('change', syncSpentLanes);
+      qs('spent-swimlane').addEventListener('change', loadSpent);
       qs('spent-entry-type').addEventListener('change', loadSpent);
       qs('spent-color').addEventListener('change', loadSpent);
       qs('spent-group').addEventListener('change', loadSpent);
@@ -12445,8 +12481,7 @@
         var p = new URLSearchParams({ from: range[0], to: range[1] });
         var color = qs('spent-color').value;
         if (color) p.set('color_id', color);
-        var board = qs('spent-board') && qs('spent-board').value;
-        if (board) p.set('board_id', board);
+        spentLaneParams(p);
         var entryType = qs('spent-entry-type') && qs('spent-entry-type').value;
         if (entryType) p.set('entry_type', entryType);
         return fetchJson('/api/timer/time-spent?' + p.toString());

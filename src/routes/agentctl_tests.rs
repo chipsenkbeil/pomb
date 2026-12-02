@@ -21,7 +21,7 @@ use crate::limit::Limits;
 use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
     DeviceAuthRow, DeviceAuthStatus, FieldDefRow, FieldKind, FieldOwner, HistoryKind, Hours,
-    SECONDS_PER_DAY, SECONDS_PER_HOUR, TimeEntryRow, TimerMode,
+    MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR, TimeEntryRow, TimerMode,
 };
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -11026,6 +11026,70 @@ async fn time_spent_should_group_minutes_by_role() {
         ])
     );
     assert_eq!(report["total_minutes"], 50);
+}
+
+#[tokio::test]
+async fn time_spent_should_keep_only_the_chosen_swimlane() {
+    // Log time on an unlaned task and on one task in each lane
+    let (_dir, fx) = fixture();
+    for (name, lane, minutes) in [
+        ("Unlaned", None, 1),
+        ("In A", Some(fx.lane_a.as_str()), 10),
+        ("In B", Some(fx.lane_b.as_str()), 100),
+    ] {
+        let id = fx
+            .db
+            .create_task(&fx.col_todo, lane, name, 1, None)
+            .expect("task");
+        let (status, reply) = call(
+            &fx,
+            "POST",
+            &format!("/api/tasks/{id}/time"),
+            Some(json!({"minutes": minutes})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+
+    // Count the minutes each query keeps, with the unlaned task in the main lane A
+    let board = &fx.board_id;
+    let totals = [
+        (format!("board_id={board}"), 111),
+        (format!("board_id={board}&swimlane_id="), 111),
+        (format!("board_id={board}&swimlane_id={}", fx.lane_a), 11),
+        (format!("board_id={board}&swimlane_id={}", fx.lane_b), 100),
+    ];
+    for (query, expected) in totals {
+        let uri = format!("/api/timer/time-spent?{query}");
+        let (status, report) = call(&fx, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(report["total_minutes"], expected, "{uri}");
+    }
+
+    // Move the main lane to B and count again, so the unlaned task follows it
+    let mut config = serde_json::Map::new();
+    config.insert(MAIN_SWIMLANE_KEY.to_string(), json!(fx.lane_b));
+    fx.db.set_board_config(board, &config).expect("config");
+    for (lane, expected) in [(&fx.lane_a, 10), (&fx.lane_b, 101)] {
+        let uri = format!("/api/timer/time-spent?board_id={board}&swimlane_id={lane}");
+        let (status, report) = call(&fx, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(report["total_minutes"], expected, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn time_spent_should_refuse_a_swimlane_without_a_board() {
+    let (_dir, fx) = fixture();
+    let board = &fx.board_id;
+    for query in [
+        format!("swimlane_id={}", fx.lane_a),
+        format!("board_id={board}&swimlane_id=nope"),
+    ] {
+        let uri = format!("/api/timer/time-spent?{query}");
+        let (status, _) = call(&fx, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
 }
 
 #[tokio::test]
