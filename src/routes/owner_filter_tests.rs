@@ -203,3 +203,43 @@ async fn owner_filter_should_match_no_owner_to_free_cards() {
     assert_ne!(card_owner(&page, &held), "");
     assert!(page.contains("<option value=\"No owner\" data-owner=\"none\">"));
 }
+
+#[tokio::test]
+async fn owner_filter_should_list_a_roleless_agent_whose_card_sits_in_a_done_group() {
+    let fx = Fixture::new().await;
+
+    // Add a done column
+    let made = fx
+        .send(
+            "/api/columns",
+            "POST",
+            json!({"board_id": fx.board, "name": "Finished", "is_done": true}),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let done = made.body["id"].as_str().expect("column id").to_string();
+
+    // Move a roleless agent's card into it
+    let id = fx.card("Shipped", Some(&fx.bare_token)).await;
+    let moved = fx
+        .send(
+            &format!("/api/tasks/{id}/move"),
+            "POST",
+            json!({"column_id": done}),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+
+    // The card keeps its owner and the filter lists the agent
+    let page = fx.page().await;
+    assert!(
+        page.contains("done-group-label"),
+        "the card renders in a done group"
+    );
+    assert_eq!(card_owner(&page, &id), "agent:worker");
+    let option = format!(
+        "<option value=\"worker (agent)\" data-owner=\"{}worker\">",
+        OwnerKeys::AGENT
+    );
+    assert!(page.contains(&option), "the filter lists the agent");
+}
