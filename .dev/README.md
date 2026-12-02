@@ -529,8 +529,8 @@ dev site verify nightly --wait
 ### dev test
 
 Run the test suite. Arguments after `--` go to nextest, and doctests run only
-when there are none. Each `tests/js` script then runs with node against
-`static/app.js`, and every `.dev/tests/*_test.luau` runs last.
+when there are none. Without arguments each `tests/js` script then runs with
+node against `static/app.js`, and every `.dev/tests/*_test.luau` runs last.
 
 Example:
 

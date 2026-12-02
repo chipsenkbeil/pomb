@@ -9,8 +9,16 @@ type Ctx = {
     root: string,
 }
 
-return function(ctx: Ctx, _: { string }): number?
+return function(ctx: Ctx, words: { string }): number?
     local root = ctx.root
+
+    -- A run with nextest arguments narrows to Rust tests, so the other suites stay out of it
+    if #words > 0 then
+        dev_command.say(
+            "Skipped the JavaScript and Luau suites. A run with arguments runs nextest only."
+        )
+        return 0
+    end
 
     -- Run each JavaScript test file against the app script
     local names, message = fs.list(root .. "/tests/js")
