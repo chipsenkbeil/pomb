@@ -14173,9 +14173,17 @@ fn resolve_subtask_due(
     Ok(Some(Some(due)))
 }
 
-/// History kind and detail for a subtask's due date being set or cleared.
-fn subtask_due_event(name: &str, due: Option<&str>) -> (HistoryKind, String) {
-    match due {
+/// Returns the history kind, detail and change for a subtask's due date being set or cleared.
+fn subtask_due_event(
+    name: &str,
+    previous: Option<&str>,
+    due: Option<&str>,
+) -> (HistoryKind, String, EventChange) {
+    let change = EventChange {
+        from: previous.map(format_datetime),
+        to: due.map(format_datetime),
+    };
+    let (kind, detail) = match due {
         Some(at) => (
             HistoryKind::SubtaskDueSet,
             format!(
@@ -14187,7 +14195,8 @@ fn subtask_due_event(name: &str, due: Option<&str>) -> (HistoryKind, String) {
             HistoryKind::SubtaskDueCleared,
             format!("Cleared due date of subtask \"{name}\""),
         ),
-    }
+    };
+    (kind, detail, change)
 }
 
 /// Appends a subtask to a task's checklist (KanbanFlow parity).
@@ -14249,8 +14258,8 @@ async fn create_subtask(
                 change,
             );
             if let Some(at) = sub.due_at.as_deref() {
-                let (kind, detail) = subtask_due_event(&sub.name, Some(at));
-                push_event(task, kind, detail, user.actor());
+                let (kind, detail, change) = subtask_due_event(&sub.name, None, Some(at));
+                push_change_event(task, kind, detail, user.actor(), change);
             }
             (Ok(()), true)
         })
@@ -14378,7 +14387,7 @@ async fn update_subtask(
             let due_event = requested_due
                 .as_ref()
                 .filter(|due| **due != sub.due_at)
-                .map(|due| subtask_due_event(&sub.name, due.as_deref()));
+                .map(|due| subtask_due_event(&sub.name, sub.due_at.as_deref(), due.as_deref()));
             if let Some(due) = requested_due.clone() {
                 sub.due_at = due;
             }
@@ -14419,7 +14428,10 @@ async fn update_subtask(
                 };
                 push_change_event(task, kind, detail, user.actor(), change);
             }
-            for (kind, detail) in due_event.into_iter().chain(members_event) {
+            if let Some((kind, detail, change)) = due_event {
+                push_change_event(task, kind, detail, user.actor(), change);
+            }
+            if let Some((kind, detail)) = members_event {
                 push_event(task, kind, detail, user.actor());
             }
             (Some(sub), true)

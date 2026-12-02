@@ -5847,6 +5847,100 @@ async fn update_subtask_should_record_a_members_event() {
     );
 }
 
+fn due_changes(fx: &Fixture, task: &str) -> Vec<(Option<String>, Option<String>)> {
+    let row = fx.db.task(task).expect("read").expect("task");
+    row.history
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                HistoryKind::SubtaskDueSet | HistoryKind::SubtaskDueCleared
+            )
+        })
+        .map(|event| (event.from, event.to))
+        .collect()
+}
+
+#[tokio::test]
+async fn update_subtask_should_record_the_old_and_new_due_dates() {
+    let fx = Fixture::multi();
+    let (_, task) = fx.member_task();
+    let sub = fx.add_subtask(&task, "Step").await;
+    let uri = format!("/api/tasks/{task}/subtasks/{sub}");
+
+    // Set the due date twice
+    for due in ["2030-05-01T10:00:00Z", "2030-06-02T10:00:00Z"] {
+        let reply = fx.member("PATCH", &uri, Some(json!({"due_at": due}))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+
+    // Read the recorded due changes
+    let changes = due_changes(&fx, &task);
+
+    // Each change names the old and new date
+    let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].0, None);
+    assert!(text(&changes[0].1).starts_with("May 01, 2030"));
+    assert!(text(&changes[1].0).starts_with("May 01, 2030"));
+    assert!(text(&changes[1].1).starts_with("Jun 02, 2030"));
+}
+
+#[tokio::test]
+async fn update_subtask_should_record_a_cleared_due_date() {
+    let fx = Fixture::multi();
+    let (_, task) = fx.member_task();
+    let sub = fx.add_subtask(&task, "Step").await;
+    let uri = format!("/api/tasks/{task}/subtasks/{sub}");
+
+    // Set the due date, then clear it
+    for due in [json!("2030-05-01T10:00:00Z"), Value::Null] {
+        let reply = fx.member("PATCH", &uri, Some(json!({"due_at": due}))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+
+    // Read the recorded due changes
+    let changes = due_changes(&fx, &task);
+
+    // The clear names the old date and no new one
+    assert_eq!(changes.len(), 2);
+    let cleared = &changes[1];
+    assert!(
+        cleared
+            .0
+            .clone()
+            .unwrap_or_default()
+            .starts_with("May 01, 2030")
+    );
+    assert_eq!(cleared.1, None);
+}
+
+#[tokio::test]
+async fn create_subtask_should_record_the_new_due_date() {
+    let fx = Fixture::multi();
+    let (_, task) = fx.member_task();
+
+    // Create a subtask with a due date
+    let uri = format!("/api/tasks/{task}/subtasks");
+    let body = json!({"name": "Step", "due_at": "2030-05-01T10:00:00Z"});
+    let reply = fx.member("POST", &uri, Some(body)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // Read the recorded due changes
+    let changes = due_changes(&fx, &task);
+
+    // The event holds no old date and the new one
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].0, None);
+    assert!(
+        changes[0]
+            .1
+            .clone()
+            .unwrap_or_default()
+            .starts_with("May 01, 2030")
+    );
+}
+
 #[tokio::test]
 async fn update_subtask_should_refuse_an_unknown_member() {
     let fx = Fixture::multi();
