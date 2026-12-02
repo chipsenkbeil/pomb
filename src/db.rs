@@ -1317,7 +1317,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 112;
+pub const SCHEMA_VERSION: u64 = 113;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1436,6 +1436,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "99d26b663a9550816bba126f857f8004360699092c490ce4f80ab8088f8da194",
     "dbf26c26240559393b0712ecea5716c093efa152f679f2deae7afb757555f3ce",
     "a27c836130bc236252cf51bcf2a475edb0b335c82925ee04392af8b6c81d0fd4",
+    "fd6a6029708218793f7c60a32867ed911f31316b30237df3384db51fa9d929af",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1673,6 +1674,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 109) {
         txn_index_outbox_by_due(txn)?;
+    }
+    if from.is_none_or(|version| version < 113) {
+        txn_reindex_token_names(txn).context("Failed to rebuild the token name index")?;
     }
     Ok(())
 }
@@ -2517,6 +2521,7 @@ fn claim_ownerless_rows(txn: &WriteTransaction, account: &AccountId) -> DbResult
     txn_reindex_templates(txn)?;
     txn_reindex_entries(txn)?;
     txn_reindex_tokens(txn)?;
+    txn_reindex_token_names(txn).context("Failed to rebuild the token name index")?;
     txn_recount_usage(txn)
 }
 
@@ -3005,6 +3010,10 @@ const DEVICES_BY_ACCOUNT: MultimapTableDefinition<'_, &str, &str> =
 /// hex SHA-256 of an API token -> id of the token, in [`API_TOKENS`] or [`SUSPENDED_TOKENS`].
 const TOKEN_IDS_BY_HASH: TableDefinition<'_, &str, &str> =
     TableDefinition::new("token_ids_by_hash");
+/// `account id|lowercased token name` -> id of each token that holds the name, in [`API_TOKENS`] or
+/// [`SUSPENDED_TOKENS`]. Tokens a device approval made can share a name, so a name can have several.
+const TOKEN_IDS_BY_NAME: MultimapTableDefinition<'_, &str, &str> =
+    MultimapTableDefinition::new("token_ids_by_name");
 /// Last four characters of an API token still under a salted hash -> id of each such token. A
 /// token leaves it for [`TOKEN_IDS_BY_HASH`] the first time it authenticates.
 const SALTED_TOKENS_BY_LAST4: MultimapTableDefinition<'_, &str, &str> =
@@ -4990,6 +4999,24 @@ fn txn_reindex_token_keys(txn: &WriteTransaction) -> DbResult<()> {
     Ok(())
 }
 
+/// Rebuilds [`TOKEN_IDS_BY_NAME`] from the live and suspended tokens, inside an open write
+/// transaction.
+fn txn_reindex_token_names(txn: &WriteTransaction) -> DbResult<()> {
+    txn.delete_multimap_table(TOKEN_IDS_BY_NAME)
+        .context("Failed to clear the token name index")?;
+    txn.open_multimap_table(TOKEN_IDS_BY_NAME)
+        .context("Failed to create the token name index")?;
+    for table in [API_TOKENS, SUSPENDED_TOKENS] {
+        let tbl = txn
+            .open_table(table)
+            .context("Failed to open a token table")?;
+        for token in rows_in::<ApiTokenRecord, _>(&tbl).context("Failed to read the tokens")? {
+            txn_index_token_name(txn, &token).context("Failed to index a token name")?;
+        }
+    }
+    Ok(())
+}
+
 /// Rebuilds [`DEVICES_BY_USER_CODE`] from the device requests, inside an open write transaction.
 fn txn_reindex_device_codes(txn: &WriteTransaction) -> DbResult<()> {
     txn.delete_multimap_table(DEVICES_BY_USER_CODE)?;
@@ -5147,28 +5174,19 @@ fn txn_issue_as_role(
 /// other live or suspended token of the same name, whatever its letter case, inside an open write
 /// transaction.
 fn txn_create_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
-    let tokens = txn_account_tokens(txn, &token.account_id)?;
-    txn_create_token_with(txn, token, &tokens)
-}
-
-/// Runs the checks of `txn_create_token` against `tokens`, the tokens of the account of `token`
-/// that the caller read in the same write transaction, and stores `token`.
-fn txn_create_token_with(
-    txn: &WriteTransaction,
-    token: &ApiTokenRecord,
-    tokens: &[ApiTokenRecord],
-) -> DbResult<()> {
     let account = AccountId::new(token.account_id.as_str());
     txn_refuse_stranded(txn, &account)?;
     if !txn_account_active(txn, &account)? {
         return Err(ACCOUNT_NOT_ACTIVE.into());
     }
     if token.parent_id.is_none()
-        && let Some(refusal) = token_cap_refusal(tokens)
+        && let Some(refusal) = txn_token_cap_reached(txn, &token.account_id)?
     {
         return Err(Box::new(refusal));
     }
-    if txn_token_name_taken(tokens, &token.name, None) {
+    let holders = txn_token_name_holders(txn, &token.account_id, &token.name)
+        .context("Failed to look up the holders of the token name")?;
+    if !holders.is_empty() {
         return Err(Box::new(TokenNameTaken));
     }
     txn_store_token(txn, token)
@@ -5176,15 +5194,15 @@ fn txn_create_token_with(
 
 /// Runs the checks every child token passes inside an open write transaction, and sets the expiry
 /// of `record`, which names its parent. Returns the refusal, with nothing written beyond the
-/// deletion of the account's expired issued tokens, when the parent is gone, is itself issued and
-/// the child would hold `tokens.issue`, allows its children fewer than `hours`, or another token
-/// of the account has the name. Otherwise returns the account's remaining tokens it read.
+/// deletion of an expired issued token that holds the name, when the parent is gone, is itself
+/// issued and the child would hold `tokens.issue`, allows its children fewer than `hours`, or
+/// another live token of the account has the name.
 fn txn_check_child_token(
     txn: &WriteTransaction,
     record: &mut ApiTokenRecord,
     hours: Hours,
     now: i64,
-) -> DbResult<Result<Vec<ApiTokenRecord>, ChildTokenRefusal>> {
+) -> DbResult<Result<(), ChildTokenRefusal>> {
     let Some(parent_id) = record.parent_id.as_deref() else {
         return Err("a child token must name its parent".into());
     };
@@ -5205,21 +5223,57 @@ fn txn_check_child_token(
     }
     record.expires_at =
         Some((now + hours.get() * SECONDS_PER_HOUR).min(parent.expires_at.unwrap_or(i64::MAX)));
-    let mut tokens = txn_account_tokens(txn, &record.account_id)?;
-    txn_remove_expired_issued_tokens(txn, &record.account_id, &mut tokens, now)?;
-    if txn_token_name_taken(&tokens, &record.name, None) {
-        return Ok(Err(ChildTokenRefusal::NameTaken));
+    let holders = txn_token_name_holders(txn, &record.account_id, &record.name)
+        .context("Failed to look up the holders of the token name")?;
+    let mut expired = Vec::new();
+    for holder_id in holders {
+        for table in [API_TOKENS, SUSPENDED_TOKENS] {
+            let holder = txn_read_one::<ApiTokenRecord>(txn, table, &holder_id)
+                .context("Failed to read a holder of the token name")?;
+            let Some(holder) = holder else {
+                continue;
+            };
+            if holder.parent_id.is_none() || !holder.is_expired(now) {
+                return Ok(Err(ChildTokenRefusal::NameTaken));
+            }
+            expired.push(holder_id.clone());
+        }
     }
-    Ok(Ok(tokens))
+    for holder_id in expired {
+        txn_remove_token(txn, &record.account_id, &holder_id)
+            .context("Failed to remove an expired holder of the token name")?;
+    }
+    Ok(Ok(()))
 }
 
-/// Returns whether a token of `tokens` other than `except` has `name`, whatever its letter case.
+/// Returns the key of [`TOKEN_IDS_BY_NAME`] for the token name `name` of `account`, whatever the
+/// letter case of the name.
 #[must_use]
-fn txn_token_name_taken(tokens: &[ApiTokenRecord], name: &str, except: Option<&str>) -> bool {
-    let name = name.to_lowercase();
-    tokens
-        .iter()
-        .any(|token| except != Some(token.id.as_str()) && token.name.to_lowercase() == name)
+fn token_name_key(account: &str, name: &str) -> String {
+    format!("{account}|{}", name.to_lowercase())
+}
+
+/// Returns the ids of the tokens of `account` that hold `name`, whatever its letter case, inside
+/// an open write transaction.
+fn txn_token_name_holders(
+    txn: &WriteTransaction,
+    account: &str,
+    name: &str,
+) -> DbResult<Vec<String>> {
+    txn_mmap_get(txn, TOKEN_IDS_BY_NAME, &token_name_key(account, name))
+}
+
+/// Adds `token` to the holders of its name in [`TOKEN_IDS_BY_NAME`], inside an open write
+/// transaction.
+fn txn_index_token_name(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+    let key = token_name_key(&token.account_id, &token.name);
+    mmap_insert(txn, TOKEN_IDS_BY_NAME, &key, &token.id)
+}
+
+/// Removes the entry [`txn_index_token_name`] made for `token`, inside an open write transaction.
+fn txn_unindex_token_name(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+    let key = token_name_key(&token.account_id, &token.name);
+    mmap_remove(txn, TOKEN_IDS_BY_NAME, &key, &token.id)
 }
 
 /// Returns the tokens of `account`, live and suspended, inside an open write transaction.
@@ -5262,6 +5316,7 @@ fn txn_store_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<(
     write_one(txn, API_TOKENS, &token.id, token)?;
     mmap_insert(txn, TOKENS_BY_ACCOUNT, &token.account_id, &token.id)?;
     txn_index_role_token(txn, token)?;
+    txn_index_token_name(txn, token).context("Failed to index the token name")?;
     txn_index_token_key(txn, token)
 }
 
@@ -5345,6 +5400,7 @@ fn txn_delete_token_rows(txn: &WriteTransaction, account: &str, id: &str) -> DbR
     if let Some(token) = live.as_ref().or(suspended.as_ref()) {
         txn_unindex_token_key(txn, token)?;
         txn_unindex_role_token(txn, token)?;
+        txn_unindex_token_name(txn, token).context("Failed to drop the token name")?;
     }
     mmap_remove(txn, TOKENS_BY_ACCOUNT, account, id)?;
     Ok(u64::from(live.is_some()))
@@ -7015,6 +7071,7 @@ impl Db {
             txn.open_multimap_table(SESSIONS_BY_USER)?;
             txn.open_multimap_table(DEVICES_BY_ACCOUNT)?;
             txn.open_table(TOKEN_IDS_BY_HASH)?;
+            txn.open_multimap_table(TOKEN_IDS_BY_NAME)?;
             txn.open_multimap_table(SALTED_TOKENS_BY_LAST4)?;
             txn.open_multimap_table(DEVICES_BY_USER_CODE)?;
             txn.open_multimap_table(DEVICES_BY_EXPIRY)?;
@@ -7634,8 +7691,8 @@ impl Db {
     /// and never past that token, and returns the stored record. Returns the refusal, storing
     /// nothing, when that token no longer exists on the same account, is itself issued and the
     /// child would hold `tokens.issue`, allows its children fewer than `hours`, or another token of
-    /// the account has the same name. It first deletes the account's expired issued tokens, so they
-    /// hold no name. A revoke cannot leave an orphan.
+    /// the account has the same name. It deletes an expired issued token that holds the name, so
+    /// an expired token holds no name. A revoke cannot leave an orphan.
     pub fn create_child_api_token(
         &self,
         mut record: ApiTokenRecord,
@@ -7643,11 +7700,10 @@ impl Db {
         now: i64,
     ) -> DbResult<Result<ApiTokenRecord, ChildTokenRefusal>> {
         let txn = self.db.begin_write()?;
-        let tokens = match txn_check_child_token(&txn, &mut record, hours, now)? {
-            Ok(tokens) => tokens,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        txn_create_token_with(&txn, &record, &tokens)?;
+        if let Err(refusal) = txn_check_child_token(&txn, &mut record, hours, now)? {
+            return Ok(Err(refusal));
+        }
+        txn_create_token(&txn, &record)?;
         txn.commit()?;
         Ok(Ok(record))
     }
@@ -7829,11 +7885,15 @@ impl Db {
             return Ok(None);
         };
         if let Some(name) = edit.name.filter(|name| *name != record.name) {
-            let tokens = txn_account_tokens(&txn, account.as_str())?;
-            if txn_token_name_taken(&tokens, &name, Some(id)) {
+            let holders = txn_token_name_holders(&txn, account.as_str(), &name)
+                .context("Failed to look up the holders of the token name")?;
+            if holders.iter().any(|holder| holder != id) {
                 return Err(Box::new(TokenNameTaken));
             }
+            txn_unindex_token_name(&txn, &record)
+                .context("Failed to drop the old token name from the index")?;
             record.name = name;
+            txn_index_token_name(&txn, &record).context("Failed to index the new token name")?;
         }
         write_one(&txn, API_TOKENS, id, &record)?;
         txn.commit()?;
@@ -19115,6 +19175,7 @@ mod schema_fingerprint_tests {
             multimap(SESSIONS_BY_USER),
             multimap(DEVICES_BY_ACCOUNT),
             table(TOKEN_IDS_BY_HASH),
+            multimap(TOKEN_IDS_BY_NAME),
             multimap(SALTED_TOKENS_BY_LAST4),
             multimap(DEVICES_BY_USER_CODE),
             multimap(DEVICES_BY_EXPIRY),
@@ -19529,6 +19590,9 @@ mod ownership_tests {
             db.list_api_tokens().expect("tokens")[0].account_id,
             owner.id
         );
+        let (clash, _) = new_api_token_record(&owner_id, "bot", AuthScope::Read, None);
+        let refused = db.create_api_token(&clash).expect_err("name taken");
+        assert!(refused.downcast_ref::<TokenNameTaken>().is_some());
 
         let member = db.create_user("member").expect("member");
         assert_eq!(
@@ -20556,6 +20620,278 @@ mod token_index_tests {
         let listed = db.list_account_api_tokens(&member).expect("list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, theirs.id);
+    }
+
+    const NAME_NOW: i64 = 1_800_000_000;
+
+    #[must_use]
+    fn name_holders(db: &Db, account: &AccountId, name: &str) -> Vec<String> {
+        let key = token_name_key(account.as_str(), name);
+        let mut holders = mmap_get(&db.db, TOKEN_IDS_BY_NAME, &key).expect("holders");
+        holders.sort();
+        holders
+    }
+
+    #[must_use]
+    fn child_of(parent: &ApiTokenRecord, name: &str) -> ApiTokenRecord {
+        let (mut child, _) = new_api_token_record(
+            &AccountId::new(&parent.account_id),
+            name,
+            AuthScope::Read,
+            None,
+        );
+        child.parent_id = Some(parent.id.clone());
+        child
+    }
+
+    #[test]
+    fn a_token_name_should_be_found_through_its_index() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (record, _) = new_api_token_record(&admin, "Agent", AuthScope::Read, None);
+
+        // Create indexes the name in lower case
+        db.create_api_token(&record).expect("token");
+        assert_eq!(name_holders(&db, &admin, "agent"), [record.id.as_str()]);
+
+        // A rename moves the entry
+        let edit = TokenEdit {
+            name: Some("Renamed".to_string()),
+        };
+        db.edit_api_token(&admin, &record.id, edit)
+            .expect("edit")
+            .expect("token");
+        assert!(name_holders(&db, &admin, "agent").is_empty());
+        assert_eq!(name_holders(&db, &admin, "renamed"), [record.id.as_str()]);
+
+        // A delete drops the entry
+        assert!(db.delete_api_token(&admin, &record.id).expect("delete"));
+        assert!(name_holders(&db, &admin, "renamed").is_empty());
+    }
+
+    #[test]
+    fn a_renamed_token_should_refuse_a_name_another_token_holds_whatever_the_letter_case() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (first, _) = new_api_token_record(&admin, "first", AuthScope::Read, None);
+        let (second, _) = new_api_token_record(&admin, "second", AuthScope::Read, None);
+        db.create_api_token(&first).expect("token");
+        db.create_api_token(&second).expect("token");
+
+        // Another letter case of a held name is refused and changes nothing
+        let edit = TokenEdit {
+            name: Some("FIRST".to_string()),
+        };
+        let refused = db
+            .edit_api_token(&admin, &second.id, edit)
+            .expect_err("name taken");
+        assert!(refused.downcast_ref::<TokenNameTaken>().is_some());
+        assert_eq!(name_holders(&db, &admin, "second"), [second.id.as_str()]);
+
+        // A token may change the letter case of its own name
+        let edit = TokenEdit {
+            name: Some("First".to_string()),
+        };
+        let same = db.edit_api_token(&admin, &first.id, edit).expect("edit");
+        assert_eq!(same.map(|token| token.name), Some("First".to_string()));
+        assert_eq!(name_holders(&db, &admin, "first"), [first.id.as_str()]);
+    }
+
+    #[test]
+    fn reindexing_should_rebuild_the_name_index_from_live_and_suspended_tokens() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+
+        // One live and one suspended token
+        let (live, _) = new_api_token_record(&admin, "Live", AuthScope::Read, None);
+        let (suspended, _) = new_api_token_record(&admin, "Held", AuthScope::Read, None);
+        db.create_api_token(&live).expect("token");
+        db.create_api_token(&suspended).expect("token");
+        let txn = db.db.begin_write().expect("write");
+        move_row_to(
+            &txn,
+            API_TOKENS,
+            &suspended.id,
+            SUSPENDED_TOKENS,
+            &suspended.id,
+        )
+        .expect("suspend");
+
+        // A stale entry, then the rebuild
+        mmap_insert(&txn, TOKEN_IDS_BY_NAME, "stale|name", "gone").expect("stale");
+        txn_reindex_token_names(&txn).expect("reindex");
+        txn.commit().expect("commit");
+
+        // The pass keeps live and suspended tokens and drops entries no token backs
+        assert_eq!(name_holders(&db, &admin, "live"), [live.id.as_str()]);
+        assert_eq!(name_holders(&db, &admin, "held"), [suspended.id.as_str()]);
+        let txn = db.db.begin_read().expect("read");
+        let index = txn.open_multimap_table(TOKEN_IDS_BY_NAME).expect("table");
+        assert_eq!(index.len().expect("len"), 2);
+    }
+
+    #[test]
+    fn upgrading_from_schema_112_should_index_the_names_of_existing_tokens() {
+        let (dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (record, _) = new_api_token_record(&admin, "Agent", AuthScope::Read, None);
+        db.create_api_token(&record).expect("token");
+        let path = dir.path().join("tokens.redb");
+        drop(db);
+
+        // Strip the index and stamp the file as version 112
+        {
+            let raw_db = Database::create(&path).expect("raw open");
+            let txn = raw_db.begin_write().expect("write");
+            txn.delete_multimap_table(TOKEN_IDS_BY_NAME)
+                .expect("clear the index");
+            txn.open_table(META)
+                .expect("meta")
+                .insert(SCHEMA_VERSION_KEY, 112)
+                .expect("stamp");
+            txn.commit().expect("commit");
+        }
+
+        // The upgrade indexes the name again
+        let db = Db::connect(path.to_str().expect("utf8")).expect("upgrade");
+        assert_eq!(name_holders(&db, &admin, "agent"), [record.id.as_str()]);
+    }
+
+    #[test]
+    fn a_name_two_tokens_hold_should_stay_held_after_one_is_deleted() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+
+        // Two tokens that share a name, as device approvals can make
+        let (parent, _) = new_api_token_record(&admin, "lead", AuthScope::Provision, None);
+        let (first, _) = new_api_token_record(&admin, "agentctl", AuthScope::Read, None);
+        let (second, _) = new_api_token_record(&admin, "AgentCtl", AuthScope::Read, None);
+        db.create_api_token(&parent).expect("token");
+        let txn = db.db.begin_write().expect("write");
+        txn_store_token(&txn, &first).expect("first");
+        txn_store_token(&txn, &second).expect("second");
+        txn.commit().expect("commit");
+
+        // Deleting one leaves the other holding the name
+        assert!(db.delete_api_token(&admin, &second.id).expect("delete"));
+        assert_eq!(name_holders(&db, &admin, "agentctl"), [first.id.as_str()]);
+
+        // A child mint of the name is still refused
+        let minted = db
+            .create_child_api_token(child_of(&parent, "agentctl"), Hours::DEFAULT, NAME_NOW)
+            .expect("create");
+        assert_eq!(minted.map(|_| ()), Err(ChildTokenRefusal::NameTaken));
+    }
+
+    #[test]
+    fn an_expired_issued_token_should_free_its_name_for_a_new_child() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (parent, _) = new_api_token_record(&admin, "lead", AuthScope::Provision, None);
+        db.create_api_token(&parent).expect("token");
+
+        // A child that expired two hours ago
+        let now = NAME_NOW;
+        let stale = child_of(&parent, "Worker");
+        let stale_id = stale.id.clone();
+        let past = now - 2 * SECONDS_PER_HOUR;
+        let stored = db.create_child_api_token(stale, Hours::DEFAULT, past);
+        assert!(stored.expect("create").is_ok());
+
+        // A mint of the name removes the expired holder and succeeds
+        let fresh = child_of(&parent, "worker");
+        let fresh_id = fresh.id.clone();
+        let stored = db.create_child_api_token(fresh, Hours::DEFAULT, now);
+        assert!(stored.expect("create").is_ok());
+
+        // Only the new token holds the name and the old one is gone
+        assert_eq!(name_holders(&db, &admin, "worker"), [fresh_id.as_str()]);
+        let ids: Vec<String> = db
+            .list_account_api_tokens(&admin)
+            .expect("list")
+            .into_iter()
+            .map(|token| token.id)
+            .collect();
+        assert!(!ids.contains(&stale_id));
+        assert!(ids.contains(&fresh_id));
+    }
+
+    #[test]
+    fn a_suspended_expired_issued_token_should_free_its_name_for_a_new_child() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (parent, _) = new_api_token_record(&admin, "lead", AuthScope::Provision, None);
+        db.create_api_token(&parent).expect("token");
+
+        // A child that expired two hours ago, then suspended
+        let stale = child_of(&parent, "worker");
+        let stale_id = stale.id.clone();
+        let past = NAME_NOW - 2 * SECONDS_PER_HOUR;
+        let stored = db.create_child_api_token(stale, Hours::DEFAULT, past);
+        assert!(stored.expect("create").is_ok());
+        let txn = db.db.begin_write().expect("write");
+        move_row_to(&txn, API_TOKENS, &stale_id, SUSPENDED_TOKENS, &stale_id).expect("suspend");
+        txn.commit().expect("commit");
+
+        // A mint of the name succeeds and takes it
+        let fresh = child_of(&parent, "worker");
+        let fresh_id = fresh.id.clone();
+        let stored = db.create_child_api_token(fresh, Hours::DEFAULT, NAME_NOW);
+        assert!(stored.expect("create").is_ok());
+        assert_eq!(name_holders(&db, &admin, "worker"), [fresh_id.as_str()]);
+    }
+
+    #[test]
+    fn an_expired_root_token_should_keep_its_name_against_a_child_mint() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (parent, _) = new_api_token_record(&admin, "lead", AuthScope::Provision, None);
+
+        // A root token that expired a second ago
+        let (lapsed, _) =
+            new_api_token_record(&admin, "lapsed", AuthScope::Read, Some(NAME_NOW - 1));
+        db.create_api_token(&parent).expect("token");
+        db.create_api_token(&lapsed).expect("token");
+
+        // The mint is refused, as only an expired issued token frees its name
+        let minted = db
+            .create_child_api_token(child_of(&parent, "Lapsed"), Hours::DEFAULT, NAME_NOW)
+            .expect("create");
+        assert_eq!(minted.map(|_| ()), Err(ChildTokenRefusal::NameTaken));
+
+        // The root token stays
+        assert_eq!(name_holders(&db, &admin, "lapsed"), [lapsed.id.as_str()]);
+        let listed = db.list_account_api_tokens(&admin).expect("list");
+        assert!(listed.iter().any(|token| token.id == lapsed.id));
+    }
+
+    #[test]
+    fn a_live_token_should_keep_its_name_against_a_child_mint_whatever_the_letter_case() {
+        let (_dir, db) = open();
+        let admin = db.create_user("admin").expect("admin");
+        let (parent, _) = new_api_token_record(&admin, "lead", AuthScope::Provision, None);
+        db.create_api_token(&parent).expect("token");
+
+        // A live child that holds a name
+        let now = NAME_NOW;
+        let held = child_of(&parent, "Worker");
+        let held_id = held.id.clone();
+        let stored = db.create_child_api_token(held, Hours::DEFAULT, now);
+        assert!(stored.expect("create").is_ok());
+
+        // Each letter case of a held name, and a root token's name, is refused
+        for name in ["worker", "WORKER", "lead"] {
+            let again = child_of(&parent, name);
+            let refused = db.create_child_api_token(again, Hours::DEFAULT, now);
+            assert_eq!(
+                refused.expect("create").map(|_| ()),
+                Err(ChildTokenRefusal::NameTaken),
+                "{name}"
+            );
+        }
+
+        // The holder is unchanged
+        assert_eq!(name_holders(&db, &admin, "worker"), [held_id.as_str()]);
     }
 
     #[test]
