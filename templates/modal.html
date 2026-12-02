@@ -134,7 +134,7 @@
           {% endfor %}
         </div>
         <div class="tm-comment-composer">
-          <span class="tm-comment-avatar" aria-hidden="true">{{ composer_initials }}</span>
+          {% if role.writes() %}<span class="tm-comment-avatar" aria-hidden="true">{{ composer_initials }}</span>{% endif %}
           <textarea id="modal-comment-input" class="tm-comment-input" rows="1" placeholder="Add comment..." maxlength="5000" aria-label="Add comment" autocomplete="off"></textarea>
         </div>
         <div class="tm-qc">
@@ -331,7 +331,7 @@
               {% if !is_epic %}
               <dt>Color</dt>
               <dd data-cell="color">
-                <button type="button" class="tm-color-chip" data-tm-act="pick-color" style="background-color: var(--taskColorBorder);"{% if task.show_color_name %} title="{{ task.color_label }} — click to change"{% else %} title="Click to change"{% endif %}></button>
+                <button type="button" class="tm-color-chip"{% if role.writes() %} data-tm-act="pick-color"{% endif %} style="background-color: var(--taskColorBorder);"{% if role.writes() %}{% if task.show_color_name %} title="{{ task.color_label }} — click to change"{% else %} title="Click to change"{% endif %}{% else if task.show_color_name %} title="{{ task.color_label }}"{% endif %}></button>
                 {% if task.show_color_name %}<span class="tm-color-name">{{ task.color_label }}</span>{% endif %}
               </dd>
               {% endif %}

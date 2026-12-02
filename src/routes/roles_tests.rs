@@ -885,6 +885,67 @@ async fn task_modal_should_hide_the_write_controls_from_a_viewer() {
 }
 
 #[tokio::test]
+async fn task_modal_should_leave_a_viewer_no_color_pick_or_composer_avatar_but_keep_both_for_a_member()
+ {
+    let fx = Fixture::new();
+    for who in [VIEWER, MEMBER, OWNER] {
+        let page = fx
+            .send(who, "GET", &fx.fill("/api/tasks/{task}/modal"), None)
+            .await;
+        let html = page.body.as_str().expect("html");
+        let composer = html.split("tm-comment-composer").nth(1).expect("composer");
+        let composer = composer.split("modal-comment-input").next().expect("input");
+        let writes = who != VIEWER;
+        assert_eq!(
+            html.contains("data-tm-act=\"pick-color\""),
+            writes,
+            "pick for {who}"
+        );
+        assert_eq!(html.contains("Click to change"), writes, "title for {who}");
+        assert_eq!(
+            composer.contains("tm-comment-avatar"),
+            writes,
+            "avatar for {who}"
+        );
+    }
+    let color = fx
+        .db
+        .list_colors(&fx.board)
+        .expect("colors")
+        .into_iter()
+        .find(|color| !color.is_default)
+        .expect("a non-default color");
+    let painted = fx
+        .send(
+            OWNER,
+            "PATCH",
+            &fx.fill("/api/tasks/{task}"),
+            Some(json!({"color_id": color.id})),
+        )
+        .await;
+    assert_eq!(painted.status, StatusCode::OK, "{}", painted.body);
+    for who in [VIEWER, MEMBER] {
+        let page = fx
+            .send(who, "GET", &fx.fill("/api/tasks/{task}/modal"), None)
+            .await;
+        let html = page.body.as_str().expect("html");
+        let named = format!("title=\"{}\"", color.label);
+        let writes = who != VIEWER;
+        assert!(html.contains(&named) != writes, "bare title for {who}");
+        assert_eq!(
+            html.contains(&format!("{} — click to change", color.label)),
+            writes,
+            "title for {who}"
+        );
+        assert_eq!(
+            html.contains("data-tm-act=\"pick-color\""),
+            writes,
+            "pick for {who}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn task_modal_should_keep_the_write_controls_for_a_member_and_the_owner() {
     let fx = Fixture::new();
     for who in [MEMBER, OWNER] {
