@@ -47,7 +47,7 @@ impl DueDateQuery {
         // Refuse a period no first day of the week can make valid
         query
             .window
-            .range(query.calendar, now, WeekStart::default())?;
+            .due_range(query.calendar, now, WeekStart::default())?;
         Ok(query)
     }
 }
@@ -90,9 +90,11 @@ pub(crate) struct DueGroup {
     start: String,
     /// The tasks due in the bucket.
     due: usize,
-    /// The percentage of those tasks that were on time, or null when none is due.
+    /// The percentage of the tasks not upcoming that were on time, or null when every task is
+    /// upcoming or none is due.
     on_time: Option<f64>,
-    /// The percentage of those tasks that were late or overdue, or null when none is due.
+    /// The percentage of the tasks not upcoming that were late or overdue, or null when every task
+    /// is upcoming or none is due.
     overdue: Option<f64>,
 }
 
@@ -119,6 +121,8 @@ struct Tally {
     on_time: usize,
     /// The tasks met after their due date or still open past it.
     overdue: usize,
+    /// The tasks that are not upcoming, which the shares divide by.
+    settled: usize,
 }
 
 impl Tally {
@@ -128,14 +132,16 @@ impl Tally {
         match status {
             DueStatus::OnTime => self.on_time += 1,
             DueStatus::Late | DueStatus::Overdue => self.overdue += 1,
-            DueStatus::Upcoming => {}
+            DueStatus::Upcoming => return,
         }
+        self.settled += 1;
     }
 
-    /// Returns the percentage `count` makes of the tasks due, or [`None`] when none is due.
+    /// Returns the percentage `count` makes of the tasks that are not upcoming, or [`None`] when
+    /// there is none.
     #[must_use]
     fn share(self, count: usize) -> Option<f64> {
-        (self.due > 0).then(|| count as f64 * 100.0 / self.due as f64)
+        (self.settled > 0).then(|| count as f64 * 100.0 / self.settled as f64)
     }
 }
 
@@ -214,7 +220,9 @@ pub(crate) fn build(
     week_start: WeekStart,
 ) -> Result<DueDate, QueryError> {
     // Work out the days covered and the bucket each one falls in
-    let range = query.window.range(query.calendar, query.now, week_start)?;
+    let range = query
+        .window
+        .due_range(query.calendar, query.now, week_start)?;
     let calendar = query.calendar;
     let starts = bucket_starts(query.bucket, range, week_start);
     let start_at: Vec<i64> = starts

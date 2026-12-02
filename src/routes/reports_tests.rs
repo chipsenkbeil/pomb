@@ -13,7 +13,7 @@ use super::reports::cumulative_flow::{self, FlowQuery};
 use super::reports::cycle_lead::{self, CycleQuery};
 use super::reports::due_date::{self, DueDateQuery};
 use super::reports::monte_carlo::{self, MonteCarloQuery};
-use super::reports::throughput::{self, ThroughputQuery};
+use super::reports::throughput::{self, ThroughputQuery, Window};
 use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::timeline::{self, TimelineQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
@@ -2140,8 +2140,6 @@ fn due_date_report_should_match_the_js_golden() {
             query_params(json!({"period": "custom", "from": "2026-10-01", "to": "2027-12-31"}));
         let query = DueDateQuery::new(&params, now).expect("query");
         let built = due_date::build(&rows, &query, WeekStart::Monday).expect("report");
-        let next_day = now.date_naive() + chrono::Days::new(1);
-        let period_end = at_ms(&format!("{next_day}T00:00:00Z"));
         let seen: SeenDue =
             serde_json::from_value(serde_json::to_value(&built).expect("serialize")).expect("wire");
         let wire: Vec<(String, i64, String, bool)> = seen
@@ -2156,13 +2154,7 @@ fn due_date_report_should_match_the_js_golden() {
                 )
             })
             .collect();
-        let due_in_period: Vec<_> = case
-            .rows
-            .iter()
-            .filter(|row| row.1 < period_end)
-            .cloned()
-            .collect();
-        assert_eq!(wire, due_in_period, "{}", case.now);
+        assert_eq!(wire, case.rows, "{}", case.now);
     }
 
     // Keep the golden whole
@@ -2230,10 +2222,122 @@ fn due_date_report_should_give_on_time_and_overdue_shares_per_group() {
             empty("2026-10-12"),
             empty("2026-10-19"),
             ("2026-10-26".to_owned(), 4, json!(50.0), json!(50.0)),
-            ("2026-11-02".to_owned(), 1, json!(0.0), json!(0.0)),
+            ("2026-11-02".to_owned(), 1, Value::Null, Value::Null),
+            empty("2026-11-09"),
+            empty("2026-11-16"),
+            empty("2026-11-23"),
+            empty("2026-11-30"),
         ]
     );
     assert_eq!(built["rows"].as_array().expect("rows").len(), 5);
+}
+
+#[test]
+fn due_date_report_should_list_a_task_due_later_this_week_as_upcoming() {
+    // Put a task due on Friday of the week that holds 4 November, and one due the Monday after
+    let task = |id: &str, due: &str| {
+        history_task(&json!({
+            "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+            "due_at": due, "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task("friday", "2026-11-06T12:00:00Z"),
+        task("next_week", "2026-11-09T12:00:00Z"),
+    ];
+
+    // Read the default period and expect only the Friday task, as upcoming
+    let built = due_report(&rows, json!({}));
+    let seen: Vec<(String, String)> = built["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().expect("id").to_owned(),
+                row["status"].as_str().expect("status").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, vec![("friday".to_owned(), "upcoming".to_owned())]);
+}
+
+#[test]
+fn due_date_report_should_leave_upcoming_tasks_out_of_the_shares() {
+    // Put one on-time task and one upcoming task in a week, and an upcoming task alone in the next
+    let task = |id: &str, due: &str, done: Value| {
+        history_task(&json!({
+            "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+            "due_at": due, "completed_at": done, "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task("met", "2026-11-03T12:00:00Z", json!("2026-11-03T10:00:00Z")),
+        task("soon", "2026-11-05T12:00:00Z", Value::Null),
+        task("later", "2026-11-12T12:00:00Z", Value::Null),
+    ];
+
+    // Group by week over a custom period that reaches the second week
+    let built = due_report(
+        &rows,
+        json!({"period": "custom", "from": "2026-11-02", "to": "2026-11-15"}),
+    );
+    let wire: Vec<(u64, Value, Value)> = built["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|group| {
+            (
+                group["due"].as_u64().expect("due"),
+                group["on_time"].clone(),
+                group["overdue"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        wire,
+        vec![(2, json!(100.0), json!(0.0)), (1, Value::Null, Value::Null),]
+    );
+}
+
+#[test]
+fn custom_end_after_today_should_reach_only_the_due_date_report() {
+    // Accept a custom period that ends after today on the due date report
+    let params =
+        query_params(json!({"period": "custom", "from": "2026-11-01", "to": "2026-12-31"}));
+    let now = instant("2026-11-04T12:00:00Z");
+    assert!(DueDateQuery::new(&params, now).is_ok());
+
+    // Name each window's last day on a Wednesday, 4 November, with weeks that start on Monday
+    let calendar = LocalCalendar::new(chrono_tz::UTC);
+    let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("day");
+    let due = |window: Window| window.due_range(calendar, now, WeekStart::Monday);
+    let flow = |window: Window| window.range(calendar, now, WeekStart::Monday);
+    let custom = |from: &str, to: &str| Window::Custom(day(from), day(to));
+    assert_eq!(
+        due(Window::Weeks(1)),
+        due(custom("2026-11-02", "2026-11-08"))
+    );
+    assert_eq!(
+        due(Window::ThisYear),
+        due(custom("2026-01-01", "2026-12-31"))
+    );
+    assert_eq!(
+        due(Window::Days(3)),
+        due(custom("2026-11-02", "2026-11-06"))
+    );
+    assert_ne!(
+        due(custom("2026-11-01", "2026-12-31")),
+        flow(custom("2026-11-01", "2026-12-31"))
+    );
+
+    // Cut the same custom period off at today on every other report
+    assert_eq!(
+        flow(custom("2026-11-01", "2026-12-31")),
+        flow(custom("2026-11-01", "2026-11-04"))
+    );
 }
 
 #[test]

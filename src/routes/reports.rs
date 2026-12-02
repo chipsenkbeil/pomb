@@ -221,9 +221,11 @@ pub(crate) struct ReportParams {
     /// `last-month` or `custom`, which ends no later than today. For `throughput` and `due-date`,
     /// `12w` (the default) or `24w` for that many weeks ending with this one, `this-year`,
     /// `last-year`, a number of days ending today, or `custom`, which ends no later than today.
-    /// `due-date` keeps the tasks due in that period. No flow period
-    /// spans more than 3 years. For `monte-carlo`, the days of arrivals to sample: `30` (the
-    /// default) or another number of days up to 3660, `6m`, `12m` or `custom`.
+    /// `due-date` is the exception, and keeps the tasks due in that period, which runs to the end
+    /// of the current week or year, or that many days ahead for a number of days, and whose
+    /// custom `to` may be in the future. No flow period spans more than 3 years. For
+    /// `monte-carlo`, the days of arrivals to sample: `30` (the default) or another number of
+    /// days up to 3660, `6m`, `12m` or `custom`.
     period: Option<String>,
     /// For `throughput`, `cumulative-flow` and `burndown`, what each task adds: `count` (the
     /// default), `estimate` for its hours of estimate or `points`.

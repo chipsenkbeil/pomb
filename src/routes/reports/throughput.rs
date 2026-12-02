@@ -86,6 +86,15 @@ impl Bucket {
     }
 }
 
+/// Where the last day of a window falls.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum End {
+    /// No later than today.
+    Today,
+    /// At the end of the current period, which may lie after today.
+    Ahead,
+}
+
 /// The days a throughput report covers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Window {
@@ -140,25 +149,68 @@ impl Window {
         now: DateTime<Utc>,
         week_start: WeekStart,
     ) -> Result<DayRange, QueryError> {
+        self.range_ending(calendar, now, week_start, End::Today)
+    }
+
+    /// Returns the days the window covers as of `now` for a report of what is due, which may reach
+    /// past today: a weeks window ends with the current week, this year ends on 31 December, a
+    /// number of days also reaches that many days ahead and a custom window keeps its last day.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when the period lasts more than 3 years or starts after today.
+    pub(crate) fn due_range(
+        self,
+        calendar: LocalCalendar,
+        now: DateTime<Utc>,
+        week_start: WeekStart,
+    ) -> Result<DayRange, QueryError> {
+        self.range_ending(calendar, now, week_start, End::Ahead)
+    }
+
+    /// Returns the days the window covers, ending as `end` says.
+    fn range_ending(
+        self,
+        calendar: LocalCalendar,
+        now: DateTime<Utc>,
+        week_start: WeekStart,
+        end: End,
+    ) -> Result<DayRange, QueryError> {
         let today = calendar.day_of(now);
         let back = |day: NaiveDate, days: u64| day.checked_sub_days(Days::new(days)).unwrap_or(day);
+        let forward =
+            |day: NaiveDate, days: u64| day.checked_add_days(Days::new(days)).unwrap_or(day);
         let year_day = |year: i32, month: u32, day: u32| {
             NaiveDate::from_ymd_opt(year, month, day).unwrap_or(today)
         };
-        let (first, last) = match self {
-            Self::Weeks(weeks) => (
+        let (first, last) = match (self, end) {
+            (Self::Weeks(weeks), End::Today) => (
                 back(week_of(today, week_start), DAYS_PER_WEEK * (weeks - 1)),
                 today,
             ),
-            Self::ThisYear => (year_day(today.year(), 1, 1), today),
-            Self::LastYear => (
+            (Self::Weeks(weeks), End::Ahead) => {
+                let this_week = week_of(today, week_start);
+                (
+                    back(this_week, DAYS_PER_WEEK * (weeks - 1)),
+                    forward(this_week, DAYS_PER_WEEK - 1),
+                )
+            }
+            (Self::ThisYear, End::Today) => (year_day(today.year(), 1, 1), today),
+            (Self::ThisYear, End::Ahead) => {
+                (year_day(today.year(), 1, 1), year_day(today.year(), 12, 31))
+            }
+            (Self::LastYear, _) => (
                 year_day(today.year() - 1, 1, 1),
                 year_day(today.year() - 1, 12, 31),
             ),
-            Self::Days(days) => (back(today, days - 1), today),
-            Self::Custom(from, to) => {
-                let last = to.min(today);
-                if last < from {
+            (Self::Days(days), End::Today) => (back(today, days - 1), today),
+            (Self::Days(days), End::Ahead) => (back(today, days - 1), forward(today, days - 1)),
+            (Self::Custom(from, to), _) => {
+                let last = match end {
+                    End::Today => to.min(today),
+                    End::Ahead => to,
+                };
+                if last < from || from > today {
                     return Err(QueryError(
                         "period must cover at most 3 years and start on or before today"
                             .to_string(),
