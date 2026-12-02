@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, TEST_TODO_COLUMN, call, held_disk};
+use super::{OwnerKeys, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -159,6 +159,38 @@ async fn owner_filter_should_match_a_role_to_its_agent_owned_cards() {
     assert_eq!(card_owner(&page, &by_role), key);
     assert!(page.contains(&format!("data-owner=\"{key}\">")));
     assert_eq!(card_owner(&page, &by_bare), "agent:worker");
+}
+
+#[tokio::test]
+async fn owner_filter_should_list_roleless_agents() {
+    let fx = Fixture::new().await;
+
+    // No agent option shows while no agent holds a card
+    let idle = fx.page().await;
+    assert!(!idle.contains("(agent)\""));
+
+    // Two cards of one roleless agent and one of a role add a single option
+    fx.card("Bare", Some(&fx.bare_token)).await;
+    fx.card("Bare again", Some(&fx.bare_token)).await;
+    fx.card("Built", Some(&fx.role_token)).await;
+    let page = fx.page().await;
+    assert_eq!(page.matches("(agent)\"").count(), 1);
+
+    // The agent option sits after the roles and before No owner
+    let role = format!(
+        "<option value=\"builder (role)\" data-owner=\"role:{}\">",
+        fx.role_id
+    );
+    let role = page.find(&role).expect("role");
+    let agent = format!(
+        "<option value=\"worker (agent)\" data-owner=\"{}worker\">",
+        OwnerKeys::AGENT
+    );
+    let agent = page.find(&agent).expect("agent");
+    let none = page
+        .find("<option value=\"No owner\" data-owner=\"none\">")
+        .expect("No owner");
+    assert!(role < agent && agent < none);
 }
 
 #[tokio::test]

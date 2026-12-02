@@ -6538,6 +6538,18 @@ fn board_template(
             }
         })
         .collect();
+
+    // Collect the roleless agents that hold a card on this board
+    let agents: BTreeSet<&str> = bands
+        .iter()
+        .flat_map(|band| &band.cells)
+        .flat_map(|cell| {
+            let grouped = cell.done_groups.iter().flat_map(|group| &group.tasks);
+            cell.tasks.iter().chain(grouped)
+        })
+        .filter_map(|task| task.owner_key.strip_prefix(OwnerKeys::AGENT))
+        .collect();
+    let owner_choices = owner_choices(db, &members, &agents)?;
     Ok(BoardTemplate {
         board_id: board.row().id.clone(),
         board_name: board.row().name.clone(),
@@ -6566,7 +6578,7 @@ fn board_template(
             .filter(|color| color.enabled)
             .map(ColorView::from)
             .collect(),
-        owner_choices: owner_choices(db, &members)?,
+        owner_choices,
         chrome,
         filter_fields: select_field_defs(db, &board_id)?
             .into_iter()
@@ -6582,8 +6594,12 @@ fn board_template(
 }
 
 /// Returns the choices of the board's Owner filter: the signed-in account, the other `members`,
-/// each agent role and No owner.
-fn owner_choices(db: &AccountDb, members: &[MemberDetail]) -> Result<Vec<OwnerChoice>, AppError> {
+/// each agent role, each of the roleless `agents` and No owner.
+fn owner_choices(
+    db: &AccountDb,
+    members: &[MemberDetail],
+    agents: &BTreeSet<&str>,
+) -> Result<Vec<OwnerChoice>, AppError> {
     let me = db.account_id().as_str();
     let person = |member: &MemberDetail, label: String| OwnerChoice {
         key: OwnerKeys::user(&member.id),
@@ -6609,6 +6625,10 @@ fn owner_choices(db: &AccountDb, members: &[MemberDetail]) -> Result<Vec<OwnerCh
                 label: format!("{} (role)", role.name),
             }),
     );
+    choices.extend(agents.iter().map(|name| OwnerChoice {
+        key: format!("{}{name}", OwnerKeys::AGENT),
+        label: format!("{name} (agent)"),
+    }));
     choices.push(OwnerChoice {
         key: OwnerKeys::NONE.to_string(),
         label: "No owner".to_string(),
