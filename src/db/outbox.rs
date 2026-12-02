@@ -1027,7 +1027,6 @@ mod tests {
                     name: "Step".to_string(),
                     done: false,
                     due_at: None,
-                    token_id: None,
                     member_ids: Vec::new(),
                 });
                 ((), true)

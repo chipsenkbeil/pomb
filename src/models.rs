@@ -3678,10 +3678,6 @@ pub struct Subtask {
     /// Due date/time as RFC3339. Absent when the subtask has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<String>,
-    /// Id of the API token that created it, or null for the browser, an import and any subtask
-    /// stored before the field existed.
-    #[serde(default)]
-    pub token_id: Option<String>,
     /// Ids of the accounts the subtask is assigned to.
     #[serde(default)]
     pub member_ids: Vec<String>,
@@ -6391,5 +6387,26 @@ mod link_kind_relation_tests {
                 "Umbrella of"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod subtask_row_tests {
+    use super::*;
+
+    #[test]
+    fn a_subtask_row_with_a_stored_token_id_should_still_load() {
+        let row = serde_json::json!({
+            "id": "sub",
+            "name": "Step",
+            "done": true,
+            "token_id": "tok",
+            "member_ids": ["m1"],
+        });
+        let subtask: Subtask = serde_json::from_value(row).unwrap();
+        assert_eq!(subtask.id, "sub");
+        assert_eq!(subtask.name, "Step");
+        assert!(subtask.done);
+        assert_eq!(subtask.member_ids, ["m1"]);
     }
 }

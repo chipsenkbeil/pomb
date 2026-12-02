@@ -1317,7 +1317,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 111;
+pub const SCHEMA_VERSION: u64 = 112;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1435,6 +1435,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "9cf5427c8ebec465dc93a6550aaa57fb6d356bdb7fe098f3e8947329b75556fc",
     "99d26b663a9550816bba126f857f8004360699092c490ce4f80ab8088f8da194",
     "dbf26c26240559393b0712ecea5716c093efa152f679f2deae7afb757555f3ce",
+    "a27c836130bc236252cf51bcf2a475edb0b335c82925ee04392af8b6c81d0fd4",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -10322,7 +10323,6 @@ impl Db {
             name: name.to_string(),
             done: false,
             due_at: None,
-            token_id: None,
             member_ids: Vec::new(),
         };
         let added = sub.clone();

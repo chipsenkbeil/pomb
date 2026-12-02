@@ -11775,7 +11775,6 @@ fn run_bulk_subtasks(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError
             rules.insert(column_id.clone(), rule);
         }
     }
-    let token_id = run.user.token_id.clone();
     bulk_change(
         db,
         run.tasks,
@@ -11791,7 +11790,6 @@ fn run_bulk_subtasks(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError
                     name: name.clone(),
                     done: false,
                     due_at: None,
-                    token_id: token_id.clone(),
                     member_ids: Vec::new(),
                 });
                 let detail = format!("Added subtask \"{name}\"");
@@ -14107,7 +14105,6 @@ async fn create_subtask(
         name: input.name.trim().to_string(),
         done: false,
         due_at,
-        token_id: user.token_id.clone(),
         member_ids: Vec::new(),
     };
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
@@ -14885,7 +14882,6 @@ async fn add_subtasks_from_template(
             name,
             done: false,
             due_at: None,
-            token_id: user.token_id.clone(),
             member_ids: Vec::new(),
         })
         .collect();
@@ -33035,7 +33031,6 @@ mod tests {
             name: String::new(),
             done,
             due_at: None,
-            token_id: None,
             member_ids: Vec::new(),
         };
         assert!(!folds_done_subtasks(&[sub(true), sub(false), sub(false)]));
@@ -33110,7 +33105,6 @@ mod tests {
             name: name.into(),
             done,
             due_at: None,
-            token_id: None,
             member_ids: Vec::new(),
         };
         let subtasks = vec![
