@@ -766,27 +766,43 @@ async fn board_page_should_offer_a_viewer_no_write_entry_in_the_card_menu() {
 }
 
 #[tokio::test]
-async fn board_page_should_offer_a_viewer_no_entry_in_the_swimlane_and_selection_menus() {
+async fn board_page_should_offer_a_viewer_no_swimlane_menu_entry() {
     let fx = Fixture::new();
     let page = fx.send(VIEWER, "GET", &fx.fill("/b/{board}"), None).await;
     let html = page.body.as_str().expect("html");
     assert!(menu_actions(html, "swimlane-menu", "data-lane-act").is_empty());
+}
+
+#[tokio::test]
+async fn board_page_should_offer_a_viewer_no_bulk_menu_entry() {
+    let fx = Fixture::new();
+    let page = fx.send(VIEWER, "GET", &fx.fill("/b/{board}"), None).await;
+    let html = page.body.as_str().expect("html");
     assert!(menu_actions(html, "bulk-ctx-menu", "data-bulk-act").is_empty());
 }
 
 #[tokio::test]
-async fn board_page_should_keep_a_member_the_swimlane_and_selection_menu_entries() {
+async fn board_page_should_keep_the_swimlane_and_bulk_menu_entries_a_role_can_use() {
+    // The bulk entries a writing role keeps
     let fx = Fixture::new();
-    let page = fx.send(MEMBER, "GET", &fx.fill("/b/{board}"), None).await;
-    let html = page.body.as_str().expect("html");
+    let bulk = ["move", "color", "members", "members-menu", "delete"];
+
+    // A member keeps every bulk entry and sees no swimlane entry
+    let member = fx.send(MEMBER, "GET", &fx.fill("/b/{board}"), None).await;
+    let html = member.body.as_str().expect("html");
+    assert!(menu_actions(html, "swimlane-menu", "data-lane-act").is_empty());
+    assert_eq!(menu_actions(html, "bulk-ctx-menu", "data-bulk-act"), bulk);
+
+    // The owner keeps every swimlane and bulk entry
+    let owner = fx.send(OWNER, "GET", &fx.fill("/b/{board}"), None).await;
+    let html = owner.body.as_str().expect("html");
     assert_eq!(
         menu_actions(html, "swimlane-menu", "data-lane-act"),
-        ["edit", "fold", "up", "down", "above", "below", "delete"]
+        [
+            "edit", "fold", "up", "down", "above", "below", "archive", "delete"
+        ]
     );
-    assert_eq!(
-        menu_actions(html, "bulk-ctx-menu", "data-bulk-act"),
-        ["move", "color", "members", "members-menu", "delete"]
-    );
+    assert_eq!(menu_actions(html, "bulk-ctx-menu", "data-bulk-act"), bulk);
 }
 
 #[tokio::test]

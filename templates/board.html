@@ -741,14 +741,14 @@
 {% if role.is_owner() %}<div id="archived-lanes" hidden>{% for lane in archived_lanes %}<span data-lane-id="{{ lane.id }}" data-lane-name="{{ lane.name }}" data-task-count="{{ lane.task_count }}"></span>{% endfor %}</div>{% endif %}
 <div id="board-column-options" hidden>{% for col in columns %}<span data-column-id="{{ col.id }}" data-column-name="{{ col.name }}"></span>{% endfor %}</div>
 <div id="swimlane-menu" class="menu-pop menu-floating" hidden role="menu" aria-label="Swimlane menu">
-{% if role.writes() %}  <button type="button" data-lane-act="edit">Edit</button>{% endif %}
-{% if role.writes() %}  <button type="button" data-lane-act="fold">Collapse</button>{% endif %}
-{% if role.writes() %}  <button type="button" data-lane-act="up">Move up</button>{% endif %}
-{% if role.writes() %}  <button type="button" data-lane-act="down">Move down</button>{% endif %}
-{% if role.writes() %}  <button type="button" data-lane-act="above">Add above</button>{% endif %}
-{% if role.writes() %}  <button type="button" data-lane-act="below">Add below</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="edit">Edit</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="fold">Collapse</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="up">Move up</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="down">Move down</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="above">Add above</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-lane-act="below">Add below</button>{% endif %}
 {% if role.is_owner() %}  <button type="button" data-lane-act="archive">Archive</button>{% endif %}
-{% if role.writes() %}  <button type="button" class="menu-danger" data-lane-act="delete">Delete</button>{% endif %}
+{% if role.is_owner() %}  <button type="button" class="menu-danger" data-lane-act="delete">Delete</button>{% endif %}
 </div>
 
 <!-- Card context menu: white popup; per-item icons;
