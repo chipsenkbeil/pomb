@@ -2419,36 +2419,37 @@
 
   pages['board-settings-due-time'] = function () {
     'use strict';
-    var dialog = document.getElementById('due-time-dialog');
-    var input = document.getElementById('due-time-input');
-    var error = document.getElementById('due-time-error');
-    var label = document.getElementById('due-time-label');
-    var boardId = document.querySelector('.board-settings-page').dataset.boardId;
-    function close() { dialog.hidden = true; error.hidden = true; }
-    document.getElementById('due-time-edit').addEventListener('click', function (e) {
+    const dialog = document.getElementById('due-time-dialog');
+    const input = document.getElementById('due-time-input');
+    const error = document.getElementById('due-time-error');
+    const label = document.getElementById('due-time-label');
+    const boardId = document.querySelector('.board-settings-page').dataset.boardId;
+    const offsetSecs = Number(input.dataset.serverOffsetSecs);
+    const localOf = (hhmm) => LocalTime.dueToLocal(hhmm, offsetSecs, Date.now());
+    input.value = localOf(input.value);
+    const close = () => { dialog.hidden = true; error.hidden = true; };
+    document.getElementById('due-time-edit').addEventListener('click', (e) => {
       e.preventDefault();
       dialog.hidden = false;
       input.focus();
     });
     document.getElementById('due-time-cancel').addEventListener('click', close);
-    document.getElementById('due-time-save').addEventListener('click', function () {
+    document.getElementById('due-time-save').addEventListener('click', () => {
       fetch('/api/boards/' + encodeURIComponent(boardId) + '/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ due_time: input.value }),
-      }).then(function (res) {
+        body: JSON.stringify({ due_time: LocalTime.dueToServer(input.value, offsetSecs, Date.now()) }),
+      }).then((res) => {
         if (!res.ok) throw new Error('save failed');
         return res.json();
-      }).then(function (config) {
-        var parts = config.due_time.split(':');
-        var h = Number(parts[0]);
-        var account = document.getElementById('account-btn');
-        label.textContent = account && account.dataset.timeFormat === '24h'
-          ? parts[0] + ':' + parts[1]
-          : ((h % 12) || 12) + ':' + parts[1] + ' ' + (h < 12 ? 'AM' : 'PM');
+      }).then((config) => {
+        const parts = localOf(config.due_time).split(':');
+        const now = new Date();
+        label.textContent = LocalTime.clockOf(
+          new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(parts[0]), Number(parts[1])), '');
         close();
-      }).catch(function () {
+      }).catch(() => {
         error.textContent = 'Invalid time.';
         error.hidden = false;
       });

@@ -120,11 +120,36 @@ var LocalTime = (function () {
     return isNaN(at) ? token : write('datetime', at, Date.now(), undefined, prefs.hour12);
   }).join('');
 
+  const hhmmOf = (p) => String(p.hour).padStart(2, '0') + ':' + String(p.minute).padStart(2, '0');
+
+  const wallMs = (p) => Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+
+  const zoneMs = (hhmm, nowMs, zone) => {
+    const today = parts(nowMs, zone);
+    const wall = String(hhmm).split(':');
+    const guess = Date.UTC(today.year, today.month - 1, today.day, +wall[0], +wall[1]);
+    const first = guess - (wallMs(parts(guess, zone)) - guess);
+    return guess - (wallMs(parts(first, zone)) - first);
+  };
+
+  const dueToLocal = (hhmm, offsetSecs, nowMs, zone) => {
+    const server = parts(nowMs + offsetSecs * 1000, 'UTC');
+    const wall = String(hhmm).split(':');
+    const at = Date.UTC(server.year, server.month - 1, server.day, +wall[0], +wall[1]) - offsetSecs * 1000;
+    return hhmmOf(parts(at, zone));
+  };
+
+  const dueToServer = (hhmm, offsetSecs, nowMs, zone) =>
+    hhmmOf(parts(zoneMs(hhmm, nowMs, zone) + offsetSecs * 1000, 'UTC'));
+
   function use(next) {
     prefs = next;
   }
 
-  return { use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf, dayOf: dayOf, textOf: textOf };
+  return {
+    use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf,
+    dayOf: dayOf, textOf: textOf, dueToLocal: dueToLocal, dueToServer: dueToServer,
+  };
 })();
 
 function isoDate(d) {

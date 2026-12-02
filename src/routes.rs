@@ -11202,6 +11202,27 @@ where
         .min()
 }
 
+/// Returns today at `due_time` in the server's zone as an RFC 3339 instant, with that zone's
+/// offset from UTC in seconds.
+fn due_time_today(due_time: NaiveTime) -> (String, i32) {
+    due_time_on(Local::now().date_naive(), &Local, due_time)
+}
+
+/// Returns `date` at `due_time` in `tz` as an RFC 3339 instant, with `tz`'s offset from UTC in
+/// seconds then.
+fn due_time_on<Tz>(date: NaiveDate, tz: &Tz, due_time: NaiveTime) -> (String, i32)
+where
+    Tz: TimeZone,
+{
+    let local = date.and_time(due_time);
+    let at = resolve_local_time(local, tz).unwrap_or_else(|| tz.from_utc_datetime(&local));
+    (
+        at.with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true),
+        at.offset().fix().local_minus_utc(),
+    )
+}
+
 /// True when two stored due dates name the same instant. A value that is not RFC3339 only matches
 /// the identical string.
 fn same_due_instant(a: Option<&str>, b: Option<&str>) -> bool {
@@ -25664,9 +25685,12 @@ struct BoardSettingsTemplate {
     saved: bool,
     /// The board's custom fields, for the Custom fields tab.
     fields: Vec<FieldDef>,
-    /// The board's "Due date time" as "HH:MM" and as "5:00 PM".
+    /// The board's "Due date time" as "HH:MM" in the server's zone.
     due_time: String,
-    due_time_label: String,
+    /// The due time as a clock the browser writes in its own zone.
+    due_time_label: LocalTime,
+    /// The server zone's offset from UTC at today's `due_time`, in seconds.
+    server_offset_secs: i32,
     /// The board's commit URL template, empty when none is set.
     commit_url_template: String,
     /// The board's webhooks, for the API & Webhooks tab.
@@ -26192,6 +26216,7 @@ fn board_settings_context(
     let estimate_unit = EstimateUnit::of(&board);
     let numbering = board.numbering().map(NumberingView::from);
     let due_time = board.due_time();
+    let (due_time_at, server_offset_secs) = due_time_today(due_time);
     let chrome = shell_chrome(state, db, &user.username)?;
     let webhooks = if tab == "api" {
         webhook_list(db, board_id, &columns)?
@@ -26244,7 +26269,8 @@ fn board_settings_context(
         default_member_label,
         members,
         due_time: due_time.format("%H:%M").to_string(),
-        due_time_label: due_time.format(TimeFormat::current().clock()).to_string(),
+        due_time_label: LocalTime::of(Shape::Clock, &due_time_at),
+        server_offset_secs,
         commit_url_template: board.commit_url_template().unwrap_or_default(),
         board_id: board.id,
         board_name: board.name,
@@ -33119,7 +33145,7 @@ mod tests {
         CreatedWebhookView, EstimateUnit, HistoryText, MAX_COMMIT_URL_TEMPLATE_CHARS,
         MIN_SESSION_SECS, RepeatCadence, ShellChrome, SubtaskDisplay, TaskCardDisplay,
         TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data,
-        build_ical_feed, csv_field, done_drop_position, done_group_label, entry_badge,
+        build_ical_feed, csv_field, done_drop_position, done_group_label, due_time_on, entry_badge,
         estimate_hours_to_size, folds_done_subtasks, format_added, format_due,
         format_entry_duration, format_estimate_hours, format_pomodori, format_relative_day,
         format_time_kf, format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold,
@@ -38334,7 +38360,9 @@ mod tests {
             None,
         )
         .await;
-        assert!(settings.contains("id=\"due-time-label\">8:30 AM<"));
+        assert!(settings.contains("id=\"due-time-label\"><time class=\"local-time\""));
+        assert!(settings.contains(">8:30 AM UTC</time>"));
+        assert!(settings.contains("data-server-offset-secs=\"0\""));
     }
 
     /// The General tab shows the name with an Edit control, the owner, and the Archive and Delete
@@ -38828,6 +38856,24 @@ mod tests {
         assert!(
             modal.contains(&format!("<div class=\"tm-md-raw\">{escaped}</div>")),
             "{modal}"
+        );
+    }
+
+    /// The settings page hands the browser today's due time as an instant plus the server zone's
+    /// offset, which differ between winter and summer.
+    #[test]
+    fn due_time_on_should_give_the_instant_and_the_zone_offset() {
+        let chicago = chrono_tz::America::Chicago;
+        let nine = NaiveTime::from_hms_opt(9, 0, 0).expect("time");
+        let winter = NaiveDate::from_ymd_opt(2026, 1, 15).expect("date");
+        let summer = NaiveDate::from_ymd_opt(2026, 7, 15).expect("date");
+        assert_eq!(
+            due_time_on(winter, &chicago, nine),
+            ("2026-01-15T15:00:00Z".to_string(), -21_600)
+        );
+        assert_eq!(
+            due_time_on(summer, &chicago, nine),
+            ("2026-07-15T14:00:00Z".to_string(), -18_000)
         );
     }
 

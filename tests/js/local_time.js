@@ -43,6 +43,28 @@ LocalTime.use({ hour12: false });
 check('textOf follows the 24h clock', LocalTime.textOf('2026-10-01T20:30:00Z'), 'Oct 01, 2026 15:30');
 LocalTime.use({ hour12: true });
 if (savedZone === undefined) delete process.env.TZ; else process.env.TZ = savedZone;
+const winter = Date.parse('2026-01-15T12:00:00Z');
+const summer = Date.parse('2026-07-15T12:00:00Z');
+check('dueToLocal shifts by the zone offset', LocalTime.dueToLocal('09:00', 0, winter, chicago), '03:00');
+check('dueToLocal follows summer time', LocalTime.dueToLocal('09:00', 0, summer, chicago), '04:00');
+check('dueToLocal reads the server offset', LocalTime.dueToLocal('09:00', 7200, summer, 'UTC'), '07:00');
+check('dueToLocal wraps past midnight', LocalTime.dueToLocal('02:00', 0, winter, chicago), '20:00');
+check('dueToServer shifts by the zone offset', LocalTime.dueToServer('03:00', 0, winter, chicago), '09:00');
+check('dueToServer follows summer time', LocalTime.dueToServer('04:00', 0, summer, chicago), '09:00');
+check('dueToServer reads the server offset', LocalTime.dueToServer('07:00', 7200, summer, 'UTC'), '09:00');
+[winter, summer].forEach((at) => {
+  ['00:00', '09:00', '17:45', '23:59'].forEach((hhmm) => {
+    check('dueToServer undoes dueToLocal ' + hhmm + ' at ' + at,
+      LocalTime.dueToServer(LocalTime.dueToLocal(hhmm, 7200, at, chicago), 7200, at, chicago), hhmm);
+  });
+});
+const springGap = Date.parse('2026-03-08T12:00:00Z');
+check('dueToServer settles a skipped spring time on one hour before', LocalTime.dueToServer('02:30', 0, springGap, chicago), '07:30');
+const fallOverlap = Date.parse('2026-11-01T12:00:00Z');
+check('dueToServer reads an ambiguous fall time as the first one', LocalTime.dueToServer('01:30', 0, fallOverlap, chicago), '06:30');
+const nearMidnight = Date.parse('2026-01-15T23:30:00Z');
+check('dueToLocal takes the server date near midnight', LocalTime.dueToLocal('09:00', 7200, nearMidnight, chicago), '01:00');
+check('dueToServer takes the zone date near midnight', LocalTime.dueToServer('09:00', 0, nearMidnight, 'Asia/Tokyo'), '00:00');
 check('span', LocalTime.writeSpan(due, due + 25 * 60000, now, chicago, true), '3:30 PM - 3:55 PM');
 
 function element(attrs) {

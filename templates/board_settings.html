@@ -245,13 +245,13 @@
           <!-- KanbanFlow's "Due date time", the time a date-only
                due date gets. -->
           <dt>Due date time</dt>
-          <dd><span id="due-time-label">{{ due_time_label }}</span> <button type="button" class="kf-btn kf-btn-link" id="due-time-edit">Edit</button></dd>
+          <dd><span id="due-time-label">{{ due_time_label|safe }}</span> <button type="button" class="kf-btn kf-btn-link" id="due-time-edit">Edit</button></dd>
         </dl>
         <div id="due-time-dialog" class="dlg-overlay" hidden>
           <div class="dlg dlg-light" role="dialog" aria-label="Change default due date time">
             <div class="dlg-title">Change default due date time</div>
             <label class="dlg-field"><span>Default due date time</span>
-              <input type="time" id="due-time-input" value="{{ due_time }}" step="60"></label>
+              <input type="time" id="due-time-input" value="{{ due_time }}" step="60" data-server-offset-secs="{{ server_offset_secs }}"></label>
             <div id="due-time-error" class="form-error" hidden></div>
             <div class="dlg-actions">
               <button type="button" class="btn" id="due-time-cancel">Cancel</button>
