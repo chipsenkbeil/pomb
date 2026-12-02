@@ -6734,6 +6734,9 @@ fn board_template(
     })
 }
 
+/// Characters of a member id that tell apart Owner filter choices sharing a label.
+const OWNER_LABEL_ID_CHARS: usize = 6;
+
 /// Returns the choices of the board's Owner filter: the signed-in account, the other `members`,
 /// each agent role, each of the roleless `agents` and No owner.
 fn owner_choices(
@@ -6775,6 +6778,22 @@ fn owner_choices(
         key: OwnerKeys::NONE.to_string(),
         label: "No owner".to_string(),
     });
+
+    // Tell apart the members whose label another choice shares
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for choice in &choices {
+        *counts.entry(choice.label.to_lowercase()).or_default() += 1;
+    }
+    let own_key = OwnerKeys::user(me);
+    for choice in &mut choices {
+        let Some(id) = choice.key.strip_prefix(OwnerKeys::USER) else {
+            continue;
+        };
+        if choice.key != own_key && counts[&choice.label.to_lowercase()] > 1 {
+            let short: String = id.chars().take(OWNER_LABEL_ID_CHARS).collect();
+            choice.label = format!("{} ({short})", choice.label);
+        }
+    }
     Ok(choices)
 }
 

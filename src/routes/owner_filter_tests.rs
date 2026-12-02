@@ -14,6 +14,7 @@ use crate::permissions::Permission;
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    db: Db,
     app: axum::Router,
     cookie: String,
     ann_cookie: String,
@@ -53,6 +54,7 @@ impl Fixture {
         );
         let fx = Self {
             _dir: dir,
+            db,
             app,
             cookie: format!("session={session}"),
             ann_cookie: format!("session={ann_session}"),
@@ -276,4 +278,47 @@ async fn owner_filter_should_match_a_role_in_a_card_fragment_a_member_edits() {
     assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
     let fragment = edited.body.as_str().expect("html");
     assert_eq!(card_owner(fragment, &id), format!("role:{}", fx.role_id));
+}
+
+#[tokio::test]
+async fn owner_filter_should_tell_apart_members_with_one_display_name() {
+    let fx = Fixture::new().await;
+
+    // Add members whose names collide with ann, Me and no one
+    for username in ["Ann", "ME", "zed"] {
+        fx.db.create_user(username).expect("member");
+        let added = fx
+            .send(
+                &format!("/api/boards/{}/members", fx.board),
+                "PUT",
+                json!({"username": username, "role": "member"}),
+            )
+            .await;
+        assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    }
+
+    // Read the option values off the page
+    let page = fx.page().await;
+    let values: Vec<&str> = page
+        .split("<option value=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let (value, tail) = rest.split_once('"')?;
+            tail.starts_with(" data-owner=\"").then_some(value)
+        })
+        .collect();
+
+    // Every value is unique and only the collisions carry a short id
+    let lowered: BTreeSet<String> = values.iter().map(|v| v.to_lowercase()).collect();
+    assert_eq!(lowered.len(), values.len(), "{values:?}");
+    assert!(values.contains(&"Me"), "{values:?}");
+    assert!(values.contains(&"zed"), "{values:?}");
+    let tagged = |name: &str| {
+        values
+            .iter()
+            .filter(|v| v.to_lowercase().starts_with(&format!("{name} (")))
+            .count()
+    };
+    assert_eq!(tagged("ann"), 2, "{values:?}");
+    assert_eq!(tagged("me"), 1, "{values:?}");
 }
