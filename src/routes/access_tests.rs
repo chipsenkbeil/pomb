@@ -876,6 +876,11 @@ fn body_id_cases(b: &Ids) -> Vec<(Method, String, BodyOf)> {
             format!("/api/boards/{}/inbound-addresses", b.board),
             Box::new(|ids: &Ids| json!({"name": "Sneak", "column_id": ids.column})),
         ),
+        (
+            Method::POST,
+            "/api/markdown/preview".to_string(),
+            Box::new(|ids: &Ids| json!({"description": "text", "task_id": ids.task})),
+        ),
     ]
 }
 
@@ -1302,6 +1307,7 @@ fn route_of(uri: &str) -> &'static str {
         (Some("tasks"), "move") => "/api/tasks/:id/move",
         (Some("tasks"), "convert") => "/api/tasks/:id/subtasks/:sub_id/convert",
         (Some("tasks"), _) => "/api/tasks/:id",
+        (Some("markdown"), _) => "/api/markdown/preview",
         (Some("timer"), "start") => "/api/timer/start",
         (Some("timer"), _) => "/api/timer/retarget",
         (Some("time"), "manual") => "/api/time/manual",

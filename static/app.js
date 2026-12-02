@@ -10690,6 +10690,8 @@
     });
   }
 
+  const attachmentImageMarkup = (name, id) => '![' + imageAlt(name) + '](attachment:' + id + ')\n';
+
   function attachPastedImages(el, files) {
     var id = modalTaskId();
     if (!id) return;
@@ -10703,7 +10705,7 @@
             return;
           }
           if (el.id === 'desc-editor-input') pastedImages = true;
-          insertAtCaret(el, '![' + imageAlt(file.name) + '](attachment:' + attachment.id + ')\n');
+          insertAtCaret(el, attachmentImageMarkup(file.name, attachment.id));
         });
       });
     }, Promise.resolve());
@@ -10848,7 +10850,7 @@
   function docRender(text, into) {
     into.textContent = '';
     if (!text.trim()) { into.textContent = 'Nothing to preview'; return Promise.resolve(); }
-    return api('/api/markdown/preview', 'POST', { description: text })
+    return api('/api/markdown/preview', 'POST', { description: text, task_id: docState.taskId })
       .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
       .then(function (html) { into.innerHTML = html; })
       .catch(function () { into.textContent = 'The preview could not be loaded'; });
@@ -11156,27 +11158,41 @@
       encodeURIComponent(attachment.id) + '/file)';
   }
 
-  function attachToDocument(file) {
+  function attachToDocument(file, asImage) {
     const id = docState.taskId;
     const area = document.getElementById('doc-text');
     if (!id || !file) return;
-    uploadFile(id, file, file.name).then((attachment) => {
+    const upload = asImage ? uploadImage(id, file, 0) : uploadFile(id, file, file.name);
+    return upload.then((attachment) => {
       if (!attachment) return;
       modalDirty = true;
       if (docState.taskId !== id || document.getElementById('document-dialog').hidden) {
         toast(attachment.name + ' was attached, but the text it belonged to is gone.');
         return;
       }
-      insertAtCaret(area, attachmentLink(id, attachment));
+      insertAtCaret(area, asImage ? attachmentImageMarkup(file.name, attachment.id) : attachmentLink(id, attachment));
     });
   }
 
-  const DOC_TOOL = Object.freeze({ ATTACH: 'attach' });
+  function attachChosenImage(file) {
+    if (!file) return;
+    if (!PASTE_IMAGE_TYPE.test(file.type)) {
+      toast('Only PNG, JPEG, WebP and GIF images can be inserted.');
+      return;
+    }
+    return attachToDocument(file, true);
+  }
+
+  const DOC_TOOL = Object.freeze({ ATTACH: 'attach', IMAGE: 'image' });
 
   function documentTool(tool) {
     var area = document.getElementById('doc-text');
     if (tool === DOC_TOOL.ATTACH) {
       document.getElementById('doc-attach-file').click();
+      return;
+    }
+    if (tool === DOC_TOOL.IMAGE) {
+      document.getElementById('doc-image-file').click();
       return;
     }
     var start = area.selectionStart;
@@ -11186,7 +11202,6 @@
       bold: ['**', '**', 'bold text'],
       italic: ['_', '_', 'italic text'],
       link: ['[', '](https://)', 'link text'],
-      image: ['![', '](https://)', 'image description'],
       heading: ['## ', '', 'Heading'],
     };
     if (tool === 'help') {
@@ -11221,6 +11236,11 @@
       const file = e.target.files && e.target.files[0];
       e.target.value = '';
       attachToDocument(file);
+    });
+    document.getElementById('doc-image-file').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      attachChosenImage(file);
     });
   }
 

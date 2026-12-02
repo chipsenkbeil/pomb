@@ -12711,9 +12711,13 @@ async fn set_checklist_item(
 struct MarkdownPreviewInput {
     /// The markdown text to render.
     description: String,
+    /// A task whose attachment images the preview shows, as the task modal does.
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
-/// Renders a description as the sanitized HTML the task modal shows, for the add-card preview.
+/// Renders a description as the sanitized HTML the task modal shows, for the add-card and document
+/// previews. With a `task_id`, the task's image attachments show.
 #[utoipa::path(
     post,
     path = "/api/markdown/preview",
@@ -12724,16 +12728,29 @@ struct MarkdownPreviewInput {
         (status = 200, description = "The description rendered as sanitized HTML"),
         (status = 400, description = "The body is not JSON with a `description`, or the description is over the length limit"),
         (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "`task_id` names no task the token reaches"),
     ),
 )]
 async fn markdown_preview(
-    _account: AccountDb,
+    account: AccountDb,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Html<String>, AppError> {
     let input: MarkdownPreviewInput = parse_body(&headers, body).await?;
     TextCap::DESCRIPTION.check(&input.description)?;
-    Ok(Html(markdown::render(&input.description)))
+    let Some(id) = input.task_id else {
+        return Ok(Html(markdown::render(&input.description)));
+    };
+    let task = found(account.task(&id), "task not found")?;
+    let referenced = markdown::attachment_ids(&input.description);
+    let servable = servable_images(&account, &task, &referenced).await;
+    let scope = markdown::Scope {
+        task_id: &id,
+        attachments: &task.row().attachments,
+        servable: &servable,
+        commit_url_template: None,
+    };
+    Ok(Html(markdown::render_in(&input.description, scope)))
 }
 
 /// Moves a task and its time entries into the board's recycle bin, where it can be restored for
@@ -38857,6 +38874,86 @@ mod tests {
         )
         .await;
         assert_eq!(status, 400);
+    }
+
+    /// The document preview shows an image attachment of the task it is given, and no other.
+    #[tokio::test]
+    async fn markdown_preview_should_show_an_attachment_image_of_the_task() {
+        let (_dir, fx) = kf221_fixture();
+
+        // Give two tasks an image attachment each
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+            let id = task["id"].as_str().expect("id").to_string();
+            let shot = serde_json::json!({"name": "shot.png", "mime": "image/png", "data": png});
+            let (_, image) = send(
+                &fx,
+                "POST",
+                &format!("/api/tasks/{id}/attachments"),
+                Some(shot),
+            )
+            .await;
+            let image: serde_json::Value = serde_json::from_str(&image).expect("json");
+            ids.push((id, image["id"].as_str().expect("id").to_string()));
+        }
+        let [(id, attachment), (_, sibling)] = [ids[0].clone(), ids[1].clone()];
+        let text = format!(
+            "![shot](attachment:{attachment}) ![gone](attachment:missing) ![theirs](attachment:{sibling})"
+        );
+
+        // Preview with the task id: only its own image shows
+        let (status, html) = send(
+            &fx,
+            "POST",
+            "/api/markdown/preview",
+            Some(serde_json::json!({ "description": text, "task_id": id })),
+        )
+        .await;
+        assert_eq!(status, 200, "{html}");
+        assert!(
+            html.contains(&format!(
+                "<img src=\"/api/tasks/{id}/attachments/{attachment}/image\" alt=\"shot\" loading=\"lazy\">"
+            )),
+            "{html}"
+        );
+        assert_eq!(html.matches("<img").count(), 1, "{html}");
+
+        // Preview with no task id: no image shows
+        let (status, plain) = send(
+            &fx,
+            "POST",
+            "/api/markdown/preview",
+            Some(serde_json::json!({ "description": text })),
+        )
+        .await;
+        assert_eq!(status, 200, "{plain}");
+        assert_eq!(plain.matches("<img").count(), 0, "{plain}");
+    }
+
+    /// A task id of another account looks like a missing task, as for every other task read.
+    #[tokio::test]
+    async fn markdown_preview_should_answer_404_for_another_accounts_task() {
+        let (_dir, fx) = kf221_fixture();
+        let other = fx.db.create_user("guest").expect("user");
+        let board = fx.db.create_board(&other, "Theirs").expect("board");
+        let column = fx.db.create_column(&board, "Todo", None).expect("column");
+        let theirs = fx
+            .db
+            .create_task(&column, None, "secret", 1, None)
+            .expect("task");
+        for id in [theirs.as_str(), "no-such-task"] {
+            let (status, body) = send(
+                &fx,
+                "POST",
+                "/api/markdown/preview",
+                Some(serde_json::json!({ "description": "text", "task_id": id })),
+            )
+            .await;
+            assert_eq!(status, 404, "{body}");
+            assert!(body.contains("task not found"), "{body}");
+        }
     }
 
     /// A quote in the description cannot break out of `data-description` or the raw view.
