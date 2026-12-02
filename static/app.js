@@ -10669,18 +10669,22 @@
   function uploadImage(id, file, label) {
     var ext = file.type.split('/')[1].replace('jpeg', 'jpg');
     var name = /^image\.\w+$/.test(file.name) ? 'pasted-' + Date.now() + '-' + label + '.' + ext : file.name;
-    var url = '/api/tasks/' + encodeURIComponent(id) + '/attachments?name=' +
-      encodeURIComponent(name) + '&mime=' + encodeURIComponent(file.type);
+    return uploadFile(id, file, name);
+  }
+
+  function uploadFile(id, file, name) {
+    const url = '/api/tasks/' + encodeURIComponent(id) + '/attachments?name=' +
+      encodeURIComponent(name) + '&mime=' + encodeURIComponent(file.type || 'application/octet-stream');
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
-    }).then(function (res) {
+    }).then((res) => {
       if (res.ok) return res.json();
-      var input = document.getElementById('modal-attachment-file');
-      var max = input ? parseInt(input.getAttribute('data-max-bytes'), 10) : 0;
-      return attachmentRefusal(res, name, Math.round(max / BYTES_PER_MIB)).then(function () { return null; });
-    }).catch(function () {
+      const input = document.getElementById('modal-attachment-file');
+      const max = input ? parseInt(input.getAttribute('data-max-bytes'), 10) : 0;
+      return attachmentRefusal(res, name, Math.round(max / BYTES_PER_MIB)).then(() => null);
+    }).catch(() => {
       toast('Could not upload ' + name + '.');
       return null;
     });
@@ -11146,8 +11150,35 @@
     });
   }
 
+  function attachmentLink(taskId, attachment) {
+    const name = String(attachment.name).replace(/[\[\]\\]/g, '\\$&');
+    return '[' + name + '](/api/tasks/' + encodeURIComponent(taskId) + '/attachments/' +
+      encodeURIComponent(attachment.id) + '/file)';
+  }
+
+  function attachToDocument(file) {
+    const id = docState.taskId;
+    const area = document.getElementById('doc-text');
+    if (!id || !file) return;
+    uploadFile(id, file, file.name).then((attachment) => {
+      if (!attachment) return;
+      modalDirty = true;
+      if (docState.taskId !== id || document.getElementById('document-dialog').hidden) {
+        toast(attachment.name + ' was attached, but the text it belonged to is gone.');
+        return;
+      }
+      insertAtCaret(area, attachmentLink(id, attachment));
+    });
+  }
+
+  const DOC_TOOL = Object.freeze({ ATTACH: 'attach' });
+
   function documentTool(tool) {
     var area = document.getElementById('doc-text');
+    if (tool === DOC_TOOL.ATTACH) {
+      document.getElementById('doc-attach-file').click();
+      return;
+    }
     var start = area.selectionStart;
     var end = area.selectionEnd;
     var chosen = area.value.slice(start, end);
@@ -11185,6 +11216,11 @@
       if (tab) docTab(tab.getAttribute('data-doc-tab'));
       var tool = e.target.closest('[data-doc-tool]');
       if (tool) documentTool(tool.getAttribute('data-doc-tool'));
+    });
+    document.getElementById('doc-attach-file').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      attachToDocument(file);
     });
   }
 
