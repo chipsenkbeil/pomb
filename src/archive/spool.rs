@@ -64,6 +64,13 @@ impl Spool {
         }
     }
 
+    /// Returns the path of the file the gzipped archive itself is written to, which no attachment
+    /// file of [`Spool::file`] shares.
+    #[must_use]
+    pub fn archive_file(&self) -> PathBuf {
+        self.dir.join("archive.tar.gz")
+    }
+
     /// Returns the path of the file `index` of the spool.
     #[must_use]
     pub fn file(&self, index: usize) -> PathBuf {

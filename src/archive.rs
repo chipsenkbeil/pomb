@@ -12,7 +12,9 @@ use std::{fmt, vec};
 use chrono::{DateTime, SecondsFormat, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-pub use import::{ImportCounts, ImportError, Importer, MAX_ARCHIVE_BYTES, read_board};
+#[cfg(test)]
+pub use import::MAX_ARCHIVE_BYTES;
+pub use import::{ImportCounts, ImportError, Importer, import_caps, read_board};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 #[cfg(test)]
@@ -1610,7 +1612,7 @@ mod tests {
                 activities: &[],
                 max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
             };
-            read_board(&archive_bytes(seeded), &importer, &spool)
+            read_board(archive_bytes(seeded).as_slice(), &importer, &spool)
                 .expect("import")
                 .0
                 .tasks
@@ -1729,7 +1731,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let row = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0
             .tasks
@@ -1764,7 +1766,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let row = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0
             .tasks
@@ -1798,7 +1800,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let import = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let import = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0;
         assert_eq!(import.settings["limit_mode"], "refuse");
@@ -1828,7 +1830,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let snapshot = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0;
         assert_eq!(snapshot.columns[0].stage, Some(ColumnStage::Verify));
@@ -1871,7 +1873,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let snapshot = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0;
         let imported_flags: Vec<bool> = snapshot
@@ -1984,7 +1986,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let imported = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0
             .tasks
@@ -2090,7 +2092,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let imported = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0
             .tasks
@@ -2141,7 +2143,7 @@ mod tests {
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
         };
-        let snapshot = read_board(&archive_bytes(&seeded), &importer, &spool)
+        let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
             .0;
         assert!(snapshot.swimlanes[0].archived);

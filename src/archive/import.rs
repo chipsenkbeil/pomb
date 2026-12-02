@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::io::Read;
 use std::path::PathBuf;
 use std::{fmt, fs};
 
@@ -41,6 +42,32 @@ const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Largest `board.json`, in bytes: 32 MiB.
 const MAX_BOARD_JSON_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Room an archive gets beyond its largest file and `board.json`, in bytes: 1 MiB.
+const ARCHIVE_SLACK_BYTES: u64 = 1024 * 1024;
+
+/// The caps on the size of an archive an import takes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ImportCaps {
+    /// Most bytes the gzipped archive may hold.
+    pub packed_bytes: u64,
+    /// Most bytes the archive may unpack to.
+    pub unpacked_bytes: u64,
+}
+
+/// Returns the caps on the packed and the unpacked size of an archive when one attachment may
+/// hold `max_attachment_bytes`: each the larger of its constant and the room for one such file
+/// beside `board.json`, so a board holding one file at the limit always imports.
+#[must_use]
+pub fn import_caps(max_attachment_bytes: u64) -> ImportCaps {
+    let room = max_attachment_bytes
+        .saturating_add(MAX_BOARD_JSON_BYTES)
+        .saturating_add(ARCHIVE_SLACK_BYTES);
+    ImportCaps {
+        packed_bytes: (MAX_ARCHIVE_BYTES as u64).max(room),
+        unpacked_bytes: MAX_UNPACKED_BYTES.max(room),
+    }
+}
 
 /// Most files an archive may hold, `board.json` included.
 const MAX_FILES: usize = 50_000;
@@ -156,7 +183,7 @@ fn file_cap(path: &str, max_attachment_bytes: u64) -> Option<Cap> {
     })
 }
 
-/// Reads the gzipped board archive `gzipped` into what a new board of `importer` is made of,
+/// Reads the gzipped board archive from `gzipped` into what a new board of `importer` is made of,
 /// every id fresh, and counts what it holds and what it dropped.
 ///
 /// # Errors
@@ -169,12 +196,12 @@ fn file_cap(path: &str, max_attachment_bytes: u64) -> Option<Cap> {
 /// The attachment files are copied to files of `spool` while the archive is read, so the board
 /// holds their paths and `spool` must outlive the board.
 pub fn read_board(
-    gzipped: &[u8],
+    gzipped: impl Read,
     importer: &Importer<'_>,
     spool: &Spool,
 ) -> Result<(BoardImport, ImportCounts), ImportError> {
     let limits = ReadLimits {
-        unpacked_bytes: MAX_UNPACKED_BYTES,
+        unpacked_bytes: import_caps(importer.max_attachment_bytes).unpacked_bytes,
         files: MAX_FILES,
     };
     read_within(gzipped, importer, spool, limits)
@@ -182,7 +209,7 @@ pub fn read_board(
 
 /// Reads an archive like [`read_board`], under the caps on the unpacked size and the file count that `limits` gives.
 fn read_within(
-    gzipped: &[u8],
+    gzipped: impl Read,
     importer: &Importer<'_>,
     spool: &Spool,
     limits: ReadLimits,
@@ -1872,7 +1899,7 @@ mod tests {
             activities,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
         };
-        read_board(&archive_of(document, files), &importer, spool)
+        read_board(archive_of(document, files).as_slice(), &importer, spool)
     }
 
     fn read_as(
@@ -2498,6 +2525,31 @@ mod tests {
     }
 
     #[test]
+    fn import_caps_should_follow_the_attachment_limit() {
+        const MIB: u64 = 1024 * 1024;
+        let default = import_caps(50 * MIB);
+        assert_eq!(default.packed_bytes, MAX_ARCHIVE_BYTES as u64);
+        assert_eq!(default.unpacked_bytes, MAX_UNPACKED_BYTES);
+        let large = import_caps(300 * MIB);
+        assert_eq!(large.packed_bytes, 333 * MIB);
+        assert_eq!(large.unpacked_bytes, MAX_UNPACKED_BYTES);
+        let past_packed = import_caps(224 * MIB);
+        assert_eq!(past_packed.packed_bytes, 257 * MIB);
+        assert_eq!(past_packed.unpacked_bytes, MAX_UNPACKED_BYTES);
+        let past_unpacked = import_caps(480 * MIB);
+        assert_eq!(past_unpacked.packed_bytes, 513 * MIB);
+        assert_eq!(past_unpacked.unpacked_bytes, 513 * MIB);
+        assert_eq!(import_caps(479 * MIB).unpacked_bytes, MAX_UNPACKED_BYTES);
+        assert_eq!(
+            import_caps(u64::MAX),
+            ImportCaps {
+                packed_bytes: u64::MAX,
+                unpacked_bytes: u64::MAX
+            }
+        );
+    }
+
+    #[test]
     fn read_board_should_refuse_a_file_over_the_admin_attachment_limit() {
         const LIMIT: u64 = 1024;
         let mut document = base();
@@ -2517,12 +2569,13 @@ mod tests {
             activities: &[],
             max_attachment_bytes,
         };
-        let error = read_board(&gzipped, &importer(LIMIT), &spool).expect_err("over the limit");
+        let error =
+            read_board(gzipped.as_slice(), &importer(LIMIT), &spool).expect_err("over the limit");
         assert!(
             error.to_string().contains("attachments/a1/big.bin"),
             "{error}"
         );
-        read_board(&gzipped, &importer(LIMIT + 1), &spool).expect("a file at the limit");
+        read_board(gzipped.as_slice(), &importer(LIMIT + 1), &spool).expect("a file at the limit");
     }
 
     #[test]
@@ -3115,7 +3168,7 @@ mod tests {
         };
         let base = tempfile::tempdir().expect("tempdir");
         let spool = Spool::create(base.path()).expect("spool");
-        let error = read_within(&bomb, &importer, &spool, limits).expect_err("a bomb");
+        let error = read_within(bomb.as_slice(), &importer, &spool, limits).expect_err("a bomb");
         assert!(matches!(error, ImportError::TooLarge(_)), "{error}");
     }
 

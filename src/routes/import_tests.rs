@@ -13,7 +13,8 @@ use tower::ServiceExt;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{call, make_epic};
 use super::{
-    AppError, CancelOnDrop, ImportedBoard, ROUTE_ACCESS, Writes, import_spool, router, run_import,
+    AppError, CancelOnDrop, ImportedBoard, ROUTE_ACCESS, Writes, import_spool, receive_archive,
+    router, run_import,
 };
 use crate::AppState;
 use crate::archive::{MAX_ARCHIVE_BYTES, SPOOL_PREFIX};
@@ -131,11 +132,11 @@ impl Fixture {
     fn run(&self, body: &[u8], cancelled: bool) -> Result<ImportedBoard, AppError> {
         let flag = AtomicBool::new(cancelled);
         let spool = import_spool(self.dir.path(), &self.disk)?;
+        fs::write(spool.archive_file(), body).expect("archive file");
         run_import(
             &self.db.account(&self.member),
             "bob",
             Actor::SYSTEM,
-            body,
             &spool,
             &flag,
         )
@@ -257,6 +258,56 @@ async fn import_should_create_a_new_board_for_the_caller_from_an_archive() {
 }
 
 #[tokio::test]
+async fn import_should_read_an_archive_streamed_to_disk_and_leave_no_spool_file() {
+    let fx = Fixture::new();
+    let archive = fx.archive().await;
+    let Ok(spool) = import_spool(fx.dir.path(), &fx.disk) else {
+        panic!("a spool")
+    };
+
+    let received = receive_archive(
+        Body::from(archive.clone()),
+        &spool,
+        MAX_ARCHIVE_BYTES as u64,
+    )
+    .await;
+
+    assert!(received.is_ok());
+    assert_eq!(fs::read(spool.archive_file()).expect("file"), archive);
+    assert_eq!(fx.spools(), 1);
+    let flag = AtomicBool::new(false);
+    let Ok(stored) = run_import(
+        &fx.db.account(&fx.member),
+        "bob",
+        Actor::SYSTEM,
+        &spool,
+        &flag,
+    ) else {
+        panic!("an import")
+    };
+    assert_eq!(stored.counts.tasks, 1);
+    drop(spool);
+    assert_eq!(fx.spools(), 0);
+}
+
+#[tokio::test]
+async fn receive_archive_should_refuse_a_body_over_its_cap_and_name_it() {
+    let fx = Fixture::new();
+    let Ok(spool) = import_spool(fx.dir.path(), &fx.disk) else {
+        panic!("a spool")
+    };
+
+    let Err(refused) = receive_archive(Body::from(vec![0u8; 11]), &spool, 10).await else {
+        panic!("a refusal")
+    };
+
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(refused.message.contains("over its limit of 10 bytes"));
+    drop(spool);
+    assert_eq!(fx.spools(), 0);
+}
+
+#[tokio::test]
 async fn import_should_add_the_new_board_to_the_set_of_the_token_that_made_it() {
     let fx = Fixture::new();
     let archive = fx.archive().await;
@@ -335,6 +386,7 @@ async fn import_should_refuse_a_body_over_the_cap_with_a_413() {
         refused.message()
     );
     assert_eq!(fx.member_state(), before);
+    assert_eq!(fx.spools(), 0);
 }
 
 #[tokio::test]

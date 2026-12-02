@@ -18,7 +18,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use askama::Template;
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::BytesRejection;
 use axum::extract::{
     DefaultBodyLimit, Extension, FromRequestParts, MatchedPath, Path, Query, Request, State,
 };
@@ -44,7 +43,7 @@ use rand::RngCore;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use utoipa::openapi::path::Operation;
@@ -63,8 +62,8 @@ use self::slot::{Slot, SlotBody, SlotGuard, WaitGuard};
 use self::{RouteClass as Rc, Writes as Wr};
 use crate::api_error::{self, ErrorBody, ErrorCode, coded_response};
 use crate::archive::{
-    Archive, ArchiveError, ImportCounts, ImportError, Importer, MAX_ARCHIVE_BYTES, Spool,
-    download_name, read_board,
+    Archive, ArchiveError, ImportCounts, ImportError, Importer, Spool, download_name, import_caps,
+    read_board,
 };
 use crate::auth::{self, AuthMode, AuthUser, CredentialKind, SignIn, TokenGrant};
 use crate::backup::{BackupFile, RunError};
@@ -403,7 +402,7 @@ pub fn router(state: AppState) -> Router {
     let router = router.route(
         "/api/boards/import",
         post(import_board)
-            .layer(DefaultBodyLimit::max(MAX_ARCHIVE_BYTES))
+            .layer(DefaultBodyLimit::disable())
             .layer(middleware::from_fn_with_state(state.clone(), queue_import)),
     );
 
@@ -20913,7 +20912,8 @@ async fn board_history_rows(
 /// A client that takes longer than 120 seconds to read the archive loses the connection.
 ///
 /// `POST /api/boards/import` takes an archive of at most 256 MiB packed (a board whose
-/// attachments pack to more cannot be imported).
+/// attachments pack to more cannot be imported, unless the admin's attachment limit is larger,
+/// which raises that cap).
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/archive",
@@ -23725,17 +23725,47 @@ fn import_refusal(error: ImportError) -> AppError {
     }
 }
 
-/// Returns the refusal that answers a request body the import could not read, which names the
-/// limit of a body that is too large.
-fn body_refusal(rejection: BytesRejection) -> AppError {
-    let status = rejection.status();
-    if status == StatusCode::PAYLOAD_TOO_LARGE {
-        return AppError::with_status(
-            status,
-            format!("the request body is over its limit of {MAX_ARCHIVE_BYTES} bytes"),
-        );
+/// Returns the refusal that answers an import body over the `cap` on its size.
+#[must_use]
+fn import_body_over(cap: u64) -> AppError {
+    AppError::with_status(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("the request body is over its limit of {cap} bytes"),
+    )
+}
+
+/// Writes the import `body` to the archive file of `spool` as it arrives, so the archive is never
+/// held whole in memory, refusing a body over `cap` bytes or one that would leave the disk below
+/// its free-space floor.
+async fn receive_archive(mut body: Body, spool: &Spool, cap: u64) -> Result<(), AppError> {
+    // Create the archive file
+    let mut file = tokio::fs::File::create(spool.archive_file())
+        .await
+        .map_err(|error| AppError::internal(format!("could not write the archive: {error}")))?;
+    let mut size = 0u64;
+
+    // Write each frame within the cap and the free-space floor
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let frame = frame.map_err(|_| AppError::bad_request("the upload was interrupted"))?;
+        let Ok(chunk) = frame.into_data() else {
+            continue;
+        };
+        size += chunk.len() as u64;
+        if size > cap {
+            return Err(import_body_over(cap));
+        }
+        spool
+            .ensure_room(chunk.len() as u64)
+            .map_err(import_refusal)?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|error| AppError::internal(format!("could not write the archive: {error}")))?;
     }
-    AppError::with_status(status, rejection.body_text())
+
+    // Flush the file to disk
+    file.flush()
+        .await
+        .map_err(|error| AppError::internal(format!("could not write the archive: {error}")))
 }
 
 /// Makes the spool directory of an import inside `base`, or inside the system temp directory when
@@ -23747,14 +23777,13 @@ fn import_spool(base: &std::path::Path, disk: &DiskGuard) -> Result<Spool, AppEr
         .map_err(|error| AppError::internal(format!("could not make a spool directory: {error}")))
 }
 
-/// Reads the archive `body` into a new board of `account` and stores it, spooling the archive's
-/// files in `spool`. The directory is removed when `spool` is dropped. Answers 408 without
-/// storing anything when `cancelled` is set by the time the archive is read.
+/// Reads the archive file of `spool` into a new board of `account` and stores it, spooling the
+/// archive's files beside it. The directory is removed when `spool` is dropped. Answers 408
+/// without storing anything when `cancelled` is set by the time the archive is read.
 fn run_import(
     account: &AccountDb,
     handle: &str,
     actor: Actor<'_>,
-    body: &[u8],
     spool: &Spool,
     cancelled: &AtomicBool,
 ) -> Result<ImportedBoard, AppError> {
@@ -23765,7 +23794,9 @@ fn run_import(
         activities: &settings.break_activities,
         max_attachment_bytes: account.max_attachment_bytes()?,
     };
-    let (import, counts) = read_board(body, &importer, spool).map_err(import_refusal)?;
+    let archive = std::fs::File::open(spool.archive_file())
+        .map_err(|error| AppError::internal(format!("could not read the archive: {error}")))?;
+    let (import, counts) = read_board(archive, &importer, spool).map_err(import_refusal)?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(AppError::with_status(
             StatusCode::REQUEST_TIMEOUT,
@@ -23803,12 +23834,15 @@ fn run_import(
 /// bytes. The import adds its own caps (413 `payload_too_large`): a body of at most 256 MiB, an
 /// archive that unpacks to at most 512 MiB (a gzip stream is cut off at that size), a `board.json`
 /// of at most 32 MiB, at most 50,000 files, and no more tasks, columns, swimlanes, fields,
-/// subtasks, comments, attachments or time entries than the most the admin could allow. An archive
-/// that is not a board archive gets 400: a path with `..` or an absolute path, a symlink, a hard
-/// link, a directory or any entry that is not a regular file, a path twice, a file outside
-/// `board.json` and `attachments/<attachment id>/<file name>`, a `board.json` that does not parse
-/// or names an id no row of it holds, an attachment whose `file` names a path the archive does not
-/// hold (the refusal names the file), or a format other than `pomb-board-archive`.
+/// subtasks, comments, attachments or time entries than the most the admin could allow. The 256 MiB
+/// and 512 MiB caps rise to the admin's attachment limit plus 33 MiB when that is larger, so a
+/// board holding one file at the limit imports. The body is written to disk as it arrives and is
+/// never held whole in memory. An archive that is not a board archive gets 400: a path with `..`
+/// or an absolute path, a symlink, a hard link, a directory or any entry that is not a regular
+/// file, a path twice, a file outside `board.json` and `attachments/<attachment id>/<file name>`,
+/// a `board.json` that does not parse or names an id no row of it holds, an attachment whose
+/// `file` names a path the archive does not hold (the refusal names the file), or a format other
+/// than `pomb-board-archive`.
 ///
 /// The server takes 8 uploads at once, 4 from one account, shared with attachment uploads, and an
 /// import that waits more than 10 seconds for its turn gets 503 `busy`.
@@ -23818,7 +23852,7 @@ fn run_import(
     operation_id = "import_board",
     tag = "Boards",
     request_body(
-        description = "The board archive, a gzipped tar of at most 256 MiB",
+        description = "The board archive, a gzipped tar of at most 256 MiB, or more when the admin's attachment limit is larger",
         content(([u8] = "application/gzip")),
     ),
     responses(
@@ -23826,7 +23860,7 @@ fn run_import(
         (status = 400, description = "The archive is not a board archive, a file an attachment names is missing, or a value in it breaks a text cap or a limit of the API"),
         (status = 401, description = "Missing or invalid credentials"),
         (status = 409, description = "`quota_exceeded`: the import takes the account past one of its quotas"),
-        (status = 413, description = "`payload_too_large`: the body is over 256 MiB, or the archive is over a cap on its unpacked size, its files or what a board holds"),
+        (status = 413, description = "`payload_too_large`: the body is over 256 MiB (or the larger cap the admin's attachment limit gives), or the archive is over a cap on its unpacked size, its files or what a board holds"),
         (status = 503, description = "`busy`: 8 uploads are running, or 4 from this account, and this one waited more than 10 seconds for its turn"),
         (status = 507, description = "`storage_full`: the database or its disk is full, or the archive's files would leave less than the free space floor on the disk; nothing is written"),
     ),
@@ -23836,19 +23870,19 @@ async fn import_board(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Extension(slot): Extension<ImportSlot>,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<Json<ImportedBoard>, AppError> {
-    let body = body.map_err(body_refusal)?;
+    let cap = import_caps(account.max_attachment_bytes()?).packed_bytes;
+    let base = account.data_dir().unwrap_or_else(std::env::temp_dir);
+    let spool = import_spool(&base, &state.disk)?;
+    receive_archive(body, &spool, cap).await?;
     let held = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take();
     let cancelled = Arc::new(AtomicBool::new(false));
     let _gone = CancelOnDrop(Arc::clone(&cancelled));
     let flag = Arc::clone(&cancelled);
-    let base = account.data_dir().unwrap_or_else(std::env::temp_dir);
-    let disk = state.disk.clone();
     let imported = tokio::task::spawn_blocking(move || -> Result<ImportedBoard, AppError> {
         let _held = held;
-        let spool = import_spool(&base, &disk)?;
-        run_import(&account, &user.handle, user.actor(), &body, &spool, &flag)
+        run_import(&account, &user.handle, user.actor(), &spool, &flag)
     })
     .await
     .map_err(|error| AppError::internal(error.to_string()))??;
