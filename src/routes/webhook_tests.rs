@@ -897,6 +897,38 @@ async fn settings_page_should_label_the_events_column_and_status_cells() {
 }
 
 #[tokio::test]
+async fn settings_page_should_say_when_a_callback_address_is_not_public() {
+    let fx = Browser::new(None);
+    let hook = fx.webhook("refused", None, true);
+    let quiet = fx.webhook("quiet", None, true);
+
+    // Neither row says anything before a refusal
+    let before = fx.get(&fx.page("")).await;
+    assert!(!html_of(&before).contains("Callback address is not public"));
+
+    // Mark one hook refused, and only its row says so
+    fx.db
+        .mark_webhook_refused(&hook.id, &hook.url, chrono::Utc::now())
+        .expect("mark");
+    let page = fx.get(&fx.page("")).await;
+    assert_eq!(
+        html_of(&page)
+            .matches("Callback address is not public")
+            .count(),
+        1
+    );
+
+    // The API answers the time for it alone
+    let listed = fx
+        .as_token("GET", &format!("/api/boards/{}/webhooks", fx.board), None)
+        .await;
+    let rows = listed.body.as_array().expect("array");
+    let find = |id: &str| rows.iter().find(|row| row["id"] == id).expect("row");
+    assert!(find(&hook.id)["last_refused_at"].is_string());
+    assert!(find(&quiet.id)["last_refused_at"].is_null());
+}
+
+#[tokio::test]
 async fn settings_page_should_show_the_docs_button_and_the_token_list_above_the_webhooks() {
     let fx = Browser::new(None);
     let page = fx.get(&fx.page("")).await;

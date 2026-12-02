@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt::{self, Write as _};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rand::{RngCore, thread_rng};
 use redb::WriteTransaction;
 use uuid::Uuid;
@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::outbox::txn_remove_webhook_outbox;
 use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
-    Bound, COLUMNS, Db, DbResult, MAX_WEBHOOKS_PER_BOARD, QuotaExceeded, WEBHOOKS,
+    Bound, COLUMNS, Db, DbContext, DbResult, MAX_WEBHOOKS_PER_BOARD, QuotaExceeded, WEBHOOKS,
     WEBHOOKS_BY_BOARD, mmap_get, mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
     txn_refuse_stranded_board,
 };
@@ -131,6 +131,7 @@ impl Db {
             enabled: new.enabled,
             secret: new_secret(),
             created_at: Utc::now().to_rfc3339(),
+            last_refused_at: None,
         };
         txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Refuse)?;
         mmap_insert(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, &hook.id)?;
@@ -148,6 +149,9 @@ impl Db {
             hook.name = name;
         }
         if let Some(url) = patch.url {
+            if url != hook.url {
+                hook.last_refused_at = None;
+            }
             hook.url = url;
         }
         if let Some(events) = patch.events {
@@ -163,6 +167,25 @@ impl Db {
         txn_store_owned(&txn, WEBHOOKS, id, &hook, OverQuota::Refuse)?;
         txn.commit()?;
         Ok(Some(hook))
+    }
+
+    /// Stores `at` as the time webhook `id` last had a delivery to `url` refused for a non-public
+    /// address. It leaves a deleted webhook alone, and one whose URL has changed since.
+    pub fn mark_webhook_refused(&self, id: &str, url: &str, at: DateTime<Utc>) -> DbResult<()> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the refusal write")?;
+        let hook = txn_read_one::<WebhookRow>(&txn, WEBHOOKS, id)
+            .context("Failed to read the refused webhook")?;
+        let Some(mut hook) = hook.filter(|hook| hook.url == url) else {
+            return Ok(());
+        };
+        hook.last_refused_at = Some(at.to_rfc3339());
+        txn_store_owned(&txn, WEBHOOKS, id, &hook, OverQuota::Allow)
+            .context("Failed to store the refusal")?;
+        txn.commit().context("Failed to commit the refusal")?;
+        Ok(())
     }
 
     /// Deletes webhook `id` and the events queued for it. Returns false when it is unknown.

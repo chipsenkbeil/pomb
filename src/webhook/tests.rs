@@ -664,6 +664,109 @@ async fn dispatcher_should_drop_an_event_whose_name_resolves_to_a_private_addres
 }
 
 #[tokio::test]
+async fn dispatcher_should_record_a_refused_delivery() {
+    let fx = Fixture::new();
+    let hook = fx.webhook("http://internal.test:9/hook");
+    assert_eq!(hook.last_refused_at, None);
+    fx.queue("Rebound");
+
+    // Resolve the callback to loopback so the policy refuses it
+    let lookup: Lookup = Arc::new(|_, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]));
+    let worker = fx.run(is_public_address, lookup, SLOW_RETRY);
+    until(|| fx.outbox(&hook.id).is_empty()).await;
+    worker.abort();
+    let stored = fx.db.webhook(&hook.id).expect("read").expect("hook");
+    let at = stored.last_refused_at.expect("refusal time");
+    assert!(chrono::DateTime::parse_from_rfc3339(&at).is_ok(), "{at}");
+}
+
+#[tokio::test]
+async fn dispatcher_should_not_mark_a_webhook_whose_delivery_was_not_refused() {
+    let fx = Fixture::new();
+    for status in [200, 500] {
+        let callback = Callback::start(vec![Reply::Status(status)]);
+        let hook = fx.webhook(&callback.url("127.0.0.1"));
+        fx.queue("Reachable");
+        let worker = fx.run_plain(FAST);
+        until(|| fx.outbox(&hook.id).is_empty()).await;
+        settle().await;
+        worker.abort();
+        let stored = fx.db.webhook(&hook.id).expect("read").expect("hook");
+        assert_eq!(stored.last_refused_at, None, "status {status}");
+        fx.db.delete_webhook(&hook.id).expect("delete");
+    }
+}
+
+#[test]
+fn update_webhook_should_clear_the_refusal_only_when_the_url_changes() {
+    let fx = Fixture::new();
+    let hook = fx.webhook("http://internal.test:9/hook");
+    fx.db
+        .mark_webhook_refused(&hook.id, &hook.url, chrono::Utc::now())
+        .expect("mark");
+
+    // A rename that keeps the URL keeps the mark
+    let renamed = fx
+        .db
+        .update_webhook(
+            &hook.id,
+            WebhookPatch {
+                name: Some("Renamed".to_string()),
+                url: Some(hook.url.clone()),
+                ..WebhookPatch::default()
+            },
+        )
+        .expect("update")
+        .expect("hook");
+    assert!(renamed.last_refused_at.is_some());
+
+    // A new URL clears it
+    let moved = fx
+        .db
+        .update_webhook(
+            &hook.id,
+            WebhookPatch {
+                url: Some("https://example.com/hook".to_string()),
+                ..WebhookPatch::default()
+            },
+        )
+        .expect("update")
+        .expect("hook");
+    assert_eq!(moved.last_refused_at, None);
+}
+
+#[test]
+fn mark_webhook_refused_should_leave_a_deleted_webhook_alone() {
+    let fx = Fixture::new();
+    let hook = fx.webhook("http://internal.test:9/hook");
+    assert!(fx.db.delete_webhook(&hook.id).expect("delete"));
+    fx.db
+        .mark_webhook_refused(&hook.id, &hook.url, chrono::Utc::now())
+        .expect("mark");
+    assert!(fx.db.webhook(&hook.id).expect("read").is_none());
+}
+
+#[test]
+fn mark_webhook_refused_should_leave_a_webhook_whose_url_changed_alone() {
+    let fx = Fixture::new();
+    let hook = fx.webhook("http://internal.test:9/hook");
+    fx.db
+        .update_webhook(
+            &hook.id,
+            WebhookPatch {
+                url: Some("https://example.com/hook".to_string()),
+                ..WebhookPatch::default()
+            },
+        )
+        .expect("update");
+    fx.db
+        .mark_webhook_refused(&hook.id, &hook.url, chrono::Utc::now())
+        .expect("mark");
+    let stored = fx.db.webhook(&hook.id).expect("read").expect("hook");
+    assert_eq!(stored.last_refused_at, None);
+}
+
+#[tokio::test]
 async fn dispatcher_should_refuse_a_loopback_literal_under_the_real_policy() {
     let callback = Callback::start(vec![Reply::Status(200)]);
     let fx = Fixture::new();

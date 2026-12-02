@@ -430,7 +430,7 @@
               <td class="wh-url"><code title="{{ w.url }}">{{ w.url }}</code></td>
               <td class="wh-events" data-label="Events">{{ w.events }}</td>
               <td class="wh-column" data-label="Column">{{ w.column }}</td>
-              <td class="wh-state" data-label="Status">{% if w.enabled %}Enabled{% else %}Disabled{% endif %}</td>
+              <td class="wh-state" data-label="Status">{% if w.enabled %}Enabled{% else %}Disabled{% endif %}{% if w.refused %}<br><span class="wh-refused">Callback address is not public</span>{% endif %}</td>
               <td class="color-cell-actions">
                 <button type="button" class="kf-btn wh-secret">Show secret</button>
                 <a href="/b/{{ board_id }}/settings/api-webhooks/{{ w.id }}" class="kf-btn wh-edit">Edit</a>

@@ -653,6 +653,8 @@ impl Dispatcher {
     async fn deliver(&self, delivery: Delivery) {
         let key = delivery.key.clone();
         let attempts = delivery.attempts;
+        let webhook_id = delivery.webhook_id.clone();
+        let url = delivery.url.clone();
         let agent = self.agent.clone();
         let outcome = tokio::task::spawn_blocking(move || send(&agent, &delivery))
             .await
@@ -663,6 +665,11 @@ impl Dispatcher {
         let db = self.db.clone();
         let backoff = self.schedule.backoff;
         let recorded = tokio::task::spawn_blocking(move || {
+            if outcome == Outcome::Refused
+                && let Err(error) = db.mark_webhook_refused(&webhook_id, &url, Utc::now())
+            {
+                eprintln!("pomb: could not mark a webhook as refused: {error}");
+            }
             record(&db, &key, attempts, outcome, backoff).map_err(|error| error.to_string())
         })
         .await;

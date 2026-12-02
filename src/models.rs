@@ -2429,6 +2429,10 @@ pub struct WebhookRow {
     pub secret: String,
     /// RFC3339.
     pub created_at: String,
+    /// RFC3339 time of the last delivery dropped because the callback address is not public, or
+    /// absent when none was or the URL changed since.
+    #[serde(default)]
+    pub last_refused_at: Option<String>,
 }
 
 /// An address that turns mail forwarded to Pomb into tasks on one board.
@@ -2549,6 +2553,7 @@ impl fmt::Debug for WebhookRow {
             .field("enabled", &self.enabled)
             .field("secret", &"<redacted>")
             .field("created_at", &self.created_at)
+            .field("last_refused_at", &self.last_refused_at)
             .finish()
     }
 }

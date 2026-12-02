@@ -22374,6 +22374,9 @@ struct WebhookView {
     enabled: bool,
     /// RFC3339.
     created_at: String,
+    /// RFC3339 time of the last delivery dropped because the callback address is not public, or
+    /// null when none was or the URL changed since.
+    last_refused_at: Option<String>,
 }
 
 impl From<WebhookRow> for WebhookView {
@@ -22387,6 +22390,7 @@ impl From<WebhookRow> for WebhookView {
             column_id: row.column_id,
             enabled: row.enabled,
             created_at: row.created_at,
+            last_refused_at: row.last_refused_at,
         }
     }
 }
@@ -24954,6 +24958,8 @@ struct WebhookListItem {
     /// The name of its column filter, or "All columns".
     column: String,
     enabled: bool,
+    /// Whether a delivery was dropped because the callback address is not public.
+    refused: bool,
 }
 
 /// One inbound address as the Add task from email tab lists it.
@@ -25070,6 +25076,7 @@ fn webhook_list(
             name: hook.name,
             url: hook.url,
             enabled: hook.enabled,
+            refused: hook.last_refused_at.is_some(),
         })
         .collect())
 }
@@ -32300,8 +32307,8 @@ mod tests {
         COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead, CommentReaction,
         CreatedWebhookView, EstimateUnit, MAX_COMMIT_URL_TEMPLATE_CHARS, MIN_SESSION_SECS,
         RepeatCadence, ShellChrome, SubtaskDisplay, TaskCardDisplay, TimerSession,
-        UpdateColumnInput, UpdateTaskInput, build_board_export_data, build_ical_feed, csv_field,
-        done_drop_position, done_group_label, entry_badge, estimate_hours_to_size,
+        UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data, build_ical_feed,
+        csv_field, done_drop_position, done_group_label, entry_badge, estimate_hours_to_size,
         folds_done_subtasks, format_added, format_due, format_entry_duration,
         format_estimate_hours, format_pomodori, format_relative_day, format_time_kf,
         format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold, is_overdue,
@@ -32336,10 +32343,32 @@ mod tests {
             enabled: true,
             secret: "feedfacefeedfacefeedfacefeedface".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
+            last_refused_at: None,
         };
         let shown = format!("{:?}", CreatedWebhookView::from(row));
         assert!(!shown.contains("feedface"), "{shown}");
         assert!(shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[test]
+    fn webhook_view_should_show_the_refusal() {
+        let mut row = WebhookRow {
+            id: "hook".to_string(),
+            board_id: "board".to_string(),
+            name: "Deploy".to_string(),
+            url: "https://example.com/hook".to_string(),
+            events: vec![WebhookEvent::TaskCreated],
+            column_id: None,
+            enabled: true,
+            secret: "feedfacefeedfacefeedfacefeedface".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            last_refused_at: Some("2026-01-02T03:04:05+00:00".to_string()),
+        };
+        let refused = serde_json::to_value(WebhookView::from(row.clone())).expect("json");
+        assert_eq!(refused["last_refused_at"], "2026-01-02T03:04:05+00:00");
+        row.last_refused_at = None;
+        let clear = serde_json::to_value(WebhookView::from(row)).expect("json");
+        assert!(clear["last_refused_at"].is_null(), "{clear}");
     }
 
     #[test]
