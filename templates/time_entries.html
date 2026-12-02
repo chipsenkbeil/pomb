@@ -1,6 +1,7 @@
 {% if entries.is_empty() %}
 <p class="empty-note">No time logged yet.</p>
 {% else %}
+{% if let Some(total) = cost_total_label %}<p class="entries-cost">Cost {{ total }}</p>{% endif %}
 <ul class="entries-list">
   {% for e in entries %}
   <li>
@@ -10,6 +11,7 @@
     <span class="entry-note">{{ e.note }}</span>
     {% if let Some(r) = e.role %}<span class="entry-role">{{ r }}</span>{% endif %}
     {% if let Some(t) = e.token_name %}<span class="entry-token">{{ t }}</span>{% endif %}
+    {% if let Some(c) = e.cost_label %}<span class="entry-cost">{{ c }}</span>{% endif %}
     <span class="entry-date">{{ e.started_display|safe }}</span>
     <button type="button" class="entry-edit" data-entry-id="{{ e.id }}" title="Edit entry">Edit</button>
   </li>

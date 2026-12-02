@@ -5693,6 +5693,10 @@ struct TimeEntryView {
     /// Name of the API token that logged the entry, with the lead token that issued it after `<-`
     /// for a child token.
     token_name: Option<String>,
+    /// What the session cost in millionths of a US dollar, when the author reported it.
+    cost_micros: Option<u64>,
+    /// The cost as "$0.42", absent when none was reported.
+    cost_label: Option<String>,
 }
 
 /// One day group in the dedicated time-log sub-view: "Today 2m", "Yesterday 40m", or "Sep 27"
@@ -5744,6 +5748,23 @@ fn group_entries_by_day(
 #[template(path = "time_entries.html")]
 struct TimeEntriesTemplate {
     entries: Vec<TimeEntryView>,
+    /// The listed entries' summed cost as "$1.25", absent when none reports one.
+    cost_total_label: Option<String>,
+}
+
+/// Formats millionths of a dollar as "$0.42", rounded to the cent.
+fn format_dollars(micros: u64) -> String {
+    let cents = micros.saturating_add(MICROS_PER_CENT / 2) / MICROS_PER_CENT;
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// Sums the cost the entries report, or `None` when no entry reports one.
+fn entries_cost_total_label(entries: &[TimeEntryView]) -> Option<String> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.cost_micros)
+        .reduce(u64::saturating_add)
+        .map(format_dollars)
 }
 
 #[derive(Template)]
@@ -6143,6 +6164,8 @@ fn fetch_entries(
                     .token_name
                     .as_deref()
                     .map(|name| delegation_label(name, row.parent_token.as_ref())),
+                cost_micros: row.cost_micros,
+                cost_label: row.cost_micros.map(format_dollars),
             }
         })
         .collect())
@@ -17825,6 +17848,9 @@ pub(crate) const MAX_ENTRY_TOKENS: i64 = 1_000_000_000_000;
 /// Millionths of a dollar in one dollar.
 const MICROS_PER_USD: f64 = 1_000_000.0;
 
+/// Millionths of a dollar in one cent.
+const MICROS_PER_CENT: u64 = 10_000;
+
 /// Returns the dollars in `micros` millionths of a dollar.
 fn cost_usd(micros: u64) -> f64 {
     micros as f64 / MICROS_PER_USD
@@ -18010,8 +18036,11 @@ fn time_entries_response(
             .collect();
         return Ok(Json(items).into_response());
     }
+    let entries = fetch_entries(db, task_id, &fallback)?;
+    let cost_total_label = entries_cost_total_label(&entries);
     Ok(TimeEntriesTemplate {
-        entries: fetch_entries(db, task_id, &fallback)?,
+        entries,
+        cost_total_label,
     }
     .into_response())
 }

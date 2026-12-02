@@ -10815,6 +10815,54 @@ async fn time_entries_should_record_role_labels_start_seconds_and_token_name() {
 }
 
 #[tokio::test]
+async fn time_list_should_show_the_cost_of_each_entry_and_the_total() {
+    let (_dir, fx) = fixture();
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Costly"})).await;
+    let uri = format!("/api/tasks/{id}/time");
+
+    // An empty list shows no cost
+    let (status, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains('$'), "an empty list shows no cost: {html}");
+
+    // An entry with no reported cost shows none
+    let (status, _) = call(&fx, "POST", &uri, Some(json!({"minutes": 5}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
+    assert!(!html.contains('$'), "no reported cost shows none: {html}");
+    assert!(
+        !html.contains("Cost"),
+        "no reported cost shows none: {html}"
+    );
+
+    // Entries that report a cost, rounding up, down and a zero cost
+    for (minutes, cost) in [(5, 0.42), (7, 1.005), (3, 0.0), (2, 1.004)] {
+        let body = json!({"minutes": minutes, "cost_usd": cost});
+        let (status, reply) = call(&fx, "POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    let (status, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains(r#"<span class="entry-cost">$0.42</span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="entry-cost">$1.01</span>"#),
+        "{html}"
+    );
+    for label in ["$0.00", "$1.00"] {
+        let span = format!(r#"<span class="entry-cost">{label}</span>"#);
+        assert!(html.contains(&span), "{html}");
+    }
+
+    // The total sums the reported costs once
+    assert!(html.contains("Cost $2.43"), "{html}");
+    assert_eq!(html.matches("Cost $").count(), 1, "{html}");
+    assert_eq!(html.matches("entry-cost").count(), 4, "{html}");
+}
+
+#[tokio::test]
 async fn timer_sessions_should_record_the_token_that_stopped_them() {
     let (_dir, fx) = fixture();
     let (record, bot) = new_api_token_record(&fx.user_id, "timer-bot", AuthScope::Admin, None);

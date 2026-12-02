@@ -3415,7 +3415,8 @@ textarea.tm-field-input { resize: vertical; }
 
 .entry-minutes { font-weight: 700; }
 .entry-note { flex: 1; color: var(--text-gray); overflow-wrap: anywhere; }
-.entry-role, .entry-token { font-size: 0.75rem; color: var(--text-gray); }
+.entry-role, .entry-token, .entry-cost { font-size: 0.75rem; color: var(--text-gray); }
+.entries-cost { font-size: 0.75rem; font-weight: 600; color: var(--text-gray); margin: 0 0 0.25rem; }
 .entry-role { font-weight: 600; }
 .entry-date { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
 .empty-note { color: var(--muted); font-size: 0.85rem; }
