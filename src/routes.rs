@@ -4537,11 +4537,16 @@ impl TaskView {
         let required = required_fields(db, board_id)?;
         let incomplete = fields_incomplete(&required, &row.fields);
         let mut reads = db.link_reads().map_err(AppError::from)?;
-        let owners = OwnerKeys::load(db)?;
+        let board = db.board(board_id).map_err(AppError::from)?;
+        let owners = match &board {
+            Some(board) => OwnerKeys::load(db, board)?,
+            None => OwnerKeys {
+                token_roles: HashMap::new(),
+            },
+        };
         let mut card = TaskCard::from(row);
         let select_keys = select_field_keys(db, board_id)?;
         card.fields.retain(|key, _| select_keys.contains(key));
-        let board = db.board(board_id).map_err(AppError::from)?;
         let unit = board
             .as_ref()
             .map_or(EstimateUnit::Hours, |board| EstimateUnit::of(board.row()));
@@ -5564,10 +5569,10 @@ impl OwnerKeys {
     /// Key prefix of a member account.
     const USER: &'static str = "user:";
 
-    /// Reads which role each of the account's tokens was issued as.
-    fn load(db: &AccountDb) -> Result<Self, AppError> {
+    /// Reads which role each of the board owner's tokens was issued as.
+    fn load(db: &AccountDb, board: &OwnedBoard) -> Result<Self, AppError> {
         let token_roles = db
-            .list_api_tokens()
+            .board_owner_api_tokens(board)
             .map_err(AppError::from)?
             .into_iter()
             .filter_map(|record| record.role_id.map(|role| (record.id, role)))
@@ -6556,7 +6561,7 @@ fn board_template(
         .collect();
 
     let mut reads = db.link_reads().map_err(AppError::from)?;
-    let owners = OwnerKeys::load(db)?;
+    let owners = OwnerKeys::load(db, &board)?;
     let mut bands = Vec::new();
     for lane in swimlanes.iter().filter(|lane| !lane.archived) {
         let mut cells = Vec::new();
@@ -6685,7 +6690,7 @@ fn board_template(
         })
         .filter_map(|task| task.owner_key.strip_prefix(OwnerKeys::AGENT))
         .collect();
-    let owner_choices = owner_choices(db, &members, &agents)?;
+    let owner_choices = owner_choices(db, &board, &members, &agents)?;
     Ok(BoardTemplate {
         board_id: board.row().id.clone(),
         board_name: board.row().name.clone(),
@@ -6733,6 +6738,7 @@ fn board_template(
 /// each agent role, each of the roleless `agents` and No owner.
 fn owner_choices(
     db: &AccountDb,
+    board: &OwnedBoard,
     members: &[MemberDetail],
     agents: &BTreeSet<&str>,
 ) -> Result<Vec<OwnerChoice>, AppError> {
@@ -6753,7 +6759,7 @@ fn owner_choices(
             .map(|member| person(member, member.display_name.clone())),
     );
     choices.extend(
-        db.list_agent_roles()
+        db.board_owner_agent_roles(board)
             .map_err(AppError::from)?
             .into_iter()
             .map(|role| OwnerChoice {

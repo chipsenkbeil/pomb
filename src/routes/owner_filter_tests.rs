@@ -16,6 +16,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     app: axum::Router,
     cookie: String,
+    ann_cookie: String,
     board: String,
     column: String,
     role_id: String,
@@ -29,7 +30,8 @@ impl Fixture {
         let db = Db::connect(dir.path().join("filter.redb").to_str().expect("utf8 path"))
             .expect("connect");
         let account = db.create_user("admin").expect("user");
-        db.create_user("ann").expect("ann");
+        let ann = db.create_user("ann").expect("ann");
+        let ann_session = db.create_session(&ann, "").expect("ann session");
         let session = db.create_session(&account, "").expect("session");
         let board = db.create_board(&account, "Filter").expect("board");
         db.create_swimlane(&board, "Lane").expect("lane");
@@ -53,6 +55,7 @@ impl Fixture {
             _dir: dir,
             app,
             cookie: format!("session={session}"),
+            ann_cookie: format!("session={ann_session}"),
             board,
             column,
             role_id: role.id,
@@ -242,4 +245,35 @@ async fn owner_filter_should_list_a_roleless_agent_whose_card_sits_in_a_done_gro
         OwnerKeys::AGENT
     );
     assert!(page.contains(&option), "the filter lists the agent");
+}
+
+#[tokio::test]
+async fn owner_filter_should_match_a_role_on_a_shared_board() {
+    let fx = Fixture::new().await;
+    let id = fx.card("Built", Some(&fx.role_token)).await;
+    let uri = format!("/b/{}", fx.board);
+    let reply = call(&fx.app, "GET", &uri, &[("cookie", &fx.ann_cookie)], None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let page = reply.body.as_str().expect("html");
+    let key = format!("role:{}", fx.role_id);
+    assert_eq!(card_owner(page, &id), key);
+    let option = format!("<option value=\"builder (role)\" data-owner=\"{key}\">");
+    assert!(page.contains(&option), "the filter lists the role");
+}
+
+#[tokio::test]
+async fn owner_filter_should_match_a_role_in_a_card_fragment_a_member_edits() {
+    let fx = Fixture::new().await;
+    let id = fx.card("Built", Some(&fx.role_token)).await;
+    let edited = call(
+        &fx.app,
+        "PATCH",
+        &format!("/api/tasks/{id}"),
+        &[("cookie", &fx.ann_cookie)],
+        Some(json!({"name": "Rebuilt"})),
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    let fragment = edited.body.as_str().expect("html");
+    assert_eq!(card_owner(fragment, &id), format!("role:{}", fx.role_id));
 }

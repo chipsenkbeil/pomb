@@ -988,6 +988,17 @@ impl AccountDb {
         self.db.set_board_member(&board.row().id, handle, role)
     }
 
+    /// Returns the API tokens of the account that owns the board, oldest first.
+    pub fn board_owner_api_tokens(&self, board: &OwnedBoard) -> DbResult<Vec<ApiTokenRecord>> {
+        self.db
+            .list_account_api_tokens(&AccountId::new(board.row().owner_id.as_str()))
+    }
+
+    /// Returns the agent roles of the account that owns the board, by name.
+    pub fn board_owner_agent_roles(&self, board: &OwnedBoard) -> DbResult<Vec<AgentRoleRow>> {
+        self.db.list_agent_roles(&board.row().owner_id)
+    }
+
     /// Hands the board to its member with handle `handle`, and the account stays on it as a
     /// member.
     pub fn change_board_owner(&self, board: &OwnedBoard, handle: &str) -> DbResult<OwnerChange> {
