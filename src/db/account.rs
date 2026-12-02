@@ -2138,8 +2138,9 @@ impl AccountDb {
         Ok(found)
     }
 
-    /// Appends a question comment, labels the task `needs:human` when the question asks the owner
-    /// and, with `to`, moves it to the `blocked` column, all in one write.
+    /// Appends a question comment, labels the task `needs:human` when the question asks the owner,
+    /// releasing its claim and dropping the tier labels, and, with `to`, moves it to the
+    /// `blocked` column, all in one write.
     pub fn post_question(
         &self,
         task: &OwnedTask,

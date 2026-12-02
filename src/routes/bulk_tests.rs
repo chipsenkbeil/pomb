@@ -9,7 +9,8 @@ use crate::db::{
     BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook, WipCheck,
 };
 use crate::models::{
-    Actor, AuthScope, HistoryKind, LinkKind, TaskRow, WebhookEvent, color_value_to_size,
+    Actor, AuthScope, EscalationTier, HistoryKind, LinkKind, NEEDS_HUMAN_LABEL, TaskRow,
+    WebhookEvent, color_value_to_size,
 };
 
 #[tokio::test]
@@ -505,6 +506,31 @@ async fn bulk_labels_should_remove_and_add_on_every_task_with_an_event_each() {
             .count();
         assert_eq!(events, 1);
     }
+}
+
+#[tokio::test]
+async fn bulk_labels_should_release_the_claim_and_drop_the_tier_labels_when_adding_needs_human() {
+    let fx = Fixture::new();
+    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    let tier = EscalationTier::Lead.label();
+    let a = labelled(&fx, &columns[0], "a", &[tier, "keep"]).await;
+    claim_fence(&fx, &a).await;
+
+    // Add needs:human in bulk
+    let body = json!({"task_ids": [a], "action": "labels", "add_labels": [NEEDS_HUMAN_LABEL]});
+    let reply = fx.bulk(&board, body).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let handed = fx.row(&a);
+    assert!(handed.claim.is_none());
+    assert_eq!(handed.labels, ["keep", NEEDS_HUMAN_LABEL]);
+    let released = |task: &TaskRow| {
+        task.history
+            .iter()
+            .filter(|event| event.kind == HistoryKind::ClaimReleased)
+            .count()
+    };
+    assert_eq!(released(&handed), 1);
 }
 
 #[tokio::test]

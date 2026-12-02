@@ -88,7 +88,7 @@ use crate::db::{
     TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch,
     WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
     labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
-    round_estimate,
+    release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -10055,10 +10055,13 @@ struct UpdateTaskInput {
     #[serde(default, deserialize_with = "de_opt_opt")]
     grouping_date: Option<Option<String>>,
     /// Replace the task's labels (KanbanFlow parity). Absent leaves them
-    /// unchanged. A body that also holds `labels_add` or `labels_remove` is a 400.
+    /// unchanged. A body that also holds `labels_add` or `labels_remove` is a 400. A write that
+    /// leaves the task with a `needs:human` it lacked also releases its live claim and drops its
+    /// `needs:lead` and `needs:planner` labels, in the same write.
     labels: Option<Vec<String>>,
     /// Labels to add to the task's current labels. The merge runs inside the write, so labels
-    /// another request added meanwhile stay. Absent leaves them unchanged.
+    /// another request added meanwhile stay. Absent leaves them unchanged. Adding `needs:human`
+    /// to a task without it hands the task over as `labels` does.
     labels_add: Option<Vec<String>>,
     /// Labels to remove from the task's current labels, merged inside the write like
     /// `labels_add`. A label named in both lists ends up on the task. Absent leaves them
@@ -10199,6 +10202,16 @@ fn patched_labels(
         }
     }
     labels
+}
+
+/// Hands `task` to the owner with [`release_for_owner`] when its labels now hold
+/// [`NEEDS_HUMAN_LABEL`] and `before` lacked it. The caller's labels event covers the dropped tier
+/// labels.
+fn hand_over_on_needs_human(before: &[String], task: &mut TaskRow, actor: Actor<'_>) {
+    let has = |labels: &[String]| labels.iter().any(|label| label == NEEDS_HUMAN_LABEL);
+    if !has(before) && has(&task.labels) {
+        release_for_owner(task, actor);
+    }
 }
 
 /// Returns how many of `subtasks` are done, as an event value, or none without subtasks.
@@ -10797,6 +10810,7 @@ async fn update_task(
                     labels_add.as_deref(),
                     labels_remove.as_deref(),
                 );
+                hand_over_on_needs_human(&before.labels, task, actor);
                 if requested_due.is_some() || requested_repeat.is_some() {
                     let due_at = match &requested_due {
                         Some(due) => due.clone(),
@@ -11415,7 +11429,8 @@ struct BulkTasksInput {
     position: Option<f64>,
     /// `color`: the color slot id on the board.
     color_id: Option<String>,
-    /// `labels`: labels to add to each task.
+    /// `labels`: labels to add to each task. Adding `needs:human` to a task without it also
+    /// releases its live claim and drops its `needs:lead` and `needs:planner` labels.
     add_labels: Option<Vec<String>>,
     /// `labels`: labels to remove from each task.
     remove_labels: Option<Vec<String>>,
@@ -11679,7 +11694,9 @@ fn run_bulk_labels(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
         show,
         None,
         |task, _| {
+            let before = task.labels.clone();
             task.labels = patched_labels(&task.labels, None, Some(&add), Some(&remove));
+            hand_over_on_needs_human(&before, task, run.actor);
             Ok(())
         },
     )
@@ -15229,7 +15246,8 @@ struct CreateCommentInput {
     kind: Option<String>,
     /// Makes the comment a structured question. A question for the owner blocks the card: the card
     /// moves to the board's Blocked column and gains the `needs:human` label in the same write,
-    /// until the question is answered. A question for an agent role or a member adds no label and
+    /// which also releases the card's live claim and drops its `needs:lead` and `needs:planner`
+    /// labels, until the question is answered. A question for an agent role or a member adds no label and
     /// moves no card. Every part is required, except a choice's `column_id` and the addressee.
     question: Option<QuestionInput>,
 }

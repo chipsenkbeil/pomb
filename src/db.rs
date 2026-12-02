@@ -1096,12 +1096,30 @@ pub(crate) fn labels_event(before: &[String], after: &[String]) -> (String, Even
     (detail, change)
 }
 
-/// Adds the [`NEEDS_HUMAN_LABEL`] label to `task` with a labels event, unless it has it.
+/// Hands `task` to the owner: ends its claim with a claim event, as [`Db::release_claim`] does,
+/// and drops the labels of both escalation tiers. It logs no labels event, which the caller's
+/// own labels event covers.
+pub(crate) fn release_for_owner(task: &mut TaskRow, actor: Actor<'_>) {
+    let now = Utc::now();
+    expire_claim(task, now);
+    if let Some(live) = task.claim.take() {
+        let detail = format!("Claim by {} (fence {}) released", live.claimant, live.fence);
+        end_lease(task, now);
+        push_event(task, HistoryKind::ClaimReleased, detail, actor);
+    }
+    task.labels.retain(|label| {
+        label != EscalationTier::Lead.label() && label != EscalationTier::Planner.label()
+    });
+}
+
+/// Adds the [`NEEDS_HUMAN_LABEL`] label to `task` and hands it to the owner with
+/// [`release_for_owner`], with one labels event, unless it has the label.
 fn add_needs_human(task: &mut TaskRow, actor: Actor<'_>) {
     if task.labels.iter().any(|label| label == NEEDS_HUMAN_LABEL) {
         return;
     }
     let before = task.labels.clone();
+    release_for_owner(task, actor);
     task.labels.push(NEEDS_HUMAN_LABEL.to_string());
     let (detail, change) = labels_event(&before, &task.labels);
     push_change_event(task, HistoryKind::LabelsUpdated, detail, actor, change);
@@ -10399,11 +10417,27 @@ impl Db {
 
     /// Replace a task's labels (KanbanFlow parity). Labels are trimmed,
     /// empties dropped, duplicates removed, order kept. Returns false when
-    /// the task does not exist.
+    /// the task does not exist. Labels that add [`NEEDS_HUMAN_LABEL`] to a task without it hand the
+    /// task to the owner as [`post_question`](Self::post_question) does, in the same write, with
+    /// one labels event. Labels that keep an existing one leave the claim alone.
     pub fn set_task_labels(&self, task_id: &str, labels: &[String]) -> DbResult<bool> {
         let clean = clean_labels(labels);
         mutate_task_by(&self.db, task_id, Actor::SYSTEM, |task| {
+            let before = task.labels.clone();
+            let adds_needs_human = !before.iter().any(|label| label == NEEDS_HUMAN_LABEL)
+                && clean.iter().any(|label| label == NEEDS_HUMAN_LABEL);
             task.labels = clean.clone();
+            if adds_needs_human {
+                release_for_owner(task, Actor::SYSTEM);
+                let (detail, change) = labels_event(&before, &task.labels);
+                push_change_event(
+                    task,
+                    HistoryKind::LabelsUpdated,
+                    detail,
+                    Actor::SYSTEM,
+                    change,
+                );
+            }
         })
     }
 
