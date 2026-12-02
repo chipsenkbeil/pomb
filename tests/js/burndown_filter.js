@@ -6,7 +6,7 @@ var fs = require('fs');
 var src = fs.readFileSync(process.argv[2], 'utf8');
 const prelude = require('./support/report_prelude.js');
 const { block, fn } = prelude.extractors(src);
-const { LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
+const { LocalTime, ReportChart, ReportLanes, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 var page = {};
 var document = {
   getElementById: function (id) {

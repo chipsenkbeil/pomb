@@ -12,7 +12,7 @@ const document = {
     return page[id];
   },
 };
-const { LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
+const { LocalTime, ReportChart, ReportLanes, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 const accountPrefs = prelude.accountPrefs(1);
 LocalTime.use(accountPrefs);
 eval(block('  var ReportBreakdown = (function () {'));

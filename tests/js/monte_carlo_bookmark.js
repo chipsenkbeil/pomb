@@ -1,6 +1,6 @@
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const { ColumnHistory, LocalTime, ReportChart, ReportFile, ReportRange, escapeHtml, isoDate } = require('../../static/pure.js');
+const { ColumnHistory, LocalTime, ReportChart, ReportFile, ReportLanes, ReportRange, escapeHtml, isoDate } = require('../../static/pure.js');
 LocalTime.use({ hour12: true });
 const { check, finish } = require('./support/check.js');
 

@@ -13070,6 +13070,7 @@
     const filters = (values) => {
       const out = { label_mode: values.labelMode || ReportFilter.MODE_ALL };
       if (values.color) out.color = values.color;
+      if (values.swimlane) out.swimlane = values.swimlane;
       if (values.labels && values.labels.length) out.labels = JSON.stringify(values.labels);
       return out;
     };
@@ -13282,6 +13283,7 @@
         id: 'days', label: 'Days back', type: 'number', max: ReportRange.MAX_DAYS, value: String(DEFAULT_DAYS_BACK),
         when: { id: 'period', value: PERIOD.RELATIVE },
       }, ownerControl(data), ReportFilter.colorControl(data)]
+        .concat(ReportFilter.swimlaneControl(data))
         .concat(ReportFilter.labelControls(data))
         .concat([{
           id: 'group', label: 'Group by', value: DEFAULT_GROUP,
@@ -13756,6 +13758,11 @@
       };
     }
 
+    const swimlaneControl = (data) => {
+      const options = ReportLanes.options(data);
+      return options.length ? [{ id: 'swimlane', label: 'Swimlane', value: '', options }] : [];
+    };
+
     function labelControls(data) {
       var seen = Object.create(null);
       (data.tasks || []).forEach(function (t) {
@@ -13771,7 +13778,7 @@
     }
 
     function taskControls(data) {
-      return [userControl(data), colorControl(data)].concat(labelControls(data));
+      return [userControl(data), colorControl(data)].concat(labelControls(data)).concat(swimlaneControl(data));
     }
 
     function matches(task, values) {
@@ -13899,7 +13906,7 @@
 
     return {
       create: create, mount: mount, open: open, matches: matches, filterTasks: filterTasks,
-      taskControls: taskControls, colorControl: colorControl, labelControls: labelControls,
+      taskControls: taskControls, colorControl: colorControl, labelControls: labelControls, swimlaneControl: swimlaneControl,
       MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED,
     };
   })();

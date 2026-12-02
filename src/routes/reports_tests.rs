@@ -393,6 +393,56 @@ async fn report_swimlane_should_keep_one_lane_and_put_unlaned_tasks_in_the_main_
     }
 }
 
+#[tokio::test]
+async fn throughput_flow_and_burndown_should_count_only_the_chosen_swimlane() {
+    // Make a reader token and a board with a main lane and a second lane
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let board = fx.db.create_board(&fx.user_id, "Lanes").expect("board");
+    let column = fx
+        .db
+        .create_column(&board, TEST_TODO_COLUMN, None)
+        .expect("column");
+    let main = fx.db.create_swimlane(&board, "Main").expect("main lane");
+    let second = fx
+        .db
+        .create_swimlane(&board, "Second")
+        .expect("second lane");
+
+    // Put one task in no lane and one in each lane
+    for (name, lane) in [
+        ("Unlaned", None),
+        ("In main", Some(main.as_str())),
+        ("In second", Some(second.as_str())),
+    ] {
+        fx.db
+            .create_task(&column, lane, name, 1, None)
+            .expect("task");
+    }
+    let base = format!("/api/boards/{board}/reports");
+    let start = (Utc::now().date_naive() - chrono::Days::new(2)).format("%Y-%m-%d");
+
+    // Count what each report keeps for every lane choice
+    let choices = [
+        (String::new(), 3),
+        ("&swimlane=".to_string(), 3),
+        (format!("&swimlane={main}"), 2),
+        (format!("&swimlane={second}"), 1),
+        ("&swimlane=nope".to_string(), 0),
+    ];
+    for report in ["throughput", "cumulative-flow", "burndown"] {
+        for (query, expected) in &choices {
+            let uri = format!("{base}/{report}?tz=UTC&start={start}{query}");
+            let (status, text) = get(&fx, &bearer, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            let json: Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(json["matched"], *expected, "{uri}: {text}");
+        }
+    }
+}
+
 const CYCLE_GOLDEN: &str = include_str!("../../tests/golden/reports/cycle_lead_golden.json");
 const TIME_GOLDEN: &str = include_str!("../../tests/golden/reports/time_in_column_golden.json");
 

@@ -8,6 +8,7 @@ function block(start) {
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+const { ReportLanes } = require('../../static/pure.js');
 eval(block('  var ReportFilter = (function () {'));
 
 const { check, finish } = require('./support/check.js');
