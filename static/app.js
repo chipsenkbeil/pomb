@@ -2260,13 +2260,14 @@
 
   // styled confirmation dialog replacing window.confirm().
   // Calls `onConfirm` when the user clicks the confirm button.
-  function showConfirmDialog(title, message, okLabel, onConfirm) {
+  function showConfirmDialog(title, message, okLabel, onConfirm, okClass) {
     document.getElementById('confirm-title').textContent = title;
     document.getElementById('confirm-message').textContent = message;
     var okBtn = document.getElementById('confirm-ok');
     okBtn.textContent = okLabel || 'Delete';
     // Replace the button to drop any previously attached listeners.
     var fresh = okBtn.cloneNode(true);
+    fresh.className = 'btn ' + (okClass || 'btn-danger');
     okBtn.parentNode.replaceChild(fresh, okBtn);
     fresh.addEventListener('click', function () {
       document.getElementById('confirm-dialog').hidden = true;
@@ -21521,8 +21522,9 @@
 
     function renderCount() {
       var count = matches.length;
-      byId('mu-count').textContent = count + (count === 1 ? ' task matches your filter' : ' tasks match your filter');
-      byId('mu-next').disabled = !pickedIds().length;
+      const selected = pickedIds().length;
+      byId('mu-count').textContent = count + (count === 1 ? ' task matches your filter' : ' tasks match your filter') + ', ' + selected + ' selected';
+      byId('mu-next').disabled = !selected;
     }
 
     function renderList() {
@@ -21879,8 +21881,7 @@
         body.appendChild(row);
       });
       var deleting = !!request && request.action === 'delete';
-      var dueDates = !!request && request.action === 'due_dates';
-      var count = dueDates ? tasks.filter(function (task) { return task.before !== task.after; }).length : tasks.length;
+      const count = deleting ? tasks.length : tasks.filter((task) => task.before !== task.after).length;
       var skipped = tasks.length - count;
       var noun = count === 1 ? ' task' : ' tasks';
       var text = count + noun + (deleting ? ' will be deleted' : ' will be updated');
@@ -21938,7 +21939,7 @@
           applying = false;
           showError('Could not apply the update.');
         });
-      });
+      }, deleting ? undefined : 'btn-success');
     }
 
     function show(index) {

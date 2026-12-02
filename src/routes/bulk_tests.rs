@@ -148,6 +148,32 @@ async fn bulk_move_should_take_tasks_to_another_board_in_order() {
 }
 
 #[tokio::test]
+async fn bulk_move_should_name_both_boards_in_the_board_event() {
+    // Two boards with one task on the first
+    let fx = Fixture::new();
+    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    let (_, other) = fx.board("Ops", &["Queue"]);
+    let a = fx.task(&columns[0], "a").await;
+
+    // Move the task across boards
+    let body = json!({"task_ids": [a], "action": "move", "column_id": other[0]});
+    let reply = fx.bulk(&board, body).await;
+
+    // The board event names both boards
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let task = fx.db.task(&a).expect("read").expect("task");
+    let events: Vec<_> = task
+        .history
+        .iter()
+        .filter(|e| e.kind == HistoryKind::BoardUpdated)
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].from.as_deref(), Some("Plans"));
+    assert_eq!(events[0].to.as_deref(), Some("Ops"));
+    assert_eq!(events[0].detail, "Moved to board Ops");
+}
+
+#[tokio::test]
 async fn bulk_move_should_refuse_no_tasks_and_a_repeated_task() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);

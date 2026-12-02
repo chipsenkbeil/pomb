@@ -99,7 +99,8 @@ const load = (withWip = (send) => send(false)) => {
   const fetchJson = () => Promise.resolve([]);
   const boardId = () => 'b1';
   const boardNameFor = () => 'Board';
-  const showConfirmDialog = () => {};
+  const confirms = [];
+  const showConfirmDialog = (...args) => { confirms.push(args); };
   const window = { location: { reload() {} } };
   eval(fn('  function cssEscape(s) {'));
   const mu = eval('(function () {' + src.slice(start, end) + '\n return MassUpdate; })()');
@@ -114,7 +115,7 @@ const load = (withWip = (send) => send(false)) => {
     text: () => Promise.resolve(JSON.stringify({ tasks })),
   });
   mu.open();
-  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections };
+  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections, confirms };
 };
 
 const filtered = (setup) => {
@@ -218,11 +219,24 @@ const tests = {
     const page = load();
     page.click('mu-next');
     verify('picked', page.rows().map((box) => box.checked), [true, true, true, true, true]);
-    verify('count', page.byId('mu-count').textContent, '5 tasks match your filter');
+    verify('count', page.byId('mu-count').textContent, '5 tasks match your filter, 5 selected');
     page.click('mu-clear-all');
     verify('next disabled', page.byId('mu-next').disabled, true);
     page.click('mu-select-all');
     verify('next enabled', page.byId('mu-next').disabled, false);
+  },
+
+  mass_update_should_show_the_selected_count: () => {
+    const page = load();
+    page.byId('mu-color').value = 'blue';
+    page.click('mu-next');
+    verify('all picked', page.byId('mu-count').textContent, '2 tasks match your filter, 2 selected');
+    const box = page.rows()[0];
+    box.checked = false;
+    page.byId('mu-list').handlers.change({ target: { closest: () => box } });
+    verify('one unpicked', page.byId('mu-count').textContent, '2 tasks match your filter, 1 selected');
+    page.click('mu-clear-all');
+    verify('none picked', page.byId('mu-count').textContent, '2 tasks match your filter, 0 selected');
   },
 
   mass_update_should_keep_the_choices_when_previous_is_pressed: () => {
@@ -273,6 +287,67 @@ const tests = {
     verify('rows', page.byId('mu-preview-body').children.map((row) => row.children.map((cell) => cell.textContent)),
       [['Card b', 'Todo', 'Done'], ['Card e', previewCell(null), 'Done']]);
     verify('apply enabled', page.byId('mu-apply').disabled, false);
+  },
+
+  mass_update_should_skip_a_task_the_action_would_not_change: async () => {
+    const page = load();
+    page.byId('mu-color').value = 'blue';
+    page.click('mu-next');
+    page.click('mu-next');
+    page.byId('mu-move-column').value = 'c2';
+    page.click('mu-next');
+    page.respond(0, [{ name: 'Card b', before: 'Todo', after: 'Done' }, { name: 'Card e', before: 'Done', after: 'Done' }]);
+    await page.flush();
+    verify('count', page.byId('mu-preview-count').textContent, '1 task will be updated, 1 task is skipped');
+  },
+
+  mass_update_should_count_every_task_of_a_delete_preview: async () => {
+    const page = load();
+    page.click('mu-next');
+    page.click('mu-next');
+    page.byId('mu-action').value = 'delete';
+    page.click('mu-next');
+    page.respond(0, [{ name: 'Card a', before: 'Todo', after: 'Todo' }, { name: 'Card b', before: 'Todo', after: 'Todo' }]);
+    await page.flush();
+    verify('count', page.byId('mu-preview-count').textContent, '2 tasks will be deleted');
+  },
+
+  mass_update_confirm_should_set_the_button_class_on_every_call: () => {
+    const button = { textContent: '', className: 'btn btn-danger' };
+    const els = {
+      'confirm-title': {},
+      'confirm-message': {},
+      'confirm-dialog': {},
+      'confirm-ok': button,
+    };
+    button.cloneNode = () => ({ className: button.className, addEventListener() {}, focus() {} });
+    button.parentNode = { replaceChild(fresh) { els['confirm-ok'] = fresh; } };
+    const document = { getElementById: (id) => els[id] };
+    eval(fn('  function showConfirmDialog(title, message'));
+    showConfirmDialog('T', 'M', 'Go', () => {}, 'btn-success');
+    verify('given', els['confirm-ok'].className, 'btn btn-success');
+    els['confirm-ok'].parentNode = button.parentNode;
+    els['confirm-ok'].cloneNode = () => ({ className: 'btn btn-success', addEventListener() {}, focus() {} });
+    showConfirmDialog('T', 'M', 'Go', () => {});
+    verify('default', els['confirm-ok'].className, 'btn btn-danger');
+  },
+
+  mass_update_confirm_should_use_the_success_style_except_for_delete: async () => {
+    const confirmFor = async (action) => {
+      const page = load();
+      page.click('mu-next');
+      page.click('mu-next');
+      page.byId('mu-action').value = action;
+      page.byId('mu-move-column').value = 'c2';
+      page.click('mu-next');
+      page.respond(0, [{ name: 'Card a', before: 'Todo', after: 'Done' }]);
+      await page.flush();
+      page.click('mu-apply');
+      verify(action + ' dialogs', page.confirms.length, 1);
+      return page.confirms[0][4];
+    };
+    verify('update', await confirmFor('move'), 'btn-success');
+    verify('delete', await confirmFor('delete'), undefined);
   },
 
   mass_update_should_send_force_only_on_the_retry: async () => {
