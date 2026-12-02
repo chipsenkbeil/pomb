@@ -174,6 +174,70 @@ async fn bulk_move_should_name_both_boards_in_the_board_event() {
 }
 
 #[tokio::test]
+async fn bulk_move_should_stamp_only_the_siblings_whose_position_changes() {
+    // Three tasks in the source column, two in the target and one in an untouched column
+    let fx = Fixture::new();
+    let (board, columns) = fx.board(
+        "Plans",
+        &[TEST_TODO_COLUMN, TEST_DOING_COLUMN, TEST_DONE_COLUMN],
+    );
+    let a = fx.task(&columns[0], "a").await;
+    let b = fx.task(&columns[0], "b").await;
+    let c = fx.task(&columns[0], "c").await;
+    let x = fx.task(&columns[1], "x").await;
+    let y = fx.task(&columns[1], "y").await;
+    let far = fx.task(&columns[2], "far").await;
+    let before = [&a, &b, &c, &x, &y, &far].map(|id| fx.row(id).updated_at);
+
+    // Move the second task to the top of the target column in bulk
+    let body = json!({"task_ids": [b], "action": "move", "column_id": columns[1], "position": 0});
+    let reply = fx.bulk(&board, body).await;
+
+    // Only the siblings that shifted are stamped
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.cell(&board, &columns[0]), ["a", "c"]);
+    assert_eq!(fx.cell(&board, &columns[1]), ["b", "x", "y"]);
+    assert_eq!(fx.row(&a).updated_at, before[0]);
+    assert!(fx.row(&c).updated_at > before[2]);
+    assert!(fx.row(&x).updated_at > before[3]);
+    assert!(fx.row(&y).updated_at > before[4]);
+    assert_eq!(fx.row(&far).updated_at, before[5]);
+}
+
+#[tokio::test]
+async fn single_move_should_stamp_siblings_like_a_bulk_move() {
+    // Three tasks in the source column, two in the target and one in an untouched column
+    let fx = Fixture::new();
+    let (board, columns) = fx.board(
+        "Plans",
+        &[TEST_TODO_COLUMN, TEST_DOING_COLUMN, TEST_DONE_COLUMN],
+    );
+    let a = fx.task(&columns[0], "a").await;
+    let b = fx.task(&columns[0], "b").await;
+    let c = fx.task(&columns[0], "c").await;
+    let x = fx.task(&columns[1], "x").await;
+    let y = fx.task(&columns[1], "y").await;
+    let far = fx.task(&columns[2], "far").await;
+    let before = [&a, &b, &c, &x, &y, &far].map(|id| fx.row(id).updated_at);
+
+    // Move the second task to the top of the target column on its own
+    let body = json!({"column_id": columns[1], "position": 0});
+    let reply = fx
+        .send("POST", &format!("/api/tasks/{b}/move"), Some(body))
+        .await;
+
+    // The same siblings are stamped as in a bulk move
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.cell(&board, &columns[0]), ["a", "c"]);
+    assert_eq!(fx.cell(&board, &columns[1]), ["b", "x", "y"]);
+    assert_eq!(fx.row(&a).updated_at, before[0]);
+    assert!(fx.row(&c).updated_at > before[2]);
+    assert!(fx.row(&x).updated_at > before[3]);
+    assert!(fx.row(&y).updated_at > before[4]);
+    assert_eq!(fx.row(&far).updated_at, before[5]);
+}
+
+#[tokio::test]
 async fn bulk_move_should_refuse_no_tasks_and_a_repeated_task() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);

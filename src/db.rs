@@ -13024,7 +13024,8 @@ impl Db {
     }
 
     /// Moves one task inside the caller's write transaction, which the caller commits when the
-    /// outcome is [`MoveOutcome::Moved`] or [`MoveOutcome::MovedOver`] and drops otherwise.
+    /// outcome is [`MoveOutcome::Moved`] or [`MoveOutcome::MovedOver`] and drops otherwise. A
+    /// sibling whose position changes in the source or target cell is stamped with `updated_at`.
     fn move_in(
         txn: &WriteTransaction,
         id: &str,
