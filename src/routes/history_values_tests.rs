@@ -342,7 +342,29 @@ async fn logging_time_by_hand_should_record_its_history_event_with_the_entry() {
     );
     assert_eq!(
         details(&fx, &id, HistoryKind::TimeLogged),
-        ["Manually logged 60m"]
+        ["Manually logged 1h"]
+    );
+}
+
+#[tokio::test]
+async fn a_time_spent_row_and_its_detail_should_use_one_duration_format() {
+    let (_dir, fx) = fixture();
+    let id = new_task(&fx).await;
+    let (status, entry) = call(
+        &fx,
+        "POST",
+        "/api/time/manual",
+        Some(json!({"task_id": id, "date": "2020-01-01", "from": "08:00", "to": "09:30"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{entry}");
+    assert_eq!(
+        values(&fx, &id, HistoryKind::TimeLogged),
+        [pair("0m", "1h 30m")]
+    );
+    assert_eq!(
+        details(&fx, &id, HistoryKind::TimeLogged),
+        ["Manually logged 1h 30m"]
     );
 }
 
@@ -369,5 +391,46 @@ async fn ending_a_timer_session_should_record_its_history_event_with_the_entry()
     assert_eq!(
         details(&fx, &id, HistoryKind::TimeLogged),
         ["Stopwatch session logged (10m)"]
+    );
+}
+
+#[tokio::test]
+async fn ending_a_long_timer_session_should_word_its_detail_in_hours_and_minutes() {
+    let (_dir, fx) = fixture();
+    let id = new_task(&fx).await;
+    fx.db
+        .account(&fx.owner)
+        .set_active_timer(&ActiveTimer {
+            task_id: Some(id.clone()),
+            mode: TimerMode::Stopwatch,
+            started_at: chrono::Utc::now().timestamp() - 5_400,
+            duration_secs: None,
+        })
+        .expect("timer");
+    let (status, body) = call(&fx, "POST", "/api/timer/stop", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        details(&fx, &id, HistoryKind::TimeLogged),
+        ["Stopwatch session logged (1h 30m)"]
+    );
+}
+
+#[tokio::test]
+async fn logging_time_in_seconds_should_word_its_detail_in_the_row_format() {
+    let (_dir, fx) = fixture();
+    let id = new_task(&fx).await;
+    for seconds in [45, 5_400] {
+        let (status, body) = call(
+            &fx,
+            "POST",
+            &format!("/api/tasks/{id}/time"),
+            Some(json!({"seconds": seconds})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(
+        details(&fx, &id, HistoryKind::TimeLogged),
+        ["Logged 45s", "Logged 1h 30m"]
     );
 }

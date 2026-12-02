@@ -19609,7 +19609,7 @@ async fn create_manual_time(
         .log_task_time(
             &task,
             entry,
-            &format!("Manually logged {minutes}m"),
+            &format!("Manually logged {}", format_minutes(minutes)),
             user.actor(),
         )
         .map_err(AppError::from)?
@@ -31121,16 +31121,16 @@ fn session_detail(mode: TimerMode, minutes: i64) -> String {
         TimerMode::ShortBreak => "Short break",
         TimerMode::LongBreak => "Long break",
     };
-    format!("{kind_label} session logged ({minutes}m)")
+    format!("{kind_label} session logged ({})", format_minutes(minutes))
 }
 
 /// Returns how long an entry of `seconds` reads in its history: seconds under a minute, minutes
-/// from there.
+/// from there, in the [`format_minutes`] style.
 fn logged_amount(seconds: i64) -> String {
     if seconds < 60 {
         format!("{seconds}s")
     } else {
-        format!("{}m", seconds / 60)
+        format_minutes(seconds / 60)
     }
 }
 
