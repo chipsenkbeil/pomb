@@ -17722,10 +17722,13 @@ const MAX_ENTRY_ROLE_CHARS: usize = 64;
 const MAX_ENTRY_COST_USD: f64 = 10_000.0;
 
 /// The most tokens one time entry may report in either count.
-const MAX_ENTRY_TOKENS: i64 = 1_000_000_000_000;
+pub(crate) const MAX_ENTRY_TOKENS: i64 = 1_000_000_000_000;
 
 /// Millionths of a dollar in one dollar.
 const MICROS_PER_USD: f64 = 1_000_000.0;
+
+/// The most millionths of a dollar one time entry may report as its cost.
+pub(crate) const MAX_ENTRY_COST_MICROS: u64 = (MAX_ENTRY_COST_USD * MICROS_PER_USD) as u64;
 
 /// The most a reported cost may sit from a whole number of millionths, which refuses a seventh
 /// decimal place and forgives float rounding.

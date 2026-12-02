@@ -602,6 +602,15 @@ struct TimeInfo {
     /// The name of that role when the token was issued, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role_name: Option<String>,
+    /// What the session cost in millionths of a US dollar, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_micros: Option<u64>,
+    /// The input tokens the session used, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    /// The output tokens the session produced, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
     /// The name of the break activity the session was attributed to, or null.
     break_activity: Option<String>,
 }
@@ -782,6 +791,9 @@ fn time_info(lookup: &Lookup, entry: TimeEntryRow) -> TimeInfo {
         token_name: entry.token_name,
         role_id: entry.role_id,
         role_name: entry.role_name,
+        cost_micros: entry.cost_micros,
+        input_tokens: entry.input_tokens,
+        output_tokens: entry.output_tokens,
     }
 }
 
@@ -1989,6 +2001,87 @@ mod tests {
             .find(|entry| entry.note == "first block")
             .expect("entry");
         assert_eq!(stamp(&first.role_id, &first.role_name), (None, None));
+    }
+
+    #[test]
+    fn export_should_round_trip_entry_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+
+        // Log an entry that carries a cost and token counts
+        seeded
+            .db
+            .log_task_time(
+                &seeded.account,
+                NewTimeEntry {
+                    task_id: Some(&seeded.task),
+                    started_at: "2026-10-29T10:00:00+00:00",
+                    minutes: 10,
+                    seconds: 600,
+                    note: "priced entry",
+                    kind: EntryKind::Manual,
+                    interrupted: false,
+                    interrupt_reason: None,
+                    labels: &[],
+                    created_by: "worker",
+                    activity_id: None,
+                    role: None,
+                    token_name: Some("worker"),
+                    parent_token: None,
+                    role_id: None,
+                    role_name: None,
+                    cost_micros: Some(1_234_567),
+                    input_tokens: Some(1_500),
+                    output_tokens: Some(0),
+                },
+                "Logged 10m",
+                Actor::SYSTEM,
+            )
+            .expect("entry");
+
+        // Export the board and check that an unpriced entry omits the figures
+        let exported = document(&archive_of(&seeded));
+        let entries = exported["tasks"][0]["time_entries"]
+            .as_array()
+            .expect("entries");
+        let plain = entries
+            .iter()
+            .find(|row| row["note"] == "first block")
+            .expect("plain entry");
+        for key in ["cost_micros", "input_tokens", "output_tokens"] {
+            assert!(plain.get(key).is_none(), "{key}");
+        }
+
+        // Import the archive back
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            activities: &[],
+        };
+        let imported = read_board(&archive_bytes(&seeded), &importer, &spool)
+            .expect("import")
+            .0
+            .tasks
+            .remove(0);
+
+        // Check that every figure survived
+        let figures = |note: &str| {
+            let entry = imported
+                .entries
+                .iter()
+                .find(|entry| entry.note == note)
+                .expect("entry");
+            (entry.cost_micros, entry.input_tokens, entry.output_tokens)
+        };
+        assert_eq!(
+            figures("priced entry"),
+            (Some(1_234_567), Some(1_500), Some(0))
+        );
+        assert_eq!(figures("first block"), (None, None, None));
     }
 
     #[test]

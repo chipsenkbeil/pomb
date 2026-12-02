@@ -28,7 +28,7 @@ use crate::models::{
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
-    MAX_COMMENT_KIND_CHARS, normalize_points,
+    MAX_COMMENT_KIND_CHARS, MAX_ENTRY_COST_MICROS, MAX_ENTRY_TOKENS, normalize_points,
 };
 use crate::rules;
 
@@ -1505,6 +1505,24 @@ impl Builder<'_> {
                     "a time entry of {label} is longer than {MAX_ENTRY_SECONDS} seconds or negative"
                 )));
             }
+            if entry
+                .cost_micros
+                .is_some_and(|micros| micros > MAX_ENTRY_COST_MICROS)
+            {
+                return Err(ImportError::invalid(format!(
+                    "a time entry of {label} costs more than {MAX_ENTRY_COST_MICROS} millionths of a dollar"
+                )));
+            }
+            for (count, what) in [
+                (entry.input_tokens, "input_tokens"),
+                (entry.output_tokens, "output_tokens"),
+            ] {
+                if count.is_some_and(|count| count > MAX_ENTRY_TOKENS.cast_unsigned()) {
+                    return Err(ImportError::invalid(format!(
+                        "a time entry of {label} has {what} above {MAX_ENTRY_TOKENS}"
+                    )));
+                }
+            }
             at_most_chars(&entry.created_by, MAX_HISTORY_TEXT_CHARS, "created_by")?;
             if let Some(role) = &entry.role {
                 at_most_chars(role, MAX_HISTORY_TEXT_CHARS, "a time entry role")?;
@@ -1553,9 +1571,9 @@ impl Builder<'_> {
                 parent_token: None,
                 role_id: entry.role_id,
                 role_name: entry.role_name,
-                cost_micros: None,
-                input_tokens: None,
-                output_tokens: None,
+                cost_micros: entry.cost_micros,
+                input_tokens: entry.input_tokens,
+                output_tokens: entry.output_tokens,
             });
         }
         Ok(rows)
@@ -2943,6 +2961,52 @@ mod tests {
         }]);
         let error = read(&document).expect_err("too long");
         assert!(error.to_string().contains("a comment role name"), "{error}");
+    }
+
+    #[test]
+    fn read_board_should_refuse_an_entry_cost_or_token_count_above_the_log_bounds() {
+        for (key, over, expected) in [
+            (
+                "cost_micros",
+                MAX_ENTRY_COST_MICROS + 1,
+                "millionths of a dollar",
+            ),
+            (
+                "input_tokens",
+                MAX_ENTRY_TOKENS.cast_unsigned() + 1,
+                "input_tokens",
+            ),
+            (
+                "output_tokens",
+                MAX_ENTRY_TOKENS.cast_unsigned() + 1,
+                "output_tokens",
+            ),
+        ] {
+            let mut document = base();
+            let mut spent = entry("n1", "2026-10-01T10:00:00Z");
+            spent[key] = json!(over);
+            document["tasks"][0]["time_entries"] = json!([spent]);
+            let error = read(&document).expect_err(key);
+            assert!(error.to_string().contains(expected), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn read_board_should_keep_an_entry_cost_and_token_count_at_the_log_bounds() {
+        // Write an entry that sits exactly on the bounds
+        let mut document = base();
+        let mut spent = entry("n1", "2026-10-01T10:00:00Z");
+        spent["cost_micros"] = json!(MAX_ENTRY_COST_MICROS);
+        spent["input_tokens"] = json!(MAX_ENTRY_TOKENS);
+        spent["output_tokens"] = json!(0);
+        document["tasks"][0]["time_entries"] = json!([spent]);
+
+        // Read it and check that the figures are kept
+        let (import, _) = read(&document).expect("a board");
+        let row = &import.tasks[0].entries[0];
+        assert_eq!(row.cost_micros, Some(MAX_ENTRY_COST_MICROS));
+        assert_eq!(row.input_tokens, Some(MAX_ENTRY_TOKENS.cast_unsigned()));
+        assert_eq!(row.output_tokens, Some(0));
     }
 
     #[test]
