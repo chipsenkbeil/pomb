@@ -19,6 +19,7 @@ use super::{
 use crate::AppState;
 use crate::archive::{MAX_ARCHIVE_BYTES, SPOOL_PREFIX};
 use crate::auth::new_api_token_record;
+use crate::backup::test_pattern::{holds_pattern, patterned};
 use crate::db::{Db, LinkAddOutcome};
 use crate::disk::{DiskGuard, DiskProbe, MIB};
 use crate::models::{
@@ -727,6 +728,54 @@ async fn archive_should_round_trip_a_file_of_the_cap_byte_identical() {
         .expect("read")
         .expect("bytes");
     assert!(stored == bytes, "imported bytes differ");
+}
+
+#[tokio::test]
+async fn archive_should_round_trip_a_300_mib_file_byte_identical() {
+    const LENGTH_BYTES: usize = 300 * 1024 * 1024;
+    let fx = Fixture::new();
+
+    // Raise the limits to fit the file and attach it
+    fx.db
+        .update_instance_settings(|settings| {
+            settings.disk.max_attachment_mib = 300;
+            settings.quotas.stored_mib_per_account = 1024;
+        })
+        .expect("settings");
+    let task = fx.db.board_tasks(&fx.board).expect("tasks")[0].id.clone();
+    fx.db
+        .add_attachment(
+            &task,
+            "big.bin",
+            "application/octet-stream",
+            &patterned(LENGTH_BYTES),
+            Actor::SYSTEM,
+        )
+        .expect("attach")
+        .expect("task");
+    let archive = fx.archive().await;
+
+    // Import the archive as a new board
+    let made = fx.import(&fx.member_provision, archive).await;
+
+    assert_eq!(made.status, StatusCode::OK, "{}", made.message());
+    let id = made.json()["id"].as_str().expect("id").to_string();
+    let imported = fx.db.board_tasks(&id).expect("tasks");
+    let attachment = imported[0]
+        .attachments
+        .iter()
+        .find(|attachment| attachment.name == "big.bin")
+        .expect("attachment");
+    assert_eq!(attachment.size, LENGTH_BYTES as u64);
+
+    // Compare the stored file with the pattern
+    let (file, size) = fx
+        .db
+        .open_attachment(&attachment.id)
+        .expect("open")
+        .expect("file");
+    assert_eq!(size, LENGTH_BYTES as u64);
+    assert!(holds_pattern(file, LENGTH_BYTES), "imported bytes differ");
 }
 
 /// The import limit before it was raised, in bytes.

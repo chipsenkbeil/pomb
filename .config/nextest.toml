@@ -5,3 +5,11 @@
 # up to the slowest test (about 31s). The timeout only delays a leaking test.
 [profile.default]
 leak-timeout = "45s"
+
+# Each 300 MiB test holds a file-sized buffer, so they run one at a time.
+[test-groups.big-files]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = "test(/300_mib/)"
+test-group = "big-files"

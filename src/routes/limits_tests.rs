@@ -31,6 +31,7 @@ use super::{
 use crate::AppState;
 use crate::api_error::ErrorCode;
 use crate::auth::new_api_token_record;
+use crate::backup::test_pattern::{PatternCursor, patterned};
 use crate::db::{
     AccountDb, AccountSlot, Bound, Db, DeviceCodeLockout, FencedWrite, MAX_API_TOKENS_PER_ACCOUNT,
     MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES, NewComment,
@@ -3006,17 +3007,6 @@ async fn upload_should_refuse_a_raw_body_over_the_cap_and_state_the_cap() {
     );
 }
 
-/// Returns `len` bytes that differ from one position to the next.
-fn patterned(len: usize) -> Vec<u8> {
-    let mut state = 0x2545_f491_u32;
-    (0..len)
-        .map(|_| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 24) as u8
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn upload_should_round_trip_a_file_of_the_cap_byte_for_byte() {
     let fx = Fixture::multi();
@@ -3068,6 +3058,60 @@ async fn upload_should_round_trip_a_file_of_the_cap_byte_for_byte() {
         Some(max.to_string().as_str())
     );
     assert!(body_of(downloaded).await[..] == file[..], "bytes differ");
+}
+
+/// Asserts that the body of `response` is `len` bytes of the pattern, read frame by frame.
+async fn assert_body_holds_pattern(response: Response, len: usize) {
+    let mut body = response.into_body();
+    let mut expected = PatternCursor::new();
+    let mut seen = 0;
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(data) = frame.expect("frame").into_data() else {
+            continue;
+        };
+        assert!(expected.matches(&data), "bytes differ near {seen}");
+        seen += data.len();
+    }
+    assert_eq!(seen, len);
+}
+
+#[tokio::test]
+async fn a_300_mib_attachment_should_upload_and_download_byte_identical() {
+    const LENGTH_BYTES: usize = 300 * 1024 * 1024;
+    let fx = Fixture::multi();
+
+    // Raise the limits to fit the file
+    fx.configure(
+        Quotas {
+            stored_mib_per_account: 1024,
+            ..Quotas::default()
+        },
+        RateLimits::default(),
+        DiskLimits {
+            max_database_mib: None,
+            max_attachment_mib: 300,
+            ..DiskLimits::default()
+        },
+    )
+    .await;
+    let (_, task) = fx.member_task();
+
+    // Upload the file
+    let stored = fx.upload(&task, "big.bin", patterned(LENGTH_BYTES)).await;
+
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+    assert_eq!(stored.body["size"], LENGTH_BYTES);
+    let id = stored.body["id"].as_str().expect("id");
+
+    // Download it and compare every byte
+    let downloaded = get_unread(
+        &fx,
+        &format!("/api/tasks/{task}/attachments/{id}/file"),
+        &fx.member_bearer,
+    )
+    .await;
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_body_holds_pattern(downloaded, LENGTH_BYTES).await;
 }
 
 #[tokio::test]

@@ -523,12 +523,64 @@ fn modified_seconds(meta: &fs::Metadata) -> i64 {
         })
 }
 
+/// A byte pattern for tests that hold files too large to keep a second copy of.
+#[cfg(test)]
+pub(crate) mod test_pattern {
+    /// Walks a byte pattern that differs from one position to the next and does not compress.
+    pub(crate) struct PatternCursor(u32);
+
+    impl PatternCursor {
+        pub(crate) fn new() -> Self {
+            Self(0x2545_f491)
+        }
+
+        /// Returns the next byte of the pattern.
+        fn next_byte(&mut self) -> u8 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 24) as u8
+        }
+
+        /// Returns whether `data` holds the next bytes of the pattern.
+        pub(crate) fn matches(&mut self, data: &[u8]) -> bool {
+            data.iter().all(|byte| self.next_byte() == *byte)
+        }
+
+        /// Returns the next `len` bytes of the pattern.
+        pub(crate) fn take(&mut self, len: usize) -> Vec<u8> {
+            (0..len).map(|_| self.next_byte()).collect()
+        }
+    }
+
+    /// Returns the first `len` bytes of the pattern.
+    pub(crate) fn patterned(len: usize) -> Vec<u8> {
+        PatternCursor::new().take(len)
+    }
+
+    /// Returns whether the whole of `source` holds the first `len` bytes of the pattern, reading
+    /// it in chunks.
+    pub(crate) fn holds_pattern(mut source: impl std::io::Read, len: usize) -> bool {
+        let mut cursor = PatternCursor::new();
+        let mut chunk = vec![0; 1024 * 1024];
+        let mut seen = 0;
+        while seen < len {
+            let take = chunk.len().min(len - seen);
+            source.read_exact(&mut chunk[..take]).expect("read");
+            if !cursor.matches(&chunk[..take]) {
+                return false;
+            }
+            seen += take;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::SystemTime;
 
+    use super::test_pattern::{holds_pattern, patterned};
     use super::*;
     use crate::models::{AccountId, Actor};
 
@@ -663,14 +715,66 @@ mod tests {
         (task, attachment.id)
     }
 
-    fn patterned(len: usize) -> Vec<u8> {
-        let mut state = 0x2545_f491_u32;
-        (0..len)
-            .map(|_| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 24) as u8
-            })
-            .collect()
+    /// Copies the backup `file` and the attachment file from `copy` into `restored`, and opens the
+    /// database there.
+    fn restore_backup(
+        backups: &Backups,
+        file: &str,
+        copy: &Path,
+        attachment: &str,
+        restored: &Path,
+    ) -> Db {
+        let target = restored.join("pomb.redb");
+        fs::copy(backups.dir().join(file), &target).expect("restore the database");
+        fs::create_dir(restored.join("pomb.redb.attachments")).expect("dir");
+        fs::copy(
+            copy.join(attachment),
+            restored.join("pomb.redb.attachments").join(attachment),
+        )
+        .expect("restore the file");
+        Db::connect(target.to_str().expect("utf8 path")).expect("open")
+    }
+
+    #[tokio::test]
+    async fn backup_should_restore_a_300_mib_file_byte_identical() {
+        const LENGTH_BYTES: usize = 300 * 1024 * 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let (_, attachment) = attach_to_new_task(&db, &patterned(LENGTH_BYTES));
+        let backups = Backups::beside(db.path());
+
+        // Back up the database and check the copied file
+        let status = backups.run(&db, BACKUP_TIME).await.expect("run");
+
+        assert!(status.ok, "{status:?}");
+        let file = status.file.expect("file name");
+        let copy = backups.dir().join(files_of(&file));
+        assert!(
+            holds_pattern(
+                fs::File::open(copy.join(&attachment)).expect("copy"),
+                LENGTH_BYTES
+            ),
+            "copied bytes differ"
+        );
+
+        // Restore into a fresh directory and compare the reopened file
+        let restored = tempfile::tempdir().expect("tempdir");
+        let reopened = restore_backup(&backups, &file, &copy, &attachment, restored.path());
+        assert!(
+            reopened
+                .missing_attachment_files()
+                .expect("missing")
+                .is_empty()
+        );
+        let (restored_file, size) = reopened
+            .open_attachment(&attachment)
+            .expect("open")
+            .expect("file");
+        assert_eq!(size, LENGTH_BYTES as u64);
+        assert!(
+            holds_pattern(restored_file, LENGTH_BYTES),
+            "restored bytes differ"
+        );
     }
 
     #[tokio::test]
