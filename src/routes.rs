@@ -6086,10 +6086,28 @@ struct HistoryEventView {
 impl HistoryEventView {
     /// Shapes `event` for the History sub-view.
     fn new(event: &TaskEvent) -> Self {
+        // Name the actor by initials
         let initials = user_initials(&event.actor);
+
+        // Show a stored due date on the account's current clock
+        let mut detail = event.detail.clone();
+        let mut from = event.from.clone();
+        let mut to = event.to.clone();
+        if event.kind == HistoryKind::DueUpdated {
+            let shown_to = event.to.as_deref().and_then(format_due_stored);
+            if let Some(shown) = &shown_to {
+                detail = format!("Set the due date to {shown}");
+                to = shown_to;
+            }
+            if let Some(shown) = event.from.as_deref().and_then(format_due_stored) {
+                from = Some(shown);
+            }
+        }
+
+        // Build the view from the shown values
         Self {
             label: event.kind.label().to_string(),
-            detail: event.detail.clone(),
+            detail,
             actor: history_actor(event),
             initials: if initials.is_empty() {
                 "?".to_string()
@@ -6099,8 +6117,8 @@ impl HistoryEventView {
             created_display: LocalTime::of(Shape::DateTime, &event.created_at),
             minor: MINOR_HISTORY_KINDS.contains(&event.kind),
             changed: event.from.is_some() || event.to.is_some(),
-            from: event.from.clone(),
-            to: event.to.clone(),
+            from,
+            to,
         }
     }
 }
@@ -10392,6 +10410,30 @@ fn due_value(task: &TaskRow) -> Option<String> {
     })
 }
 
+/// Returns the due date of `task` as the raw RFC3339 time, with its repeat, or none without a
+/// date, for a history event that the History view formats on read.
+fn due_stored(task: &TaskRow) -> Option<String> {
+    let due = task.due_at.as_deref()?;
+    Some(match task.due_repeat.as_deref() {
+        Some(repeat) => format!("{due} (repeats {repeat})"),
+        None => due.to_string(),
+    })
+}
+
+/// Formats a stored due value on the account's current clock, or none when `value` is the text an
+/// older event wrote.
+fn format_due_stored(value: &str) -> Option<String> {
+    let (due, repeat) = match value.split_once(" (repeats ") {
+        Some((due, rest)) => (due, Some(rest)),
+        None => (value, None),
+    };
+    DateTime::parse_from_rfc3339(due).ok()?;
+    Some(match repeat {
+        Some(rest) => format!("{} (repeats {rest}", format_datetime(due)),
+        None => format_datetime(due),
+    })
+}
+
 /// Returns the hour estimate of `task` as an event value, or none without one.
 fn estimate_value(task: &TaskRow) -> Option<String> {
     task.estimate_hours.map(format_estimate_hours)
@@ -10508,8 +10550,8 @@ fn update_history(
             None => "Cleared the due date".to_string(),
         };
         let change = EventChange {
-            from: due_value(before),
-            to: due_value(after),
+            from: due_stored(before),
+            to: due_stored(after),
         };
         events.push((HistoryKind::DueUpdated, detail, change));
     }
@@ -39418,6 +39460,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_view_should_follow_the_clock_for_a_due_date() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Due"})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+
+        // Set a due date on the default 12-hour clock
+        let patch = serde_json::json!({"due_at": "2099-01-01 17:00"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+        let (_, twelve) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(
+            twelve.contains("Set the due date to Jan 01, 2099 5:00 PM"),
+            "{twelve}"
+        );
+        assert!(twelve.contains("<td>Jan 01, 2099 5:00 PM</td>"), "{twelve}");
+
+        // The same entry follows the account to the 24-hour clock
+        let clock = serde_json::json!({"time_format": "24h"});
+        send(&fx, "PUT", "/api/settings", Some(clock)).await;
+        let (_, twenty_four) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(
+            twenty_four.contains("Set the due date to Jan 01, 2099 17:00"),
+            "{twenty_four}"
+        );
+        assert!(
+            twenty_four.contains("<td>Jan 01, 2099 17:00</td>"),
+            "{twenty_four}"
+        );
+        assert!(!twenty_four.contains("5:00 PM"), "{twenty_four}");
+    }
+
+    #[tokio::test]
+    async fn history_view_should_format_the_replaced_due_date_and_keep_a_cleared_one() {
+        // Set a due date, replace it, then clear it
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Due"})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+        for body in [
+            serde_json::json!({"due_at": "2099-01-01 17:00"}),
+            serde_json::json!({"due_at": "2099-02-02 09:30"}),
+            serde_json::json!({"due_at": ""}),
+        ] {
+            send(&fx, "PATCH", &uri, Some(body)).await;
+        }
+
+        // Read the history on the 24-hour clock
+        let clock = serde_json::json!({"time_format": "24h"});
+        send(&fx, "PUT", "/api/settings", Some(clock)).await;
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+
+        // The replaced and the cleared values show on that clock
+        let replaced = "<td>Jan 01, 2099 17:00</td><td>Feb 02, 2099 09:30</td>";
+        assert!(history.contains(replaced), "{history}");
+        assert!(history.contains("Cleared the due date"), "{history}");
+        let cleared = "<td>Feb 02, 2099 09:30</td><td>(none)</td>";
+        assert!(history.contains(cleared), "{history}");
+    }
+
+    #[tokio::test]
+    async fn history_view_should_keep_the_repeat_of_a_due_date() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Due"})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+        let patch = serde_json::json!({"due_at": "2099-01-01 17:00", "due_repeat": "every week"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+        let clock = serde_json::json!({"time_format": "24h"});
+        send(&fx, "PUT", "/api/settings", Some(clock)).await;
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(
+            history.contains("Set the due date to Jan 01, 2099 17:00 (repeats every week)"),
+            "{history}"
+        );
+        assert!(
+            history.contains("<td>Jan 01, 2099 17:00 (repeats every week)</td>"),
+            "{history}"
+        );
+    }
+
+    #[tokio::test]
     async fn labels_add_and_remove_should_merge_into_the_stored_labels() {
         let (_dir, fx) = kf221_fixture();
         let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
@@ -39633,6 +39756,34 @@ mod tests {
         let view = super::HistoryEventView::new(&event);
         assert_eq!(view.from, None);
         assert_eq!(view.to.as_deref(), Some("a, b"));
+    }
+
+    #[test]
+    fn history_event_view_should_keep_the_text_an_older_due_event_wrote() {
+        // An event written before the change holds formatted text
+        let event = TaskEvent {
+            id: "due".to_string(),
+            kind: HistoryKind::DueUpdated,
+            detail: "Set the due date to Jan 01, 2099 5:00 PM".to_string(),
+            actor: "admin".to_string(),
+            created_at: "2026-11-18T14:34:56.789012+02:00".to_string(),
+            column_id: None,
+            token_name: None,
+            from: Some("Dec 31, 2098 9:00 AM".to_string()),
+            to: Some("Jan 01, 2099 5:00 PM".to_string()),
+            parent_token: None,
+            role_id: None,
+            role_name: None,
+            label: None,
+            paid_by: None,
+            previous_description: None,
+        };
+
+        // The view shows that text as it was written
+        let view = super::HistoryEventView::new(&event);
+        assert_eq!(view.detail, "Set the due date to Jan 01, 2099 5:00 PM");
+        assert_eq!(view.from.as_deref(), Some("Dec 31, 2098 9:00 AM"));
+        assert_eq!(view.to.as_deref(), Some("Jan 01, 2099 5:00 PM"));
     }
 
     #[test]
