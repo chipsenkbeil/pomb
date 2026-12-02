@@ -10971,13 +10971,62 @@ async fn time_spent_should_group_minutes_by_role() {
     assert_eq!(
         report["roles"],
         json!([
-            {"role": "reviewer", "role_id": null, "minutes": 25, "seconds": 1500},
-            {"role": "lead", "role_id": null, "minutes": 20, "seconds": 1200},
-            {"role": "quick", "role_id": null, "minutes": 0, "seconds": 30},
-            {"role": null, "role_id": null, "minutes": 5, "seconds": 300},
+            {"role": "reviewer", "role_id": null, "minutes": 25, "seconds": 1500, "cost_usd": null},
+            {"role": "lead", "role_id": null, "minutes": 20, "seconds": 1200, "cost_usd": null},
+            {"role": "quick", "role_id": null, "minutes": 0, "seconds": 30, "cost_usd": null},
+            {"role": null, "role_id": null, "minutes": 5, "seconds": 300, "cost_usd": null},
         ])
     );
     assert_eq!(report["total_minutes"], 50);
+}
+
+#[tokio::test]
+async fn time_spent_should_sum_cost_by_role() {
+    let (_dir, fx) = fixture();
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Timed"})).await;
+    let uri = format!("/api/tasks/{id}/time");
+
+    // Log entries with and without a reported cost
+    for (role, cost) in [
+        ("reviewer", Some(0.25)),
+        ("lead", Some(1.5)),
+        ("reviewer", Some(0.17)),
+        ("reviewer", None),
+        ("quick", None),
+    ] {
+        let (status, reply) = call(
+            &fx,
+            "POST",
+            &uri,
+            Some(json!({"minutes": 10, "role": role, "cost_usd": cost})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+
+    // Each role and the total report the summed cost
+    let (status, report) = call(&fx, "GET", "/api/timer/time-spent", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let costs: Vec<(&Value, &Value)> = report["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .map(|role| (&role["role"], &role["cost_usd"]))
+        .collect();
+    assert_eq!(
+        costs,
+        vec![
+            (&json!("reviewer"), &json!(0.42)),
+            (&json!("lead"), &json!(1.5)),
+            (&json!("quick"), &Value::Null),
+        ]
+    );
+    assert_eq!(report["total_cost_usd"], json!(1.92));
+
+    // A filter that matches nothing reports no total cost
+    let (status, other) = call(&fx, "GET", "/api/timer/time-spent?board_id=none", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other["total_cost_usd"], Value::Null, "{other}");
 }
 
 fn role_token(fx: &Fixture, role: &AgentRoleRow, name: &str) -> String {
@@ -11028,7 +11077,7 @@ async fn time_spent_should_group_a_role_under_its_current_name_in_one_line() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         report["roles"],
-        json!([{"role": "qa", "role_id": role.id, "minutes": 15, "seconds": 900}])
+        json!([{"role": "qa", "role_id": role.id, "minutes": 15, "seconds": 900, "cost_usd": null}])
     );
 }
 
@@ -11053,8 +11102,8 @@ async fn time_spent_should_keep_entries_without_a_role_id_under_their_stored_nam
     assert_eq!(
         report["roles"],
         json!([
-            {"role": "reviewer", "role_id": null, "minutes": 10, "seconds": 600},
-            {"role": null, "role_id": null, "minutes": 5, "seconds": 300},
+            {"role": "reviewer", "role_id": null, "minutes": 10, "seconds": 600, "cost_usd": null},
+            {"role": null, "role_id": null, "minutes": 5, "seconds": 300, "cost_usd": null},
         ])
     );
 }
@@ -11085,7 +11134,7 @@ async fn time_spent_should_show_the_stored_name_of_a_deleted_role() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         report["roles"],
-        json!([{"role": "reviewer", "role_id": role.id, "minutes": 10, "seconds": 600}])
+        json!([{"role": "reviewer", "role_id": role.id, "minutes": 10, "seconds": 600, "cost_usd": null}])
     );
 }
 
@@ -11120,7 +11169,7 @@ async fn time_spent_should_label_a_deleted_role_by_its_newest_entry() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         report["roles"],
-        json!([{"role": "reviewer", "role_id": role.id, "minutes": 50, "seconds": 3000}])
+        json!([{"role": "reviewer", "role_id": role.id, "minutes": 50, "seconds": 3000, "cost_usd": null}])
     );
 }
 
@@ -11159,7 +11208,7 @@ async fn time_spent_should_break_a_tie_between_equal_start_times_on_the_greater_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         report["roles"],
-        json!([{"role": greater["role"], "role_id": role.id, "minutes": 20, "seconds": 1200}])
+        json!([{"role": greater["role"], "role_id": role.id, "minutes": 20, "seconds": 1200, "cost_usd": null}])
     );
 }
 

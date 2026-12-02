@@ -2651,7 +2651,7 @@ impl TimeEntryItem {
             parent_token: row.parent_token,
             role_id: row.role_id,
             role_name: row.role_name,
-            cost_usd: row.cost_micros.map(|micros| micros as f64 / MICROS_PER_USD),
+            cost_usd: row.cost_micros.map(cost_usd),
             input_tokens: row.input_tokens,
             output_tokens: row.output_tokens,
         }
@@ -2756,6 +2756,8 @@ struct RoleTime {
     minutes: i64,
     /// The exact seconds behind `minutes`, which an entry under a minute adds to.
     seconds: i64,
+    /// The cost in US dollars that the role's entries reported, or null when none of them did.
+    cost_usd: Option<f64>,
 }
 
 /// One role's minutes while the Time spent report is built, with the name stored on its entries.
@@ -2770,6 +2772,8 @@ struct RoleSpent {
     minutes: i64,
     /// The exact seconds behind `minutes`.
     seconds: i64,
+    /// The summed cost the role's entries reported, or none when no entry reported one.
+    cost_micros: Option<u64>,
 }
 
 /// What groups an entry in the Time spent report's roles: its role id, or else its stored name.
@@ -2793,6 +2797,16 @@ struct TimeSpentReport {
     total_task_minutes: i64,
     /// Total break minutes across all days.
     total_break_minutes: i64,
+    /// The cost in US dollars that the counted entries reported, or null when none of them did.
+    total_cost_usd: Option<f64>,
+}
+
+/// Adds an entry's reported cost to a running sum, which stays none until one entry reports.
+fn add_cost_micros(sum: &mut Option<u64>, cost_micros: Option<u64>) {
+    if let Some(cost) = cost_micros {
+        let total = sum.get_or_insert(0);
+        *total = total.saturating_add(cost);
+    }
 }
 
 /// Interruption count for one "Why did you stop?" reason.
@@ -17811,6 +17825,11 @@ pub(crate) const MAX_ENTRY_TOKENS: i64 = 1_000_000_000_000;
 /// Millionths of a dollar in one dollar.
 const MICROS_PER_USD: f64 = 1_000_000.0;
 
+/// Returns the dollars in `micros` millionths of a dollar.
+fn cost_usd(micros: u64) -> f64 {
+    micros as f64 / MICROS_PER_USD
+}
+
 /// The most millionths of a dollar one time entry may report as its cost.
 pub(crate) const MAX_ENTRY_COST_MICROS: u64 = (MAX_ENTRY_COST_USD * MICROS_PER_USD) as u64;
 
@@ -18715,6 +18734,7 @@ async fn api_time_spent(
     let mut break_totals: HashMap<String, i64> = HashMap::new();
     let mut per_day: HashMap<String, HashMap<String, i64>> = HashMap::new();
     let mut per_role: HashMap<RoleKey, RoleSpent> = HashMap::new();
+    let mut total_cost_micros: Option<u64> = None;
     for e in entries {
         if let Some(day) = local_day(&e.started_at) {
             let date = day.as_str();
@@ -18756,6 +18776,7 @@ async fn api_time_spent(
                 newest_id: e.id.clone(),
                 minutes: 0,
                 seconds: 0,
+                cost_micros: None,
             });
             let instant = |started_at: &str| chrono::DateTime::parse_from_rfc3339(started_at).ok();
             if (instant(&e.started_at), &e.id) > (instant(&spent.newest), &spent.newest_id) {
@@ -18765,6 +18786,8 @@ async fn api_time_spent(
             }
             spent.minutes += e.minutes;
             spent.seconds += e.duration_seconds();
+            add_cost_micros(&mut spent.cost_micros, e.cost_micros);
+            add_cost_micros(&mut total_cost_micros, e.cost_micros);
             if is_break {
                 *break_totals.entry(date.to_string()).or_insert(0) += e.minutes;
             } else {
@@ -18826,6 +18849,7 @@ async fn api_time_spent(
                 role_id,
                 minutes: spent.minutes,
                 seconds: spent.seconds,
+                cost_usd: spent.cost_micros.map(cost_usd),
             }
         })
         .collect();
@@ -18844,6 +18868,7 @@ async fn api_time_spent(
         total_minutes,
         total_task_minutes,
         total_break_minutes,
+        total_cost_usd: total_cost_micros.map(cost_usd),
     }))
 }
 

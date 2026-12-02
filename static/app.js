@@ -11978,7 +11978,7 @@
         return;
       }
       var html = '<div class="bshell-scroll"><table class="bshell-table spent-table spent-roles"><thead><tr>' +
-        '<th>Role</th><th></th><th class="num">Duration</th></tr></thead><tbody>';
+        '<th>Role</th><th></th><th class="num">Duration</th><th class="num">Cost</th></tr></thead><tbody>';
       roles.forEach(function (r) {
         var pct = total > 0 ? Math.round(r.seconds / total * 100) : 0;
         html += '<tr class="spent-row">' +
@@ -11986,12 +11986,16 @@
           '<td class="spent-bar-cell"><div class="spent-bar-wrap"><div class="spent-bar-track">' +
             '<div class="spent-bar-fill" style="width:' + pct + '%"></div></div>' +
             '<span class="spent-bar-pct">' + pct + '%</span></div></td>' +
-          '<td class="num">' + escapeHtml(roleDuration(r.seconds)) + '</td></tr>';
+          '<td class="num">' + escapeHtml(roleDuration(r.seconds)) + '</td>' +
+          '<td class="num">' + escapeHtml(fmtUsd(r.cost_usd)) + '</td></tr>';
       });
       html += '</tbody><tfoot><tr class="spent-footer"><td>Total</td><td></td>' +
-        '<td class="num">' + escapeHtml(roleDuration(total)) + '</td></tr></tfoot></table></div>';
+        '<td class="num">' + escapeHtml(roleDuration(total)) + '</td>' +
+        '<td class="num">' + escapeHtml(fmtUsd(rep.total_cost_usd)) + '</td></tr></tfoot></table></div>';
       list.innerHTML = html;
     }
+
+    const fmtUsd = (usd) => (usd == null ? '—' : '$' + usd.toFixed(2));
 
     function roleDuration(seconds) {
       return seconds < 60 ? seconds + 's' : fmtDuration(Math.floor(seconds / 60));
