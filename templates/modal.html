@@ -137,6 +137,25 @@
           <span class="tm-comment-avatar" aria-hidden="true">{{ composer_initials }}</span>
           <textarea id="modal-comment-input" class="tm-comment-input" rows="1" placeholder="Add comment..." maxlength="5000" aria-label="Add comment" autocomplete="off"></textarea>
         </div>
+        <div class="tm-qc">
+          <button type="button" class="tm-qc-toggle" data-qc-toggle aria-expanded="false" aria-controls="tm-qc-form">Ask a question</button>
+          <form id="tm-qc-form" class="tm-qc-form" data-qc-form hidden>
+            <input type="text" class="tm-qc-input" data-qc-text maxlength="5000" placeholder="Question" aria-label="Question" autocomplete="off">
+            <ol class="tm-qc-choices" data-qc-choices></ol>
+            <button type="button" class="tm-qc-add" data-qc-add>Add choice</button>
+            <input type="text" class="tm-qc-input" data-qc-why maxlength="5000" placeholder="Why you ask" aria-label="Why you ask" autocomplete="off">
+            <label class="tm-qc-for">Ask <select data-qc-addressee aria-label="Ask">{% for who in question_addressees %}<option value="{{ who.id }}">{{ who.name }}</option>{% endfor %}</select></label>
+            <button type="submit" class="tm-qc-post">Post</button>
+            <template data-qc-template>
+              <li class="tm-qc-row" data-qc-row>
+                <input type="text" class="tm-qc-input" data-qc-label maxlength="200" placeholder="Choice" aria-label="Choice" autocomplete="off">
+                <select data-qc-column aria-label="Moves the card to"><option value="">Moves no card</option>{% for column in question_columns %}<option value="{{ column.id }}">{{ column.name }}</option>{% endfor %}</select>
+                <label class="tm-qc-rec"><input type="radio" name="tm-qc-recommended" data-qc-recommended> Recommended</label>
+                <button type="button" class="tm-qc-remove" data-qc-remove aria-label="Remove choice">&times;</button>
+              </li>
+            </template>
+          </form>
+        </div>
       </section>
 
       <section class="tm-panel tm-subtasks-sect" id="tm-panel-subtasks" role="tabpanel" aria-labelledby="tm-tab-subtasks" hidden>

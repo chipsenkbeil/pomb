@@ -10442,6 +10442,114 @@
       });
   }
 
+  const QUESTION_MIN_CHOICES = 2;
+  const QUESTION_MAX_CHOICES = 10;
+
+  const questionRows = (form) => Array.from(form.querySelectorAll('[data-qc-row]'));
+
+  const recommendFirstRow = (form) => {
+    const rows = questionRows(form);
+    const marks = rows.map((row) => row.querySelector('[data-qc-recommended]'));
+    if (marks.length && !marks.some((mark) => mark.checked)) marks[0].checked = true;
+  };
+
+  const addQuestionRow = (form) => {
+    if (questionRows(form).length >= QUESTION_MAX_CHOICES) return false;
+    const template = form.querySelector('[data-qc-template]');
+    form.querySelector('[data-qc-choices]').appendChild(template.content.firstElementChild.cloneNode(true));
+    recommendFirstRow(form);
+    return true;
+  };
+
+  const removeQuestionRow = (row) => {
+    const form = row.closest('[data-qc-form]');
+    if (questionRows(form).length <= QUESTION_MIN_CHOICES) return false;
+    row.remove();
+    recommendFirstRow(form);
+    return true;
+  };
+
+  const readQuestion = (form) => {
+    const text = form.querySelector('[data-qc-text]').value.trim();
+    const why = form.querySelector('[data-qc-why]').value.trim();
+    const addressee = form.querySelector('[data-qc-addressee]').value;
+    const choices = [];
+    let recommended = 1;
+    let blankRecommended = false;
+    questionRows(form).forEach((row) => {
+      const label = row.querySelector('[data-qc-label]').value.trim();
+      const marked = row.querySelector('[data-qc-recommended]').checked;
+      if (!label) {
+        blankRecommended = blankRecommended || marked;
+        return;
+      }
+      const choice = { label };
+      const column = row.querySelector('[data-qc-column]').value;
+      if (column) choice.column_id = column;
+      choices.push(choice);
+      if (marked) recommended = choices.length;
+    });
+    if (!text) return { error: 'Write the question first.' };
+    if (blankRecommended) return { error: 'Recommend a choice that has a label.' };
+    if (choices.length < QUESTION_MIN_CHOICES) return { error: 'Give the question at least two choices.' };
+    if (!why) return { error: 'Say why you are asking.' };
+    return { question: { text, choices, recommended, why, addressee } };
+  };
+
+  const postQuestion = (form) => {
+    const id = modalTaskId();
+    if (!id) return Promise.resolve(false);
+    const read = readQuestion(form);
+    if (read.error) {
+      toast(read.error);
+      return Promise.resolve(false);
+    }
+    lockQuestion(form, true);
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments', 'POST', { question: read.question })
+      .then((res) => {
+        if (!res.ok) {
+          return res.text().then((text) => { throw new Error(errorMessage(text)); });
+        }
+        modalDirty = true;
+        refreshModal();
+        return true;
+      })
+      .catch((error) => {
+        lockQuestion(form, false);
+        toast(error.message || 'Could not post the question.');
+        return false;
+      });
+  };
+
+  const questionComposeClick = (target) => {
+    const toggle = target.closest('[data-qc-toggle]');
+    if (toggle) {
+      const form = toggle.parentNode.querySelector('[data-qc-form]');
+      form.hidden = !form.hidden;
+      toggle.setAttribute('aria-expanded', String(!form.hidden));
+      if (form.hidden) return true;
+      while (questionRows(form).length < QUESTION_MIN_CHOICES) addQuestionRow(form);
+      form.querySelector('[data-qc-text]').focus();
+      return true;
+    }
+    const add = target.closest('[data-qc-add]');
+    if (add) {
+      addQuestionRow(add.closest('[data-qc-form]'));
+      return true;
+    }
+    const remove = target.closest('[data-qc-remove]');
+    if (!remove) return false;
+    removeQuestionRow(remove.closest('[data-qc-row]'));
+    return true;
+  };
+
+  const questionComposeSubmitEvent = (e) => {
+    const form = e.target.closest('[data-qc-form]');
+    if (!form) return;
+    e.preventDefault();
+    postQuestion(form);
+  };
+
   const lockQuestion = (block, locked) => {
     if (!block) return;
     block.querySelectorAll('button, input').forEach((control) => { control.disabled = locked; });
@@ -11272,6 +11380,7 @@
     });
 
     document.addEventListener('submit', answerQuestionSubmitEvent);
+    document.addEventListener('submit', questionComposeSubmitEvent);
 
     // The per-comment ⋮ menu carries Delete; the
     // smiley opens the reaction picker.
@@ -11286,6 +11395,7 @@
         return;
       }
       if (answerQuestionClick(e.target)) return;
+      if (questionComposeClick(e.target)) return;
       var pill = e.target.closest('[data-comment-react]');
       if (pill && !document.querySelector('.board-wrap[data-role="viewer"]')) { closeEmojiPop(); reactToComment(pill.getAttribute('data-comment-react'), pill.getAttribute('data-emoji')); return; }
       if (!e.target.closest('.tm-emoji-pop')) closeEmojiPop();

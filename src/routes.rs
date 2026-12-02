@@ -3285,6 +3285,24 @@ struct QuestionView {
     live: bool,
 }
 
+/// One person or role the question composer can ask.
+#[derive(Clone, Debug)]
+struct QuestionAddresseeView {
+    /// What the question's `addressee` carries: `owner`, a member's username or a role's name.
+    id: String,
+    /// What the select shows.
+    name: String,
+}
+
+/// One column a choice of the question composer can name.
+#[derive(Clone, Debug)]
+struct QuestionColumnView {
+    /// The column's id.
+    id: String,
+    /// The column's name.
+    name: String,
+}
+
 /// One choice of a question shaped for the modal.
 #[derive(Clone, Debug)]
 struct QuestionChoiceView {
@@ -5909,6 +5927,10 @@ struct ModalTemplate {
     created_short: String,
     /// Two-letter uppercase initials of the signed-in user, for the comment composer avatar circle.
     composer_initials: String,
+    /// Who the question composer can ask: the owner, the board's members, then its agent roles.
+    question_addressees: Vec<QuestionAddresseeView>,
+    /// The board's columns, which a choice of the question composer can move the card to.
+    question_columns: Vec<QuestionColumnView>,
     /// The owner and seat groups of the side panel.
     panel: SidePanel,
     /// The leases a timed take offers.
@@ -18077,6 +18099,7 @@ async fn task_modal(
         &row.row().comments,
         &mut task.comments,
     )?;
+    let (question_addressees, question_columns) = question_composer(db, board.as_ref(), &board_id)?;
     let groups = relation_groups(db, &board_id, &id)?;
     let custom_css = board_custom_css(db, &board_id)?;
     let is_epic = row.row().kind == TaskKind::Epic;
@@ -18126,6 +18149,8 @@ async fn task_modal(
         column_name,
         created_short,
         composer_initials: user_initials(&settings.display_name(&user.username)),
+        question_addressees,
+        question_columns,
         panel,
         leases: PANEL_LEASES,
         seat_roles: STANDARD_ROLES.iter().map(|role| role.name).collect(),
@@ -18556,6 +18581,47 @@ struct BurndownTemplate {
     board_name: String,
     /// Top bar data.
     chrome: ShellChrome,
+}
+
+/// Returns who the question composer of a card on `board` can ask and the columns of board
+/// `board_id` a choice can name.
+fn question_composer(
+    db: &AccountDb,
+    board: Option<&OwnedBoard>,
+    board_id: &str,
+) -> Result<(Vec<QuestionAddresseeView>, Vec<QuestionColumnView>), AppError> {
+    let addressees = match board {
+        Some(board) => db
+            .question_addressees(board)
+            .map_err(AppError::from)?
+            .into_iter()
+            .map(|addressee| match addressee {
+                Addressee::Owner => QuestionAddresseeView {
+                    id: OWNER_ADDRESSEE.to_string(),
+                    name: "Owner".to_string(),
+                },
+                Addressee::Member { username } => QuestionAddresseeView {
+                    id: username.clone(),
+                    name: username,
+                },
+                Addressee::Role { name, .. } => QuestionAddresseeView {
+                    id: name.clone(),
+                    name,
+                },
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let columns = db
+        .list_columns(board_id)
+        .map_err(AppError::from)?
+        .into_iter()
+        .map(|column| QuestionColumnView {
+            id: column.id,
+            name: column.name,
+        })
+        .collect();
+    Ok((addressees, columns))
 }
 
 /// Returns the style rules that paint the custom colors of board `board_id`.

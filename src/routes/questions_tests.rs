@@ -2688,3 +2688,53 @@ async fn questions_page_should_show_an_empty_state() {
     );
     assert!(!html.contains("data-question-row="), "{html}");
 }
+
+#[tokio::test]
+async fn the_task_modal_should_list_question_addressees() {
+    let fx = fixture();
+    let task = card(&fx, json!({})).await;
+    fx.db
+        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new())
+        .expect("role with no grant");
+    for handle in ["owner", "Reviewer"] {
+        fx.db.create_user(handle).expect("member");
+        fx.db
+            .set_board_member(&fx.board_id, handle, BoardRole::Member)
+            .expect("member of the board");
+    }
+
+    let html = modal_html(&fx, Caller::Browser, &task).await;
+
+    // List the owner first, then the member who may write, then the roles on the board
+    let start = html.find("data-qc-addressee").expect("addressee select");
+    let select = &html[start..html[start..].find("</select>").expect("end") + start];
+    let options: Vec<&str> = select.split("<option value=\"").skip(1).collect();
+    assert_eq!(options.len(), 4, "{select}");
+    assert!(options[0].starts_with("owner\">Owner</option>"), "{select}");
+    assert!(options[1].starts_with("bob\">bob</option>"), "{select}");
+    assert!(options[2].starts_with("lead\">lead</option>"), "{select}");
+    assert!(
+        options[3].starts_with("reviewer\">reviewer</option>"),
+        "{select}"
+    );
+
+    // Leave out the viewer, who may not answer
+    assert!(!select.contains("carol"), "{select}");
+
+    // Leave out a role with no grant on the board, and a member a name would resolve past
+    assert!(!select.contains("idle"), "{select}");
+    assert!(!select.contains("Reviewer"), "{select}");
+    assert_eq!(select.matches("value=\"owner\"").count(), 1, "{select}");
+
+    // Offer each column of the board for a choice, beside the empty option
+    for column in [&fx.todo, &fx.blocked, &fx.review, &fx.done] {
+        assert!(
+            html.contains(&format!("<option value=\"{column}\">")),
+            "{html}"
+        );
+    }
+    assert!(
+        html.contains("<option value=\"\">Moves no card</option>"),
+        "{html}"
+    );
+}

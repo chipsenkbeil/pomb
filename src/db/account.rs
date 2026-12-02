@@ -18,7 +18,7 @@ use super::{
     BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved,
     BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal,
     ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
-    ColumnPatch, CommentWrite, Commit, CopyTasks, Db, DbResult, DeviceGrant, EntryEdit,
+    ColumnPatch, CommentWrite, Commit, CopyTasks, Db, DbContext, DbResult, DeviceGrant, EntryEdit,
     EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
     GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LinkAddOutcome,
     LinkDeleteOutcome, LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment,
@@ -2056,6 +2056,46 @@ impl AccountDb {
             .map(|member| Addressee::Member {
                 username: member.user.username,
             }))
+    }
+
+    /// Returns who a question on the board can ask: the owner, then the members who may write, then
+    /// the owner's agent roles that hold the board.
+    pub fn question_addressees(&self, board: &OwnedBoard) -> DbResult<Vec<Addressee>> {
+        let board_id = &board.row().id;
+        let mut roles = Vec::new();
+        for role in self
+            .db
+            .list_agent_roles(&board.row().owner_id)
+            .context("Failed to list the owner's agent roles")?
+        {
+            let boards = self
+                .db
+                .agent_role_boards(&role.id)
+                .context("Failed to list the boards of an agent role")?;
+            if boards.contains(board_id) {
+                roles.push(Addressee::Role {
+                    id: role.id,
+                    name: role.name,
+                });
+            }
+        }
+        let mut addressees = vec![Addressee::Owner];
+        for member in self
+            .db
+            .board_members(board_id)
+            .context("Failed to list the board members")?
+        {
+            let username = member.user.username;
+            let shadowed = username == OWNER_ADDRESSEE
+                || roles.iter().any(|role| {
+                    matches!(role, Addressee::Role { name, .. } if name.eq_ignore_ascii_case(&username))
+                });
+            if member.role.writes() && !member.role.is_owner() && !shadowed {
+                addressees.push(Addressee::Member { username });
+            }
+        }
+        addressees.extend(roles);
+        Ok(addressees)
     }
 
     /// Returns the unanswered questions addressed to `reader` on the boards the token reaches,
