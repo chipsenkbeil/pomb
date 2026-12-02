@@ -14955,12 +14955,75 @@
     const groupsOf = (report, valueType) => {
       return (report.groups || []).map((g) => {
         const share = g[valueType];
+        const known = share !== null && share !== undefined;
         return {
           start: g.start,
           due: g.due,
-          valueText: share === null || share === undefined ? '—' : ReportRange.roundTenth(share) + '%',
+          value: known ? share : null,
+          valueText: known ? ReportRange.roundTenth(share) + '%' : '—',
         };
       });
+    };
+
+    const GEO = { W: 720, H: 300, padL: 46, padR: 32, padT: 16, padB: 34 };
+    const MAX_TICKS = 12;
+    const PERCENT_TICKS = 5;
+
+    const dayOf = (iso) => new Date(iso + 'T00:00:00');
+
+    const chartSvg = (groups, valueType) => {
+      const innerH = GEO.H - GEO.padT - GEO.padB;
+      const n = groups.length;
+      const x = (i) => ReportChart.pointX(GEO, n, i).toFixed(1);
+      const y = (v) => (GEO.padT + innerH - (v / 100) * innerH).toFixed(1);
+      let svg = '<svg viewBox="0 0 ' + GEO.W + ' ' + GEO.H + '" class="line-chart">';
+      for (let t = 0; t <= PERCENT_TICKS; t++) {
+        const v = 100 * t / PERCENT_TICKS;
+        svg += '<line x1="' + GEO.padL + '" y1="' + y(v) + '" x2="' + (GEO.W - GEO.padR) +
+          '" y2="' + y(v) + '" class="chart-grid"/>' +
+          '<text x="' + (GEO.padL - 8) + '" y="' + (Number(y(v)) + 4) +
+          '" text-anchor="end" class="chart-tick">' + v + '</text>';
+      }
+      const midY = GEO.padT + innerH / 2;
+      svg += '<text x="14" y="' + midY + '" text-anchor="middle" class="chart-axis-label"' +
+        ' transform="rotate(-90 14 ' + midY + ')">' + escapeHtml(VALUE_TYPES[valueType].text) + '</text>';
+      const step = Math.max(1, Math.ceil(n / MAX_TICKS));
+      for (let i = 0; i < n; i += step) {
+        svg += '<text x="' + x(i) + '" y="' + (GEO.H - 10) +
+          '" text-anchor="middle" class="chart-tick">' +
+          escapeHtml(ReportChart.shortDate(dayOf(groups[i].start))) + '</text>';
+      }
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) svg += '<polyline points="' + run.join(' ') + '" class="chart-line" fill="none"/>';
+        run = [];
+      };
+      groups.forEach((g, i) => {
+        if (g.value === null) { flush(); return; }
+        run.push(x(i) + ',' + y(g.value));
+      });
+      flush();
+      groups.forEach((g, i) => {
+        if (g.value === null) return;
+        svg += '<circle cx="' + x(i) + '" cy="' + y(g.value) + '" r="4" class="chart-dot"/>';
+      });
+      return svg + ReportChart.crosshairLine(GEO) + '</svg>';
+    };
+
+    const tipFor = (groups, valueType, i) => ({
+      title: ReportChart.longDate(dayOf(groups[i].start)),
+      rows: [
+        { label: VALUE_TYPES[valueType].text, value: groups[i].valueText },
+        { label: 'Tasks due', value: groups[i].due },
+      ],
+    });
+
+    const renderChart = (groups, valueType) => {
+      const host = qs('due-date-chart');
+      if (!host) return;
+      host.innerHTML = groups.length === 0 ? '' : chartSvg(groups, valueType);
+      if (groups.length === 0) return;
+      ReportChart.attachCrosshair(host, GEO, groups.length, (i) => tipFor(groups, valueType, i));
     };
 
     function setShown(id, shown) {
@@ -15017,7 +15080,9 @@
       setShown('due-date-empty', rows.length === 0);
       setShown('due-date-content', rows.length > 0);
       renderSummary(rows);
-      renderGroups(groupsOf(report, valueType), valueType);
+      const groups = groupsOf(report, valueType);
+      renderGroups(groups, valueType);
+      renderChart(rows.length === 0 ? [] : groups, valueType);
       renderRows(rows);
       var onTime = rows.filter(function (r) { return r.status === 'On time'; }).length;
       setStatus(rows.length === 0 ? '' : onTime + ' of ' + rows.length + ' tasks due in the period were on time.');
@@ -15027,6 +15092,7 @@
       setShown('due-date-empty', false);
       setShown('due-date-content', false);
       renderSummary([]);
+      renderChart([], DEFAULT_VALUE_TYPE);
       setStatus(message);
     };
 
