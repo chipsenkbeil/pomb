@@ -5990,15 +5990,18 @@
 
   var MENTION_LIST_MAX = 8;
 
-  var mentionMembers = null;
+  const mentionMembers = {};
 
   function loadMentionMembers() {
-    if (!mentionMembers) {
-      mentionMembers = api('/api/members', 'GET')
+    const board = modalTaskBoard();
+    const key = board ? board.id : '';
+    if (!mentionMembers[key]) {
+      const path = board ? '/api/boards/' + encodeURIComponent(board.id) + '/members' : '/api/members';
+      mentionMembers[key] = api(path, 'GET')
         .then(function (res) { if (!res.ok) throw new Error('members failed'); return res.json(); })
-        .catch(function () { mentionMembers = null; return []; });
+        .catch(function () { delete mentionMembers[key]; return []; });
     }
-    return mentionMembers;
+    return mentionMembers[key];
   }
 
   function mentionAt(value, caret) {

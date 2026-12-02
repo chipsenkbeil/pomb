@@ -302,6 +302,32 @@ async fn a_member_should_leave_a_board_but_not_remove_another_account() {
 }
 
 #[tokio::test]
+async fn board_members_route_should_list_every_account_to_a_member_and_a_viewer() {
+    let fx = Fixture::new();
+    let uri = fx.fill("/api/boards/{board}/members");
+
+    // Read the roster as a member and as a viewer
+    let mut seen = Vec::new();
+    for who in [MEMBER, VIEWER] {
+        let reply = fx.send(who, "GET", &uri, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{who}: {}", reply.body);
+        let mut names: Vec<String> = reply
+            .body
+            .as_array()
+            .expect("members")
+            .iter()
+            .map(|entry| entry["username"].as_str().expect("text").to_string())
+            .collect();
+        names.sort();
+        seen.push(names);
+    }
+
+    // Check both see all three accounts
+    assert_eq!(seen[0], ["alice", "bob", "carol"]);
+    assert_eq!(seen[0], seen[1]);
+}
+
+#[tokio::test]
 async fn a_viewer_should_not_remove_another_account() {
     let fx = Fixture::new();
 

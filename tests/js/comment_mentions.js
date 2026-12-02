@@ -12,13 +12,23 @@ var members = [
   { id: '3', username: 'abe', display_name: 'abe' },
 ];
 var calls = [];
+const boardRoster = [
+  { id: '1', username: 'ada', role: 'owner' },
+  { id: '2', username: 'bob', role: 'member' },
+  { id: '3', username: 'abe', role: 'viewer' },
+];
+let failNext = false;
 function api(path, method, data) {
   calls.push([method, path, data]);
-  return Promise.resolve({ ok: true, json: function () { return Promise.resolve(members); } });
+  if (failNext) { failNext = false; return Promise.resolve({ ok: false }); }
+  const roster = path.indexOf('/api/boards/') === 0 ? boardRoster : members;
+  return Promise.resolve({ ok: true, json: function () { return Promise.resolve(roster); } });
 }
 function makeEl(tag) {
   return {
-    tag: tag, children: [], attrs: {}, listeners: {}, style: {}, hidden: false, textContent: '',
+    tag: tag, children: [], attrs: {}, listeners: {}, style: {}, hidden: false,
+    get textContent() { return ''; },
+    set textContent(v) { this.children = []; },
     setAttribute: function (k, v) { this.attrs[k] = v; },
     appendChild: function (c) { this.children.push(c); },
     addEventListener: function (t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); },
@@ -29,6 +39,8 @@ function makeEl(tag) {
 Object.defineProperty(makeEl('x'), 'x', { value: 1 });
 var body = makeEl('body');
 var input = makeEl('input');
+let openBoard = { id: 'b 1', name: 'One' };
+const modalTaskBoard = () => openBoard;
 var document = {
   createElement: makeEl,
   body: body,
@@ -62,7 +74,7 @@ fire('input', {});
 Promise.resolve().then(function () { return Promise.resolve(); }).then(function () { return Promise.resolve(); }).then(function () {
   var pop = body.children[0];
   check('typing @a opens the list', pop && !pop.hidden && pop.children.map(function (b) { return b.attrs['data-mention']; }), ['ada', 'abe']);
-  check('members are fetched from the members route', calls[0].slice(0, 2), ['GET', '/api/members']);
+  check('members are fetched from the board members route', calls[0].slice(0, 2), ['GET', '/api/boards/b%201/members']);
   var enterEvent = { key: 'Enter', preventDefault: function () {}, stopImmediatePropagation: function () { enterEvent.stopped = true; } };
   fire('keydown', { key: 'ArrowDown', preventDefault: function () {} });
   fire('keydown', enterEvent);
@@ -101,6 +113,41 @@ Promise.resolve().then(function () { return Promise.resolve(); }).then(function 
     return new Promise(function (r) { setTimeout(r, SETTLE_MS); });
   }).then(function () {
     check('an already watched task is not watched again', posts, [['POST', '/api/tasks/t1/comments']]);
+  });
+}).then(function () {
+  const pop = body.children[0];
+  const typeAndSettle = (text) => {
+    input.value = text;
+    input.selectionStart = text.length;
+    fire('input', {});
+    return Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve());
+  };
+  const handles = () => pop.children.map((b) => b.attrs['data-mention']);
+  const routes = () => calls.map((c) => c[1]);
+  const callsBefore = calls.length;
+  return typeAndSettle('hello @a').then(() => {
+    check('a repeat on the same board fetches nothing', calls.length, callsBefore);
+    openBoard = { id: 'b2', name: 'Two' };
+    return typeAndSettle('again @b');
+  }).then(() => {
+    check('mention_list_should_follow_the_open_board', routes().slice(callsBefore), ['/api/boards/b2/members']);
+    check('a board roster lists the handles matching the query', handles(), ['bob', 'abe']);
+    check('a board roster carries no display name to match', mentionMatches(boardRoster, 'lovelace'), []);
+    fire('keydown', { key: 'Enter', preventDefault: function () {}, stopImmediatePropagation: function () {} });
+    check('picking a handle from a board roster inserts it', input.value, 'again @bob ');
+    openBoard = { id: 'b3', name: 'Three' };
+    failNext = true;
+    return typeAndSettle('x @a');
+  }).then(() => {
+    check('a failed roster fetch lists nothing', pop.hidden, true);
+    return typeAndSettle('x @ad');
+  }).then(() => {
+    check('a failed roster fetch is tried again', routes().slice(-2), ['/api/boards/b3/members', '/api/boards/b3/members']);
+    check('the retry lists the roster', handles(), ['ada']);
+    openBoard = null;
+    return typeAndSettle('y @a');
+  }).then(() => {
+    check('with no open board the account roster is used', routes().slice(-1), ['/api/members']);
   });
 }).then(function () {
   finish();
