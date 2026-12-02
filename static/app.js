@@ -17232,6 +17232,11 @@
         fill(qs('tic-label'), Object.keys(labels).sort().map(function (l) {
           return { value: l, text: l };
         }));
+        const laneOptions = ReportLanes.options(data);
+        if (laneOptions.length) {
+          fill(qs('tic-swimlane'), laneOptions.filter((o) => o.value !== ''));
+          qs('tic-swimlane').parentNode.hidden = false;
+        }
         let requestId = 0;
         const reportUrl = () => {
           const query = new URLSearchParams({
@@ -17240,7 +17245,7 @@
           });
           const columns = selectedColumns();
           if (columns) query.set('columns', columns.join(','));
-          ['user', 'color', 'label'].forEach((key) => {
+          ['user', 'color', 'label', 'swimlane'].forEach((key) => {
             const value = qs('tic-' + key).value;
             if (value) query.set(key, value);
           });
@@ -17262,7 +17267,7 @@
             if (mine === requestId) setStatus('Could not load time in column data: ' + err.message);
           });
         }
-        ['tic-columns', 'tic-period', 'tic-user', 'tic-color', 'tic-label', 'tic-format']
+        ['tic-columns', 'tic-period', 'tic-user', 'tic-color', 'tic-label', 'tic-swimlane', 'tic-format']
           .forEach(function (id) { qs(id).addEventListener('change', refresh); });
         qs('tic-export-kind').innerHTML = exportKindOptions();
         qs('tic-export-format').innerHTML = exportFormatOptions();

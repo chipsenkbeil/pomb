@@ -544,6 +544,67 @@ async fn throughput_flow_and_burndown_should_count_only_the_chosen_swimlane() {
     }
 }
 
+#[tokio::test]
+async fn time_in_column_should_show_only_the_chosen_swimlane() {
+    // Make a reader token and a board with a main lane and a second lane
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let board = fx.db.create_board(&fx.user_id, "Lanes").expect("board");
+    let column = fx
+        .db
+        .create_column(&board, TEST_TODO_COLUMN, None)
+        .expect("column");
+    let main = fx.db.create_swimlane(&board, "Main").expect("main lane");
+    let second = fx
+        .db
+        .create_swimlane(&board, "Second")
+        .expect("second lane");
+
+    // Put one task in no lane and one in each lane
+    let mut ids = Vec::new();
+    for (name, lane) in [
+        ("Unlaned", None),
+        ("In main", Some(main.as_str())),
+        ("In second", Some(second.as_str())),
+    ] {
+        ids.push(
+            fx.db
+                .create_task(&column, lane, name, 1, None)
+                .expect("task"),
+        );
+    }
+    let base = format!("/api/boards/{board}/reports/time-in-column");
+
+    // Read the task names the board table lists for each lane choice
+    for (query, expected) in [
+        (String::new(), vec!["In main", "In second", "Unlaned"]),
+        (format!("?swimlane={main}"), vec!["In main", "Unlaned"]),
+        (format!("?swimlane={second}"), vec!["In second"]),
+    ] {
+        let uri = format!("{base}{query}");
+        let (status, text) = get(&fx, &bearer, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        let json: Value = serde_json::from_str(&text).expect("json");
+        let mut names: Vec<&str> = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["name"].as_str().expect("name"))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{uri}: {text}");
+    }
+
+    // Ask for one task outside the chosen lane and still get it
+    let uri = format!("{base}?task={}&swimlane={main}", ids[2]);
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["name"], "In second", "{uri}: {text}");
+}
+
 const CYCLE_GOLDEN: &str = include_str!("../../tests/golden/reports/cycle_lead_golden.json");
 const TIME_GOLDEN: &str = include_str!("../../tests/golden/reports/time_in_column_golden.json");
 
