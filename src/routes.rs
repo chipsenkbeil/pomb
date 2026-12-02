@@ -68,7 +68,7 @@ use crate::archive::{
 use crate::auth::{self, AuthMode, AuthUser, CredentialKind, SignIn, TokenGrant};
 use crate::backup::{BackupFile, RunError};
 use crate::db::{
-    AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary,
+    AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary, Addressee,
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
     BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal, ClaimOutcome,
     ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch,
@@ -15072,9 +15072,10 @@ struct CreateCommentInput {
     /// at most 64 characters. Blank means untagged. A comment with a `question` has kind
     /// `question`, and any other kind is refused. A comment of kind `question` without a `question` is refused too.
     kind: Option<String>,
-    /// Makes the comment a structured question that blocks the card: the card moves to the board's
-    /// Blocked column and gains the `needs:human` label in the same write, until the question is
-    /// answered. Every part is required, except a choice's `column_id`.
+    /// Makes the comment a structured question. A question for the owner blocks the card: the card
+    /// moves to the board's Blocked column and gains the `needs:human` label in the same write,
+    /// until the question is answered. A question for an agent role or a member adds no label and
+    /// moves no card. Every part is required, except a choice's `column_id` and the addressee.
     question: Option<QuestionInput>,
 }
 
@@ -15089,8 +15090,10 @@ struct QuestionInput {
     recommended: Option<u32>,
     /// Why you cannot decide alone.
     why: Option<String>,
-    /// Who the question asks: free text such as an agent name, a role name or a member handle, at
-    /// most 100 bytes. Leave it out or empty to ask the owner.
+    /// Who the question asks: the name of an agent role that holds the board, or the username of
+    /// a board member who may write, at most 100 bytes. A role wins over a member of the same
+    /// name. Leave it out, or send `owner` or the owner's username, to ask the owner. Any other
+    /// name is a 400.
     addressee: Option<String>,
 }
 
@@ -15116,16 +15119,14 @@ const MAX_QUESTION_LABEL_CHARS: usize = 200;
 /// Longest question addressee, in bytes.
 const MAX_QUESTION_ADDRESSEE_BYTES: usize = 100;
 
-/// The addressee that names the owner, which a question with no addressee also has.
-const OWNER_ADDRESSEE: &str = "owner";
-
 /// Returns the question `input` describes, or the 400 that names its first missing or invalid
-/// part. A column a choice names is on board `board_id`.
+/// part. A column a choice names is on `board`, and so is an addressee other than the owner.
 fn question_from_input(
     db: &AccountDb,
-    board_id: &str,
+    board: &OwnedBoard,
     input: &QuestionInput,
 ) -> Result<CommentQuestion, AppError> {
+    let board_id = board.row().id.as_str();
     let required = |part: &Option<String>, name: &str| -> Result<String, AppError> {
         let text = part.as_deref().map(str::trim).unwrap_or_default();
         if text.is_empty() {
@@ -15193,12 +15194,25 @@ fn question_from_input(
             "question.addressee is too long (max {MAX_QUESTION_ADDRESSEE_BYTES} bytes)"
         )));
     }
+    let addressee = match addressee {
+        None => None,
+        Some(name) => match db.resolve_addressee(board, name).map_err(AppError::from)? {
+            Some(Addressee::Owner) => None,
+            Some(Addressee::Role { name, .. }) => Some(name),
+            Some(Addressee::Member { username }) => Some(username),
+            None => {
+                return Err(AppError::bad_request(format!(
+                    "question.addressee {name:?} names neither an agent role that holds this board nor a board member who can write: use a role name such as lead, a member's username, or leave it out to ask the owner"
+                )));
+            }
+        },
+    };
     Ok(CommentQuestion {
         text,
         choices,
         recommended,
         why,
-        addressee: addressee.map(str::to_string),
+        addressee,
         answer: None,
     })
 }
@@ -15306,10 +15320,10 @@ async fn list_comments(
     request_body = CreateCommentInput,
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
-        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, or a kind other than `question`"),
-        (status = 403, description = "`card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
+        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`"),
+        (status = 403, description = "`card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -15332,11 +15346,8 @@ async fn create_comment(
         .as_deref()
         .map(str::trim)
         .filter(|kind| !kind.is_empty());
-    if input.question.is_some() {
-        if !newest_by_owner {
-            ensure_labels_unlocked(&account, &user, task.board_id(), task.row())?;
-        }
-    } else if kind.is_some_and(|kind| kind.eq_ignore_ascii_case(DECISION_KIND))
+    if input.question.is_none()
+        && kind.is_some_and(|kind| kind.eq_ignore_ascii_case(DECISION_KIND))
         && !user.has(Permission::CommentsDecideLocked)
         && !user.has(Permission::TasksEditLocked)
         && board_rules(&account, task.board_id())?.locks(&task.row().labels)
@@ -15344,11 +15355,16 @@ async fn create_comment(
         return Err(decision_locked());
     }
     let fence = write_fence_header(&headers)?;
-    let question = input
-        .question
-        .as_ref()
-        .map(|question| question_from_input(&account, task.board_id(), question))
-        .transpose()?;
+    let question = match &input.question {
+        Some(question) => {
+            let board = found(account.board(task.board_id()), "board not found")?;
+            Some(question_from_input(&account, &board, question)?)
+        }
+        None => None,
+    };
+    if question.as_ref().is_some_and(CommentQuestion::for_owner) && !newest_by_owner {
+        ensure_labels_unlocked(&account, &user, task.board_id(), task.row())?;
+    }
     let body = match &question {
         Some(question) if input.body.trim().is_empty() => question.text.clone(),
         _ => input.body.clone(),
@@ -15403,6 +15419,16 @@ async fn create_comment(
     };
     if let Some(question) = question {
         let board_id = task.board_id();
+        if !question.for_owner() {
+            let guard = QuestionGuard {
+                fence,
+                owner_last: false,
+            };
+            let written = account
+                .post_question(&task, new, question, None, guard, user.actor())
+                .map_err(AppError::from)?;
+            return question_comment(written).map(Json);
+        }
         if !user.has(Permission::TasksEditLocked)
             && board_rules(&account, board_id)?.locks(&task.row().labels)
         {
@@ -15617,16 +15643,22 @@ struct AnswerInput {
     /// 5000 bytes after trimming. It moves no card.
     other: Option<String>,
     /// The owner's own words that picked the choice, at most 5000 bytes. Required and non-empty
-    /// for a token, which relays the owner's answer, and ignored for the browser.
+    /// for a token answering a question for the owner, which relays the owner's answer, and
+    /// ignored for the browser. A token that answers a question for its own role needs none.
     quote: Option<String>,
 }
 
 /// Answers a question comment: records the answerer and the choice or the Other text, removes the
-/// `needs:human` label and moves the card to the choice's column when the choice names one, in one
-/// write. A choice with no column and an Other answer leave the card where it is. The browser
-/// answers as the owner. A token must send `quote`, the owner's own words, and the answer is stored as relayed,
-/// naming the token and the quote. A question takes one answer. The `needs:human` label the question
-/// added does not lock the card against the answer, though any other locking label does.
+/// `needs:human` label of a question for the owner and moves the card to the choice's column when
+/// the choice names one, in one write. A choice with no column and an Other answer leave the card
+/// where it is. The browser answers as the owner. A token must send `quote`, the owner's own
+/// words, and the answer is stored as relayed, naming the token and the quote. A question for an
+/// agent role is answered only by a token issued as that role, with no quote, and a question for
+/// a member only by that member in the browser. Any other caller gets 403, the owner included.
+/// A question whose addressee names no role holding the board and no member who can write, such
+/// as a free-text name stored earlier, takes the owner's rules. A question takes one answer.
+/// The `needs:human` label the question added does not lock the card against the answer, though
+/// any other locking label does.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/comments/{comment_id}/answer",
@@ -15640,7 +15672,7 @@ struct AnswerInput {
     responses(
         (status = 200, description = "The question comment with its answer", body = TaskComment),
         (status = 400, description = "Neither choice nor other, both together, a blank or too long other, a choice number the question lacks, a token without a non-empty quote, a quote that is too long, or the comment is not a question"),
-        (status = 403, description = "`permission_denied`: the task is an epic, the choice's column crosses a Done column boundary and the token lacks `epics.manage`. `role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into the choice's column. `card_locked`: the task carries a locking label other than `needs:human` and the token lacks `tasks.edit_locked`"),
+        (status = 403, description = "`permission_denied`: the task is an epic, the choice's column crosses a Done column boundary and the token lacks `epics.manage`. `role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into the choice's column. `card_locked`: the task carries a locking label other than `needs:human` and the token lacks `tasks.edit_locked`. `forbidden`: the question asks an agent role or a member and the caller is not that addressee"),
         (status = 404, description = "Task or comment not found"),
         (status = 409, description = "The question is answered already, its column is gone, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -15674,11 +15706,6 @@ async fn answer_comment_question(
     }
     let relayed = user.kind != CredentialKind::Session;
     let quote = input.quote.as_deref().map(str::trim).unwrap_or_default();
-    if relayed && quote.is_empty() {
-        return Err(AppError::bad_request(
-            "quote is required: send the owner's own words that picked the choice",
-        ));
-    }
     if quote.len() > MAX_COMMENT_BYTES {
         return Err(AppError::bad_request(format!(
             "quote is too long (max {MAX_COMMENT_BYTES} bytes)"
@@ -15694,6 +15721,18 @@ async fn answer_comment_question(
         .iter()
         .find(|comment| comment.id == comment_id)
         .ok_or_else(|| AppError::not_found("task or comment not found"))?;
+    let addressed = match comment.question.as_ref() {
+        Some(question) if !question.for_owner() => {
+            let board = found(account.board(task.board_id()), "board not found")?;
+            answers_as_addressee(&account, &user, &board, question)?
+        }
+        _ => false,
+    };
+    if relayed && !addressed && quote.is_empty() {
+        return Err(AppError::bad_request(
+            "quote is required: send the owner's own words that picked the choice",
+        ));
+    }
     let destination_id = input
         .choice
         .and_then(|choice| {
@@ -15743,13 +15782,54 @@ async fn answer_comment_question(
                 .clone()
                 .unwrap_or_else(|| user.username.clone())
         }),
-        quote: relayed.then(|| quote.to_string()),
+        quote: (relayed && !quote.is_empty()).then(|| quote.to_string()),
         answered_at: chrono::Utc::now().to_rfc3339(),
     };
     let written = account
-        .answer_question(&task, &comment_id, answer, position, user.actor())
+        .answer_question(
+            &task,
+            &comment_id,
+            answer,
+            position,
+            !addressed,
+            user.actor(),
+        )
         .map_err(AppError::from)?;
     question_comment(written).map(Json)
+}
+
+/// Returns whether the caller answers `question` as its addressee, which needs no quote, or the
+/// 403 when the question asks a role or a member the caller is not: only a token issued as the
+/// addressed role, or the addressed member in the browser, answers it. A question for the owner,
+/// and one whose addressee names no role holding the board and no member who can write, such as
+/// a free-text name stored before addressees were checked, takes the owner's answer rules and
+/// returns `false`.
+fn answers_as_addressee(
+    db: &AccountDb,
+    user: &AuthUser,
+    board: &OwnedBoard,
+    question: &CommentQuestion,
+) -> Result<bool, AppError> {
+    let Some(name) = question
+        .addressee
+        .as_deref()
+        .filter(|_| !question.for_owner())
+    else {
+        return Ok(false);
+    };
+    let allowed = match db.resolve_addressee(board, name).map_err(AppError::from)? {
+        Some(Addressee::Role { id, .. }) => user.role_id.as_deref() == Some(id.as_str()),
+        Some(Addressee::Member { username }) => {
+            user.kind == CredentialKind::Session && user.username.eq_ignore_ascii_case(&username)
+        }
+        Some(Addressee::Owner) | None => return Ok(false),
+    };
+    if allowed {
+        return Ok(true);
+    }
+    Err(AppError::forbidden(format!(
+        "this question asks {name}, and only {name} answers it: a token issued as that role, or that member in the browser"
+    )))
 }
 
 /// Request body to hand a card to the lead or the planner.

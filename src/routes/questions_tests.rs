@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -10,7 +12,9 @@ use super::test_support::{
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::{ColumnKind, Db, NewTaskPlacement};
-use crate::models::{AccountId, AuthScope, HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, TaskRow};
+use crate::models::{
+    AccountId, Actor, AuthScope, BoardRole, HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, TaskRow,
+};
 
 const REVIEW_COLUMN: &str = "Review";
 const PARKED_COLUMN: &str = "Parked";
@@ -21,10 +25,11 @@ type Breaker = Box<dyn Fn(&mut Value)>;
 
 /// The credential a request carries.
 #[derive(Copy, Clone)]
-enum Caller {
+enum Caller<'a> {
     Browser,
     Token,
     Lead,
+    Header(&'a str, &'a str),
 }
 
 struct Fixture {
@@ -35,11 +40,33 @@ struct Fixture {
     cookie: String,
     bearer: String,
     lead: String,
+    role_lead: String,
+    role_reviewer: String,
+    bob: String,
     board_id: String,
     todo: String,
     blocked: String,
     review: String,
     done: String,
+}
+
+fn issue_role_token(db: &Db, user_id: &AccountId, board_id: &str, name: &str) -> String {
+    let existing = db
+        .list_agent_roles(user_id.as_str())
+        .expect("roles")
+        .into_iter()
+        .find(|role| role.name == name);
+    let role = existing.unwrap_or_else(|| {
+        db.create_agent_role(user_id.as_str(), name, BTreeSet::new())
+            .expect("role")
+    });
+    db.grant_agent_role(user_id.as_str(), &role.id, board_id)
+        .expect("grant");
+    let (mut record, raw) = new_api_token_record(user_id, name, AuthScope::Work, None);
+    record.role_id = Some(role.id);
+    record.role_name = Some(name.to_string());
+    db.create_api_token(&record).expect("role token");
+    format!("Bearer {raw}")
 }
 
 fn fixture() -> Fixture {
@@ -53,6 +80,18 @@ fn fixture() -> Fixture {
     let (record, lead) = new_api_token_record(&user_id, "lead-1", AuthScope::Provision, None);
     db.create_api_token(&record).expect("lead token");
     let board_id = db.create_board(&user_id, "Questions").expect("board");
+    let role_lead = issue_role_token(&db, &user_id, &board_id, "lead");
+    let role_reviewer = issue_role_token(&db, &user_id, &board_id, "reviewer");
+    let bob_id = db.create_user("bob").expect("bob");
+    db.set_board_member(&board_id, "bob", BoardRole::Member)
+        .expect("member");
+    let bob = format!(
+        "session={}",
+        db.create_session(&bob_id, "").expect("bob session")
+    );
+    db.create_user("carol").expect("carol");
+    db.set_board_member(&board_id, "carol", BoardRole::Viewer)
+        .expect("viewer");
     let todo = db.create_column(&board_id, "Todo", None).expect("column");
     let blocked = db
         .create_column(&board_id, "Waiting", None)
@@ -76,6 +115,9 @@ fn fixture() -> Fixture {
         cookie: format!("session={session}"),
         bearer: format!("Bearer {raw}"),
         lead: format!("Bearer {lead}"),
+        role_lead,
+        role_reviewer,
+        bob,
         board_id,
         todo,
         blocked,
@@ -86,7 +128,7 @@ fn fixture() -> Fixture {
 
 async fn send(
     fx: &Fixture,
-    as_token: Caller,
+    as_token: Caller<'_>,
     method: &str,
     uri: &str,
     body: Option<Value>,
@@ -99,6 +141,7 @@ async fn send(
         Caller::Token => builder.header("authorization", &fx.bearer),
         Caller::Lead => builder.header("authorization", &fx.lead),
         Caller::Browser => builder.header("cookie", &fx.cookie),
+        Caller::Header(name, value) => builder.header(name, value),
     };
     let body = match body {
         Some(value) => {
@@ -171,7 +214,7 @@ async fn ask(fx: &Fixture, task: &str, question: Value) -> (StatusCode, Value) {
 
 async fn answer(
     fx: &Fixture,
-    as_token: Caller,
+    as_token: Caller<'_>,
     task: &str,
     comment: &str,
     body: Value,
@@ -1370,7 +1413,7 @@ async fn a_question_should_return_its_trimmed_addressee_or_null_for_the_owner() 
     let blank = card(&fx, json!({})).await;
 
     // Ask one question per addressee form
-    let (status, with) = ask(&fx, &named, question_to(&fx, Some("  pomb/lead "))).await;
+    let (status, with) = ask(&fx, &named, question_to(&fx, Some("  lead "))).await;
     assert_eq!(status, StatusCode::OK, "{with}");
     let (status, without) = ask(&fx, &unnamed, question_to(&fx, None)).await;
     assert_eq!(status, StatusCode::OK, "{without}");
@@ -1378,7 +1421,7 @@ async fn a_question_should_return_its_trimmed_addressee_or_null_for_the_owner() 
     assert_eq!(status, StatusCode::OK, "{empty}");
 
     // Read the returned and stored addressees
-    assert_eq!(with["question"]["addressee"], "pomb/lead");
+    assert_eq!(with["question"]["addressee"], "lead");
     assert_eq!(without["question"]["addressee"], Value::Null);
     assert_eq!(empty["question"]["addressee"], Value::Null);
     let stored = row(&fx, &named)
@@ -1386,11 +1429,11 @@ async fn a_question_should_return_its_trimmed_addressee_or_null_for_the_owner() 
         .remove(0)
         .question
         .expect("question");
-    assert_eq!(stored.addressee.as_deref(), Some("pomb/lead"));
+    assert_eq!(stored.addressee.as_deref(), Some("lead"));
 }
 
 #[tokio::test]
-async fn an_addressee_over_100_bytes_should_be_refused_and_100_bytes_accepted() {
+async fn an_addressee_over_100_bytes_should_be_refused_as_too_long() {
     let fx = fixture();
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
@@ -1410,11 +1453,18 @@ async fn an_addressee_over_100_bytes_should_be_refused_and_100_bytes_accepted() 
     let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&wide))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 
-    // Measure the limit after trimming
+    // Measure the limit after trimming, so 100 bytes pass it and fail as an unknown name
     let padded = format!("   {}   ", "a".repeat(100));
-    let (status, accepted) = ask(&fx, &task, question_to(&fx, Some(&padded))).await;
-    assert_eq!(status, StatusCode::OK, "{accepted}");
-    assert_eq!(accepted["question"]["addressee"], "a".repeat(100));
+    let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&padded))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("names neither an agent role"),
+        "{refused}"
+    );
+    assert_untouched(&fx, &task, &fx.todo).await;
 }
 
 #[tokio::test]
@@ -1422,7 +1472,7 @@ async fn the_comment_list_addressee_filter_should_return_only_the_matching_quest
     let fx = fixture();
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
-    let lead = ask(&fx, &task, question_to(&fx, Some("pomb/lead"))).await.1;
+    let lead = ask(&fx, &task, question_to(&fx, Some("lead"))).await.1;
     let owner = ask_as_browser(&fx, &task, question_to(&fx, None)).await;
     let role = ask_as_browser(&fx, &task, question_to(&fx, Some("reviewer"))).await;
     let named_owner = ask_as_browser(&fx, &task, question_to(&fx, Some("owner"))).await;
@@ -1437,10 +1487,7 @@ async fn the_comment_list_addressee_filter_should_return_only_the_matching_quest
     assert_eq!(status, StatusCode::OK, "{plain}");
 
     // Match a named addressee exactly
-    assert_eq!(
-        filtered_ids(&fx, &task, "pomb%2Flead").await,
-        [lead["id"].clone()]
-    );
+    assert_eq!(filtered_ids(&fx, &task, "lead").await, [lead["id"].clone()]);
     assert_eq!(
         filtered_ids(&fx, &task, "reviewer").await,
         [role["id"].clone()]
@@ -1452,8 +1499,9 @@ async fn the_comment_list_addressee_filter_should_return_only_the_matching_quest
     assert_eq!(filtered_ids(&fx, &task, "%20owner%20").await, owners);
 
     // Refuse a partial or differently cased match
-    assert!(filtered_ids(&fx, &task, "lead").await.is_empty());
+    assert!(filtered_ids(&fx, &task, "lea").await.is_empty());
     assert!(filtered_ids(&fx, &task, "Owner").await.is_empty());
+    assert!(filtered_ids(&fx, &task, "Lead").await.is_empty());
     assert_eq!(comments(&fx, &task).await.len(), 5);
 }
 
@@ -1480,10 +1528,8 @@ async fn the_modal_should_show_asks_and_the_addressee_only_on_a_question_that_ha
     mark_blocked(&fx).await;
     let named = card(&fx, json!({})).await;
     let unnamed = card(&fx, json!({})).await;
-    let odd = card(&fx, json!({})).await;
-    ask(&fx, &named, question_to(&fx, Some("pomb/lead"))).await;
+    ask(&fx, &named, question_to(&fx, Some("lead"))).await;
     ask(&fx, &unnamed, question_to(&fx, None)).await;
-    ask(&fx, &odd, question_to(&fx, Some("<b>&\"x\""))).await;
 
     // Render the modal of each card
     let modal = |task: String| {
@@ -1502,11 +1548,347 @@ async fn the_modal_should_show_asks_and_the_addressee_only_on_a_question_that_ha
     };
     let with = modal(named).await;
     let without = modal(unnamed).await;
-    let escaped = modal(odd).await;
 
-    // Show the name only where a question has one, escaped
-    assert!(with.contains(">Asks pomb/lead</span>"), "{with}");
+    // Show the name only where a question has one
+    assert!(with.contains(">Asks lead</span>"), "{with}");
     assert!(!without.contains(">Asks "), "{without}");
-    assert!(escaped.contains(">Asks &"), "{escaped}");
-    assert!(!escaped.contains("<b>&\"x\""), "{escaped}");
+}
+
+async fn question_answer(fx: &Fixture, task: &str, comment: &str) -> Value {
+    let comment = comments(fx, task)
+        .await
+        .into_iter()
+        .find(|c| c["id"] == comment)
+        .expect("comment");
+    comment["question"]["answer"].clone()
+}
+
+#[tokio::test]
+async fn a_question_for_the_owner_should_block_the_card_whichever_form_names_the_owner() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+
+    for addressee in [None, Some("owner"), Some("ADMIN")] {
+        let task = card(&fx, json!({})).await;
+        let (status, asked) = ask(&fx, &task, question_to(&fx, addressee)).await;
+
+        assert_eq!(status, StatusCode::OK, "{asked}");
+        assert_eq!(asked["question"]["addressee"], Value::Null, "{asked}");
+        let after = detail(&fx, &task).await;
+        assert_eq!(after["column_id"], json!(fx.blocked), "{after}");
+        assert_eq!(after["labels"], json!([NEEDS_HUMAN_LABEL]), "{after}");
+    }
+}
+
+#[tokio::test]
+async fn a_question_for_a_role_or_a_member_should_add_no_label_and_move_no_card() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+
+    for (addressee, stored) in [("lead", "lead"), ("  LEAD ", "lead"), ("  BOB ", "bob")] {
+        let task = card(&fx, json!({})).await;
+        let (status, asked) = ask(&fx, &task, question_to(&fx, Some(addressee))).await;
+
+        assert_eq!(status, StatusCode::OK, "{asked}");
+        assert_eq!(asked["question"]["addressee"], stored, "{asked}");
+        let after = detail(&fx, &task).await;
+        assert_eq!(after["column_id"], json!(fx.todo), "{after}");
+        assert_eq!(after["labels"], json!([]), "{after}");
+        assert_eq!(comments(&fx, &task).await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_question_for_a_role_or_a_member_should_not_need_a_blocked_column() {
+    let fx = fixture();
+    let task = card(&fx, json!({})).await;
+
+    let (status, asked) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
+
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let (status, refused) = ask(&fx, &task, question(&fx)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+}
+
+#[tokio::test]
+async fn an_addressee_that_is_no_role_or_member_should_be_refused_naming_both_forms() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    fx.db
+        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new())
+        .expect("role");
+
+    // Refuse an unknown name, a viewer, a role the board is not granted to and a dev agent name
+    for addressee in ["ghost", "carol", "idle", "pomb/lead"] {
+        let (status, refused) = ask(&fx, &task, question_to(&fx, Some(addressee))).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{addressee}: {refused}");
+        let message = refused["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("agent role that holds this board")
+                && message.contains("board member who can write"),
+            "{refused}"
+        );
+    }
+    assert_untouched(&fx, &task, &fx.todo).await;
+}
+
+#[tokio::test]
+async fn only_a_token_of_the_addressed_role_should_answer_a_role_question() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, asked) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
+    let comment = asked["id"].as_str().expect("id");
+    let body = json!({"choice": 2, "quote": "go review it first"});
+
+    // Refuse the owner, a member, a token with no role, a lead-scope token and another role
+    let callers = [
+        Caller::Browser,
+        Caller::Header("cookie", &fx.bob),
+        Caller::Token,
+        Caller::Lead,
+        Caller::Header("authorization", &fx.role_reviewer),
+    ];
+    for (index, caller) in callers.into_iter().enumerate() {
+        let (status, refused) = answer(&fx, caller, &task, comment, body.clone()).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        if index < 2 {
+            let text = refused.as_str().expect("a cookie caller gets plain text");
+            assert!(text.contains("only lead answers it"), "{refused}");
+        } else {
+            assert_eq!(refused["code"], "forbidden", "{refused}");
+        }
+    }
+    assert_eq!(question_answer(&fx, &task, comment).await, Value::Null);
+    let still = detail(&fx, &task).await;
+    assert_eq!(still["column_id"], json!(fx.todo), "{still}");
+
+    // Accept the addressed role with no quote, as itself rather than as a relay of the owner
+    let lead = Caller::Header("authorization", &fx.role_lead);
+    let (status, answered) = answer(&fx, lead, &task, comment, json!({"choice": 2})).await;
+
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let stored = &answered["question"]["answer"];
+    assert_eq!(stored["choice"], 2);
+    assert_eq!(stored["token_name"], "lead");
+    assert_eq!(stored["quote"], Value::Null);
+    let after = detail(&fx, &task).await;
+    assert_eq!(after["column_id"], json!(fx.review), "{after}");
+    assert_eq!(after["labels"], json!([]), "{after}");
+    let (status, second) = answer(&fx, lead, &task, comment, json!({"choice": 1})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{second}");
+}
+
+#[tokio::test]
+async fn only_the_addressed_member_should_answer_a_member_question_in_the_browser() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, asked) = ask(&fx, &task, question_to(&fx, Some("bob"))).await;
+    let comment = asked["id"].as_str().expect("id");
+
+    // Refuse the owner and tokens, including a role token that quotes the member
+    let callers = [
+        Caller::Browser,
+        Caller::Token,
+        Caller::Header("authorization", &fx.role_lead),
+    ];
+    for caller in callers {
+        let body = json!({"choice": 1, "quote": "bob says so"});
+        let (status, refused) = answer(&fx, caller, &task, comment, body).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    }
+    assert_eq!(question_answer(&fx, &task, comment).await, Value::Null);
+
+    // Accept the member in the browser with no quote
+    let member = Caller::Header("cookie", &fx.bob);
+    let (status, answered) = answer(&fx, member, &task, comment, json!({"other": "later"})).await;
+
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let stored = &answered["question"]["answer"];
+    assert_eq!(stored["answered_by"], "bob");
+    assert_eq!(stored["other"], "later");
+    assert_eq!(stored["token_name"], Value::Null);
+    assert_eq!(stored["quote"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_role_should_win_over_a_member_of_the_same_name() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let bob_role = issue_role_token(&fx.db, &fx.user_id, &fx.board_id, "bob");
+    let (_, asked) = ask(&fx, &task, question_to(&fx, Some("bob"))).await;
+    let comment = asked["id"].as_str().expect("id");
+
+    // Refuse the member of the same name
+    let member = Caller::Header("cookie", &fx.bob);
+    let (status, refused) = answer(&fx, member, &task, comment, json!({"choice": 1})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+
+    // Accept the role, and keep a quote it sends as given
+    let role = Caller::Header("authorization", &bob_role);
+    let body = json!({"choice": 1, "quote": "fine"});
+    let (status, answered) = answer(&fx, role, &task, comment, body).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["question"]["answer"]["quote"], "fine");
+}
+
+#[tokio::test]
+async fn a_role_named_like_the_owner_should_not_take_the_owners_question() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    issue_role_token(&fx.db, &fx.user_id, &fx.board_id, "admin");
+
+    let (status, asked) = ask(&fx, &task, question_to(&fx, Some("admin"))).await;
+
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["question"]["addressee"], Value::Null, "{asked}");
+    let after = detail(&fx, &task).await;
+    assert_eq!(after["column_id"], json!(fx.blocked), "{after}");
+}
+
+fn store_addressee(fx: &Fixture, task: &str, addressee: &str) {
+    fx.db
+        .apply_task_change(task, Actor::SYSTEM, |row| {
+            for comment in &mut row.comments {
+                if let Some(question) = comment.question.as_mut() {
+                    question.addressee = Some(addressee.to_string());
+                }
+            }
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+}
+
+#[tokio::test]
+async fn a_free_text_addressee_stored_earlier_should_take_the_owners_answer_rules() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, asked) = ask(&fx, &task, question(&fx)).await;
+    let comment = asked["id"].as_str().expect("id");
+    store_addressee(&fx, &task, "pomb/lead");
+
+    // Refuse a token with no quote, as for any owner question
+    let (status, refused) = answer(&fx, Caller::Token, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // Accept a quoting token and free the card, as for any owner question
+    let body = json!({"choice": 2, "quote": "review it"});
+    let (status, answered) = answer(&fx, Caller::Token, &task, comment, body).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let after = detail(&fx, &task).await;
+    assert_eq!(after["column_id"], json!(fx.review), "{after}");
+    assert_eq!(after["labels"], json!([]), "{after}");
+}
+
+#[tokio::test]
+async fn the_modal_should_escape_an_addressee_stored_before_addressees_were_checked() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    ask(&fx, &task, question(&fx)).await;
+    store_addressee(&fx, &task, "<b>&\"x\"");
+
+    let (status, html) = send(
+        &fx,
+        Caller::Browser,
+        "GET",
+        &format!("/api/tasks/{task}/modal"),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let html = html.as_str().expect("html");
+    assert!(html.contains(">Asks &"), "{html}");
+    assert!(!html.contains("<b>&\"x\""), "{html}");
+}
+
+#[tokio::test]
+async fn answering_a_role_question_should_leave_an_open_owner_question_blocking_the_card() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, for_owner) = ask(&fx, &task, question(&fx)).await;
+    let (_, for_lead) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
+    let lead = Caller::Header("authorization", &fx.role_lead);
+
+    // Answer the role question while the owner's is open
+    let comment = for_lead["id"].as_str().expect("id");
+    let (status, answered) = answer(&fx, lead, &task, comment, json!({"choice": 1})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let blocked = detail(&fx, &task).await;
+    assert_eq!(blocked["column_id"], json!(fx.blocked), "{blocked}");
+    assert_eq!(blocked["labels"], json!([NEEDS_HUMAN_LABEL]), "{blocked}");
+
+    // Answer the owner's question, which frees the card
+    let comment = for_owner["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let freed = detail(&fx, &task).await;
+    assert_eq!(freed["column_id"], json!(fx.review), "{freed}");
+    assert_eq!(freed["labels"], json!([]), "{freed}");
+}
+
+#[tokio::test]
+async fn answering_an_owner_question_should_free_the_card_while_a_role_question_is_open() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+
+    // Ask the role, then the owner
+    let (_, for_lead) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
+    let (_, for_owner) = ask(&fx, &task, question(&fx)).await;
+
+    // Answer the owner's question
+    let comment = for_owner["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let freed = detail(&fx, &task).await;
+    assert_eq!(freed["column_id"], json!(fx.review), "{freed}");
+    assert_eq!(freed["labels"], json!([]), "{freed}");
+    let open = question_answer(&fx, &task, for_lead["id"].as_str().expect("id")).await;
+    assert_eq!(open, Value::Null);
+}
+
+#[tokio::test]
+async fn a_role_question_on_a_locked_card_should_pass_and_leave_the_card_alone() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = locked_card_in(&fx, &fx.todo).await;
+
+    // Make the newest comment a token's, which refuses a question for the owner
+    let (status, noted) = send(
+        &fx,
+        Caller::Token,
+        "POST",
+        &format!("/api/tasks/{task}/comments"),
+        Some(json!({"body": "Looking"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{noted}");
+    let before = row(&fx, &task);
+    let (status, refused) = ask(&fx, &task, question(&fx)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+
+    // Pass a question for a role, which is a plain comment on a locked card
+    let (status, asked) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
+
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let after = row(&fx, &task);
+    assert_eq!(after.column_id, fx.todo);
+    assert_eq!(after.position, before.position);
+    assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
+    assert_eq!(after.comments.len(), 3);
 }

@@ -64,6 +64,9 @@ pub const COMMIT_URL_TEMPLATE_KEY: &str = "commit_url_template";
 /// Label a posted question puts on its card and an answer removes.
 pub const NEEDS_HUMAN_LABEL: &str = "needs:human";
 
+/// The addressee that names the owner, which a question with no addressee also has.
+pub const OWNER_ADDRESSEE: &str = "owner";
+
 /// The comment `kind` of a structured question.
 pub const QUESTION_KIND: &str = "question";
 
@@ -2908,8 +2911,8 @@ pub struct CommentQuestion {
     pub recommended: u32,
     /// Why the agent cannot decide alone.
     pub why: String,
-    /// Who the question asks, as free text such as an agent name, a role name or a member handle,
-    /// or null for the owner.
+    /// Who the question asks: the name of an agent role that holds the board, the username of a
+    /// board member, or null for the owner.
     #[serde(default)]
     pub addressee: Option<String>,
     /// The answer, or null while the question is open.
@@ -2918,6 +2921,14 @@ pub struct CommentQuestion {
 }
 
 impl CommentQuestion {
+    /// Returns whether the question asks the owner, which a missing addressee and `owner` both do.
+    #[must_use]
+    pub fn for_owner(&self) -> bool {
+        self.addressee
+            .as_deref()
+            .is_none_or(|addressee| addressee == OWNER_ADDRESSEE)
+    }
+
     /// Returns the choice numbered `number`, counting from 1.
     #[must_use]
     pub fn choice(&self, number: u32) -> Option<&QuestionChoice> {
@@ -2937,8 +2948,9 @@ pub struct QuestionChoice {
     pub column_id: Option<String>,
 }
 
-/// How a question was answered. A token's answer is relayed: it names the token and quotes the
-/// owner's own words.
+/// How a question was answered. A token's answer for the owner is relayed: it names the token and
+/// quotes the owner's own words. A token issued as the addressed role answers for itself and
+/// needs no quote, and the addressed member answers in the browser.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct QuestionAnswer {
     /// The number of the choice picked, or null when the answer is an Other text.
@@ -2949,10 +2961,10 @@ pub struct QuestionAnswer {
     pub other: Option<String>,
     /// The username of the account that answered.
     pub answered_by: String,
-    /// Name of the API token that relayed the answer, or null when the owner answered in the
-    /// browser.
+    /// Name of the API token that answered, or null when an account answered in the browser.
     pub token_name: Option<String>,
-    /// The owner's own words a token relayed, or null for a browser answer.
+    /// The owner's own words a token relayed, or null for a browser answer and for a role
+    /// token's own answer that sent none.
     pub quote: Option<String>,
     /// RFC3339.
     pub answered_at: String,

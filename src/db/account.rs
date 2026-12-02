@@ -14,22 +14,22 @@ use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use super::{
-    AccountDeleteOutcome, AppState, BIN, BOARDS, BOARDS_BY_OWNER, BoardCopy, BoardImport,
-    BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved, BulkWrite,
-    COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal, ClaimOutcome,
-    ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch,
-    CommentWrite, Commit, CopyTasks, Db, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome,
-    EventRead, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
-    INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LinkAddOutcome, LinkDeleteOutcome,
-    LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OwnerChange, OwnerOutcome,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove,
-    QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SessionEndOutcome,
-    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
-    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    AccountDeleteOutcome, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER, BoardCopy,
+    BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved,
+    BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal,
+    ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
+    ColumnPatch, CommentWrite, Commit, CopyTasks, Db, DbResult, DeviceGrant, EntryEdit,
+    EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
+    GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LinkAddOutcome,
+    LinkDeleteOutcome, LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment,
+    NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OwnerChange,
+    OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard,
+    QuestionMove, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
+    SessionEndOutcome, SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome,
+    SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS,
+    TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
+    UmbrellaChange, WEBHOOKS, WebhookPatch, WipCheck, first_board, index_in, link_event_target,
+    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -38,8 +38,8 @@ use crate::models::{
     AccountId, AccountStatus, ActiveTimer, Actor, AgentRoleRow, ApiTokenRecord, Avatar, BinRow,
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
     CoverChange, DeviceAuthRow, EscalationTier, EventKind, FieldDefRow, Hours, InboundAddressRow,
-    LimitGroup, LinkKind, Numbering, OwnerHolder, ParentToken, PasskeyRow, PruneNotice,
-    QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow,
+    LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow,
+    PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow,
     TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow,
     TimeEntryRow, UserRow, WebhookRow,
 };
@@ -2024,8 +2024,41 @@ impl AccountDb {
         self.db.add_comment(&task.row().id, new, actor, fence)
     }
 
-    /// Appends a question comment, labels the task `needs:human` and, with `to`, moves it to the
-    /// `blocked` column, all in one write.
+    /// Returns who `name` addresses on the board: the owner for `owner` or the owner's username,
+    /// else an agent role of the owner's account that holds the board, else a board member who
+    /// may write, so a role wins over a member of the same name. A role name matches in any
+    /// case. Returns [`None`] when the name is none of these.
+    pub fn resolve_addressee(&self, board: &OwnedBoard, name: &str) -> DbResult<Option<Addressee>> {
+        if name == OWNER_ADDRESSEE {
+            return Ok(Some(Addressee::Owner));
+        }
+        let board_id = &board.row().id;
+        let members = self.db.board_members(board_id)?;
+        let named = members
+            .into_iter()
+            .find(|member| member.user.username.eq_ignore_ascii_case(name));
+        if named.as_ref().is_some_and(|member| member.role.is_owner()) {
+            return Ok(Some(Addressee::Owner));
+        }
+        for role in self.db.list_agent_roles(&board.row().owner_id)? {
+            if role.name.eq_ignore_ascii_case(name)
+                && self.db.agent_role_boards(&role.id)?.contains(board_id)
+            {
+                return Ok(Some(Addressee::Role {
+                    id: role.id,
+                    name: role.name,
+                }));
+            }
+        }
+        Ok(named
+            .filter(|member| member.role.writes())
+            .map(|member| Addressee::Member {
+                username: member.user.username,
+            }))
+    }
+
+    /// Appends a question comment, labels the task `needs:human` when the question asks the owner
+    /// and, with `to`, moves it to the `blocked` column, all in one write.
     pub fn post_question(
         &self,
         task: &OwnedTask,
@@ -2053,18 +2086,26 @@ impl AccountDb {
             .escalate_task(&task.row().id, new, tier, actor, fence)
     }
 
-    /// Records the answer to a question comment, removes `needs:human` and moves the task to the
-    /// destination of the choice, all in one write, unless another question on the task is open.
+    /// Records the answer to a question comment, removes `needs:human` when `for_owner` says it
+    /// closes a question for the owner and moves the task to the destination of the choice, all in
+    /// one write, unless another question for the owner on the task is open.
     pub fn answer_question(
         &self,
         task: &OwnedTask,
         comment_id: &str,
         answer: QuestionAnswer,
         position: f64,
+        for_owner: bool,
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
-        self.db
-            .answer_question(&task.row().id, comment_id, answer, position, actor)
+        self.db.answer_question(
+            &task.row().id,
+            comment_id,
+            answer,
+            position,
+            for_owner,
+            actor,
+        )
     }
 
     /// Deletes a comment from a task, logging the deletion in the same write. With an `owner`,

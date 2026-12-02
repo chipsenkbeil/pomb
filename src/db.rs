@@ -953,6 +953,25 @@ impl From<WipRefused> for MoveOutcome {
     }
 }
 
+/// Who a question addressee names on a board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Addressee {
+    /// The board's owner, which `owner` and the owner's username name.
+    Owner,
+    /// An agent role of the owner's account that holds the board.
+    Role {
+        /// The role's id, which a token issued as it carries.
+        id: String,
+        /// The role's name.
+        name: String,
+    },
+    /// A board member who may write, named by the account's username.
+    Member {
+        /// The account's username.
+        username: String,
+    },
+}
+
 /// Where a question's write moves the task.
 #[derive(Copy, Clone, Debug)]
 pub struct QuestionMove<'a> {
@@ -10449,12 +10468,14 @@ impl Db {
         Ok(FencedWrite::Written(comment))
     }
 
-    /// Appends a question comment and adds the [`NEEDS_HUMAN_LABEL`] label, and with `to` moves
-    /// the task to the `blocked` column, with the comment, label and move events, in one write.
-    /// A write with no `to` keeps the task in its column and position. The move applies the
-    /// open-children refusal for an epic and the target's WIP limit as any move does, and a
-    /// refusal writes nothing. A live claim holding another fence than `guard.fence` refuses the
-    /// write, and `guard.owner_last` refuses it unless the newest comment is the owner's.
+    /// Appends a question comment and, when the question asks the owner, adds the
+    /// [`NEEDS_HUMAN_LABEL`] label, and with `to` moves the task to the `blocked` column, with
+    /// the comment, label and move events, in one write. A question for anyone else adds no
+    /// label and ignores `to`. A write with no `to` keeps the task in its column and position.
+    /// The move applies the open-children refusal for an epic and the target's WIP limit as any
+    /// move does, and a refusal writes nothing. A live claim holding another fence than
+    /// `guard.fence` refuses the write, and `guard.owner_last` refuses it unless the newest
+    /// comment is the owner's.
     pub fn post_question(
         &self,
         task_id: &str,
@@ -10464,6 +10485,8 @@ impl Db {
         guard: QuestionGuard,
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
+        let for_owner = question.for_owner();
+        let to = to.filter(|_| for_owner);
         let comment = TaskComment {
             id: Uuid::new_v4().to_string(),
             author: new.author.to_string(),
@@ -10508,7 +10531,9 @@ impl Db {
             }
             let detail = format!("{} asked a question", new.author);
             push_event(&mut task, HistoryKind::CommentAdded, detail, actor);
-            add_needs_human(&mut task, actor);
+            if for_owner {
+                add_needs_human(&mut task, actor);
+            }
             task.updated_at = Some(Utc::now().to_rfc3339());
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
         }
@@ -10582,16 +10607,18 @@ impl Db {
     }
 
     /// Records the answer to question comment `comment_id`, removes the [`NEEDS_HUMAN_LABEL`]
-    /// label and moves the task to the column of the choice `answer` names, if it names one, with
-    /// the answer, label and move events, in one write. While another question on the task is still open, the
-    /// answer is recorded and the label and the task's column stay as they are. Only an open
-    /// question takes an answer, and a refused move writes nothing.
+    /// label when `for_owner` says the answer closes a question for the owner and moves the task
+    /// to the column of the choice `answer` names, if it names one, with the answer, label and
+    /// move events, in one write. While another question for the owner on the task is still
+    /// open, the answer is recorded and the label and the task's column stay as they are. Only an
+    /// open question takes an answer, and a refused move writes nothing.
     pub fn answer_question(
         &self,
         task_id: &str,
         comment_id: &str,
         answer: QuestionAnswer,
         position: f64,
+        for_owner: bool,
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
         let choice = answer.choice;
@@ -10627,13 +10654,14 @@ impl Db {
             };
             question.answer = Some(answer);
             answered = comment.clone();
-            let others_open = task
-                .comments
-                .iter()
-                .any(|c| c.question.as_ref().is_some_and(|q| q.answer.is_none()));
+            let others_open = task.comments.iter().any(|c| {
+                c.question
+                    .as_ref()
+                    .is_some_and(|q| q.answer.is_none() && q.for_owner())
+            });
             destination = if others_open { None } else { picked };
             push_event(&mut task, HistoryKind::CommentAdded, detail, actor);
-            if !others_open {
+            if for_owner && !others_open {
                 remove_needs_human(&mut task, actor);
             }
             task.updated_at = Some(Utc::now().to_rfc3339());
