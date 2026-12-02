@@ -1519,7 +1519,67 @@
     };
   }
 
+  function wireExpiredTokens() {
+    const button = document.getElementById('token-expired-toggle');
+    if (!button) return;
+    const box = document.getElementById('token-expired-list');
+    const count = button.dataset.count;
+    let shown = false;
+    let loading = false;
+    const cell = (row, text) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      row.appendChild(td);
+    };
+    const draw = (tokens) => {
+      const table = document.createElement('table');
+      table.className = 'bshell-table token-table';
+      const head = document.createElement('tr');
+      ['Name', 'Token', 'Scope', 'Expired'].forEach((title) => {
+        const th = document.createElement('th');
+        th.textContent = title;
+        head.appendChild(th);
+      });
+      table.appendChild(head);
+      tokens.forEach((token) => {
+        const row = document.createElement('tr');
+        cell(row, token.name);
+        cell(row, token.prefix + '…' + token.last4);
+        cell(row, token.scopes.join(', '));
+        cell(row, new Date(token.expires_at * 1000).toISOString().slice(0, 10));
+        table.appendChild(row);
+      });
+      box.textContent = '';
+      box.appendChild(table);
+    };
+    button.addEventListener('click', () => {
+      if (shown) {
+        box.textContent = '';
+        button.textContent = 'Show expired (' + count + ')';
+        shown = false;
+        return;
+      }
+      if (loading) return;
+      loading = true;
+      fetch('/api/v1/auth/tokens?include_expired=true', { credentials: 'same-origin' })
+        .then((res) => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then((tokens) => {
+          const live = new Set(Array.from(document.querySelectorAll('#token-list tr[data-id]'))
+            .map((row) => row.dataset.id));
+          draw(tokens.filter((token) => !live.has(token.id)));
+          button.textContent = 'Hide expired (' + count + ')';
+          shown = true;
+        })
+        .catch((ex) => { box.textContent = 'Could not load the expired tokens: ' + ex.message; })
+        .finally(() => { loading = false; });
+    });
+  }
+
   pages['settings'] = function () {
+    wireExpiredTokens();
     var panes = document.querySelectorAll('.settings-pane');
     var navItems = document.querySelectorAll('.bshell-nav-item');
     var tokenTabs = document.querySelectorAll('[data-tk-tab]');

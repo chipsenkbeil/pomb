@@ -3267,6 +3267,41 @@ async fn settings_html(fx: &Fixture) -> String {
     page.body.as_str().expect("html").to_string()
 }
 
+#[tokio::test]
+async fn the_settings_page_should_list_only_live_tokens_and_count_the_expired() {
+    // A page with no expired token has no toggle
+    let fx = Fixture::new();
+    let role = fx.create(ALICE, "planner").await;
+    let (live, _) = issue_as(&fx, &role, "fresh");
+    let html = settings_html(&fx).await;
+    assert!(html.contains(&format!("data-id=\"{}\"", live.id)), "{html}");
+    assert!(!html.contains("id=\"token-expired-toggle\""), "{html}");
+
+    // Two expired tokens leave the list and show as a count
+    let past = chrono::Utc::now().timestamp() - 2 * 3600;
+    let (first, _) = issue_as_at(&fx, &role, "stale", past);
+    let (second, _) = issue_as_at(&fx, &role, "staler", past);
+    let (forever, _) = new_api_token_record(&fx.alice, "forever", AuthScope::Read, None);
+    fx.db.create_api_token(&forever).expect("token");
+    assert_eq!(forever.expires_at, None);
+    let html = settings_html(&fx).await;
+    assert!(html.contains(&format!("data-id=\"{}\"", live.id)), "{html}");
+    assert!(
+        !html.contains(&format!("data-id=\"{}\"", first.id)),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("data-id=\"{}\"", second.id)),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("data-id=\"{}\"", forever.id)),
+        "{html}"
+    );
+    assert!(html.contains("data-count=\"2\""), "{html}");
+    assert!(html.contains("Show expired (2)"), "{html}");
+}
+
 #[must_use]
 fn fill_rules(css: &str) -> &str {
     let start = css

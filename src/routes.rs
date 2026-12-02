@@ -26338,6 +26338,8 @@ struct SettingsTemplate {
     notification_groups: Vec<NotificationGroup>,
     saved: bool,
     tokens: Vec<ApiTokenListItem>,
+    /// How many expired tokens the list leaves out.
+    expired_tokens: usize,
     /// Registered passkeys, oldest first.
     passkeys: Vec<PasskeyListItem>,
     /// The browsers signed in to the account, newest first.
@@ -26815,7 +26817,14 @@ async fn settings_page(
 ) -> Result<SettingsTemplate, AppError> {
     let settings = account.settings().map_err(AppError::from)?;
     let records = account.list_api_tokens().map_err(AppError::from)?;
-    let tokens = token_list_items(&records);
+    let now = chrono::Utc::now().timestamp();
+    let live: Vec<ApiTokenRecord> = records
+        .iter()
+        .filter(|token| !token.is_expired(now))
+        .cloned()
+        .collect();
+    let expired_tokens = records.len() - live.len();
+    let tokens = token_list_items(&live);
     let passkeys = account
         .passkeys()
         .map_err(AppError::from)?
@@ -26892,6 +26901,7 @@ async fn settings_page(
         settings,
         saved: query.contains_key("saved"),
         tokens,
+        expired_tokens,
         passkeys,
         sessions,
         passkeys_available: state.sign_in.relying_party().is_some(),

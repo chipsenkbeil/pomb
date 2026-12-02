@@ -208,6 +208,10 @@
       </table></div>
       {% endif %}
     </div>
+    {% if expired_tokens > 0 %}
+    <p><button type="button" class="kf-btn" id="token-expired-toggle" data-count="{{ expired_tokens }}">Show expired ({{ expired_tokens }})</button></p>
+    {% endif %}
+    <div id="token-expired-list"></div>
   </section>
   </div>
 
