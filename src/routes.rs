@@ -24,8 +24,8 @@ use axum::extract::{
 };
 use axum::http::header::{
     ACCEPT, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
-    CONTENT_TYPE, COOKIE, REFERRER_POLICY, SET_COOKIE, STRICT_TRANSPORT_SECURITY, VARY,
-    X_CONTENT_TYPE_OPTIONS,
+    CONTENT_TYPE, COOKIE, HOST, REFERRER_POLICY, SET_COOKIE, STRICT_TRANSPORT_SECURITY, USER_AGENT,
+    VARY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -36,7 +36,8 @@ use axum::{Form, Json, Router, middleware};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{
-    DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, Offset as _, Timelike as _, Utc,
+    DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime,
+    Offset as _, SecondsFormat, TimeZone, Timelike as _, Utc,
 };
 use http_body::Body as _;
 use rand::RngCore;
@@ -4733,7 +4734,7 @@ fn entry_end(started_at: &str, seconds: i64) -> String {
         |_| started_at.to_string(),
         |start| {
             (start.with_timezone(&Utc) + Duration::seconds(seconds))
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
         },
     )
 }
@@ -4745,7 +4746,7 @@ fn utc_seconds(raw: &str) -> String {
         |_| raw.to_string(),
         |time| {
             time.with_timezone(&Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
         },
     )
 }
@@ -4842,7 +4843,7 @@ fn format_time_kf(total_minutes: i64, estimate_hours: Option<f64>) -> Option<Str
 
 /// Grouping label for completed tasks: Today / Yesterday / "Friday, 10 July", with the year added
 /// outside `today`'s year.
-fn done_group_label(date: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+fn done_group_label(date: NaiveDate, today: NaiveDate) -> String {
     if date == today {
         "Today".to_string()
     } else if date == today - Duration::days(1) {
@@ -4859,8 +4860,8 @@ fn done_group_label(date: chrono::NaiveDate, today: chrono::NaiveDate) -> String
 /// A non-empty column starts with a "Today" header, empty when nothing was done today, and an empty
 /// column has no header. Board order holds within a day, and undated tasks group last under
 /// "Completed".
-fn group_done_tasks(tasks: &[TaskView], today: chrono::NaiveDate) -> Vec<DoneGroup> {
-    let mut dated: Vec<(Option<chrono::NaiveDate>, &TaskView)> = tasks
+fn group_done_tasks(tasks: &[TaskView], today: NaiveDate) -> Vec<DoneGroup> {
+    let mut dated: Vec<(Option<NaiveDate>, &TaskView)> = tasks
         .iter()
         .map(|task| {
             let date = done_group_date(
@@ -4914,15 +4915,15 @@ fn group_done_tasks(tasks: &[TaskView], today: chrono::NaiveDate) -> Vec<DoneGro
 /// Orders a Done group's date on screen: today first, then every other day
 /// newest first (a future grouping date after today), undated last.
 fn done_display_key(
-    date: Option<chrono::NaiveDate>,
-    today: chrono::NaiveDate,
-) -> (bool, std::cmp::Reverse<Option<chrono::NaiveDate>>) {
+    date: Option<NaiveDate>,
+    today: NaiveDate,
+) -> (bool, std::cmp::Reverse<Option<NaiveDate>>) {
     (date != Some(today), std::cmp::Reverse(date))
 }
 
 /// Parses a grouping date written exactly as zero-padded "YYYY-MM-DD".
-fn parse_grouping_date(raw: &str) -> Option<chrono::NaiveDate> {
-    let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+fn parse_grouping_date(raw: &str) -> Option<NaiveDate> {
+    let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
     (date.format("%Y-%m-%d").to_string() == raw).then_some(date)
 }
 
@@ -4972,7 +4973,7 @@ fn done_group_date(
     grouping_date: Option<&str>,
     completed_at: Option<&str>,
     added_at: Option<&str>,
-) -> Option<chrono::NaiveDate> {
+) -> Option<NaiveDate> {
     let local_day = |raw: Option<&str>| {
         let at = DateTime::parse_from_rfc3339(raw?).ok()?;
         Some(at.with_timezone(&Local).date_naive())
@@ -5088,9 +5089,9 @@ fn sort_cell_tasks(
 /// on-screen neighbor from its own group; a drop beside no such neighbor
 /// keeps `current`, or else goes to the top of its group.
 fn done_drop_position(
-    today: chrono::NaiveDate,
-    siblings: &[Option<chrono::NaiveDate>],
-    moved: Option<chrono::NaiveDate>,
+    today: NaiveDate,
+    siblings: &[Option<NaiveDate>],
+    moved: Option<NaiveDate>,
     position: f64,
     current: Option<usize>,
 ) -> usize {
@@ -5819,11 +5820,11 @@ struct DayGroup {
 }
 
 /// "Today" / "Yesterday" / "Sep 27" label for an entry's local date.
-fn day_label(date: chrono::NaiveDate) -> String {
+fn day_label(date: NaiveDate) -> String {
     let today = Local::now().date_naive();
     if date == today {
         "Today".to_string()
-    } else if date == today - chrono::Duration::days(1) {
+    } else if date == today - Duration::days(1) {
         "Yesterday".to_string()
     } else {
         date.format("%b %-d").to_string()
@@ -5832,10 +5833,7 @@ fn day_label(date: chrono::NaiveDate) -> String {
 
 /// Group newest-first entry views into day buckets (newest day first),
 /// each carrying its summed minutes for the "Today 2m" header.
-fn group_entries_by_day(
-    entries: Vec<TimeEntryView>,
-    dates: Vec<chrono::NaiveDate>,
-) -> Vec<DayGroup> {
+fn group_entries_by_day(entries: Vec<TimeEntryView>, dates: Vec<NaiveDate>) -> Vec<DayGroup> {
     let mut groups: Vec<DayGroup> = Vec::new();
     for (entry, date) in entries.into_iter().zip(dates) {
         let label = day_label(date);
@@ -6286,7 +6284,7 @@ fn fetch_entries(
 }
 
 /// Local dates (parallel to a [`fetch_entries`] result) for day grouping.
-fn entry_dates(db: &AccountDb, task_id: &str) -> Result<Vec<chrono::NaiveDate>, AppError> {
+fn entry_dates(db: &AccountDb, task_id: &str) -> Result<Vec<NaiveDate>, AppError> {
     let rows = db.list_entries(task_id).map_err(AppError::from)?;
     Ok(rows
         .into_iter()
@@ -7206,7 +7204,7 @@ fn first_marker(agent: &str, table: &[(&str, &'static str)]) -> Option<&'static 
 /// when the header is absent or names neither.
 fn device_label(headers: &HeaderMap) -> String {
     let agent = headers
-        .get(axum::http::header::USER_AGENT)
+        .get(USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let browser = first_marker(
@@ -7291,7 +7289,7 @@ async fn start_sign_in(
 ) -> Result<Json<CeremonyOptions>, AppError> {
     let relying_party = passkey_sign_in(&state)?;
     let (ceremony, options) = relying_party
-        .start_sign_in(chrono::Utc::now().timestamp(), client.network())
+        .start_sign_in(Utc::now().timestamp(), client.network())
         .map_err(AppError::from)?;
     Ok(Json(CeremonyOptions { ceremony, options }))
 }
@@ -7320,7 +7318,7 @@ async fn finish_sign_in(
 ) -> Result<Response, AppError> {
     let relying_party = passkey_sign_in(&state)?;
     let input: SignInInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let passkeys = match relying_party.claimed_user(&input.credential) {
         Some(user) => public
             .passkeys_of(&AccountId::new(user))
@@ -7398,7 +7396,7 @@ async fn start_setup(
                 username,
                 role: AccountRole::Admin,
                 status: AccountStatus::Active,
-                created_at: chrono::Utc::now().timestamp(),
+                created_at: Utc::now().timestamp(),
             }
         }
     };
@@ -7407,7 +7405,7 @@ async fn start_setup(
             &user,
             Enrollment::First,
             Vec::new(),
-            chrono::Utc::now().timestamp(),
+            Utc::now().timestamp(),
             client.network(),
         )
         .map_err(AppError::from)?;
@@ -7439,7 +7437,7 @@ async fn finish_setup(
 ) -> Result<Response, AppError> {
     let relying_party = passkey_sign_in(&state)?;
     let input: RegisterPasskeyInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let Registered {
         user, credential, ..
     } = relying_party
@@ -7516,7 +7514,7 @@ async fn start_passkey_registration(
             &owner,
             Enrollment::Another,
             exclude,
-            chrono::Utc::now().timestamp(),
+            Utc::now().timestamp(),
             client.network(),
         )
         .map_err(AppError::from)?;
@@ -7554,7 +7552,7 @@ async fn register_passkey(
 ) -> Result<Json<PasskeyView>, AppError> {
     let relying_party = enrolling_party(&state)?;
     let input: RegisterPasskeyInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let Registered {
         user: owner,
         credential,
@@ -7782,7 +7780,7 @@ async fn start_reauth(
         .start_reauth(
             user.account_id().as_str(),
             &held,
-            chrono::Utc::now().timestamp(),
+            Utc::now().timestamp(),
             client.network(),
         )
         .map_err(AppError::from)?;
@@ -7816,7 +7814,7 @@ async fn finish_reauth(
     require_cookie_auth(&user)?;
     let relying_party = passkey_sign_in(&state)?;
     let input: SignInInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let held = account.passkeys().map_err(AppError::from)?;
     let SignedIn {
         passkey,
@@ -7889,7 +7887,7 @@ async fn start_registration(
     require_multi_mode(&state)?;
     let relying_party = passkey_sign_in(&state)?;
     let input: RegisterOptionsInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let invite_hash = match input.invite.as_deref() {
         Some(invite) => {
             let hash = auth::hash_invite_token(invite.trim());
@@ -8005,7 +8003,7 @@ async fn finish_registration(
     require_multi_mode(&state)?;
     let relying_party = passkey_sign_in(&state)?;
     let input: RegisterPasskeyInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let (user, credential, invite_hash) =
         finish_enrollment(relying_party, &input, now, |enrollment| match enrollment {
             Enrollment::NewAccount { invite_hash } => Some(invite_hash.clone()),
@@ -8099,7 +8097,7 @@ async fn start_recovery(
                 code_hash: stored.hash,
             },
             exclude,
-            chrono::Utc::now().timestamp(),
+            Utc::now().timestamp(),
             client.network(),
         )
         .map_err(AppError::from)?;
@@ -8134,7 +8132,7 @@ async fn finish_recovery(
     require_multi_mode(&state)?;
     let relying_party = passkey_sign_in(&state)?;
     let input: RegisterPasskeyInput = ceremony_input(&body)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let (user, credential, code_hash) =
         finish_enrollment(relying_party, &input, now, |enrollment| match enrollment {
             Enrollment::Recover { code_hash } => Some(code_hash.clone()),
@@ -8176,7 +8174,7 @@ async fn regenerate_recovery_code(
     _: MultiMode,
     _: FreshSession,
 ) -> Result<Json<RecoveryCodeView>, AppError> {
-    let (row, recovery_code) = auth::new_recovery_code(chrono::Utc::now().timestamp());
+    let (row, recovery_code) = auth::new_recovery_code(Utc::now().timestamp());
     account.set_recovery_code(&row).map_err(AppError::from)?;
     Ok(Json(RecoveryCodeView { recovery_code }))
 }
@@ -8328,7 +8326,7 @@ async fn create_invite(
             "expires_in_days must be 1-{MAX_INVITE_DAYS}"
         )));
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let token = auth::generate_invite_token();
     let row = InviteRow {
         id: uuid::Uuid::new_v4().to_string(),
@@ -8374,7 +8372,7 @@ async fn list_invites(
 
 /// Returns the unused invites that have not expired, oldest first.
 fn live_invites(instance: &InstanceDb) -> Result<Vec<InviteRow>, AppError> {
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     Ok(instance
         .list_invites()
         .map_err(AppError::from)?
@@ -9037,7 +9035,7 @@ async fn signup_page(
 ) -> Result<Response, AppError> {
     require_multi_mode(&state)?;
     passkey_sign_in(&state)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let live = public
         .invite(&auth::hash_invite_token(&token), now)
         .map_err(AppError::from)?
@@ -9232,7 +9230,7 @@ async fn run_backup(
     State(state): State<AppState>,
     settings: SettingsDb,
 ) -> Result<Json<BackupStatus>, AppError> {
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     match settings.instance().run_backup(&state.backups, now).await {
         Ok(status) => Ok(Json(status)),
         Err(RunError::Busy) => Err(AppError::conflict(RunError::Busy.to_string())),
@@ -9623,12 +9621,12 @@ async fn list_open_questions(
         Ok(found) => found,
         Err(busy) => return Ok(*busy),
     };
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let items: Vec<OpenQuestionItem> = found
         .into_iter()
         .filter_map(|open| {
             let question = open.comment.question?;
-            let age_seconds = chrono::DateTime::parse_from_rfc3339(&open.comment.created_at)
+            let age_seconds = DateTime::parse_from_rfc3339(&open.comment.created_at)
                 .map_or(0, |asked| (now - asked.to_utc()).num_seconds().max(0));
             Some(OpenQuestionItem {
                 task_id: open.task_id,
@@ -11033,13 +11031,13 @@ async fn update_task(
 
 /// Normalize a due-date input into RFC3339 in the server's timezone, with
 /// a date-only input due at `due_time`; see [`normalize_due_input_at`].
-fn normalize_due_input(raw: &str, due_time: chrono::NaiveTime) -> Result<String, String> {
+fn normalize_due_input(raw: &str, due_time: NaiveTime) -> Result<String, String> {
     normalize_due_input_at(raw, &Local, due_time)
 }
 
 /// The board "Due date time" a task in `column_id` gets for a date-only due date, or KanbanFlow's
 /// 5:00 PM when the column or board is missing.
-fn board_due_time(db: &AccountDb, column_id: &str) -> Result<chrono::NaiveTime, AppError> {
+fn board_due_time(db: &AccountDb, column_id: &str) -> Result<NaiveTime, AppError> {
     let Some(column) = db.column(column_id).map_err(AppError::from)? else {
         return Ok(default_due_time());
     };
@@ -11053,7 +11051,7 @@ fn board_due_time(db: &AccountDb, column_id: &str) -> Result<chrono::NaiveTime, 
 #[cfg(test)]
 fn normalize_due_input_in<Tz>(raw: &str, tz: &Tz) -> Result<String, String>
 where
-    Tz: chrono::TimeZone,
+    Tz: TimeZone,
     Tz::Offset: std::fmt::Display,
 {
     normalize_due_input_at(raw, tz, default_due_time())
@@ -11069,13 +11067,9 @@ where
 ///
 /// A local time a DST fall-back repeats resolves to its first (earlier) occurrence, and a local
 /// time a spring-forward gap skips is an error.
-fn normalize_due_input_at<Tz>(
-    raw: &str,
-    tz: &Tz,
-    due_time: chrono::NaiveTime,
-) -> Result<String, String>
+fn normalize_due_input_at<Tz>(raw: &str, tz: &Tz, due_time: NaiveTime) -> Result<String, String>
 where
-    Tz: chrono::TimeZone,
+    Tz: TimeZone,
     Tz::Offset: std::fmt::Display,
 {
     // chrono reads second 60 as a leap second (nanoseconds past 1e9);
@@ -11088,9 +11082,9 @@ where
         }
         return Ok(raw.to_string());
     }
-    let date_only = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok();
+    let date_only = NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok();
     let local = if is_local_due_shape(raw) {
-        match chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
             Ok(date) => Some(date.and_time(due_time)),
             Err(_) => [
                 "%Y-%m-%d %H:%M",
@@ -11099,7 +11093,7 @@ where
                 "%Y-%m-%dT%H:%M:%S",
             ]
             .iter()
-            .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(raw, fmt).ok()),
+            .find_map(|fmt| NaiveDateTime::parse_from_str(raw, fmt).ok()),
         }
     } else {
         None
@@ -11158,9 +11152,9 @@ fn is_local_due_shape(raw: &str) -> bool {
 /// Candidates come from the offsets in force a day either side, and each
 /// one must convert back to `local`: chrono's own local lookup counts the
 /// transition second itself as both ambiguous and valid inside a gap.
-fn resolve_local_time<Tz>(local: chrono::NaiveDateTime, tz: &Tz) -> Option<DateTime<Tz>>
+fn resolve_local_time<Tz>(local: NaiveDateTime, tz: &Tz) -> Option<DateTime<Tz>>
 where
-    Tz: chrono::TimeZone,
+    Tz: TimeZone,
 {
     [local - Duration::days(1), local, local + Duration::days(1)]
         .iter()
@@ -11372,7 +11366,7 @@ async fn move_task(
             Ok(())
         })
         .map_err(AppError::from)?;
-        let mut cell: Vec<(f64, String, Option<chrono::NaiveDate>)> =
+        let mut cell: Vec<(f64, String, Option<NaiveDate>)> =
             column_work_tasks(&held, &to_column.row().id)
                 .filter(|t| t.swimlane_id == lane)
                 .map(|t| {
@@ -11386,13 +11380,13 @@ async fn move_task(
                 .collect();
         cell.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let current = cell.iter().position(|(_, task, _)| *task == id);
-        let siblings: Vec<Option<chrono::NaiveDate>> = cell
+        let siblings: Vec<Option<NaiveDate>> = cell
             .iter()
             .filter(|(_, task, _)| *task != id)
             .map(|(_, _, date)| *date)
             .collect();
         let was_done = from_column.as_ref().is_some_and(|c| c.row().is_done);
-        let now = Some(chrono::Utc::now().to_rfc3339());
+        let now = Some(Utc::now().to_rfc3339());
         let completed_at = match (to_column.row().is_done, was_done) {
             (true, false) => now.clone(),
             (true, true) => before.row().completed_at.clone(),
@@ -12740,7 +12734,7 @@ struct BinList {
 
 /// Returns an RFC3339 time for Unix seconds.
 fn rfc3339_of(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0)
+    DateTime::from_timestamp(seconds, 0)
         .unwrap_or_default()
         .to_rfc3339()
 }
@@ -12773,7 +12767,7 @@ async fn list_bin(
     Path(id): Path<String>,
 ) -> Result<Json<BinList>, AppError> {
     let board = found(account.board(&id), "board not found")?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let columns = account.list_columns(&id).map_err(AppError::from)?;
     let tasks = account
         .binned_tasks(&board)
@@ -12929,7 +12923,7 @@ async fn restore_task(
     let outcome = account
         .restore_task(
             &binned,
-            chrono::Utc::now().timestamp(),
+            Utc::now().timestamp(),
             WipCheck::forcing(query.force.unwrap_or(false)),
             user.actor(),
         )
@@ -16078,7 +16072,7 @@ async fn answer_comment_question(
                 .unwrap_or_else(|| user.username.clone())
         }),
         quote: (relayed && !quote.is_empty()).then(|| quote.to_string()),
-        answered_at: chrono::Utc::now().to_rfc3339(),
+        answered_at: Utc::now().to_rfc3339(),
     };
     let written = account
         .answer_question(
@@ -19098,7 +19092,7 @@ const MAX_REPORT_DAYS: i64 = 3660;
 
 /// Refuses, with a 400, a time report from `from` to `to` that covers more than
 /// [`MAX_REPORT_DAYS`] days.
-fn check_report_range(from: chrono::NaiveDate, to: chrono::NaiveDate) -> Result<(), AppError> {
+fn check_report_range(from: NaiveDate, to: NaiveDate) -> Result<(), AppError> {
     if (to - from).num_days() >= MAX_REPORT_DAYS {
         return Err(AppError::bad_request(format!(
             "a report covers at most {MAX_REPORT_DAYS} days"
@@ -19254,7 +19248,7 @@ async fn api_time_spent(
                 seconds: 0,
                 cost_micros: None,
             });
-            let instant = |started_at: &str| chrono::DateTime::parse_from_rfc3339(started_at).ok();
+            let instant = |started_at: &str| DateTime::parse_from_rfc3339(started_at).ok();
             if (instant(&e.started_at), &e.id) > (instant(&spent.newest), &spent.newest_id) {
                 spent.stored = stored;
                 spent.newest = e.started_at.clone();
@@ -20612,7 +20606,7 @@ fn build_board_export_data(
                 deleted_at: rfc3339_of(row.deleted_at),
             })
             .collect(),
-        generated_at: rfc3339_of(chrono::Utc::now().timestamp()),
+        generated_at: rfc3339_of(Utc::now().timestamp()),
         tasks,
     }
 }
@@ -20647,7 +20641,7 @@ async fn board_export_data(
     let colors = db.list_colors(&id).map_err(AppError::from)?;
     let users = db.list_users().map_err(AppError::from)?;
     let ids = db.board_task_ids(&id).map_err(AppError::from)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let mut deleted = db.binned_tasks(&board).map_err(AppError::from)?;
     deleted.retain(|row| now < row.expires_at());
     let head = build_board_export_data(
@@ -21027,7 +21021,7 @@ fn build_ical_feed(
     board_name: &str,
     columns: &[ColumnRow],
     tasks: &[FeedTask],
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
 ) -> String {
     let col_name = |id: &str| {
         columns
@@ -21050,8 +21044,8 @@ fn build_ical_feed(
             Some(d) => d,
             None => continue,
         };
-        let due = match chrono::DateTime::parse_from_rfc3339(due_at) {
-            Ok(d) => d.with_timezone(&chrono::Utc),
+        let due = match DateTime::parse_from_rfc3339(due_at) {
+            Ok(d) => d.with_timezone(&Utc),
             Err(_) => continue,
         };
 
@@ -21059,17 +21053,15 @@ fn build_ical_feed(
         out.push_str(&ical_fold("BEGIN:VEVENT"));
         out.push_str(&ical_fold(&format!("UID:{}@chipflow", task.id)));
         out.push_str(&ical_fold(&format!("DTSTAMP:{dtstamp}")));
-        if due.time() == chrono::NaiveTime::MIN {
+        if due.time() == NaiveTime::MIN {
             // All-day event (RFC 5545: DTEND is exclusive)
             let start = due.format("%Y%m%d").to_string();
-            let end = (due + chrono::Duration::days(1))
-                .format("%Y%m%d")
-                .to_string();
+            let end = (due + Duration::days(1)).format("%Y%m%d").to_string();
             out.push_str(&ical_fold(&format!("DTSTART;VALUE=DATE:{start}")));
             out.push_str(&ical_fold(&format!("DTEND;VALUE=DATE:{end}")));
         } else {
             let start = due.format("%Y%m%dT%H%M%SZ").to_string();
-            let end = (due + chrono::Duration::hours(1))
+            let end = (due + Duration::hours(1))
                 .format("%Y%m%dT%H%M%SZ")
                 .to_string();
             out.push_str(&ical_fold(&format!("DTSTART:{start}")));
@@ -21550,11 +21542,11 @@ struct CalendarExportQuery {
 const MAX_EXPORT_BOARDS: usize = 20;
 
 /// Parses the optional `YYYY-MM-DD` query value `name`.
-fn export_day(name: &str, value: Option<&str>) -> Result<Option<chrono::NaiveDate>, AppError> {
+fn export_day(name: &str, value: Option<&str>) -> Result<Option<NaiveDate>, AppError> {
     value
         .filter(|value| !value.is_empty())
         .map(|value| {
-            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+            NaiveDate::parse_from_str(value, "%Y-%m-%d")
                 .map_err(|_| AppError::bad_request(format!("{name} must be a YYYY-MM-DD date")))
         })
         .transpose()
@@ -21702,19 +21694,14 @@ async fn serve_calendar_feed(
         Err(busy) => return Ok(*busy),
     };
     let feed = found(public.calendar_feed(token, grant), "unknown feed")?;
-    let body = build_ical_feed(
-        &feed.board.name,
-        &feed.columns,
-        &feed.tasks,
-        chrono::Utc::now(),
-    );
+    let body = build_ical_feed(&feed.board.name, &feed.columns, &feed.tasks, Utc::now());
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static("text/calendar; charset=utf-8"),
     );
     headers.insert(
-        axum::http::header::CACHE_CONTROL,
+        CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
     headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
@@ -21951,7 +21938,7 @@ struct BoardTasksQuery {
     /// RFC3339; only tasks whose `updated_at` is after this instant.
     /// Percent-encode a `+` offset or use `Z`.
     #[param(value_type = Option<String>)]
-    since: Option<DateTime<chrono::FixedOffset>>,
+    since: Option<DateTime<FixedOffset>>,
     /// true: only work that is not blocked; false: only blocked work. An epic is neither, so both
     /// leave it out.
     ready: Option<bool>,
@@ -22031,7 +22018,7 @@ impl BoardTasksQuery {
     }
 
     fn matches(&self, task: &TaskRow, blocked: bool) -> bool {
-        let updated_after = |since: &DateTime<chrono::FixedOffset>| {
+        let updated_after = |since: &DateTime<FixedOffset>| {
             DateTime::parse_from_rfc3339(task.last_updated()).is_ok_and(|at| at > *since)
         };
         self.column_id
@@ -23392,10 +23379,7 @@ async fn get_webhook_secret(
         secret: hook.row().secret.clone(),
     };
     Ok((
-        [(
-            axum::http::header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        )],
+        [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(view),
     )
         .into_response())
@@ -25426,13 +25410,13 @@ async fn questions_page(
     };
 
     // Shape each question as a row and group the rows under their boards
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     let mut boards: Vec<QuestionBoardView> = Vec::new();
     for open in found {
         let Some(question) = open.comment.question else {
             continue;
         };
-        let age_seconds = chrono::DateTime::parse_from_rfc3339(&open.comment.created_at)
+        let age_seconds = DateTime::parse_from_rfc3339(&open.comment.created_at)
             .map_or(0, |asked| (now - asked.to_utc()).num_seconds().max(0));
         let choices = question_choice_views(&account, &question)?;
         let row = QuestionRowView {
@@ -27158,7 +27142,7 @@ impl BackupsPane {
 /// Formats a Unix time as a UTC date and minute.
 #[must_use]
 fn fmt_ts_minutes(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp(ts, 0)
         .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_else(|| "unknown".to_string())
 }
@@ -27181,7 +27165,7 @@ fn fmt_bytes(bytes: u64) -> String {
 }
 
 fn fmt_ts(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp(ts, 0)
         .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "unknown".to_string())
 }
@@ -27196,7 +27180,7 @@ async fn settings_page(
 ) -> Result<SettingsTemplate, AppError> {
     let settings = account.settings().map_err(AppError::from)?;
     let records = account.list_api_tokens().map_err(AppError::from)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let live: Vec<ApiTokenRecord> = records
         .iter()
         .filter(|token| !token.is_expired(now))
@@ -27230,7 +27214,7 @@ async fn settings_page(
             } else {
                 session.device
             },
-            logged_in: chrono::DateTime::parse_from_rfc3339(&session.created_at)
+            logged_in: DateTime::parse_from_rfc3339(&session.created_at)
                 .map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|_| "unknown".to_string()),
             current: session.current,
@@ -27265,11 +27249,7 @@ async fn settings_page(
         None
     };
     let roles = match &instance {
-        Some(_) => Some(RolesPane::of(
-            &account,
-            &records,
-            chrono::Utc::now().timestamp(),
-        )?),
+        Some(_) => Some(RolesPane::of(&account, &records, Utc::now().timestamp())?),
         None => None,
     };
     Ok(SettingsTemplate {
@@ -28197,7 +28177,7 @@ async fn start_device_auth(
     if let Some(reason) = &reason {
         TextCap::DEVICE_REASON.check(reason)?;
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let device_code = auth::generate_device_code();
     let preset = grant_preset(scope, input.role.is_some() || input.permissions.is_some())
         .map(|preset| preset.name().to_string());
@@ -28280,7 +28260,7 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
         "http"
     };
     let host = headers
-        .get(axum::http::header::HOST)
+        .get(HOST)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("localhost");
     format!("{scheme}://{host}")
@@ -28315,7 +28295,7 @@ async fn poll_device_token(
         .device_code
         .filter(|code| !code.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("device_code is required"))?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let mut raw_token = String::new();
     let poll = public
         .poll_device_auth(&auth::hash_device_code(device_code.trim()), now, |row| {
@@ -28761,7 +28741,7 @@ async fn device_lookup(
     Form(form): Form<DeviceCodeForm>,
 ) -> Result<Response, AppError> {
     require_cookie_auth(&user)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let network = client.network();
     if state.device_lockout.locked(network, now) {
         return Ok(device_locked_page());
@@ -28846,7 +28826,7 @@ fn device_decide(
 ) -> Result<Response, AppError> {
     let Decider { db, user, network } = *decider;
     require_cookie_auth(user)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
 
     // The lockout covers approve and deny too, so codes cannot be guessed
     // here instead of on the code form.
@@ -29168,7 +29148,7 @@ impl FromRequestParts<AppState> for FreshSession {
         if matches!(state.sign_in, SignIn::None(_)) {
             return Ok(Self);
         }
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let fresh = match auth::session_token_from_headers(&parts.headers) {
             Some(token) => state
                 .public()
@@ -29262,9 +29242,7 @@ async fn create_api_token(
         );
     }
     let expires_at = match input.expires_in_days {
-        Some(days) if days > 0 => {
-            Some(chrono::Utc::now().timestamp() + days.min(3650) * SECONDS_PER_DAY)
-        }
+        Some(days) if days > 0 => Some(Utc::now().timestamp() + days.min(3650) * SECONDS_PER_DAY),
         _ => None,
     };
     let boards = submitted_boards(&account, input.boards)?;
@@ -29788,7 +29766,7 @@ async fn list_api_tokens(
 ) -> Result<Json<Vec<ApiTokenView>>, AppError> {
     require_cookie_auth(&user)?;
     let tokens = account.list_api_tokens().map_err(AppError::from)?;
-    let now = chrono::Utc::now().timestamp();
+    let now = Utc::now().timestamp();
     let include_expired = query.include_expired.unwrap_or(false);
     Ok(Json(
         tokens
@@ -30696,7 +30674,7 @@ fn timer_status_view(
                     pomodoro_count,
                 });
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = Utc::now().timestamp();
             let remaining_seconds = timer.duration_secs.map(|dur| {
                 let elapsed = now - timer.started_at;
                 (dur as i64 - elapsed).max(0)
@@ -30817,7 +30795,7 @@ async fn timer_start(
     let timer = ActiveTimer {
         task_id: input.task_id,
         mode,
-        started_at: chrono::Utc::now().timestamp(),
+        started_at: Utc::now().timestamp(),
         duration_secs,
     };
     db.set_active_timer(&timer).map_err(AppError::from)?;
@@ -31008,7 +30986,7 @@ fn timer_running_on(db: &AccountDb, id: &str) -> Result<Option<ActiveTimer>, App
 /// Returns the RFC3339 start of `timer`'s session.
 fn timer_started_at(timer: &ActiveTimer) -> String {
     DateTime::from_timestamp(timer.started_at, 0)
-        .unwrap_or_else(chrono::Utc::now)
+        .unwrap_or_else(Utc::now)
         .to_rfc3339()
 }
 
@@ -31038,7 +31016,7 @@ fn record_timer_session(
         created_by,
         actor,
     } = session;
-    let elapsed = (chrono::Utc::now().timestamp() - timer.started_at).max(0);
+    let elapsed = (Utc::now().timestamp() - timer.started_at).max(0);
     if elapsed < MIN_SESSION_SECS {
         return Ok(None);
     }
@@ -31263,7 +31241,7 @@ async fn timer_today(
                 .unwrap_or(entry.started_at.clone());
             let ended_display = DateTime::parse_from_rfc3339(&entry.started_at)
                 .map(|dt| {
-                    (dt + chrono::Duration::seconds(entry.duration_seconds()))
+                    (dt + Duration::seconds(entry.duration_seconds()))
                         .with_timezone(&Local)
                         .format(clock)
                         .to_string()
@@ -33037,9 +33015,12 @@ mod wrapped_marker_tests {
 #[cfg(test)]
 mod tests {
     use askama::Template;
-    use axum::http::{Method, StatusCode};
+    use axum::http::{HeaderMap, Method, Request, StatusCode};
     use base64::Engine as _;
-    use chrono::{DateTime, Duration, Local, NaiveDate, Offset as _, TimeZone as _, Timelike, Utc};
+    use chrono::{
+        DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Offset as _,
+        SecondsFormat, TimeZone as _, Timelike, Utc,
+    };
     use chrono_tz::America::New_York;
     use chrono_tz::Europe::London;
     use tower::ServiceExt;
@@ -33527,11 +33508,11 @@ mod tests {
     /// `hour`:00 on the given day in the zone the formatters render in (the host's), as RFC3339, so
     /// expectations hold in any host zone.
     fn local_at(year: i32, month: u32, day: u32, hour: u32) -> String {
-        let date = chrono::NaiveDate::from_ymd_opt(year, month, day).expect("valid date");
+        let date = NaiveDate::from_ymd_opt(year, month, day).expect("valid date");
         local_on(date, hour)
     }
 
-    fn local_on(date: chrono::NaiveDate, hour: u32) -> String {
+    fn local_on(date: NaiveDate, hour: u32) -> String {
         let at = date.and_hms_opt(hour, 0, 0).expect("valid time");
         Local
             .from_local_datetime(&at)
@@ -33553,7 +33534,7 @@ mod tests {
         let col = db.create_column(&board, "Todo", None).expect("column");
         let task = db.create_task(&col, None, "Work", 1, None).expect("task");
         let account = db.account(&AccountId::ownerless());
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let pomodoro = |task_id: Option<&str>, elapsed: i64| ActiveTimer {
             task_id: task_id.map(str::to_string),
             mode: TimerMode::Pomodoro,
@@ -33629,7 +33610,7 @@ mod tests {
         let path = dir.path().join("timer.redb");
         let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let account = db.account(&AccountId::ownerless());
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         let pomodoro = |elapsed: i64| ActiveTimer {
             task_id: None,
             mode: TimerMode::Pomodoro,
@@ -33707,7 +33688,7 @@ mod tests {
             status.pomodoro_count
         };
 
-        log(midnight - chrono::Duration::seconds(60), 1500);
+        log(midnight - Duration::seconds(60), 1500);
         assert_eq!(count(), 0, "began yesterday, ended today");
         log(midnight, 1500);
         assert_eq!(count(), 1, "began today");
@@ -33717,9 +33698,9 @@ mod tests {
     /// the row was stored with.
     #[test]
     fn day_in_should_bucket_by_the_given_zone() {
-        let chicago = chrono::FixedOffset::west_opt(5 * 3600).expect("offset");
-        let utc = chrono::FixedOffset::east_opt(0).expect("offset");
-        let day = |s: &str, tz: &chrono::FixedOffset| crate::db::day_in(s, tz);
+        let chicago = FixedOffset::west_opt(5 * 3600).expect("offset");
+        let utc = FixedOffset::east_opt(0).expect("offset");
+        let day = |s: &str, tz: &FixedOffset| crate::db::day_in(s, tz);
         assert_eq!(
             day("2026-10-17T00:30:00+00:00", &chicago).as_deref(),
             Some("2026-10-16")
@@ -33790,7 +33771,7 @@ mod tests {
         let col = db.create_column(&board, "Todo", None).expect("column");
         let task = db.create_task(&col, None, "Work", 1, None).expect("task");
         let account = db.account(&AccountId::ownerless());
-        let two_days_ago = chrono::Utc::now().timestamp() - 2 * 24 * 3600;
+        let two_days_ago = Utc::now().timestamp() - 2 * 24 * 3600;
         let timer = |mode, duration_secs| ActiveTimer {
             task_id: Some(task.clone()),
             mode,
@@ -34054,14 +34035,14 @@ mod tests {
 
         let response = app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri("/api/v1/version")
                     .body(axum::body::Body::empty())
                     .expect("request"),
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
 
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
@@ -34100,9 +34081,7 @@ mod tests {
             let uri = uri.clone();
             let cookie = format!("session={session}");
             async move {
-                let mut request = axum::http::Request::builder()
-                    .uri(uri)
-                    .header("cookie", cookie);
+                let mut request = Request::builder().uri(uri).header("cookie", cookie);
                 if let Some(encoding) = encoding {
                     request = request.header("accept-encoding", encoding);
                 }
@@ -34110,7 +34089,7 @@ mod tests {
                     .oneshot(request.body(axum::body::Body::empty()).expect("request"))
                     .await
                     .expect("oneshot");
-                assert_eq!(response.status(), axum::http::StatusCode::OK);
+                assert_eq!(response.status(), StatusCode::OK);
                 let encoded = response.headers().get("content-encoding").cloned();
                 let body = axum::body::to_bytes(response.into_body(), BODY_LIMIT_BYTES)
                     .await
@@ -34258,7 +34237,7 @@ mod tests {
         let response = fx
             .app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri(format!("/api/boards/{}/columns", fx.board_id))
                     .header("cookie", &fx.cookie)
                     .body(axum::body::Body::empty())
@@ -34266,7 +34245,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let columns = json_body(response).await.as_array().expect("array").clone();
         assert_eq!(columns.len(), 2);
         let wip = &columns[0];
@@ -34290,7 +34269,7 @@ mod tests {
         let response = fx
             .app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .method("POST")
                     .uri("/api/tasks")
                     .header("cookie", &fx.cookie)
@@ -34301,7 +34280,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+        assert_eq!(response.status(), StatusCode::CREATED);
         let value = json_body(response).await;
         let id = value["id"].as_str().expect("id string");
         assert!(!id.is_empty());
@@ -34317,7 +34296,7 @@ mod tests {
         let response = fx
             .app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .method("POST")
                     .uri("/api/tasks")
                     .header("cookie", &fx.cookie)
@@ -34327,7 +34306,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), BODY_LIMIT_BYTES)
             .await
             .expect("body");
@@ -34374,7 +34353,7 @@ mod tests {
             .app
             .clone()
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .method("POST")
                     .uri("/api/tasks")
                     .header("cookie", &fx.cookie)
@@ -34391,7 +34370,7 @@ mod tests {
             .to_string();
 
         let post_comment = |body: serde_json::Value| {
-            axum::http::Request::builder()
+            Request::builder()
                 .method("POST")
                 .uri(format!("/api/tasks/{task_id}/comments"))
                 .header("cookie", &fx.cookie)
@@ -34407,7 +34386,7 @@ mod tests {
             .oneshot(post_comment(serde_json::json!({"body": "First"})))
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["author"], "admin");
 
         // With author: the display name wins
@@ -34425,7 +34404,7 @@ mod tests {
         let response = fx
             .app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri(format!("/api/tasks/{task_id}/comments"))
                     .header("cookie", &fx.cookie)
                     .body(axum::body::Body::empty())
@@ -34433,7 +34412,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let comments = json_body(response).await.as_array().expect("array").clone();
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[0]["body"], "First");
@@ -34446,7 +34425,7 @@ mod tests {
     #[tokio::test]
     async fn cross_origin_cookie_writes_should_be_refused() {
         let (_dir, fx) = kf221_fixture();
-        let mint = axum::http::Request::builder()
+        let mint = Request::builder()
             .method("POST")
             .uri("/api/v1/auth/tokens")
             .header("cookie", &fx.cookie)
@@ -34456,13 +34435,13 @@ mod tests {
             ))
             .expect("request");
         let minted = fx.app.clone().oneshot(mint).await.expect("oneshot");
-        assert_eq!(minted.status(), axum::http::StatusCode::OK);
+        assert_eq!(minted.status(), StatusCode::OK);
         let bearer = json_body(minted).await["raw_token"]
             .as_str()
             .expect("raw_token")
             .to_string();
         let rename = |credential: (&str, String), extra: &[(&str, &str)]| {
-            let mut builder = axum::http::Request::builder()
+            let mut builder = Request::builder()
                 .method("PATCH")
                 .uri(format!("/api/columns/{}", fx.col_wip))
                 .header("host", "127.0.0.1:3357")
@@ -34489,7 +34468,7 @@ mod tests {
         ];
         for extra in allowed {
             let response = send(rename(cookie(), extra)).await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{extra:?}");
+            assert_eq!(response.status(), StatusCode::OK, "{extra:?}");
         }
 
         let refused: [&[(&str, &str)]; 6] = [
@@ -34508,11 +34487,7 @@ mod tests {
         ];
         for extra in refused {
             let response = send(rename(cookie(), extra)).await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::FORBIDDEN,
-                "{extra:?}"
-            );
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{extra:?}");
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
                 .expect("body");
@@ -34525,11 +34500,11 @@ mod tests {
             &[("sec-fetch-site", "cross-site"), ("origin", "null")],
         ))
         .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
 
         // The passkey sign-in gets the same check (login CSRF)
         let sign_in = |extra: &[(&str, &str)]| {
-            let mut builder = axum::http::Request::builder()
+            let mut builder = Request::builder()
                 .method("POST")
                 .uri("/api/v1/auth/sign-in/options")
                 .header("host", "127.0.0.1:3357")
@@ -34540,9 +34515,9 @@ mod tests {
             builder.body(axum::body::Body::from("{}")).expect("request")
         };
         let response = send(sign_in(&[("origin", "http://127.0.0.1:3999")])).await;
-        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let response = send(sign_in(&[("sec-fetch-site", "same-origin")])).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     /// An app over a database file the test can byte-compare, with an admin session cookie and one
@@ -34583,7 +34558,7 @@ mod tests {
 
     impl Kf420Fixture {
         async fn send(&self, method: &str, uri: &str, site: &str) -> axum::response::Response {
-            let request = axum::http::Request::builder()
+            let request = Request::builder()
                 .method(method)
                 .uri(uri)
                 .header("host", "127.0.0.1:3357")
@@ -34604,7 +34579,7 @@ mod tests {
         }
 
         async fn send_json(&self, method: &str, uri: &str, body: &str) -> axum::response::Response {
-            let request = axum::http::Request::builder()
+            let request = Request::builder()
                 .method(method)
                 .uri(uri)
                 .header("host", "127.0.0.1:3357")
@@ -34624,7 +34599,7 @@ mod tests {
     async fn timer_stop_should_accept_a_stale_session_id_without_an_active_timer() {
         let fx = kf420_fixture();
         let response = fx.post_json("/api/timer/stop", r#"{"session_id":7}"#).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["already_stopped"], true);
     }
 
@@ -34634,14 +34609,14 @@ mod tests {
     async fn timer_stop_should_treat_an_already_stopped_session_as_success() {
         let fx = kf420_fixture();
         let response = fx.post_json("/api/timer/stop", "{}").await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = fx
             .post_json("/api/timer/stop", r#"{"started_at":100}"#)
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["already_stopped"], true);
 
-        let started_at = chrono::Utc::now().timestamp() - 30;
+        let started_at = Utc::now().timestamp() - 30;
         let timer = ActiveTimer {
             task_id: None,
             mode: TimerMode::Stopwatch,
@@ -34669,7 +34644,7 @@ mod tests {
         let timer = ActiveTimer {
             task_id: None,
             mode: TimerMode::Stopwatch,
-            started_at: chrono::Utc::now().timestamp() - 90,
+            started_at: Utc::now().timestamp() - 90,
             duration_secs: None,
         };
         fx.db.set_active_timer(&fx.user_id, &timer).expect("timer");
@@ -34709,16 +34684,16 @@ mod tests {
         let before = fx.file();
         for method in ["GET", "HEAD"] {
             let response = fx.send(method, &uri, "cross-site").await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{method}");
+            assert_eq!(response.status(), StatusCode::OK, "{method}");
         }
         let response = fx.send("GET", &uri, "same-origin").await;
         assert_eq!(json_body(response).await["feeds"], serde_json::json!([]));
         let response = fx.send("POST", &uri, "cross-site").await;
-        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(fx.file() == before, "no request so far may write");
 
         let response = fx.post_json(&uri, r#"{"label":"Phone"}"#).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let created = json_body(response).await;
         assert_eq!(created["label"], "Phone");
         assert!(
@@ -34746,7 +34721,7 @@ mod tests {
             let response = fx
                 .post_json(&uri, &format!(r#"{{"label":"{label}"}}"#))
                 .await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{label}");
+            assert_eq!(response.status(), StatusCode::OK, "{label}");
             feeds.push(json_body(response).await);
         }
         assert_ne!(feeds[0]["path"], feeds[1]["path"]);
@@ -34757,14 +34732,14 @@ mod tests {
         for feed in &feeds {
             let path = feed["path"].as_str().expect("path");
             let response = fx.send("GET", path, "cross-site").await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
         }
 
         let gone = format!("{uri}/{}", feeds[0]["id"].as_str().expect("id"));
         let response = fx.send("DELETE", &gone, "same-origin").await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = fx.send("DELETE", &gone, "same-origin").await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = fx
             .send(
                 "GET",
@@ -34772,7 +34747,7 @@ mod tests {
                 "cross-site",
             )
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = fx
             .send(
                 "GET",
@@ -34780,7 +34755,7 @@ mod tests {
                 "cross-site",
             )
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = fx.send("GET", &uri, "same-origin").await;
         assert_eq!(
             json_body(response).await["feeds"],
@@ -34797,20 +34772,16 @@ mod tests {
             let response = fx
                 .post_json(&uri, &format!(r#"{{"label":"{label}"}}"#))
                 .await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::BAD_REQUEST,
-                "{label:?}"
-            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label:?}");
         }
         for n in 0..MAX_BOARD_FEEDS {
             let response = fx
                 .post_json(&uri, &format!(r#"{{"label":"Feed {n}"}}"#))
                 .await;
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "feed {n}");
+            assert_eq!(response.status(), StatusCode::OK, "feed {n}");
         }
         let response = fx.post_json(&uri, r#"{"label":"One more"}"#).await;
-        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     /// A board's older single feed token still serves, shows in the list as a feed, and deleting
@@ -34826,7 +34797,7 @@ mod tests {
         let response = fx
             .send("GET", "/api/calendar-feed/old-token.ics", "cross-site")
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let uri = format!("/api/boards/{}/calendar-feeds", fx.board_id);
         let response = fx.send("GET", &uri, "same-origin").await;
         let listed = json_body(response).await;
@@ -34836,11 +34807,11 @@ mod tests {
         );
         let gone = format!("{uri}/{}", listed["feeds"][0]["id"].as_str().expect("id"));
         let response = fx.send("DELETE", &gone, "same-origin").await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = fx
             .send("GET", "/api/calendar-feed/old-token.ics", "cross-site")
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     /// A report bookmark stores its filter values with a name and two flags.
@@ -34856,7 +34827,7 @@ mod tests {
             "filters": {"user": "unassigned", "labels": ["a", "b"]},
         });
         let response = fx.post_json(&uri, &body.to_string()).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let saved = json_body(response).await;
         assert_eq!(saved["name"], "Sprint");
         assert_eq!(saved["shared"], true);
@@ -34876,7 +34847,7 @@ mod tests {
         let response = fx
             .send_json("PATCH", &one, r#"{"name":"Renamed","shortcut":false}"#)
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let edited = json_body(response).await;
         assert_eq!(edited["name"], "Renamed");
         assert_eq!(edited["shortcut"], false);
@@ -34892,11 +34863,11 @@ mod tests {
         );
 
         let response = fx.send("DELETE", &one, "same-origin").await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let response = fx.send("DELETE", &one, "same-origin").await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = fx.send_json("PATCH", &one, r#"{"name":"Late"}"#).await;
-        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = fx.send("GET", &uri, "same-origin").await;
         assert_eq!(
             json_body(response).await["bookmarks"],
@@ -34915,7 +34886,7 @@ mod tests {
             "filters": {"history-event-filter": "changed", "history-user-filter": "ann"},
         });
         let response = fx.post_json(&uri, &body.to_string()).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let saved = json_body(response).await;
         assert_eq!(saved["report"], "history");
         let response = fx.send("GET", &uri, "same-origin").await;
@@ -34943,25 +34914,17 @@ mod tests {
         ];
         for body in bad {
             let response = fx.post_json(&uri, &body.to_string()).await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::BAD_REQUEST,
-                "{body}"
-            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
         }
         for n in 0..MAX_REPORT_BOOKMARKS {
             let body = serde_json::json!({"report": "throughput", "name": format!("B{n}")});
             let response = fx.post_json(&uri, &body.to_string()).await;
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::OK,
-                "bookmark {n}"
-            );
+            assert_eq!(response.status(), StatusCode::OK, "bookmark {n}");
         }
         let response = fx
             .post_json(&uri, r#"{"report":"throughput","name":"More"}"#)
             .await;
-        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     /// Deleting a task (or its board) stops a timer running on it, and a status read never writes,
@@ -34972,7 +34935,7 @@ mod tests {
         let timer_on = |task_id: &str| ActiveTimer {
             task_id: Some(task_id.to_string()),
             mode: TimerMode::Pomodoro,
-            started_at: chrono::Utc::now().timestamp(),
+            started_at: Utc::now().timestamp(),
             duration_secs: Some(1500),
         };
         let column = fx
@@ -35031,7 +34994,7 @@ mod tests {
                 &ActiveTimer {
                     task_id: Some("gone".to_string()),
                     mode: TimerMode::Pomodoro,
-                    started_at: chrono::Utc::now().timestamp() - 360,
+                    started_at: Utc::now().timestamp() - 360,
                     duration_secs: Some(1500),
                 },
             )
@@ -35057,7 +35020,7 @@ mod tests {
                 &ActiveTimer {
                     task_id: None,
                     mode: TimerMode::Stopwatch,
-                    started_at: chrono::Utc::now().timestamp() - 360,
+                    started_at: Utc::now().timestamp() - 360,
                     duration_secs: None,
                 },
             )
@@ -35083,7 +35046,7 @@ mod tests {
                 &ActiveTimer {
                     task_id: Some("gone".to_string()),
                     mode: TimerMode::ShortBreak,
-                    started_at: chrono::Utc::now().timestamp() - 360,
+                    started_at: Utc::now().timestamp() - 360,
                     duration_secs: Some(300),
                 },
             )
@@ -35122,7 +35085,7 @@ mod tests {
         );
         let stored = || serde_json::to_value(db.column(&column_id).expect("get")).expect("json");
         let patch = |body: &'static str| {
-            axum::http::Request::builder()
+            Request::builder()
                 .method("PATCH")
                 .uri(format!("/api/columns/{column_id}"))
                 .header("cookie", &cookie)
@@ -35138,11 +35101,7 @@ mod tests {
             r#"{"description":"changed","name":"   "}"#,
         ] {
             let response = app.clone().oneshot(patch(body)).await.expect("oneshot");
-            assert_eq!(
-                response.status(),
-                axum::http::StatusCode::BAD_REQUEST,
-                "{body}"
-            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(stored(), before, "{body} must not write");
         }
 
@@ -35153,7 +35112,7 @@ mod tests {
             ))
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let after = db.column(&column_id).expect("get").expect("column");
         assert_eq!(after.name, "Doing");
         assert_eq!(after.wip_limit, None);
@@ -35227,7 +35186,7 @@ mod tests {
             .with_timezone(&Local);
         assert_eq!(dt.format("%Y-%m-%d").to_string(), "2026-09-30");
         assert_eq!((dt.hour(), dt.minute(), dt.second()), (17, 0, 0));
-        let morning = chrono::NaiveTime::from_hms_opt(8, 30, 0).expect("time");
+        let morning = NaiveTime::from_hms_opt(8, 30, 0).expect("time");
         let norm = normalize_due_input("2026-09-30", morning).expect("valid");
         let dt = DateTime::parse_from_rfc3339(&norm)
             .expect("RFC3339")
@@ -35301,12 +35260,12 @@ mod tests {
     /// overdue, and a card due yesterday is.
     #[test]
     fn is_overdue_should_compare_full_timestamp_not_date() {
-        let future = (Local::now() + chrono::Duration::hours(2)).to_rfc3339();
+        let future = (Local::now() + Duration::hours(2)).to_rfc3339();
         assert!(
             !is_overdue(Some(&future), false),
             "due in 2h is not overdue"
         );
-        let past = (Local::now() - chrono::Duration::hours(26)).to_rfc3339();
+        let past = (Local::now() - Duration::hours(26)).to_rfc3339();
         assert!(is_overdue(Some(&past), false), "due yesterday is overdue");
         assert!(
             !is_overdue(Some(&past), true),
@@ -35315,7 +35274,7 @@ mod tests {
         assert!(!is_overdue(None, false), "no due date is never overdue");
 
         // A due at the end of today is not overdue until the day ends
-        let end_of_day = chrono::NaiveTime::from_hms_opt(23, 59, 59).expect("time");
+        let end_of_day = NaiveTime::from_hms_opt(23, 59, 59).expect("time");
         let today_end =
             normalize_due_input(&Local::now().format("%Y-%m-%d").to_string(), end_of_day)
                 .expect("valid");
@@ -35343,8 +35302,8 @@ mod tests {
         assert_eq!(format_relative_day(&midnight), "Today");
 
         // Yesterday keeps the absolute rendering
-        let yesterday = (Local::now() - chrono::Duration::days(1)).to_rfc3339();
-        let expected = (Local::now() - chrono::Duration::days(1))
+        let yesterday = (Local::now() - Duration::days(1)).to_rfc3339();
+        let expected = (Local::now() - Duration::days(1))
             .format("%b %d")
             .to_string();
         assert_eq!(format_relative_day(&yesterday), expected);
@@ -36029,13 +35988,13 @@ mod tests {
             serde_json::json!({ "name": "Kept card", "swimlane_id": first }),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let (status, _) = create_task_json(
             &fx,
             serde_json::json!({ "name": "Frozen card", "swimlane_id": second }),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let board = format!("/b/{}", fx.board_id);
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert!(page.contains("Frozen card"), "an open lane shows its card");
@@ -36048,7 +36007,7 @@ mod tests {
             Some(serde_json::json!({"archived": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert!(page.contains("Kept card"), "the other lane keeps its card");
         assert!(!page.contains("Frozen card"), "the archived card is gone");
@@ -36077,7 +36036,7 @@ mod tests {
             Some(serde_json::json!({"archived": false})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert!(
             page.contains("Frozen card"),
@@ -36181,8 +36140,8 @@ mod tests {
         method: &str,
         uri: &str,
         json: Option<serde_json::Value>,
-    ) -> (axum::http::StatusCode, String) {
-        let mut builder = axum::http::Request::builder()
+    ) -> (StatusCode, String) {
+        let mut builder = Request::builder()
             .method(method)
             .uri(uri)
             .header("cookie", &fx.cookie)
@@ -36212,7 +36171,7 @@ mod tests {
     async fn create_task_json(
         fx: &Kf221Fixture,
         extra: serde_json::Value,
-    ) -> (axum::http::StatusCode, serde_json::Value) {
+    ) -> (StatusCode, serde_json::Value) {
         let mut body = serde_json::json!({"column_id": fx.col_wip, "name": "Task", "force": true});
         if let (Some(target), Some(fields)) = (body.as_object_mut(), extra.as_object()) {
             target.extend(fields.clone());
@@ -36250,7 +36209,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let meta = serde_json::json!({"agentctl": {"create_id": "c1"}, "gone": null});
         let (status, task) = create_task_json(&fx, serde_json::json!({ "metadata": meta })).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let want = serde_json::json!({"agentctl": {"create_id": "c1"}});
         assert_eq!(task["metadata"], want);
         let id = task["id"].as_str().expect("id");
@@ -36271,7 +36230,7 @@ mod tests {
             serde_json::json!({}),
         ] {
             let (status, task) = create_task_json(&fx, extra).await;
-            assert_eq!(status, axum::http::StatusCode::CREATED);
+            assert_eq!(status, StatusCode::CREATED);
             assert!(task["metadata"].is_null(), "{task}");
         }
     }
@@ -36283,7 +36242,7 @@ mod tests {
         let padding = "x".repeat(Db::MAX_METADATA_BYTES + 1);
         let body = serde_json::json!({"padding": padding, "metadata": null});
         let (status, task) = create_task_json(&fx, body).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         assert!(task["metadata"].is_null(), "{task}");
     }
 
@@ -36299,12 +36258,12 @@ mod tests {
             Some(serde_json::json!({"column_id": fx.col_wip, "name": "T", "metadata": [1]})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(text.contains("metadata must be a JSON object"), "{text}");
 
         let big = "x".repeat(Db::MAX_METADATA_BYTES);
         let (status, _) = create_task_json(&fx, serde_json::json!({"metadata": {"k": big}})).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(fx.db.all_tasks().expect("tasks").len(), before);
     }
 
@@ -36322,7 +36281,7 @@ mod tests {
         let config = format!("/api/boards/{}/config", fx.board_id);
         let at_top = serde_json::json!({ "new_tasks_at_top": true });
         let (status, body) = send(&fx, "PUT", &config, Some(at_top)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(
             body.contains("\"new_tasks_at_top\":true"),
             "config echoes the setting"
@@ -36356,7 +36315,7 @@ mod tests {
                 "task_id": task["id"], "date": "2026-10-16", "from": from, "to": to,
             });
             let (status, text) = send(&fx, "POST", "/api/time/manual", Some(body)).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
         }
         for (task, minutes) in [(&a, 30), (&b, 45)] {
             let id = task["id"].as_str().expect("id");
@@ -36373,22 +36332,22 @@ mod tests {
     async fn attachment_upload_should_accept_files_up_to_five_mib() {
         let (_dir, fx) = kf221_fixture();
         let (status, task) = create_task_json(&fx, serde_json::json!({})).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let uri = format!(
             "/api/tasks/{}/attachments",
             task["id"].as_str().expect("id")
         );
         let max = Db::MAX_JSON_ATTACHMENT_BYTES as usize;
         for (size, expected) in [
-            (TEST_ATTACHMENT_3_MIB_BYTES, axum::http::StatusCode::OK),
-            (max, axum::http::StatusCode::OK),
-            (max + 1, axum::http::StatusCode::BAD_REQUEST),
+            (TEST_ATTACHMENT_3_MIB_BYTES, StatusCode::OK),
+            (max, StatusCode::OK),
+            (max + 1, StatusCode::BAD_REQUEST),
         ] {
             let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; size]);
             let body = serde_json::json!({"name": format!("big{size}.bin"), "data": data});
             let (status, text) = send(&fx, "POST", &uri, Some(body)).await;
             assert_eq!(status, expected, "{size} bytes: {text}");
-            if expected == axum::http::StatusCode::BAD_REQUEST {
+            if expected == StatusCode::BAD_REQUEST {
                 assert!(text.contains("5 MiB") && text.contains("50 MiB"), "{text}");
             }
         }
@@ -36403,7 +36362,7 @@ mod tests {
         let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
         let target = serde_json::json!({ "due_target_column_id": fx.col_done });
         let (status, text) = send(&fx, "PATCH", &uri, Some(target.clone())).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         assert!(text.contains("due_target_column_id"), "{text}");
         assert_eq!(
             get_json(&fx, &uri).await["due_target_column_id"],
@@ -36415,7 +36374,7 @@ mod tests {
             "due_target_column_id": fx.col_done,
         });
         let (status, text) = send(&fx, "PATCH", &uri, Some(both)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(
             get_json(&fx, &uri).await["due_target_column_id"],
             fx.col_done.as_str()
@@ -36434,17 +36393,13 @@ mod tests {
             Some(serde_json::json!({"key": "stage", "label": "Stage", "kind": "number"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let field: serde_json::Value = serde_json::from_str(&text).expect("json");
         let uri = format!("/api/fields/{}", field["id"].as_str().expect("id"));
         for (name, value) in [("kind", "text"), ("key", "other"), ("owner", "system")] {
             let patch = serde_json::json!({ "label": "Changed", name: value });
             let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(
-                status,
-                axum::http::StatusCode::BAD_REQUEST,
-                "{name}: {text}"
-            );
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
             assert!(text.contains(name), "{text}");
         }
         let fields = get_json(&fx, &format!("/api/boards/{}/fields", fx.board_id)).await;
@@ -36457,7 +36412,7 @@ mod tests {
             Some(serde_json::json!({"label": "Renamed"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
     }
 
     /// The new-board page limits the name to 100 characters, counted as the server counts them, not
@@ -36466,7 +36421,7 @@ mod tests {
     async fn new_board_page_should_limit_the_name_to_100_characters() {
         let (_dir, fx) = kf221_fixture();
         let (status, html) = send(&fx, "GET", "/boards/new", None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let input = html
             .split("<input")
             .find(|tag| tag.contains("id=\"nb-name\""))
@@ -36483,7 +36438,7 @@ mod tests {
     async fn new_board_page_should_group_the_layouts_by_category_with_column_previews() {
         let (_dir, fx) = kf221_fixture();
         let (status, html) = send(&fx, "GET", "/boards/new", None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         for category in chip_labels() {
             assert!(
                 html.contains(&format!("data-nb-chip=\"{category}\"")),
@@ -36581,7 +36536,7 @@ mod tests {
         for page in ["cycle-lead", "time-in-column"] {
             let uri = format!("/b/{}/{page}", fx.board_id);
             let (status, html) = send(&fx, "GET", &uri, None).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{page}: {html}");
+            assert_eq!(status, StatusCode::OK, "{page}: {html}");
             for id in [
                 "edit-entry-overlay",
                 "mt-error-overlay",
@@ -36599,7 +36554,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let uri = format!("/b/{}/time-in-column", fx.board_id);
         let (status, html) = send(&fx, "GET", &uri, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{html}");
+        assert_eq!(status, StatusCode::OK, "{html}");
         assert!(html.contains("data-page-init=\"TimeInColumnPage\""));
         assert!(html.contains("bshell tic-page"));
         assert!(html.contains("bshell-report"));
@@ -36622,7 +36577,7 @@ mod tests {
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
         }
         let (status, _) = send(&fx, "GET", "/b/missing/time-in-column", None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -36630,7 +36585,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let uri = format!("/b/{}/timeline", fx.board_id);
         let (status, html) = send(&fx, "GET", &uri, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{html}");
+        assert_eq!(status, StatusCode::OK, "{html}");
         for needle in [
             "data-page-init=\"TimelinePage\"",
             "id=\"tlp-canvas\"",
@@ -36642,9 +36597,9 @@ mod tests {
             assert!(html.contains(needle), "{needle}");
         }
         let (status, _) = send(&fx, "GET", "/b/missing/timeline", None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, board) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(board.contains("data-bm=\"timeline\""));
     }
 
@@ -36678,12 +36633,12 @@ mod tests {
                 })),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::CREATED, "{text}");
+            assert_eq!(status, StatusCode::CREATED, "{text}");
             let created: serde_json::Value = serde_json::from_str(&text).expect("json");
             let uri = format!("/api/tasks/{}", created["id"].as_str().expect("id"));
             let patch = serde_json::json!({ "due_target_column_id": target });
             let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
         }
         let (_, saved) = send(
             &fx,
@@ -36739,7 +36694,7 @@ mod tests {
     async fn concurrent_timer_starts_should_pair_timer_and_session() {
         let (_dir, fx) = kf221_fixture();
         let start = |app: axum::Router, cookie: String, mode: &'static str| async move {
-            let request = axum::http::Request::builder()
+            let request = Request::builder()
                 .method("POST")
                 .uri("/api/timer/start")
                 .header("cookie", cookie)
@@ -36758,7 +36713,7 @@ mod tests {
                     &ActiveTimer {
                         task_id: None,
                         mode: TimerMode::Stopwatch,
-                        started_at: chrono::Utc::now().timestamp() - 60,
+                        started_at: Utc::now().timestamp() - 60,
                         duration_secs: None,
                     },
                 )
@@ -36827,15 +36782,15 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         create_task_json(&fx, serde_json::json!({})).await;
         let (status, all) = send(&fx, "GET", "/api/tasks", None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         for blank in ["%20", "", "%20%20"] {
             let (status, text) =
                 send(&fx, "GET", &format!("/api/tasks?board_id={blank}"), None).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{blank:?}: {text}");
+            assert_eq!(status, StatusCode::OK, "{blank:?}: {text}");
             assert_eq!(text, all, "{blank:?}");
         }
         let (status, _) = send(&fx, "GET", "/api/tasks?board_id=nope", None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     /// Every accepted format normalizes to RFC3339, and garbage and out-of-range values are errors.
@@ -36956,7 +36911,7 @@ mod tests {
             DateTime::parse_from_rfc3339(&due)
                 .expect("RFC3339")
                 .with_timezone(&Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
         })
     }
 
@@ -37048,8 +37003,8 @@ mod tests {
         let loaded = ["2026-07-01 12:00:00", "2026-01-01 12:00:00"]
             .iter()
             .all(|at| {
-                let utc = chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S")
-                    .expect("probe instant");
+                let utc =
+                    NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S").expect("probe instant");
                 Local.offset_from_utc_datetime(&utc).fix()
                     == zone.offset_from_utc_datetime(&utc).fix()
             });
@@ -37078,7 +37033,7 @@ mod tests {
             serde_json::json!({"name": "Bad due", "due_at": "next tuesday"}),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         let (_, tasks) = send(&fx, "GET", "/api/tasks", None).await;
         assert!(!tasks.contains("Bad due"), "rejected POST created no task");
 
@@ -37087,7 +37042,7 @@ mod tests {
             serde_json::json!({"name": "Good due", "due_at": "2026-10-20 17:00"}),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
         let (_, detail) = send(&fx, "GET", &uri, None).await;
         let detail: serde_json::Value = serde_json::from_str(&detail).expect("json");
@@ -37097,7 +37052,7 @@ mod tests {
         for bad in ["garbage", "2026-13-45"] {
             let patch = serde_json::json!({"name": "Renamed", "due_at": bad});
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
         let (_, detail) = send(&fx, "GET", &uri, None).await;
         let detail: serde_json::Value = serde_json::from_str(&detail).expect("json");
@@ -37122,7 +37077,7 @@ mod tests {
             Some(serde_json::json!({"name": "Bad", "due_at": "garbage"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
 
         let (status, text) = send(
             &fx,
@@ -37131,7 +37086,7 @@ mod tests {
             Some(serde_json::json!({"name": "Step", "due_at": "2026-10-20 17:00"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let sub: serde_json::Value = serde_json::from_str(&text).expect("json");
         let stored = sub["due_at"].as_str().expect("due stored").to_string();
         assert!(DateTime::parse_from_rfc3339(&stored).is_ok(), "{stored}");
@@ -37157,7 +37112,7 @@ mod tests {
             Some(serde_json::json!({"due_at": "2026-13-45"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         let (_, text) = send(
             &fx,
             "PATCH",
@@ -37266,7 +37221,7 @@ mod tests {
     /// GETs `uri` through the fixture app and parses the JSON body.
     async fn get_json(fx: &Kf221Fixture, uri: &str) -> serde_json::Value {
         let (status, text) = send(fx, "GET", uri, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "GET {uri}: {text}");
+        assert_eq!(status, StatusCode::OK, "GET {uri}: {text}");
         serde_json::from_str(&text).expect("json")
     }
 
@@ -37280,7 +37235,7 @@ mod tests {
                 body["template_id"] = template.into();
             }
             let (status, text) = send(&fx, "POST", "/api/boards", Some(body)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
             assert!(text.contains("1-100"), "{text}");
         }
         let (status, _) = send(
@@ -37290,7 +37245,7 @@ mod tests {
             Some(serde_json::json!({ "name": "   " })),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         let name = format!("  {}  ", "y".repeat(100));
         let (status, text) = send(
             &fx,
@@ -37299,7 +37254,7 @@ mod tests {
             Some(serde_json::json!({ "name": name })),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let boards = get_json(&fx, "/api/boards").await;
         let names: Vec<&str> = boards
             .as_array()
@@ -37317,7 +37272,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let body = serde_json::json!({ "name": "Plain" });
         let (status, text) = send(&fx, "POST", "/api/boards", Some(body)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let board: serde_json::Value = serde_json::from_str(&text).expect("board json");
         let id = board["id"].as_str().expect("id");
 
@@ -37357,7 +37312,7 @@ mod tests {
             send(&fx, "PATCH", &uri, Some(set)).await;
             assert_eq!(get_json(&fx, &uri).await["due_repeat"], "every week");
             let (status, text) = send(&fx, "PATCH", &uri, Some(clear.clone())).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
             let task = get_json(&fx, &uri).await;
             assert_eq!(task["due_at"], serde_json::Value::Null, "{clear}");
             assert_eq!(task["due_repeat"], serde_json::Value::Null, "{clear}");
@@ -37382,7 +37337,7 @@ mod tests {
         for same in ["2026-10-20T08:00:00.000Z", "2026-10-20T10:00:00+02:00"] {
             let patch = serde_json::json!({"due_at": same});
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
             let task = get_json(&fx, &uri).await;
             assert_eq!(task["due_done"], true, "{same} keeps due_done");
             assert_eq!(
@@ -37427,7 +37382,7 @@ mod tests {
             async move {
                 let response = app
                     .oneshot(
-                        axum::http::Request::builder()
+                        Request::builder()
                             .uri("/api/timer/statistics")
                             .header("cookie", cookie)
                             .body(axum::body::Body::empty())
@@ -37435,7 +37390,7 @@ mod tests {
                     )
                     .await
                     .expect("oneshot");
-                assert_eq!(response.status(), axum::http::StatusCode::OK);
+                assert_eq!(response.status(), StatusCode::OK);
                 json_body(response).await
             }
         };
@@ -37453,7 +37408,7 @@ mod tests {
             &user_id,
             NewTimeEntry {
                 task_id: Some(&task_id),
-                started_at: &chrono::Utc::now().to_rfc3339(),
+                started_at: &Utc::now().to_rfc3339(),
                 minutes: 25,
                 seconds: 25 * 60,
                 note: "",
@@ -37498,7 +37453,7 @@ mod tests {
         let older = done_task_with_date(&fx, "Older", None).await;
         let set = serde_json::json!({ "grouping_date": yesterday });
         let (status, _) = send(&fx, "PATCH", &format!("/api/tasks/{older}"), Some(set)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert_eq!(groups(&page), ["Today", "Yesterday"]);
 
@@ -37588,7 +37543,7 @@ mod tests {
             serde_json::json!({"timeline_start": "2026-10-31", "timeline_end": "2026-11-07"}),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::CREATED, "{task}");
+        assert_eq!(status, StatusCode::CREATED, "{task}");
         let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["timeline_start"], "2026-10-31");
@@ -37597,7 +37552,7 @@ mod tests {
         let patch =
             serde_json::json!({"timeline_start": "2026-11-01", "timeline_end": "2026-11-01"});
         let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["timeline_start"], "2026-11-01");
         assert_eq!(detail["timeline_end"], "2026-11-01");
@@ -37609,7 +37564,7 @@ mod tests {
 
         let patch = serde_json::json!({"timeline_end": "2026-11-09"});
         let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let detail = get_json(&fx, &uri).await;
         assert_eq!(
             detail["timeline_start"], "2026-11-01",
@@ -37623,7 +37578,7 @@ mod tests {
             send(&fx, "PATCH", &uri, Some(set)).await;
             let patch = serde_json::json!({"timeline_start": clear, "timeline_end": clear});
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{clear}");
+            assert_eq!(status, StatusCode::OK, "{clear}");
             let detail = get_json(&fx, &uri).await;
             assert!(
                 detail["timeline_start"].is_null(),
@@ -37645,10 +37600,10 @@ mod tests {
             .expect("object")
             .extend(backwards.as_object().expect("object").clone());
         let (status, created) = create_task_json(&fx, body).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{created}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{created}");
         let lone = serde_json::json!({"timeline_start": "2026-11-07"});
         let (status, created) = create_task_json(&fx, lone).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{created}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{created}");
         let export = get_json(&fx, &format!("/api/boards/{}/export-data", fx.board_id)).await;
         assert!(
             export["tasks"].as_array().expect("tasks").is_empty(),
@@ -37671,7 +37626,7 @@ mod tests {
             serde_json::json!({"name": "Renamed", "timeline_end": "2026-10-30"}),
         ] {
             let (status, text) = send(&fx, "PATCH", &uri, Some(bad.clone())).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}: {text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
         }
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["timeline_start"], "2026-10-31");
@@ -37744,7 +37699,7 @@ mod tests {
             let id = task["id"].as_str().expect("id").to_string();
             let mv = serde_json::json!({"column_id": fx.col_done, "position": 0});
             let (status, _) = send(&fx, "POST", &format!("/api/tasks/{id}/move"), Some(mv)).await;
-            assert_eq!(status, axum::http::StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
             uris.push(format!("/api/tasks/{id}"));
         }
         let groups = |page: &str| -> Vec<String> {
@@ -37761,7 +37716,7 @@ mod tests {
         let yesterday = day_offset_date(-1);
         let set = serde_json::json!({ "grouping_date": yesterday });
         let (status, _) = send(&fx, "PATCH", &uris[0], Some(set)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert_eq!(groups(&page), ["Today", "Yesterday"]);
         let newer = page.find("Newer").expect("Newer card");
@@ -37776,7 +37731,7 @@ mod tests {
             send(&fx, "PATCH", &uris[0], Some(set)).await;
             let patch = serde_json::json!({ "grouping_date": clear });
             let (status, _) = send(&fx, "PATCH", &uris[0], Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
             let task = get_json(&fx, &uris[0]).await;
             assert_eq!(
                 task["grouping_date"],
@@ -37789,7 +37744,7 @@ mod tests {
 
         let bad = serde_json::json!({"grouping_date": "garbage"});
         let (status, _) = send(&fx, "PATCH", &uris[0], Some(bad)).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             get_json(&fx, &uris[0]).await["grouping_date"],
             serde_json::Value::Null
@@ -37819,7 +37774,7 @@ mod tests {
             .with_disk(held_disk(&db)),
         );
         let request = |method: &str, uri: &str, token: Option<&str>| {
-            let mut builder = axum::http::Request::builder()
+            let mut builder = Request::builder()
                 .method(method)
                 .uri(uri)
                 .header("content-type", "application/json");
@@ -37838,10 +37793,7 @@ mod tests {
         let boards = app
             .clone()
             .oneshot(request("GET", "/api/boards", Some(ENV_TOKEN)));
-        assert_eq!(
-            status(boards.await.expect("oneshot")),
-            axum::http::StatusCode::OK
-        );
+        assert_eq!(status(boards.await.expect("oneshot")), StatusCode::OK);
         let created = app
             .clone()
             .oneshot(request("POST", "/api/boards", Some(ENV_TOKEN)));
@@ -37849,28 +37801,25 @@ mod tests {
         let mint = app
             .clone()
             .oneshot(request("POST", "/api/v1/auth/tokens", Some(ENV_TOKEN)));
-        assert_eq!(
-            status(mint.await.expect("oneshot")),
-            axum::http::StatusCode::FORBIDDEN
-        );
+        assert_eq!(status(mint.await.expect("oneshot")), StatusCode::FORBIDDEN);
         let wrong = app
             .clone()
             .oneshot(request("GET", "/api/boards", Some("pomb_wrong")));
         assert_eq!(
             status(wrong.await.expect("oneshot")),
-            axum::http::StatusCode::UNAUTHORIZED
+            StatusCode::UNAUTHORIZED
         );
         let anonymous = app
             .clone()
             .oneshot(request("GET", "/api/boards", None))
             .await
             .expect("oneshot");
-        assert_eq!(anonymous.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let page = app
             .oneshot(request("GET", "/", None))
             .await
             .expect("oneshot");
-        assert_eq!(page.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(page.status(), StatusCode::SEE_OTHER);
         assert_eq!(page.headers()["location"], "/setup");
     }
 
@@ -37878,8 +37827,8 @@ mod tests {
     /// date group.
     #[test]
     fn done_drop_position_should_follow_the_on_screen_group() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 16);
-        let older = chrono::NaiveDate::from_ymd_opt(2026, 10, 2);
+        let today = NaiveDate::from_ymd_opt(2026, 10, 16);
+        let older = NaiveDate::from_ymd_opt(2026, 10, 2);
         let now = today.expect("valid date");
 
         // Board order without the moved task: A (older), C (today).
@@ -37925,13 +37874,13 @@ mod tests {
             let id = task["id"].as_str().expect("id").to_string();
             let mv = serde_json::json!({"column_id": fx.col_done, "position": 0});
             let (status, _) = send(&fx, "POST", &format!("/api/tasks/{id}/move"), Some(mv)).await;
-            assert_eq!(status, axum::http::StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
             ids.insert(name, id);
         }
         let older = day_offset_date(-14);
         let set = serde_json::json!({ "grouping_date": older });
         let (status, _) = send(&fx, "PATCH", &format!("/api/tasks/{}", ids["A"]), Some(set)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let board = format!("/b/{}", fx.board_id);
         let shown = |page: &str| -> Vec<String> {
             let mut cards: Vec<(usize, &str)> = ["A", "B", "C"]
@@ -37989,11 +37938,11 @@ mod tests {
         for bad in ["2026-1-5", "2026-01-5", "26-01-05", "2026-01-05T00:00:00Z"] {
             let patch = serde_json::json!({ "grouping_date": bad });
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
         let patch = serde_json::json!({"grouping_date": "2026-01-05"});
         let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(get_json(&fx, &uri).await["grouping_date"], "2026-01-05");
     }
 
@@ -38043,19 +37992,19 @@ mod tests {
         for bad in ["2026-10-20 08:15:60", "2026-10-22T10:30:60+02:00"] {
             let (status, _) =
                 create_task_json(&fx, serde_json::json!({"name": "Leap", "due_at": bad})).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "POST {bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "POST {bad}");
         }
         let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
         let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
         for bad in ["2026-10-21 23:59:60", "2026-10-22T10:30:60+02:00"] {
             let patch = serde_json::json!({ "due_at": bad });
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "PATCH {bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "PATCH {bad}");
         }
         assert_eq!(get_json(&fx, &uri).await["due_at"], serde_json::Value::Null);
         let patch = serde_json::json!({"due_at": "2026-10-22T10:30:59+02:00"});
         let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(
             get_json(&fx, &uri).await["due_at"],
             "2026-10-22T10:30:59+02:00"
@@ -38105,7 +38054,7 @@ mod tests {
         // On screen: Today [X], older [Y]; drop Z below X (index 1)
         let response = app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .method("POST")
                     .uri(format!("/api/tasks/{z}/move"))
                     .header("cookie", cookie)
@@ -38117,7 +38066,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let order: Vec<String> = db
             .board_tasks(&to)
             .expect("tasks")
@@ -38161,7 +38110,7 @@ mod tests {
 
         let response = app
             .oneshot(
-                axum::http::Request::builder()
+                Request::builder()
                     .uri(format!("/b/{board_id}"))
                     .header("cookie", format!("session={token}"))
                     .body(axum::body::Body::empty())
@@ -38169,7 +38118,7 @@ mod tests {
             )
             .await
             .expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), TEST_BODY_4_MIB_BYTES)
             .await
             .expect("body");
@@ -38247,7 +38196,7 @@ mod tests {
         };
         let (status, task) =
             create_task_json(&fx, serde_json::json!({"due_at": "2026-10-20"})).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED);
         let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
         let detail = get_json(&fx, &uri).await;
         assert_eq!(
@@ -38264,7 +38213,7 @@ mod tests {
                 Some(serde_json::json!({ "due_time": bad })),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
         let (status, body) = send(
             &fx,
@@ -38273,13 +38222,13 @@ mod tests {
             Some(serde_json::json!({"due_time": "08:30"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let body: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(body["due_time"], "08:30");
 
         let patch = serde_json::json!({"due_at": "2026-10-21"});
         let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let detail = get_json(&fx, &uri).await;
         assert_eq!(
             local_hm(&detail["due_at"]),
@@ -38343,7 +38292,7 @@ mod tests {
             Some(serde_json::json!({"commit_url_template": template})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let (_, html) = send(&fx, "GET", &page, None).await;
         assert!(
             html.contains(&format!("id=\"commit-url-label\">{template}<")),
@@ -38377,7 +38326,7 @@ mod tests {
                 .app
                 .clone()
                 .oneshot(
-                    axum::http::Request::builder()
+                    Request::builder()
                         .uri(format!("/b/{}/{path}", fx.board_id))
                         .header("cookie", &fx.cookie)
                         .body(axum::body::Body::empty())
@@ -38385,7 +38334,7 @@ mod tests {
                 )
                 .await
                 .expect("oneshot");
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
             let body = axum::body::to_bytes(response.into_body(), TEST_BODY_4_MIB_BYTES)
                 .await
                 .expect("body");
@@ -38439,7 +38388,7 @@ mod tests {
 
         let target = serde_json::json!({ "due_target_column_id": fx.col_done });
         let (status, _) = send(&fx, "PATCH", &uri, Some(target)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(
             get_json(&fx, &uri).await["due_target_column_id"],
             fx.col_done.as_str()
@@ -38473,7 +38422,7 @@ mod tests {
         for bad in [foreign.as_str(), "no-such-column"] {
             let patch = serde_json::json!({ "due_target_column_id": bad });
             let (status, _) = send(&fx, "PATCH", &uri, Some(patch)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
         assert_eq!(
             get_json(&fx, &uri).await["due_target_column_id"],
@@ -38579,7 +38528,7 @@ mod tests {
 
         let done = serde_json::json!({ "due_done": true });
         let (status, _) = send(&fx, "PATCH", &uri, Some(done)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, modal) = send(&fx, "GET", &modal_uri, None).await;
         let chip = chip_of(&modal);
         assert!(
@@ -38807,7 +38756,7 @@ mod tests {
     #[test]
     fn date_only_due_in_a_dst_gap_should_name_the_board_time() {
         let london = chrono_tz::Europe::London;
-        let half_past_one = chrono::NaiveTime::from_hms_opt(1, 30, 0).expect("time");
+        let half_past_one = NaiveTime::from_hms_opt(1, 30, 0).expect("time");
         let err = normalize_due_input_at("2027-03-28", &london, half_past_one).expect_err("gap");
         assert!(err.contains("board's due date time (01:30)"), "{err}");
         assert!(err.contains("daylight-saving gap"), "{err}");
@@ -38989,7 +38938,7 @@ mod tests {
             )),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert_eq!(
             order(&page),
@@ -39109,9 +39058,9 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let uri = |id: &str| format!("/api/columns/{id}");
         let (status, _) = send(&fx, "DELETE", &uri(&fx.col_wip), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (status, body) = send(&fx, "DELETE", &uri(&fx.col_done), None).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body.contains("last column"), "{body}");
         let columns = get_json(&fx, &format!("/api/boards/{}/columns", fx.board_id)).await;
         assert_eq!(columns.as_array().expect("columns").len(), 1);
@@ -39134,16 +39083,16 @@ mod tests {
             Some(serde_json::json!({"blocked_column_id": blocked})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
 
         let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{}", fx.col_wip), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, text) = send(&fx, "PUT", &board_uri, Some(serde_json::json!({}))).await;
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(view["blocked_column_id"], blocked.as_str());
 
         let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{blocked}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let (_, text) = send(&fx, "PUT", &board_uri, Some(serde_json::json!({}))).await;
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert!(view["blocked_column_id"].is_null(), "{view}");
@@ -39164,7 +39113,7 @@ mod tests {
                 let app = fx.app.clone();
                 let cookie = fx.cookie.clone();
                 tokio::spawn(async move {
-                    let request = axum::http::Request::builder()
+                    let request = Request::builder()
                         .method("DELETE")
                         .uri(format!("/api/columns/{id}"))
                         .header("cookie", cookie)
@@ -39177,7 +39126,7 @@ mod tests {
             let statuses = [a.await.expect("a"), b.await.expect("b")];
             let left = fx.db.list_columns(&board).expect("columns").len();
             assert_eq!(left, 1, "round {round}: {statuses:?}");
-            assert!(statuses.contains(&axum::http::StatusCode::BAD_REQUEST));
+            assert!(statuses.contains(&StatusCode::BAD_REQUEST));
         }
     }
 
@@ -39205,7 +39154,7 @@ mod tests {
             ids.push(id);
         }
         let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{temp}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
 
         let data = get_json(&fx, &format!("/api/boards/{}/export-data", fx.board_id)).await;
         let columns = data["columns"].as_array().expect("columns");
@@ -39290,12 +39239,12 @@ mod tests {
         let patch = serde_json::json!({ "due_target_column_id": extra });
         send(&fx, "PATCH", &uri, Some(patch)).await;
         let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{extra}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["due_target_column_id"], serde_json::Value::Null);
         let resend = serde_json::json!({ "due_target_column_id": detail["due_target_column_id"] });
         let (status, _) = send(&fx, "PATCH", &uri, Some(resend)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
 
         let patch = serde_json::json!({ "due_target_column_id": fx.col_done });
         send(&fx, "PATCH", &uri, Some(patch)).await;
@@ -39320,7 +39269,7 @@ mod tests {
             Some(serde_json::json!({ "column_id": foreign, "position": 0 })),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["due_target_column_id"], serde_json::Value::Null);
         assert!(detail["due_at"].is_string(), "the due date itself stays");
@@ -39353,7 +39302,7 @@ mod tests {
             Some(serde_json::json!({"name": "With targets"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{saved}");
+        assert_eq!(status, StatusCode::OK, "{saved}");
         let saved: serde_json::Value = serde_json::from_str(&saved).expect("json");
         let (status, made) = send(
             &fx,
@@ -39362,7 +39311,7 @@ mod tests {
             Some(serde_json::json!({"name": "Copy", "template_id": saved["id"]})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{made}");
+        assert_eq!(status, StatusCode::OK, "{made}");
         let made: serde_json::Value = serde_json::from_str(&made).expect("json");
         let copy = made["id"].as_str().expect("board id");
 
@@ -39397,14 +39346,14 @@ mod tests {
         fx: &Kf221Fixture,
         id: &str,
         query: &str,
-    ) -> (axum::http::HeaderMap, String) {
-        let request = axum::http::Request::builder()
+    ) -> (HeaderMap, String) {
+        let request = Request::builder()
             .uri(format!("/api/tasks/{id}/history-export{query}"))
             .header("cookie", &fx.cookie)
             .body(axum::body::Body::empty())
             .expect("request");
         let response = fx.app.clone().oneshot(request).await.expect("oneshot");
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers().clone();
         let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT_BYTES)
             .await
@@ -39472,7 +39421,7 @@ mod tests {
             Some(serde_json::json!({"labels_add": ["one", "keep"]})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         let (status, body) = send(
             &fx,
             "PATCH",
@@ -39480,7 +39429,7 @@ mod tests {
             Some(serde_json::json!({"labels_add": [" two "], "labels_remove": ["drop"]})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         let detail: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(
             detail["labels"],
@@ -39509,7 +39458,7 @@ mod tests {
             serde_json::json!({"labels": ["a"], "labels_remove": ["keep"]}),
         ] {
             let (status, text) = send(&fx, "PATCH", &uri, Some(body)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         }
         let (_, text) = send(&fx, "GET", &uri, None).await;
         let detail: serde_json::Value = serde_json::from_str(&text).expect("json");
@@ -39813,7 +39762,7 @@ mod tests {
             );
         }
         let (status, text) = send(&fx, "GET", "/api/tasks?board_id=no-such-board", None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(text, "Board not found");
         let everything = get_json(&fx, "/api/tasks?board_id=").await;
         assert_eq!(everything, all, "an empty board_id is no filter");
@@ -39841,11 +39790,11 @@ mod tests {
                 Some(archive.clone()),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{id}");
+            assert_eq!(status, StatusCode::OK, "{id}");
         }
         let uri = format!("/api/boards/{last}/config");
         let (status, text) = send(&fx, "PUT", &uri, Some(archive.clone())).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         assert!(text.contains("last active board"), "{text}");
         let listed = get_json(&fx, "/api/boards").await;
         assert_eq!(listed.as_array().expect("boards").len(), 1);
@@ -39860,7 +39809,7 @@ mod tests {
         )
         .await;
         let (status, _) = send(&fx, "PUT", &uri, Some(archive)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
     }
 
     /// Racing a colour delete against a task colour update for 100 rounds never leaves a task on a
@@ -39947,7 +39896,7 @@ mod tests {
 
         let body = serde_json::json!({"column_id": fx.col_done, "position": 0});
         let (status, _) = send(&fx, "POST", &format!("{uri}/move"), Some(body)).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let detail = get_json(&fx, &uri).await;
         assert!(detail["completed_at"].is_string(), "{detail}");
     }
@@ -39975,7 +39924,7 @@ mod tests {
             Some(off),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let out = serde_json::json!({"column_id": fx.col_wip, "position": 0});
         send(&fx, "POST", &format!("{uri}/move"), Some(out)).await;
 
@@ -40066,7 +40015,7 @@ mod tests {
 
         let stale = serde_json::json!({"session_id": first["session_id"]});
         let (status, body) = send(&fx, "POST", "/api/timer/stop", Some(stale)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         let body: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(body["already_stopped"], true);
         let status = get_json(&fx, "/api/timer/status").await;
@@ -40091,7 +40040,7 @@ mod tests {
             let (_, body) = send(&fx, "POST", "/api/timer/start", Some(start.clone())).await;
             last = serde_json::from_str(&body).expect("json");
         }
-        let now = chrono::Utc::now().timestamp();
+        let now = Utc::now().timestamp();
         assert!(last["started_at"].as_i64().expect("started_at") <= now);
         assert!(last["remaining_seconds"].as_u64() <= last["total_seconds"].as_u64());
         assert!(last["elapsed_seconds"].as_i64().expect("elapsed") >= 0);
@@ -40113,7 +40062,7 @@ mod tests {
     #[tokio::test]
     async fn stop_should_ignore_a_session_id_this_process_never_issued() {
         let (_dir, fx) = kf221_fixture();
-        let started_at = chrono::Utc::now().timestamp() - 30;
+        let started_at = Utc::now().timestamp() - 30;
         let timer = crate::models::ActiveTimer {
             task_id: None,
             mode: crate::models::TimerMode::Stopwatch,
@@ -40132,7 +40081,7 @@ mod tests {
     #[tokio::test]
     async fn editing_a_task_less_entry_should_keep_it_task_less() {
         let (_dir, fx) = kf221_fixture();
-        let started = (chrono::Utc::now() - Duration::days(1)).to_rfc3339();
+        let started = (Utc::now() - Duration::days(1)).to_rfc3339();
         let entry = fx
             .db
             .create_entry_full(
@@ -40167,7 +40116,7 @@ mod tests {
             .to_string();
         let edit = serde_json::json!({"date": day, "from": "09:00", "to": "09:30", "note": "x"});
         let (status, text) = send(&fx, "PUT", &uri, Some(edit.clone())).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let detail = get_json(&fx, &uri).await;
         assert_eq!(detail["task_id"], "");
         assert_eq!(detail["minutes"], 30);
@@ -40176,11 +40125,11 @@ mod tests {
         let mut assigned = edit.clone();
         assigned["task_id"] = task["id"].clone();
         let (status, text) = send(&fx, "PUT", &uri, Some(assigned)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(get_json(&fx, &uri).await["task_id"], task["id"]);
 
         let (status, _) = send(&fx, "PUT", &uri, Some(edit)).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// A task-less short break with a break activity appears in the timer log and adds its minutes
@@ -40206,13 +40155,13 @@ mod tests {
         let timer = ActiveTimer {
             task_id: None,
             mode: TimerMode::ShortBreak,
-            started_at: chrono::Utc::now().timestamp() - 300,
+            started_at: Utc::now().timestamp() - 300,
             duration_secs: Some(300),
         };
         fx.db.set_active_timer(&fx.user_id, &timer).expect("timer");
         let stop = serde_json::json!({"activity_id": "act-1"});
         let (status, text) = send(&fx, "POST", "/api/timer/stop", Some(stop)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
 
         let stats = get_json(&fx, "/api/timer/statistics").await;
         assert_eq!(stats["break_activities"][0]["minutes"], before + 5);
@@ -40237,7 +40186,7 @@ mod tests {
             ),
         ] {
             let (status, text) = send(&fx, "POST", uri, Some(body)).await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{uri}: {text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {text}");
             assert!(text.contains("board_id"), "{uri}: {text}");
         }
         assert_eq!(
@@ -40276,7 +40225,7 @@ mod tests {
             .expect("task");
 
         let (status, text) = send(&fx, "DELETE", &format!("/api/swimlanes/{second}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         for (task, column) in [(wip, &fx.col_wip), (done, &fx.col_done)] {
             let row = fx.db.task(&task).expect("read").expect("task kept");
             assert_eq!(row.swimlane_id.as_deref(), Some(first.as_str()));
@@ -40315,7 +40264,7 @@ mod tests {
             Some(patch),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let lane = fx.db.swimlane(&first).expect("read").expect("lane");
         assert_eq!(lane.name, "Team A");
         assert_eq!(lane.description, "Front end");
@@ -40332,7 +40281,7 @@ mod tests {
             Some(clear),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let lane = fx.db.swimlane(&first).expect("read").expect("lane");
         assert!(lane.limits.is_empty() && !lane.collapsed && lane.height.is_none());
         assert_eq!(lane.name, "Team A", "fields left out stay as they were");
@@ -40348,7 +40297,7 @@ mod tests {
             body["swimlane_id"] = serde_json::json!(lane);
         }
         let (status, text) = send(fx, "POST", "/api/tasks", Some(body)).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED, "{text}");
+        assert_eq!(status, StatusCode::CREATED, "{text}");
         serde_json::from_str(&text).expect("json")
     }
 
@@ -40366,7 +40315,7 @@ mod tests {
             Some(serde_json::json!({"archived": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         assert!(
             fx.db
                 .swimlane(&first)
@@ -40399,7 +40348,7 @@ mod tests {
             Some(serde_json::json!({"archived": false})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         assert!(
             !fx.db
                 .swimlane(&first)
@@ -40423,11 +40372,11 @@ mod tests {
             archive.clone(),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
 
         // Archive the last unarchived lane
         let (status, text) = send(&fx, "PATCH", &format!("/api/swimlanes/{second}"), archive).await;
-        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{text}");
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
 
         // The lane stays unarchived
         assert!(
@@ -40449,7 +40398,7 @@ mod tests {
         let timer = ActiveTimer {
             task_id: task["id"].as_str().map(str::to_string),
             mode: TimerMode::Stopwatch,
-            started_at: chrono::Utc::now().timestamp(),
+            started_at: Utc::now().timestamp(),
             duration_secs: None,
         };
         fx.db.set_active_timer(&fx.user_id, &timer).expect("timer");
@@ -40462,7 +40411,7 @@ mod tests {
             Some(serde_json::json!({"archived": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{text}");
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
         assert!(text.contains("Timed card"), "{text}");
         assert!(
             !fx.db
@@ -40484,7 +40433,7 @@ mod tests {
             Some(serde_json::json!({"archived": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
 
         // A task created with no lane takes the first unarchived one
         let created = create_lane_task(&fx, "Unplaced", None).await;
@@ -40513,7 +40462,7 @@ mod tests {
             Some(serde_json::json!({"archived": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let (status, text) = send(
             &fx,
             "POST",
@@ -40521,7 +40470,7 @@ mod tests {
             Some(serde_json::json!({"column_id": foreign})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let row = fx.db.task(id).expect("read").expect("task");
         assert_eq!(row.swimlane_id.as_deref(), Some(other_second.as_str()));
     }
@@ -40596,11 +40545,7 @@ mod tests {
                 Some(body.clone()),
             )
             .await;
-            assert_eq!(
-                status,
-                axum::http::StatusCode::BAD_REQUEST,
-                "{body}: {text}"
-            );
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
         }
         let lane = fx.db.swimlane(&first).expect("read").expect("lane");
         assert!(lane.limits.is_empty() && lane.description.is_empty());
@@ -40614,13 +40559,13 @@ mod tests {
 
         let over = serde_json::json!({"description": "é".repeat(501)});
         let (status, text) = send(&fx, "PATCH", &path, Some(over)).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         let lane = fx.db.swimlane(&first).expect("read").expect("lane");
         assert!(lane.description.is_empty());
 
         let at_cap = serde_json::json!({"description": "é".repeat(500)});
         let (status, text) = send(&fx, "PATCH", &path, Some(at_cap)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let lane = fx.db.swimlane(&first).expect("read").expect("lane");
         assert_eq!(lane.description.chars().count(), 500);
     }
@@ -40631,7 +40576,7 @@ mod tests {
         let (first, second) = two_lanes(&fx);
         let body = serde_json::json!({"board_id": fx.board_id, "name": "Above", "position": 0});
         let (status, text) = send(&fx, "POST", "/api/swimlanes", Some(body)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let above = serde_json::from_str::<serde_json::Value>(&text).expect("json")["id"]
             .as_str()
             .expect("id")
@@ -40684,7 +40629,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let result: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(result["swimlanes_removed"], 2);
         assert_eq!(result["tasks_moved"], 3);
@@ -40711,7 +40656,7 @@ mod tests {
         .await;
         assert_eq!(
             status,
-            axum::http::StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
             "a single lane has nothing to merge"
         );
     }
@@ -40727,7 +40672,7 @@ mod tests {
             Some(serde_json::json!({"lane_names_folded": true})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(view["lane_names_folded"], true);
         let board = fx.db.board(&fx.board_id).expect("read").expect("board");
@@ -40746,7 +40691,7 @@ mod tests {
             Some(serde_json::json!({"commit_url_template": template})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(view["commit_url_template"], template);
         let board = fx.db.board(&fx.board_id).expect("read").expect("board");
@@ -40759,7 +40704,7 @@ mod tests {
             Some(serde_json::json!({"commit_url_template": ""})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert!(view["commit_url_template"].is_null());
         let board = fx.db.board(&fx.board_id).expect("read").expect("board");
@@ -40771,7 +40716,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let uri = format!("/api/boards/{}/config", fx.board_id);
         let (status, text) = send(&fx, "PUT", &uri, Some(serde_json::json!({}))).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(view["limit_mode"], "warn");
         let board = fx.db.board(&fx.board_id).expect("read").expect("board");
@@ -40790,7 +40735,7 @@ mod tests {
                 Some(serde_json::json!({"limit_mode": mode})),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
             let view: serde_json::Value = serde_json::from_str(&text).expect("json");
             assert_eq!(view["limit_mode"], mode);
             let board = fx.db.board(&fx.board_id).expect("read").expect("board");
@@ -40804,7 +40749,7 @@ mod tests {
             Some(serde_json::json!({"limit_mode": "refuse"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         for bad in [
             serde_json::json!("strict"),
             serde_json::json!(""),
@@ -40817,7 +40762,7 @@ mod tests {
                 Some(serde_json::json!({"limit_mode": bad})),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}: {text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
             let board = fx.db.board(&fx.board_id).expect("read").expect("board");
             assert_eq!(board.limit_mode(), LimitMode::Refuse, "{bad}");
         }
@@ -40828,7 +40773,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let detail_uri = format!("/api/boards/{}", fx.board_id);
         let (status, text) = send(&fx, "GET", &detail_uri, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let detail: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(detail["limit_mode"], "warn");
 
@@ -40840,10 +40785,10 @@ mod tests {
             Some(serde_json::json!({"limit_mode": "refuse"})),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
 
         let (status, text) = send(&fx, "GET", &detail_uri, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let detail: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(detail["limit_mode"], "refuse");
     }
@@ -40869,7 +40814,7 @@ mod tests {
                 Some(serde_json::json!({"commit_url_template": bad})),
             )
             .await;
-            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}: {text}");
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
             let board = fx.db.board(&fx.board_id).expect("read").expect("board");
             assert_eq!(board.commit_url_template(), None, "{bad}");
         }
@@ -40880,7 +40825,7 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let uri = format!("/api/boards/{}/config", fx.board_id);
         let (status, text) = send(&fx, "PUT", &uri, Some(serde_json::json!({}))).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let view: serde_json::Value = serde_json::from_str(&text).expect("json");
         let mut keys: Vec<&str> = view
             .as_object()
@@ -40930,7 +40875,7 @@ mod tests {
             Some(patch),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         let patch = serde_json::json!({"limits": [
             {"column_id": fx.col_wip, "max": 3},
         ], "collapsed": true});
@@ -40941,10 +40886,10 @@ mod tests {
             Some(patch),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
 
         let (status, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(page.contains("lane-cellCount lane-cellCount--over"));
         assert!(page.contains(">4 / 3</span>"), "the exceeded count");
         assert!(page.contains(">0 / 3</span>"), "an empty lane with a limit");
@@ -40962,7 +40907,7 @@ mod tests {
             .expect("config");
 
         let (status, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(
             page.contains(r#"data-wip-unit="hours""#),
             "the hours column renders its unit"
@@ -40991,7 +40936,7 @@ mod tests {
             .expect("task");
 
         let (status, text) = send(&fx, "DELETE", &format!("/api/swimlanes/{first}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         for (task, column) in [(wip, &fx.col_wip), (done, &fx.col_done)] {
             let row = fx.db.task(&task).expect("read").expect("task kept");
             assert_eq!(row.swimlane_id.as_deref(), Some(second.as_str()));
@@ -41015,7 +40960,7 @@ mod tests {
             .expect("task");
 
         let (status, text) = send(&fx, "DELETE", &format!("/api/swimlanes/{only}"), None).await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         assert!(text.contains("last swimlane"), "{text}");
         let row = fx.db.task(&task).expect("read").expect("task kept");
         assert_eq!(row.swimlane_id.as_deref(), Some(only.as_str()));
@@ -41037,7 +40982,7 @@ mod tests {
         let uri = format!("/api/columns/{}/move", fx.col_done);
         let (status, text) =
             send(&fx, "POST", &uri, Some(serde_json::json!({"position": 0}))).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(order(&fx), [fx.col_done.clone(), fx.col_wip.clone()]);
     }
 
@@ -41045,7 +40990,7 @@ mod tests {
     async fn board_page_should_offer_the_column_menu_and_position_choices() {
         let (_dir, fx) = kf221_fixture();
         let (status, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         for item in ["edit", "left", "right", "add-left", "add-right", "delete"] {
             assert!(
                 page.contains(&format!("data-layout-col-act=\"{item}\"")),
@@ -41072,8 +41017,8 @@ mod tests {
         method: &str,
         uri: &str,
         token: &str,
-    ) -> (axum::http::StatusCode, String) {
-        let request = axum::http::Request::builder()
+    ) -> (StatusCode, String) {
+        let request = Request::builder()
             .method(method)
             .uri(uri)
             .header("authorization", format!("Bearer {token}"))
@@ -41118,7 +41063,7 @@ mod tests {
 
         let (_, reader) = store_token(&fx, "reader-bot", AuthScope::Read, Some(far_future));
         let (status, text) = send_bearer(&fx.app, "GET", uri, &reader).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let reader_view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(reader_view["kind"], "token");
         assert_eq!(reader_view["name"], "reader-bot");
@@ -41140,7 +41085,7 @@ mod tests {
             .with_disk(held_disk(&fx.db)),
         );
         let (status, text) = send_bearer(&bootstrap_app, "GET", uri, ENV_TOKEN).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let bootstrap_view: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(bootstrap_view["kind"], "bootstrap");
         assert_eq!(bootstrap_view["name"], "bootstrap");
@@ -41151,15 +41096,15 @@ mod tests {
             .delete_api_token(&fx.user_id, &writer_record.id)
             .expect("revoke token");
         let (status, _) = send_bearer(&fx.app, "GET", uri, &writer).await;
-        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "revoked");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "revoked");
 
         let past = Utc::now().timestamp() - SECONDS_PER_MINUTE;
         let (_, expired) = store_token(&fx, "expired-bot", AuthScope::Read, Some(past));
         let (status, _) = send_bearer(&fx.app, "GET", uri, &expired).await;
-        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "expired");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "expired");
 
         let (status, _) = send_bearer(&fx.app, "GET", uri, "pomb_unknown").await;
-        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -41172,7 +41117,7 @@ mod tests {
         let mut views = vec![get_json(&fx, uri).await];
         for raw in [&reader, &worker] {
             let (status, text) = send_bearer(&fx.app, "GET", uri, raw).await;
-            assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+            assert_eq!(status, StatusCode::OK, "{text}");
             views.push(serde_json::from_str(&text).expect("json"));
         }
 
@@ -41228,7 +41173,7 @@ mod tests {
 
         let uri = format!("/api/boards/{}", fx.board_id);
         let (status, text) = send_bearer(&fx.app, "GET", &uri, &reader).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::OK, "{text}");
         let board: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(board["id"], fx.board_id.as_str());
         assert_eq!(board["name"], "Fixture board");
@@ -41249,7 +41194,7 @@ mod tests {
 
         assert_eq!(get_json(&fx, &uri).await, board);
         let (status, _) = send(&fx, "GET", "/api/boards/no-such-board", None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     async fn raw_request(
@@ -41258,8 +41203,8 @@ mod tests {
         uri: &str,
         headers: &[(&str, &str)],
         body: Option<&str>,
-    ) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut builder = Request::builder().method(method).uri(uri);
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
@@ -41287,7 +41232,7 @@ mod tests {
         )
     }
 
-    fn is_json(headers: &axum::http::HeaderMap) -> bool {
+    fn is_json(headers: &HeaderMap) -> bool {
         headers
             .get("content-type")
             .and_then(|value| value.to_str().ok())
@@ -41306,7 +41251,7 @@ mod tests {
             serde_json::json!({"name": "Bearer task", "column_id": fx.col_wip}).to_string();
         let (status, headers, body) =
             raw_request(&fx.app, "POST", "/api/tasks", &auth, Some(&create)).await;
-        assert_eq!(status, axum::http::StatusCode::CREATED, "{body}");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
         assert!(is_json(&headers), "create is json");
         let created: serde_json::Value = serde_json::from_str(&body).expect("json");
         let id = created["id"].as_str().expect("id").to_string();
@@ -41320,7 +41265,7 @@ mod tests {
             Some(r#"{"name":"Renamed"}"#),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert!(is_json(&headers), "patch is json");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).expect("json")["name"],
@@ -41336,7 +41281,7 @@ mod tests {
             Some(&move_body),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert!(is_json(&headers), "move is json");
         let moved: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(moved["id"], id);
@@ -41351,7 +41296,7 @@ mod tests {
             Some(r#"{"minutes":15,"note":"n"}"#),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         assert!(is_json(&headers), "log time is json");
         let logged: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(logged[0]["minutes"], 15);
@@ -41365,7 +41310,7 @@ mod tests {
         );
 
         let (status, headers, body) = raw_request(&fx.app, "GET", &time_uri, &auth, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(is_json(&headers), "get time is json");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).expect("json"),
@@ -41373,7 +41318,7 @@ mod tests {
         );
 
         let (status, headers, body) = raw_request(&fx.app, "GET", &time_uri, &cookie, None).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(status, StatusCode::OK);
         assert!(!is_json(&headers), "cookie time stays html");
         assert!(body.contains("<"), "{body}");
 
@@ -41485,7 +41430,7 @@ mod tests {
             Some(r#"{"minutes":15,"note":"token"}"#),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
         let (status, _, body) = raw_request(
             &fx.app,
             "POST",
@@ -41494,7 +41439,7 @@ mod tests {
             Some(r#"{"minutes":5,"note":"browser"}"#),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         let entries = fx
             .db
@@ -41526,7 +41471,7 @@ mod tests {
         let aged = |task: &str| ActiveTimer {
             task_id: Some(task.to_string()),
             mode: TimerMode::Stopwatch,
-            started_at: chrono::Utc::now().timestamp() - 90,
+            started_at: Utc::now().timestamp() - 90,
             duration_secs: None,
         };
 
@@ -41535,7 +41480,7 @@ mod tests {
             .expect("timer");
         let (status, _, body) =
             raw_request(&fx.app, "POST", "/api/timer/stop", &auth, Some("{}")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         fx.db
             .set_active_timer(&fx.user_id, &aged(&first))
@@ -41543,14 +41488,14 @@ mod tests {
         let start = serde_json::json!({"task_id": second, "mode": "stopwatch"}).to_string();
         let (status, _, body) =
             raw_request(&fx.app, "POST", "/api/timer/start", &auth, Some(&start)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         fx.db
             .set_active_timer(&fx.user_id, &aged(&second))
             .expect("timer");
         let (status, _, body) =
             raw_request(&fx.app, "POST", "/api/timer/stop", &cookie, Some("{}")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         let account = fx.db.account(&fx.user_id);
         let mut entries = account.list_entries(&first).expect("entries");
@@ -41644,7 +41589,7 @@ mod tests {
                 .collect();
             let (status, response_headers, body) =
                 raw_request(&fx.app, "GET", uri, &headers, None).await;
-            assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{code}");
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{code}");
             assert_eq!(response_headers["www-authenticate"], "Bearer");
             assert_eq!(response_headers["link"], "</llms.txt>; rel=\"help\"");
             let value = error_json(&body);
@@ -41654,7 +41599,7 @@ mod tests {
 
         let stale = [("cookie", "session=stale")];
         let (status, headers, body) = raw_request(&fx.app, "GET", uri, &stale, None).await;
-        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(headers["www-authenticate"], "Bearer");
         assert!(!is_json(&headers));
         assert_eq!(body, "unauthorized");
@@ -41668,7 +41613,7 @@ mod tests {
         let auth = [("authorization", bearer.as_str())];
 
         let (status, headers, body) = raw_request(&fx.app, "GET", "/api/nope", &auth, None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(is_json(&headers));
         let value = error_json(&body);
         assert_eq!(value["code"], "route_not_found");
@@ -41681,7 +41626,7 @@ mod tests {
 
         let (status, headers, body) =
             raw_request(&fx.app, "DELETE", "/api/tasks", &auth, None).await;
-        assert_eq!(status, axum::http::StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         assert!(is_json(&headers));
         assert!(headers.contains_key("allow"));
         let value = error_json(&body);
@@ -41695,11 +41640,11 @@ mod tests {
 
         let cookie = [("cookie", fx.cookie.as_str())];
         let (status, headers, body) = raw_request(&fx.app, "GET", "/api/nope", &cookie, None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!is_json(&headers));
         assert_eq!(body, "");
         let (status, _, body) = raw_request(&fx.app, "DELETE", "/api/tasks", &cookie, None).await;
-        assert_eq!(status, axum::http::StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(body, "");
     }
 
@@ -41716,13 +41661,13 @@ mod tests {
             Some(&serde_json::json!({"name": " ", "column_id": fx.col_wip}).to_string()),
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(!is_json(&headers));
         assert_eq!(body, "task name is required");
 
         let (status, headers, body) =
             raw_request(&fx.app, "GET", "/api/tasks/nope/time", &cookie, None).await;
-        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!is_json(&headers));
         assert_eq!(body, "task not found");
         assert_eq!(
@@ -41751,11 +41696,7 @@ mod tests {
             ] {
                 let (status, _, _) =
                     raw_request(&fx.app, method, "/api/tasks", headers, None).await;
-                assert_eq!(
-                    status,
-                    axum::http::StatusCode::UNAUTHORIZED,
-                    "{method} {headers:?}"
-                );
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {headers:?}");
             }
         }
 
@@ -41778,7 +41719,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(status, axum::http::StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         assert!(is_json(&headers));
         assert!(headers.contains_key("allow"));
         assert_eq!(error_json(&body)["code"], "method_not_allowed");
