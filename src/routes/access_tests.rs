@@ -9,7 +9,7 @@ use tower::ServiceExt;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     Accounts, Ids, Payload, Seeded, Who, call, held_disk, open, payload, registered, seed,
-    seed_link, seeded, send, unique_token_name, uri,
+    seed_link, seed_question, seeded, send, unique_token_name, uri,
 };
 use super::{ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::AppState;
@@ -1317,6 +1317,9 @@ fn route_of(uri: &str) -> &'static str {
     }
 }
 
+const HIDDEN_QUESTION: &str = "Hidden question text";
+const GRANTED_QUESTION: &str = "Granted question text";
+
 /// No list or view a token reads holds a row, a name or a link of a board outside its set, and a
 /// list still holds the token's own rows.
 #[tokio::test]
@@ -1331,6 +1334,8 @@ async fn lists_should_hold_only_rows_of_the_token_set() {
     let owned = fx.db.account(&fx.a);
     seed_link(&owned, &granted.task, &neighbour);
     seed_link(&owned, &neighbour, &granted.task2);
+    seed_question(&owned, &fx.a_ids.task, HIDDEN_QUESTION);
+    seed_question(&owned, &granted.task, GRANTED_QUESTION);
     let secrets = [
         fx.a_ids.board.as_str(),
         fx.a_ids.board2.as_str(),
@@ -1343,12 +1348,14 @@ async fn lists_should_hold_only_rows_of_the_token_set() {
         neighbour.as_str(),
         "Hidden neighbour",
         "Alice 2",
+        HIDDEN_QUESTION,
     ];
     for uri in [
         "/".to_string(),
         "/api/boards?include_archived=true".to_string(),
         "/api/tasks".to_string(),
         "/api/search?q=-zzqx".to_string(),
+        "/api/questions/open".to_string(),
         "/api/templates".to_string(),
         "/api/timer/log".to_string(),
         "/api/timer/today".to_string(),
@@ -1385,6 +1392,7 @@ async fn lists_should_hold_only_rows_of_the_token_set() {
     for (uri, own) in [
         ("/api/boards", &granted.board),
         ("/api/tasks", &granted.task),
+        ("/api/questions/open", &granted.task),
     ] {
         let who = Who::Token(&assigned.token);
         let (_, text) = send(&fx.app, who, &Method::GET, uri, None).await;
@@ -1401,6 +1409,7 @@ async fn lists_should_hold_only_own_rows() {
 
 /// Checks that no list B reads holds a row of A's.
 async fn lists_should_hold_only_own_rows_of(fx: &Accounts, seeded: &Seeded) {
+    seed_question(&fx.db.account(&fx.a), &fx.a_ids.task, HIDDEN_QUESTION);
     let secrets = [
         fx.a_ids.board.as_str(),
         fx.a_ids.board2.as_str(),
@@ -1410,6 +1419,7 @@ async fn lists_should_hold_only_own_rows_of(fx: &Accounts, seeded: &Seeded) {
         fx.a_ids.token.as_str(),
         fx.a_ids.passkey.as_str(),
         fx.a.as_str(),
+        HIDDEN_QUESTION,
     ]
     .into_iter()
     .chain(seeded.a_secrets)
@@ -1418,6 +1428,7 @@ async fn lists_should_hold_only_own_rows_of(fx: &Accounts, seeded: &Seeded) {
         "/api/boards?include_archived=true",
         "/api/tasks",
         "/api/search?q=-zzqx",
+        "/api/questions/open",
         "/api/templates",
         "/api/members",
         "/api/v1/auth/tokens",

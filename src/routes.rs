@@ -80,14 +80,15 @@ use crate::db::{
     MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
     NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OwnedBoard, OwnedColumn,
     OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
-    PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionWrite,
-    QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied,
-    RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken,
-    SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange,
-    UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused,
-    carry_fields, clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
-    push_change_event, push_column_event, push_event, round_estimate,
+    PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
+    QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked,
+    RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused,
+    SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
+    TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch,
+    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
+    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
+    round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -146,6 +147,7 @@ pub fn router(state: AppState) -> Router {
         .route("/b/:board_id/timeline", get(timeline_page))
         .route("/api/tasks", post(create_task).get(list_tasks))
         .route("/api/search", get(search_cards))
+        .route("/api/questions/open", get(list_open_questions))
         .route(
             "/api/notifications",
             get(list_notifications).delete(delete_all_notifications),
@@ -974,6 +976,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (Method::POST, "/api/tasks", Rc::Account, Wr::Grows),
         (Method::GET, "/api/tasks", Rc::Account, Wr::No),
         (Method::GET, "/api/search", Rc::Account, Wr::No),
+        (Method::GET, "/api/questions/open", Rc::Account, Wr::No),
         (Method::GET, "/api/notifications", Rc::Account, Wr::No),
         (
             Method::POST,
@@ -9402,6 +9405,101 @@ async fn search_cards(
     .await
     .map_err(|error| AppError::internal(error.to_string()))??;
     Ok(Json(page).into_response())
+}
+
+/// One unanswered question addressed to the caller.
+#[derive(Clone, Debug, serde::Serialize, ToSchema)]
+struct OpenQuestionItem {
+    /// The id of the card the question is on.
+    task_id: String,
+    /// The card's title.
+    task_name: String,
+    /// The board the card is on.
+    board_id: String,
+    /// The name of that board.
+    board_name: String,
+    /// The column the card sits in now.
+    column_id: String,
+    /// The name of that column.
+    column_name: String,
+    /// The id of the comment that holds the question.
+    comment_id: String,
+    /// The question.
+    question: String,
+    /// Who asked: the author of the comment.
+    asker: String,
+    /// When the question was asked, RFC3339.
+    asked_at: String,
+    /// Whole seconds since the question was asked, 0 when `asked_at` does not parse.
+    age_seconds: i64,
+}
+
+/// Lists the unanswered questions addressed to the caller.
+///
+/// Reads every board the caller can read, like `GET /api/search`, and returns each open question
+/// the caller answers as its addressee, oldest first, with its card, board, current column,
+/// comment, asker and age. The owner gets the questions that ask the owner, which have no
+/// addressee or name `owner`, and a token issued as an agent role gets the questions that name
+/// that role, and the owner's token gets no question that names a role. A member signed in through
+/// the browser gets the questions that name the member's username. A question the caller is not
+/// the addressee of, and any card on a board the caller cannot read, never appears. An answered
+/// question drops out of the list.
+#[utoipa::path(
+    get,
+    path = "/api/questions/open",
+    operation_id = "list_open_questions",
+    tag = "Tasks",
+    responses(
+        (status = 200, description = "The open questions addressed to the caller, oldest first", body = Vec<OpenQuestionItem>),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 503, description = "`busy`: the server is reading its limit of whole boards, or this account is, and this one waited more than 10 seconds for its turn"),
+    ),
+)]
+async fn list_open_questions(
+    State(state): State<AppState>,
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Response, AppError> {
+    let reader = QuestionReader {
+        role_id: user.role_id.clone(),
+        member: (user.kind == CredentialKind::Session).then(|| user.username.clone()),
+    };
+    let slot = match Slot::Board(account.account_id().as_str())
+        .acquire(&state)
+        .await
+    {
+        Ok(slot) => slot,
+        Err(busy) => return Ok(*busy),
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        let _held = slot;
+        account.open_questions(&reader).map_err(AppError::from)
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))??;
+    let now = chrono::Utc::now();
+    let items: Vec<OpenQuestionItem> = found
+        .into_iter()
+        .filter_map(|open| {
+            let question = open.comment.question?;
+            let age_seconds = chrono::DateTime::parse_from_rfc3339(&open.comment.created_at)
+                .map_or(0, |asked| (now - asked.to_utc()).num_seconds().max(0));
+            Some(OpenQuestionItem {
+                task_id: open.task_id,
+                task_name: open.task_name,
+                board_id: open.board_id,
+                board_name: open.board_name,
+                column_id: open.column_id,
+                column_name: open.column_name,
+                comment_id: open.comment.id,
+                question: question.text,
+                asker: open.comment.author,
+                asked_at: open.comment.created_at,
+                age_seconds,
+            })
+        })
+        .collect();
+    Ok(Json(items).into_response())
 }
 
 /// Reads the offset a search `cursor` holds, or 0 for none.
@@ -31285,7 +31383,11 @@ board clears it. `due_done` marks the due date done and is ignored without a due
 `YYYY-MM-DD` and both null when the task has none. A timeline needs both dates, and an end before
 the start, a date written any other way or only one date is a 400 that changes nothing. A request
 that sends one date is checked against the stored other one. Send both as null or an empty string
-to clear the timeline. Changing it writes a `timeline_updated` history event."#;
+to clear the timeline. Changing it writes a `timeline_updated` history event.
+
+A question posted on a task through the comment routes asks the owner or, with an `addressee`, an agent role
+or a member. `GET /api/questions/open` lists the open questions addressed to the caller across
+every board the caller can read, so an agent finds what waits on it without a label."#;
 
 /// Concept prose for the `Claims` tag.
 const CLAIMS_DOC: &str = r#"A claim is a lease on one task that tells other agents the task is taken. Claims are advisory:
@@ -31840,6 +31942,7 @@ them, which the Backups section of the settings page calls after a confirmation.
     paths(
         list_tasks,
         search_cards,
+        list_open_questions,
         create_task,
         get_task,
         update_task,
@@ -32070,6 +32173,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             TaskNameItem,
             TaskNamePage,
             SearchPage,
+            OpenQuestionItem,
             TaskSummaryPage,
             IdResult,
             IdMinutesResult,

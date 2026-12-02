@@ -22,14 +22,15 @@ use super::{
     EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
     GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LinkAddOutcome,
     LinkDeleteOutcome, LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment,
-    NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OwnerChange,
-    OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard,
-    QuestionMove, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
-    SessionEndOutcome, SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome,
-    SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS,
-    TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
-    UmbrellaChange, WEBHOOKS, WebhookPatch, WipCheck, first_board, index_in, link_event_target,
-    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion,
+    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome,
+    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome,
+    RoleTokenRefusal, Rows, SWIMLANES, SessionEndOutcome, SessionListing, SessionToken,
+    StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
+    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
+    read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -2055,6 +2056,86 @@ impl AccountDb {
             .map(|member| Addressee::Member {
                 username: member.user.username,
             }))
+    }
+
+    /// Returns the unanswered questions addressed to `reader` on the boards the token reaches,
+    /// oldest first. A question with no addressee, or one that names the owner or no role or
+    /// member that holds the board, is the owner's, who is the board's owner with no role. A
+    /// question for a role is the role's, and one for a member is that member's in the browser.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a board or its snapshot cannot be read.
+    pub fn open_questions(&self, reader: &QuestionReader) -> DbResult<Vec<OpenQuestion>> {
+        let mut found = Vec::new();
+        for board in self.list_accessible_boards()? {
+            let Some(snapshot) = self.search_snapshot(&board.id)? else {
+                continue;
+            };
+            let columns = snapshot.columns()?;
+            let owner = board.owner_id == self.account.as_str() && reader.role_id.is_none();
+            let owned = Owned(board);
+            let mut resolved: HashMap<String, Option<Addressee>> = HashMap::new();
+            for id in snapshot.task_ids()? {
+                let Some(task) = snapshot.task(&id)? else {
+                    continue;
+                };
+                let column_name = columns
+                    .iter()
+                    .find(|column| column.id == task.column_id)
+                    .map_or_else(String::new, |column| column.name.clone());
+                for comment in task.comments {
+                    let Some(question) = comment.question.as_ref() else {
+                        continue;
+                    };
+                    if question.answer.is_some() {
+                        continue;
+                    }
+                    let mine = match question
+                        .addressee
+                        .as_deref()
+                        .filter(|_| !question.for_owner())
+                    {
+                        None => owner,
+                        Some(name) => {
+                            let addressee = match resolved.get(name) {
+                                Some(addressee) => addressee.clone(),
+                                None => {
+                                    let addressee = self.resolve_addressee(&owned, name)?;
+                                    resolved.insert(name.to_string(), addressee.clone());
+                                    addressee
+                                }
+                            };
+                            match addressee {
+                                Some(Addressee::Role { id, .. }) => {
+                                    reader.role_id.as_deref() == Some(id.as_str())
+                                }
+                                Some(Addressee::Member { username }) => reader
+                                    .member
+                                    .as_deref()
+                                    .is_some_and(|member| member.eq_ignore_ascii_case(&username)),
+                                Some(Addressee::Owner) | None => owner,
+                            }
+                        }
+                    };
+                    if mine {
+                        found.push(OpenQuestion {
+                            board_id: owned.row().id.clone(),
+                            board_name: owned.row().name.clone(),
+                            column_id: task.column_id.clone(),
+                            column_name: column_name.clone(),
+                            task_id: task.id.clone(),
+                            task_name: task.name.clone(),
+                            comment,
+                        });
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| {
+            (&a.comment.created_at, &a.comment.id).cmp(&(&b.comment.created_at, &b.comment.id))
+        });
+        Ok(found)
     }
 
     /// Appends a question comment, labels the task `needs:human` when the question asks the owner

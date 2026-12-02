@@ -901,6 +901,7 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     (Method::GET, "/device", Permission::SettingsRead),
     (Method::GET, "/api/tasks", Permission::TasksRead),
     (Method::GET, "/api/search", Permission::TasksRead),
+    (Method::GET, "/api/questions/open", Permission::TasksRead),
     (
         Method::GET,
         "/api/notifications",

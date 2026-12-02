@@ -972,6 +972,34 @@ pub enum Addressee {
     },
 }
 
+/// Who reads the open questions addressed to them.
+#[derive(Clone, Debug, Default)]
+pub struct QuestionReader {
+    /// The agent role the credential was issued as, when it was.
+    pub role_id: Option<String>,
+    /// The username of the member signed in through the browser, when one is.
+    pub member: Option<String>,
+}
+
+/// An unanswered question and where its card sits.
+#[derive(Clone, Debug)]
+pub struct OpenQuestion {
+    /// The board the card is on.
+    pub board_id: String,
+    /// The name of that board.
+    pub board_name: String,
+    /// The column the card sits in.
+    pub column_id: String,
+    /// The name of that column.
+    pub column_name: String,
+    /// The card's id.
+    pub task_id: String,
+    /// The card's title.
+    pub task_name: String,
+    /// The comment that holds the question.
+    pub comment: TaskComment,
+}
+
 /// Where a question's write moves the task.
 #[derive(Copy, Clone, Debug)]
 pub struct QuestionMove<'a> {

@@ -23,13 +23,14 @@ use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
 use crate::db::{
     AccountDb, BookmarkAdd, BootstrapToken, Db, FeedAdd, FencedWrite, FieldCreateOutcome,
-    GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
+    GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook, QuestionGuard,
+    QuestionWrite,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, DiskLimits, FieldDefRow, FieldKind, FieldOwner,
-    InstanceMode, LimitMode, LinkKind, PruneSettings, Quotas, RateLimits, ReportBookmark, Seat,
-    SeatSlot, SubtaskTemplate, TaskKind, WebhookEvent,
+    AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, FieldDefRow, FieldKind,
+    FieldOwner, InstanceMode, LimitMode, LinkKind, PruneSettings, QuestionChoice, Quotas,
+    RateLimits, ReportBookmark, Seat, SeatSlot, SubtaskTemplate, TaskKind, WebhookEvent,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -1041,6 +1042,46 @@ fn seed_comment(owned: &AccountDb, task: &str, author: &str) -> String {
     {
         FencedWrite::Written(comment) => comment.id,
         other => panic!("comment not written: {other:?}"),
+    }
+}
+
+/// Asks the owner `text` on `task`, leaving the card where it is.
+pub(crate) fn seed_question(owned: &AccountDb, task: &str, text: &str) {
+    let task = owned.task(task).expect("read").expect("owned task");
+    let comment = NewComment {
+        author: "agent",
+        body: text,
+        actor_kind: ActorKind::User,
+        token_name: None,
+        token_id: None,
+        kind: Some("question"),
+    };
+    let question = CommentQuestion {
+        text: text.to_string(),
+        choices: ["Yes", "No"]
+            .map(|label| QuestionChoice {
+                label: label.to_string(),
+                column_id: None,
+            })
+            .to_vec(),
+        recommended: 1,
+        why: "Nothing else decides it".to_string(),
+        addressee: None,
+        answer: None,
+    };
+    match owned
+        .post_question(
+            &task,
+            comment,
+            question,
+            None,
+            QuestionGuard::default(),
+            Actor::SYSTEM,
+        )
+        .expect("question")
+    {
+        QuestionWrite::Done(_) => {}
+        other => panic!("question not written: {other:?}"),
     }
 }
 

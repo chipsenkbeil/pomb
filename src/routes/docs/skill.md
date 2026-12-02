@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "49"
+  version: "50"
 ---
 
 # Pomb
@@ -152,7 +152,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
    a task to `"kind": "epic"`. Link a child with `POST /api/tasks/{id}/links` on it and `{"kind": "parent", "target_id": "<epic>"}`, and any other parent is a 400 `not_epic`. An epic's own subtasks are its acceptance conditions across its cards, so a step goes on a child card.
 8. `GET /api/boards/{id}/epics` shows progress. Finished children never close an epic: a lead token or
    the owner does with `POST /api/tasks/{id}/close`, or a move into Done does, and a move out reopens it.
-9. On a decision you cannot make alone, add a `question` to `POST /api/tasks/{id}/comments`. Set `question.addressee` to an agent role that holds the board or to a member's username to ask someone other than the owner: that question adds no `needs:human` label and moves no card, and an unknown name is a 400. Only a token issued as the addressed role, or the addressed member in the browser, answers it, with no quote, and any other caller gets a 403. Relay the owner's
+9. On a decision you cannot make alone, add a `question` to `POST /api/tasks/{id}/comments`. Set `question.addressee` to an agent role that holds the board or to a member's username to ask someone other than the owner: that question adds no `needs:human` label and moves no card, and an unknown name is a 400. Only a token issued as the addressed role, or the addressed member in the browser, answers it, with no quote, and any other caller gets a 403. `GET /api/questions/open` lists the open questions addressed to you across every board you can read. Relay the owner's
    pick with `POST /api/tasks/{id}/comments/{comment_id}/answer`, `{"choice": N, "quote": "<his words>"}` or `{"other": "<his words>", "quote": "<his words>"}`. A choice's `column_id` may be null, so accept that when reading a question.
 10. Read board numbers, such as due dates or burndown, from `GET /api/boards/{id}/reports/{report}`.
 

@@ -1892,3 +1892,234 @@ async fn a_role_question_on_a_locked_card_should_pass_and_leave_the_card_alone()
     assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
     assert_eq!(after.comments.len(), 3);
 }
+
+const OPEN_QUESTIONS: &str = "/api/questions/open";
+
+async fn open_questions(fx: &Fixture, caller: Caller<'_>) -> Vec<Value> {
+    let (status, list) = send(fx, caller, "GET", OPEN_QUESTIONS, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array().expect("a list").clone()
+}
+
+fn open_task_ids(list: &[Value]) -> Vec<&str> {
+    list.iter()
+        .map(|item| item["task_id"].as_str().expect("task_id"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_open_questions_should_hold_only_those_addressed_to_the_caller() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let for_owner = card(&fx, json!({})).await;
+    let for_lead = card(&fx, json!({})).await;
+    let for_bob = card(&fx, json!({})).await;
+    let for_reviewer = card(&fx, json!({})).await;
+    ask(&fx, &for_owner, question_to(&fx, None)).await;
+    ask(&fx, &for_lead, question_to(&fx, Some("lead"))).await;
+    ask(&fx, &for_bob, question_to(&fx, Some("bob"))).await;
+    ask(&fx, &for_reviewer, question_to(&fx, Some("reviewer"))).await;
+    let lead = Caller::Header("authorization", &fx.role_lead);
+    let reviewer = Caller::Header("authorization", &fx.role_reviewer);
+    let bob = Caller::Header("cookie", &fx.bob);
+
+    let cases = [
+        (Caller::Browser, &for_owner),
+        (Caller::Token, &for_owner),
+        (Caller::Lead, &for_owner),
+        (lead, &for_lead),
+        (reviewer, &for_reviewer),
+        (bob, &for_bob),
+    ];
+    for (caller, expected) in cases {
+        let list = open_questions(&fx, caller).await;
+
+        assert_eq!(open_task_ids(&list), [expected.as_str()], "{list:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_open_question_row_should_name_its_card_board_column_asker_and_age() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, asked) = ask(&fx, &task, question_to(&fx, None)).await;
+    let lead = card(&fx, json!({})).await;
+    ask(&fx, &lead, question_to(&fx, Some("lead"))).await;
+
+    let list = open_questions(&fx, Caller::Browser).await;
+
+    assert_eq!(list.len(), 1, "{list:?}");
+    let item = &list[0];
+    assert_eq!(item["task_id"], json!(task));
+    assert_eq!(item["task_name"], "Card");
+    assert_eq!(item["board_id"], json!(fx.board_id));
+    assert_eq!(item["board_name"], "Questions");
+    assert_eq!(item["column_id"], json!(fx.blocked));
+    assert_eq!(item["column_name"], "Waiting");
+    assert_eq!(item["comment_id"], asked["id"]);
+    assert_eq!(item["question"], "Ship the migration now?");
+    assert_eq!(item["asker"], asked["author"]);
+    assert_eq!(item["asked_at"], asked["created_at"]);
+    assert!(item["age_seconds"].as_i64().is_some(), "{item}");
+    let role = open_questions(&fx, Caller::Header("authorization", &fx.role_lead)).await;
+    assert_eq!(role[0]["column_name"], "Todo", "{role:?}");
+}
+
+#[tokio::test]
+async fn an_answered_question_should_drop_out_of_the_open_questions() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let owner = card(&fx, json!({})).await;
+    let role = card(&fx, json!({})).await;
+    let (_, for_owner) = ask(&fx, &owner, question_to(&fx, None)).await;
+    let (_, for_role) = ask(&fx, &role, question_to(&fx, Some("lead"))).await;
+    let lead = Caller::Header("authorization", &fx.role_lead);
+
+    let body = json!({"choice": 2});
+    let (status, answered) =
+        answer(&fx, lead, &role, for_role["id"].as_str().expect("id"), body).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+
+    assert!(open_questions(&fx, lead).await.is_empty());
+    assert_eq!(
+        open_task_ids(&open_questions(&fx, Caller::Browser).await),
+        [owner.as_str()]
+    );
+    let body = json!({"choice": 2, "quote": "go review it first"});
+    let id = for_owner["id"].as_str().expect("id");
+    let (status, answered) = answer(&fx, Caller::Token, &owner, id, body).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert!(open_questions(&fx, Caller::Browser).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_question_on_a_board_the_caller_cannot_read_should_never_appear() {
+    let fx = fixture();
+    let other = fx.db.create_board(&fx.user_id, "Other").expect("board");
+    let column = fx.db.create_column(&other, "Open", None).expect("column");
+    let auditor = issue_role_token(&fx.db, &fx.user_id, &other, "auditor");
+    let (status, task) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": column, "name": "Hidden"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+    let task = task["id"].as_str().expect("id");
+    let mut hidden = question_without_columns(&fx);
+    hidden["addressee"] = json!("auditor");
+    let (status, asked) = ask(&fx, task, hidden).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+
+    let own = open_questions(&fx, Caller::Header("authorization", &auditor)).await;
+    assert_eq!(open_task_ids(&own), [task], "{own:?}");
+    assert_eq!(own[0]["board_name"], "Other");
+    for caller in [
+        Caller::Header("authorization", &fx.role_lead),
+        Caller::Header("cookie", &fx.bob),
+        Caller::Browser,
+    ] {
+        assert!(open_questions(&fx, caller).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_free_text_addressee_stored_earlier_should_list_for_the_owner_only() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    ask(&fx, &task, question(&fx)).await;
+    store_addressee(&fx, &task, "pomb/lead");
+
+    let owner = open_questions(&fx, Caller::Browser).await;
+
+    assert_eq!(open_task_ids(&owner), [task.as_str()], "{owner:?}");
+    for caller in [
+        Caller::Header("authorization", &fx.role_lead),
+        Caller::Header("cookie", &fx.bob),
+    ] {
+        assert!(open_questions(&fx, caller).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn the_open_questions_should_refuse_a_caller_with_no_credentials() {
+    let fx = fixture();
+
+    let (status, refused) = send(
+        &fx,
+        Caller::Header("x-none", "1"),
+        "GET",
+        OPEN_QUESTIONS,
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+}
+
+fn backdate_question(fx: &Fixture, task: &str, created_at: chrono::DateTime<chrono::Utc>) {
+    fx.db
+        .apply_task_change(task, Actor::SYSTEM, |row| {
+            for comment in &mut row.comments {
+                comment.created_at = created_at.to_rfc3339();
+            }
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+}
+
+#[tokio::test]
+async fn the_open_questions_should_list_the_oldest_first_with_their_age() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let newer = card(&fx, json!({})).await;
+    let older = card(&fx, json!({})).await;
+    ask(&fx, &newer, question_to(&fx, None)).await;
+    ask(&fx, &older, question_to(&fx, None)).await;
+    let now = chrono::Utc::now();
+    backdate_question(&fx, &newer, now - chrono::Duration::hours(1));
+    backdate_question(&fx, &older, now - chrono::Duration::hours(3));
+
+    let list = open_questions(&fx, Caller::Browser).await;
+
+    assert_eq!(
+        open_task_ids(&list),
+        [older.as_str(), newer.as_str()],
+        "{list:?}"
+    );
+    assert!(
+        list[0]["age_seconds"].as_i64().expect("age") >= 3 * 3600,
+        "{list:?}"
+    );
+    assert!(
+        list[1]["age_seconds"].as_i64().expect("age") >= 3600,
+        "{list:?}"
+    );
+    assert!(
+        list[1]["age_seconds"].as_i64().expect("age") < 3 * 3600,
+        "{list:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_question_that_names_the_owner_should_list_for_the_owner_only() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    ask(&fx, &task, question_to(&fx, Some("owner"))).await;
+
+    let owner = open_questions(&fx, Caller::Browser).await;
+
+    assert_eq!(open_task_ids(&owner), [task.as_str()], "{owner:?}");
+    for caller in [
+        Caller::Header("authorization", &fx.role_lead),
+        Caller::Header("cookie", &fx.bob),
+    ] {
+        assert!(open_questions(&fx, caller).await.is_empty());
+    }
+}
