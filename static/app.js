@@ -6868,7 +6868,7 @@
       }
       edit.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
       });
       edit.addEventListener('blur', function () { finish(true); });
     }

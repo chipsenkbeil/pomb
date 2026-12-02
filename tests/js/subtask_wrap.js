@@ -41,9 +41,15 @@ const makeName = (text) => ({
 eval(slice('    function startSubtaskEdit(nameEl) {', '\n  }\n\n  // ---------- Members dialog'));
 
 const { check, finish } = require('./support/check.js');
+let stopped = false;
 const key = (edit, k) => {
   let prevented = false;
-  edit.listeners.keydown({ key: k, preventDefault: () => { prevented = true; } });
+  stopped = false;
+  edit.listeners.keydown({
+    key: k,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
   return prevented;
 };
 
@@ -56,6 +62,7 @@ check('the edit field is a textarea', editA.tagName, 'textarea');
 check('the edit field grows to its text', editA.style.height, '62px');
 editA.value = '  ' + long + ' now\nwith a pasted break  ';
 check('Enter is consumed', key(editA, 'Enter'), true);
+check('Enter does not stop propagation', stopped, false);
 check('Enter saves the trimmed single-line text', calls, [['PATCH', long + ' now with a pasted break']]);
 
 calls.length = 0;
@@ -64,6 +71,7 @@ startSubtaskEdit(nameB);
 const editB = created[created.length - 1];
 editB.value = 'changed text';
 check('Escape is consumed', key(editB, 'Escape'), true);
+check('Escape stops propagation', stopped, true);
 check('Escape saves nothing', calls, []);
 check('Escape restores the name element', editB.replacedBy === nameB, true);
 editB.listeners.blur();
