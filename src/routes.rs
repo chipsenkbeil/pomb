@@ -9579,7 +9579,8 @@ async fn read_open_questions(
 /// that role, and the owner's token gets no question that names a role. A member signed in through
 /// the browser gets the questions that name the member's username. A question the caller is not
 /// the addressee of, and any card on a board the caller cannot read, never appears. An answered
-/// question drops out of the list.
+/// question drops out of the list. A question on a card in a Done column (one with `is_done` set,
+/// whatever its name) does not appear, and it returns when the card moves out of that column.
 #[utoipa::path(
     get,
     path = "/api/questions/open",

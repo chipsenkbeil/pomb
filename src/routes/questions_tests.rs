@@ -7,7 +7,7 @@ use tower::ServiceExt;
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
+    TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
 };
 use crate::AppState;
 use crate::auth::new_api_token_record;
@@ -2068,6 +2068,67 @@ async fn the_open_questions_should_refuse_a_caller_with_no_credentials() {
     .await;
 
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+}
+
+#[tokio::test]
+async fn a_done_card_should_leave_the_open_questions_until_it_moves_out() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    ask(&fx, &task, question(&fx)).await;
+    fx.db.set_column_done(&fx.done, true).expect("done column");
+
+    // Move the card into the done column
+    move_to(&fx, &task, &fx.done).await;
+
+    // Move it back out
+    assert!(open_questions(&fx, Caller::Browser).await.is_empty());
+    move_to(&fx, &task, &fx.todo).await;
+    let back = open_questions(&fx, Caller::Browser).await;
+    assert_eq!(open_task_ids(&back), [task.as_str()], "{back:?}");
+}
+
+#[tokio::test]
+async fn a_done_column_should_be_found_by_its_flag_and_never_by_its_name() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let flagged = card(&fx, json!({})).await;
+    let named = card(&fx, json!({})).await;
+    ask(&fx, &flagged, question(&fx)).await;
+    ask(&fx, &named, question(&fx)).await;
+
+    // Flag one column done and leave another named Done unflagged
+    let called_done = fx
+        .db
+        .create_column(&fx.board_id, TEST_DONE_COLUMN, None)
+        .expect("column");
+    fx.db.set_column_done(&fx.done, true).expect("done column");
+
+    // Move one card into each column
+    move_to(&fx, &flagged, &fx.done).await;
+    move_to(&fx, &named, &called_done).await;
+
+    // Read the list
+    let list = open_questions(&fx, Caller::Browser).await;
+    assert_eq!(open_task_ids(&list), [named.as_str()], "{list:?}");
+}
+
+#[tokio::test]
+async fn the_open_questions_description_should_state_the_done_column_rule() {
+    let fx = fixture();
+
+    // Fetch the spec
+    let (status, spec) = send(&fx, Caller::Browser, "GET", "/api/v1/openapi.json", None).await;
+
+    // Read the description of the list
+    assert_eq!(status, StatusCode::OK, "{spec}");
+    let description = spec["paths"][OPEN_QUESTIONS]["get"]["description"]
+        .as_str()
+        .expect("description");
+    assert!(
+        description.contains("Done column") && description.contains("is_done"),
+        "{description}"
+    );
 }
 
 fn backdate_question(fx: &Fixture, task: &str, created_at: chrono::DateTime<chrono::Utc>) {

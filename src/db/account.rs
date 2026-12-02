@@ -2062,6 +2062,8 @@ impl AccountDb {
     /// oldest first. A question with no addressee, or one that names the owner or no role or
     /// member that holds the board, is the owner's, who is the board's owner with no role. A
     /// question for a role is the role's, and one for a member is that member's in the browser.
+    /// A question on a card in a column with `is_done` set is left out, and returns when the card
+    /// leaves that column.
     ///
     /// # Errors
     ///
@@ -2080,10 +2082,11 @@ impl AccountDb {
                 let Some(task) = snapshot.task(&id)? else {
                     continue;
                 };
-                let column_name = columns
-                    .iter()
-                    .find(|column| column.id == task.column_id)
-                    .map_or_else(String::new, |column| column.name.clone());
+                let column = columns.iter().find(|column| column.id == task.column_id);
+                if column.is_some_and(|column| column.is_done) {
+                    continue;
+                }
+                let column_name = column.map_or_else(String::new, |column| column.name.clone());
                 for comment in task.comments {
                     let Some(question) = comment.question.as_ref() else {
                         continue;
