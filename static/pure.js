@@ -113,11 +113,18 @@ var LocalTime = (function () {
     return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
   }
 
+  const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+  const textOf = (text) => String(text).split(/(\s+)/).map((token) => {
+    const at = INSTANT.test(token) ? Date.parse(token) : NaN;
+    return isNaN(at) ? token : write('datetime', at, Date.now(), undefined, prefs.hour12);
+  }).join('');
+
   function use(next) {
     prefs = next;
   }
 
-  return { use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf, dayOf: dayOf };
+  return { use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf, dayOf: dayOf, textOf: textOf };
 })();
 
 function isoDate(d) {

@@ -22,13 +22,13 @@
         <span class="tm-history-kind">{{ e.label }}</span>
         <span class="tm-history-meta">{{ e.actor }} &middot; {{ e.created_display|safe }}</span>
       </div>
-      <span class="tm-history-detail">{{ e.detail }}</span>
+      <span class="tm-history-detail">{{ e.detail|safe }}</span>
       {% if e.changed %}
       <details class="tm-history-compare">
         <summary>Compare values</summary>
         <table class="tm-history-table">
           <thead><tr><th>From</th><th>To</th></tr></thead>
-          <tbody><tr><td>{{ e.from.as_deref().unwrap_or("(none)") }}</td><td>{{ e.to.as_deref().unwrap_or("(none)") }}</td></tr></tbody>
+          <tbody><tr><td>{% if let Some(from) = e.from %}{{ from|safe }}{% else %}(none){% endif %}</td><td>{% if let Some(to) = e.to %}{{ to|safe }}{% else %}(none){% endif %}</td></tr></tbody>
         </table>
       </details>
       {% endif %}

@@ -15555,14 +15555,14 @@
       html += '</div>';
       html += '<div class="history-text">' + headline(row) + '</div>';
       if (row.detail) {
-        html += '<div class="history-comment">' + escapeHtml(row.detail) + '</div>';
+        html += '<div class="history-comment">' + escapeHtml(LocalTime.textOf(row.detail)) + '</div>';
       }
       if (row.changed) {
         html += '<details class="history-compare"' + (open ? ' open' : '') + '>' +
           '<summary>Compare values</summary>' +
           '<table class="bshell-table"><thead><tr><th>Property</th><th>Old value</th><th>New value</th></tr></thead>' +
-          '<tbody><tr><th>' + escapeHtml(row.event) + '</th><td>' + escapeHtml(previewCell(row.old_value)) +
-          '</td><td>' + escapeHtml(previewCell(row.new_value)) + '</td></tr></tbody></table></details>';
+          '<tbody><tr><th>' + escapeHtml(row.event) + '</th><td>' + escapeHtml(LocalTime.textOf(previewCell(row.old_value))) +
+          '</td><td>' + escapeHtml(LocalTime.textOf(previewCell(row.new_value))) + '</td></tr></tbody></table></details>';
       }
       html += '</div>';
       return html;

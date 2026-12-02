@@ -33,6 +33,16 @@ check('dayOf in utc', LocalTime.dayOf('2026-10-02T02:30:00Z', 'x', 'UTC'), '2026
 check('dayOf pads a single-digit month', LocalTime.dayOf('2026-03-05T02:30:00Z', 'x', chicago), '2026-03-04');
 check('dayOf crosses the year boundary', LocalTime.dayOf('2026-01-01T03:00:00Z', 'x', chicago), '2025-12-31');
 check('dayOf falls back for a bad instant', LocalTime.dayOf('nope', '2026-10-05', chicago), '2026-10-05');
+const savedZone = process.env.TZ;
+process.env.TZ = chicago;
+check('textOf writes an instant in the zone', LocalTime.textOf('Set the due date to 2026-10-01T20:30:00Z (repeats every week)'), 'Set the due date to Oct 01, 2026 3:30 PM (repeats every week)');
+check('textOf writes an offset instant', LocalTime.textOf('2026-10-01T22:30:00.500+02:00'), 'Oct 01, 2026 3:30 PM');
+check('textOf leaves text without an instant', LocalTime.textOf('Oct 01, 2026 3:30 PM'), 'Oct 01, 2026 3:30 PM');
+check('textOf leaves a bad token', LocalTime.textOf('due 2026-13-45T99:00:00Z now'), 'due 2026-13-45T99:00:00Z now');
+LocalTime.use({ hour12: false });
+check('textOf follows the 24h clock', LocalTime.textOf('2026-10-01T20:30:00Z'), 'Oct 01, 2026 15:30');
+LocalTime.use({ hour12: true });
+if (savedZone === undefined) delete process.env.TZ; else process.env.TZ = savedZone;
 check('span', LocalTime.writeSpan(due, due + 25 * 60000, now, chicago, true), '3:30 PM - 3:55 PM');
 
 function element(attrs) {

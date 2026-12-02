@@ -6065,7 +6065,7 @@ const MINOR_HISTORY_KINDS: &[HistoryKind] = &[
 #[derive(Clone, Debug)]
 struct HistoryEventView {
     label: String,
-    detail: String,
+    detail: HistoryText,
     /// The actor, followed by the API token's name in parentheses when a token made the change.
     actor: String,
     /// The initials the actor's avatar shows.
@@ -6077,9 +6077,9 @@ struct HistoryEventView {
     /// Whether the event changed a value, so the view offers its From and To.
     changed: bool,
     /// The value the event replaced, when it had one.
-    from: Option<String>,
+    from: Option<HistoryText>,
     /// The value the event set, when it had one.
-    to: Option<String>,
+    to: Option<HistoryText>,
 }
 
 impl HistoryEventView {
@@ -6088,25 +6088,10 @@ impl HistoryEventView {
         // Name the actor by initials
         let initials = user_initials(&event.actor);
 
-        // Show a stored due date on the account's current clock
-        let mut detail = event.detail.clone();
-        let mut from = event.from.clone();
-        let mut to = event.to.clone();
-        if event.kind == HistoryKind::DueUpdated {
-            let shown_to = event.to.as_deref().and_then(format_due_stored);
-            if let Some(shown) = &shown_to {
-                detail = format!("Set the due date to {shown}");
-                to = shown_to;
-            }
-            if let Some(shown) = event.from.as_deref().and_then(format_due_stored) {
-                from = Some(shown);
-            }
-        }
-
-        // Build the view from the shown values
+        // Build the view with each stored instant written as a local time
         Self {
             label: event.kind.label().to_string(),
-            detail,
+            detail: HistoryText(event.detail.clone()),
             actor: history_actor(event),
             initials: if initials.is_empty() {
                 "?".to_string()
@@ -6116,9 +6101,34 @@ impl HistoryEventView {
             created_display: LocalTime::of(Shape::DateTime, &event.created_at),
             minor: MINOR_HISTORY_KINDS.contains(&event.kind),
             changed: event.from.is_some() || event.to.is_some(),
-            from,
-            to,
+            from: event.from.clone().map(HistoryText),
+            to: event.to.clone().map(HistoryText),
         }
+    }
+}
+
+/// A stored history detail, From or To value, which writes each RFC 3339 instant in it as a local
+/// time and leaves any other text as it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryText(String);
+
+impl fmt::Display for HistoryText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut rest = self.0.as_str();
+        while !rest.is_empty() {
+            let space = rest.starts_with(char::is_whitespace);
+            let end = rest
+                .find(|c: char| c.is_whitespace() != space)
+                .unwrap_or(rest.len());
+            let (run, tail) = rest.split_at(end);
+            if space {
+                f.write_str(run)?;
+            } else {
+                write!(f, "{}", LocalTime::of(Shape::DateTime, run))?;
+            }
+            rest = tail;
+        }
+        Ok(())
     }
 }
 
@@ -10419,20 +10429,6 @@ fn due_stored(task: &TaskRow) -> Option<String> {
     })
 }
 
-/// Formats a stored due value on the account's current clock, or none when `value` is the text an
-/// older event wrote.
-fn format_due_stored(value: &str) -> Option<String> {
-    let (due, repeat) = match value.split_once(" (repeats ") {
-        Some((due, rest)) => (due, Some(rest)),
-        None => (value, None),
-    };
-    DateTime::parse_from_rfc3339(due).ok()?;
-    Some(match repeat {
-        Some(rest) => format!("{} (repeats {rest}", format_datetime(due)),
-        None => format_datetime(due),
-    })
-}
-
 /// Returns the hour estimate of `task` as an event value, or none without one.
 fn estimate_value(task: &TaskRow) -> Option<String> {
     task.estimate_hours.map(format_estimate_hours)
@@ -10538,14 +10534,8 @@ fn update_history(
         events.push((HistoryKind::LabelsUpdated, detail, change));
     }
     if after.due_at != before.due_at || after.due_repeat != before.due_repeat {
-        let detail = match after.due_at.as_deref() {
-            Some(due) => {
-                let mut s = format!("Set the due date to {}", format_datetime(due));
-                if let Some(repeat) = after.due_repeat.as_deref() {
-                    s.push_str(&format!(" (repeats {repeat})"));
-                }
-                s
-            }
+        let detail = match due_stored(after) {
+            Some(due) => format!("Set the due date to {due}"),
             None => "Cleared the due date".to_string(),
         };
         let change = EventChange {
@@ -14221,16 +14211,13 @@ fn subtask_due_event(
     due: Option<&str>,
 ) -> (HistoryKind, String, EventChange) {
     let change = EventChange {
-        from: previous.map(format_datetime),
-        to: due.map(format_datetime),
+        from: previous.map(str::to_string),
+        to: due.map(str::to_string),
     };
     let (kind, detail) = match due {
         Some(at) => (
             HistoryKind::SubtaskDueSet,
-            format!(
-                "Set due date of subtask \"{name}\" to {}",
-                format_datetime(at)
-            ),
+            format!("Set due date of subtask \"{name}\" to {at}"),
         ),
         None => (
             HistoryKind::SubtaskDueCleared,
@@ -33123,17 +33110,17 @@ mod tests {
     use super::{
         ApiDoc, AvatarView, BandView, BoardDeleteTemplate, BoardLayout, BoardTemplate, Build,
         COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead, CommentReaction,
-        CreatedWebhookView, EstimateUnit, MAX_COMMIT_URL_TEMPLATE_CHARS, MIN_SESSION_SECS,
-        RepeatCadence, ShellChrome, SubtaskDisplay, TaskCardDisplay, TimerSession,
-        UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data, build_ical_feed,
-        csv_field, done_drop_position, done_group_label, entry_badge, estimate_hours_to_size,
-        folds_done_subtasks, format_added, format_due, format_entry_duration,
-        format_estimate_hours, format_pomodori, format_relative_day, format_time_kf,
-        format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold, is_overdue,
-        log_timer_session, needs_lane_label_column, normalize_due_input, normalize_due_input_at,
-        normalize_due_input_in, normalize_estimate_hours, parse_manual_range, parse_repeat_cadence,
-        place_overdue_strips, reaction_pills, router, static_response, subtasks_on_face,
-        timer_status_view, version_info,
+        CreatedWebhookView, EstimateUnit, HistoryText, MAX_COMMIT_URL_TEMPLATE_CHARS,
+        MIN_SESSION_SECS, RepeatCadence, ShellChrome, SubtaskDisplay, TaskCardDisplay,
+        TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data,
+        build_ical_feed, csv_field, done_drop_position, done_group_label, entry_badge,
+        estimate_hours_to_size, folds_done_subtasks, format_added, format_due,
+        format_entry_duration, format_estimate_hours, format_pomodori, format_relative_day,
+        format_time_kf, format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold,
+        is_overdue, log_timer_session, needs_lane_label_column, normalize_due_input,
+        normalize_due_input_at, normalize_due_input_in, normalize_estimate_hours,
+        parse_manual_range, parse_repeat_cadence, place_overdue_strips, reaction_pills, router,
+        static_response, subtasks_on_face, timer_status_view, version_info,
     };
     use crate::auth::is_event_wait;
     use crate::db::{BootstrapToken, Db, NewTimeEntry, SwimlanePatch};
@@ -37255,9 +37242,10 @@ mod tests {
         );
     }
 
-    /// The subtask due history line shows the readable date, not RFC3339.
+    /// The subtask due history line holds the stored instant, which the view writes as a local
+    /// time.
     #[tokio::test]
-    async fn subtask_due_history_detail_should_be_readable() {
+    async fn subtask_due_history_detail_should_hold_the_instant() {
         let (_dir, fx) = kf221_fixture();
         let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Host"})).await;
         let task_id = task["id"].as_str().expect("id").to_string();
@@ -37279,7 +37267,7 @@ mod tests {
         )
         .await;
         let sub: serde_json::Value = serde_json::from_str(&text).expect("json");
-        let expected = super::format_datetime(sub["due_at"].as_str().expect("due"));
+        let expected = sub["due_at"].as_str().expect("due").to_string();
         let data = get_json(&fx, &format!("/api/boards/{}/export-data", fx.board_id)).await;
         let history = data["tasks"]
             .as_array()
@@ -37301,8 +37289,7 @@ mod tests {
             detail,
             format!("Set due date of subtask \"Step\" to {expected}")
         );
-        assert!(expected.contains("Oct 20, 2026"), "{expected}");
-        assert!(!detail.contains('T'), "{detail}");
+        assert!(expected.contains("2026-10-20T17:00:00"), "{expected}");
     }
 
     /// GETs `uri` through the fixture app and parses the JSON body.
@@ -39504,22 +39491,28 @@ mod tests {
         let patch = serde_json::json!({"due_at": "2099-01-01 17:00"});
         send(&fx, "PATCH", &uri, Some(patch)).await;
         let (_, twelve) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        let at = "<time class=\"local-time\" datetime=\"2099-01-01T17:00:00Z\" data-at=\"2099-01-01T17:00:00Z\" data-fmt=\"datetime\"";
+        let twelve_time = format!("{at} data-clock=\"12h\">Jan 01, 2099 5:00 PM UTC</time>");
         assert!(
-            twelve.contains("Set the due date to Jan 01, 2099 5:00 PM"),
+            twelve.contains(&format!("Set the due date to {twelve_time}")),
             "{twelve}"
         );
-        assert!(twelve.contains("<td>Jan 01, 2099 5:00 PM</td>"), "{twelve}");
+        assert!(
+            twelve.contains(&format!("<td>{twelve_time}</td>")),
+            "{twelve}"
+        );
 
         // The same entry follows the account to the 24-hour clock
         let clock = serde_json::json!({"time_format": "24h"});
         send(&fx, "PUT", "/api/settings", Some(clock)).await;
         let (_, twenty_four) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        let twenty_four_time = format!("{at} data-clock=\"24h\">Jan 01, 2099 17:00 UTC</time>");
         assert!(
-            twenty_four.contains("Set the due date to Jan 01, 2099 17:00"),
+            twenty_four.contains(&format!("Set the due date to {twenty_four_time}")),
             "{twenty_four}"
         );
         assert!(
-            twenty_four.contains("<td>Jan 01, 2099 17:00</td>"),
+            twenty_four.contains(&format!("<td>{twenty_four_time}</td>")),
             "{twenty_four}"
         );
         assert!(!twenty_four.contains("5:00 PM"), "{twenty_four}");
@@ -39546,10 +39539,14 @@ mod tests {
         let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
 
         // The replaced and the cleared values show on that clock
-        let replaced = "<td>Jan 01, 2099 17:00</td><td>Feb 02, 2099 09:30</td>";
+        let replaced = ">Jan 01, 2099 17:00 UTC</time></td><td><time";
         assert!(history.contains(replaced), "{history}");
+        assert!(
+            history.contains("Feb 02, 2099 09:30 UTC</time></td>"),
+            "{history}"
+        );
         assert!(history.contains("Cleared the due date"), "{history}");
-        let cleared = "<td>Feb 02, 2099 09:30</td><td>(none)</td>";
+        let cleared = "Feb 02, 2099 09:30 UTC</time></td><td>(none)</td>";
         assert!(history.contains(cleared), "{history}");
     }
 
@@ -39565,11 +39562,17 @@ mod tests {
         send(&fx, "PUT", "/api/settings", Some(clock)).await;
         let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
         assert!(
-            history.contains("Set the due date to Jan 01, 2099 17:00 (repeats every week)"),
+            history.contains(
+                "Set the due date to <time class=\"local-time\" datetime=\"2099-01-01T17:00:00Z\""
+            ),
             "{history}"
         );
         assert!(
-            history.contains("<td>Jan 01, 2099 17:00 (repeats every week)</td>"),
+            history.contains("Jan 01, 2099 17:00 UTC</time> (repeats every week)"),
+            "{history}"
+        );
+        assert!(
+            history.contains("Jan 01, 2099 17:00 UTC</time> (repeats every week)</td>"),
             "{history}"
         );
     }
@@ -39789,7 +39792,47 @@ mod tests {
         };
         let view = super::HistoryEventView::new(&event);
         assert_eq!(view.from, None);
-        assert_eq!(view.to.as_deref(), Some("a, b"));
+        assert_eq!(view.to, Some(HistoryText("a, b".to_string())));
+    }
+
+    #[test]
+    fn history_text_should_write_an_instant_as_a_local_time_and_leave_other_text() {
+        let text = |value: &str| HistoryText(value.to_string()).to_string();
+
+        // An instant becomes a time element, with the text around it kept
+        let instant = text("Set the due date to 2099-01-01T17:00:00Z (repeats every week)");
+        assert!(
+            instant.starts_with("Set the due date to <time class=\"local-time\""),
+            "{instant}"
+        );
+        assert!(
+            instant.contains("datetime=\"2099-01-01T17:00:00Z\""),
+            "{instant}"
+        );
+        assert!(
+            instant.ends_with("UTC</time> (repeats every week)"),
+            "{instant}"
+        );
+
+        // Text an older event wrote passes through, escaped
+        assert_eq!(text("Jan 01, 2099 5:00 PM"), "Jan 01, 2099 5:00 PM");
+        assert_eq!(text("a <b> & c"), "a &lt;b&gt; &amp; c");
+
+        // Line breaks and runs of spaces stay as written
+        assert_eq!(text("one\n\ntwo  three"), "one\n\ntwo  three");
+
+        // An offset instant is written as the same instant in UTC
+        let offset = text("2099-01-01T19:00:00+02:00");
+        assert!(
+            offset.contains("datetime=\"2099-01-01T17:00:00Z\""),
+            "{offset}"
+        );
+
+        // A token that only looks like an instant stays as text
+        assert_eq!(
+            text("due 2099-13-45T99:00:00Z now"),
+            "due 2099-13-45T99:00:00Z now"
+        );
     }
 
     #[test]
@@ -39815,9 +39858,18 @@ mod tests {
 
         // The view shows that text as it was written
         let view = super::HistoryEventView::new(&event);
-        assert_eq!(view.detail, "Set the due date to Jan 01, 2099 5:00 PM");
-        assert_eq!(view.from.as_deref(), Some("Dec 31, 2098 9:00 AM"));
-        assert_eq!(view.to.as_deref(), Some("Jan 01, 2099 5:00 PM"));
+        assert_eq!(
+            view.detail.to_string(),
+            "Set the due date to Jan 01, 2099 5:00 PM"
+        );
+        assert_eq!(
+            view.from.map(|from| from.to_string()).as_deref(),
+            Some("Dec 31, 2098 9:00 AM")
+        );
+        assert_eq!(
+            view.to.map(|to| to.to_string()).as_deref(),
+            Some("Jan 01, 2099 5:00 PM")
+        );
     }
 
     #[test]

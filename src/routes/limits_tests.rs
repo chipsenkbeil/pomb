@@ -5913,9 +5913,9 @@ async fn update_subtask_should_record_the_old_and_new_due_dates() {
     let text = |value: &Option<String>| value.clone().unwrap_or_default();
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[0].0, None);
-    assert!(text(&changes[0].1).starts_with("May 01, 2030"));
-    assert!(text(&changes[1].0).starts_with("May 01, 2030"));
-    assert!(text(&changes[1].1).starts_with("Jun 02, 2030"));
+    assert!(text(&changes[0].1).starts_with("2030-05-01T10:00:00"));
+    assert!(text(&changes[1].0).starts_with("2030-05-01T10:00:00"));
+    assert!(text(&changes[1].1).starts_with("2030-06-02T10:00:00"));
 }
 
 #[tokio::test]
@@ -5942,7 +5942,7 @@ async fn update_subtask_should_record_a_cleared_due_date() {
             .0
             .clone()
             .unwrap_or_default()
-            .starts_with("May 01, 2030")
+            .starts_with("2030-05-01T10:00:00")
     );
     assert_eq!(cleared.1, None);
 }
@@ -5969,7 +5969,7 @@ async fn create_subtask_should_record_the_new_due_date() {
             .1
             .clone()
             .unwrap_or_default()
-            .starts_with("May 01, 2030")
+            .starts_with("2030-05-01T10:00:00")
     );
 }
 
