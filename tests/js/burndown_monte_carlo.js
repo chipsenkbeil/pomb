@@ -28,8 +28,10 @@ check('burndown fills the area under the line', /<polygon[^>]*class="chart-area"
 check('burndown names the Y axis Task count', />Task count<\/text>/.test(flat), true);
 check('burndown without a projection draws none', /chart-projection/.test(flat), false);
 
-var series = BurndownPage.projectSeries({ ends: ends, counts: counts }, 2);
-check('projection runs until the remaining tasks reach zero', series.projection, [5, 3, 1, 0]);
+const days = [];
+for (let d = 0; d < 34; d++) days.push(isoDate(new Date(2026, 9, 1 + d)));
+var series = BurndownPage.fromReport({ days: days, counts: counts, projection: [5, 3, 1, 0], value_type: 'count',
+  matched: 3, board_tasks: 3 });
 check('projection extends the dates one day each', series.ends.length, 34);
 check('projection keeps the actual counts', series.counts.length, 30);
 var proj = BurndownPage.chartSvg(series);
@@ -38,20 +40,14 @@ check('burndown labels the projected end date', ticks(proj).slice(-1)[0], 'Nov 3
 check('burndown tooltip on a projected day', BurndownPage.tipFor(series, 31),
   { title: '1 November 12:00 AM', rows: [{ label: 'Projected remaining', value: 3 }] });
 check('burndown tooltip on an actual day', BurndownPage.tipFor(series, 3).rows[0].label, 'Tasks remaining');
-check('no completions means no projection', BurndownPage.projectSeries({ ends: ends, counts: counts }, 0).projection, []);
-check('nothing remaining means no projection',
-  BurndownPage.projectSeries({ ends: ends, counts: counts.map(function () { return 0; }) }, 3).projection, []);
-check('projection stops at a year', BurndownPage.projectSeries({ ends: ends, counts: [9000] }, 1).projection.length, 365);
 
 check('Monte Carlo percentile lines', MonteCarloPage.PCTS, [95, 85, 70, 50]);
 check('Monte Carlo line colours', MonteCarloPage.PCTS.map(function (p) { return MonteCarloPage.PCT_COLORS[p]; }),
   ['#1b5e20', '#7cb342', '#e6b800', '#fb8c00']);
-check('Monte Carlo runs 10,000 simulations', MonteCarloPage.SIMULATIONS, 10000);
 
-var today = new Date();
-var midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-check('Today means midnight today', MonteCarloPage.startDateMs('text', 'Today'), midnight);
-check('a picked date is used', MonteCarloPage.startDateMs('date', '2026-03-04'), new Date(2026, 2, 4).getTime());
+check('Today sends no start, so the server uses its today', MonteCarloPage.startParam('text', 'Today'), {});
+check('a picked date is sent', MonteCarloPage.startParam('date', '2026-03-04'), { start: '2026-03-04' });
+check('an emptied date field sends no start', MonteCarloPage.startParam('date', ''), {});
 
 var handlers = {};
 var input = { type: 'text', value: 'Today', addEventListener: function (t, fn) { handlers[t] = fn; } };

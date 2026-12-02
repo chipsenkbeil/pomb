@@ -71,26 +71,53 @@ function setup() {
   let config = null;
   const ReportTools = { mount: (c) => { config = c; } };
   let deliver = null;
-  const apiJson = () => new Promise((resolve) => {
-    deliver = () => resolve({ ok: true, json: () => Promise.resolve(board) });
-  });
-  const when = new Date().toISOString();
-  const moved = (id) => ({ id, column_id: 'done', completed_at: when, member_ids: ['u1'], color_id: 'red', labels: ['bug'],
-    history: [{ kind: 'moved', detail: 'Moved from To do to Done', created_at: when }] });
+  const held = { on: false, release: null };
+  const requests = [];
+  const reportFor = (query) => {
+    const tasks = query.get('tasks');
+    const count = tasks === 'board' ? 1 : Number(tasks);
+    const counts = [0, 1, 1, 1, 1, 1, 1];
+    return {
+      board_tasks: 7, matched: 7, board_count: 1, total: 6, basis: { from: '2026-10-01', counts },
+      forecast: tasks === null ? null : {
+        tasks: count, start: query.get('start') || '2026-11-15', runs: 10000, seed: 0,
+        percentiles: [95, 85, 70, 50].map((probability) => ({ probability, date: '2026-12-0' + (probability / 20 | 0) })),
+        histogram: { first: '2026-12-01', buckets: [1, 2, 3, 4] },
+      },
+    };
+  };
+  const apiJson = (url) => {
+    requests.push(url);
+    if (url.indexOf('/export-data') >= 0) {
+      return new Promise((resolve) => {
+        deliver = () => resolve({ ok: true, json: () => Promise.resolve(board) });
+      });
+    }
+    const query = new URL(url, 'http://pomb.test').searchParams;
+    const reply = { ok: true, json: () => Promise.resolve(reportFor(query)) };
+    if (held.on && query.get('tasks') !== null) {
+      return new Promise((resolve) => {
+        held.release = () => resolve(reply);
+      });
+    }
+    return Promise.resolve(reply);
+  };
   const board = {
     columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
     users: [{ id: 'u1', username: 'ann' }],
     colors: [{ id: 'red', label: 'Red', value: '#f00' }],
-    tasks: [moved('a'), moved('b'), moved('c'), moved('d'), moved('e'), moved('f'),
-      { id: 'g', column_id: 'todo', color_id: 'red', member_ids: ['u1'], labels: ['bug'] }],
+    tasks: [{ id: 'g', column_id: 'todo', color_id: 'red', member_ids: ['u1'], labels: ['bug'] }],
   };
   eval(block('  var ReportBreakdown = (function () {'));
+  eval(block('  var ReportFilter = (function () {'));
+  eval(block('  var ReportFetch = (function () {'));
   eval(block('  var MonteCarloPage = (function () {'));
   MonteCarloPage.init('b1', 'done');
-  return { els, runs, config: () => config, deliver: () => deliver(), el: (id) => document.getElementById(id) };
+  return { els, runs, requests, held, config: () => config, deliver: () => deliver(), el: (id) => document.getElementById(id) };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const asked = (url) => Object.fromEntries(new URL(url, 'http://pomb.test').searchParams.entries());
 
 const saved = {
   period: '90', from: '2026-01-01', to: '2026-02-01', target: 'done', user: 'u1', color: 'red', label: 'bug',
@@ -102,6 +129,7 @@ const saved = {
   a.deliver();
   await flush();
   a.config().applyFilters(saved);
+  await flush();
   const got = a.config().getFilters();
   check('bookmark restores the form: values round trip', got, saved);
   check('bookmark restores the form: custom row stays hidden for a preset period', a.el('mc-custom').hidden, true);
@@ -110,6 +138,13 @@ const saved = {
   check('bookmark restores the form: a basis filter opens the more options', [a.el('mc-more').checked, a.el('mc-more-wrap').hidden], [true, false]);
   check('bookmark restores the form: the forecast runs once', a.runs.n, 1);
   check('bookmark restores the form: the forecast is shown', /Forecast to complete 1 task/.test(a.el('mc-headline').textContent), true);
+  const sent = asked(a.requests[a.requests.length - 1]);
+  delete sent.tz;
+  check('bookmark restores the form: the server is asked for the forecast', sent, {
+    period: '90', target: 'done', user: 'u1', color: 'red', label: 'bug', count_column: 'todo', count_user: 'u1',
+    count_color: 'red', count_label: 'bug', start: '2026-12-01', tasks: 'board',
+  });
+  check('bookmark restores the form: the board count comes from the server', a.el('mc-count-current').textContent, 1);
 
   a.config().applyFilters({ period: 'custom', from: '2026-03-01', to: '2026-03-09', mode: 'fixed', count: '3', start: 'Today' });
   check('bookmark restores the form: a custom period shows the date row', [a.el('mc-custom').hidden, a.el('mc-from').value], [false, '2026-03-01']);
@@ -126,6 +161,19 @@ const saved = {
   await flush();
   check('values applied before the data arrive are applied once it does', b.config().getFilters(), saved);
   check('values applied before the data arrive run the forecast once', b.runs.n, 1);
+
+  const c = setup();
+  c.deliver();
+  await flush();
+  c.held.on = true;
+  c.config().applyFilters({ mode: 'fixed', count: '3' });
+  await flush();
+  c.el('mc-target-column').listeners.change();
+  await flush();
+  c.held.on = false;
+  c.held.release();
+  await flush();
+  check('a forecast reply older than a filter change draws nothing', c.el('mc-headline').textContent, '');
 
   finish();
 })();

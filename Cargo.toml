@@ -51,6 +51,7 @@ hmac = "0.12"
 http-body = "1"
 pulldown-cmark = { version = "0.13.5", default-features = false, features = ["html"] }
 rand = "0.8"
+rand_chacha = "=0.3.1"
 redb = "4"
 rust-embed = "8"
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }

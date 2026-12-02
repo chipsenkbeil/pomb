@@ -12999,8 +12999,9 @@
     return { init: init };
   })();
 
-  // The throughput and cumulative flow pages ask the server for their data. This module turns the
-  // filter values into the server's query and keeps one request in flight.
+  // The throughput, cumulative flow, burndown and Monte Carlo pages ask the server for their data.
+  // This module turns the filter values into the server's query and keeps one request in flight.
+  // A loader given `explain` shows the server's refusal text where the others show a fixed one.
   var ReportFetch = (function () {
     const INVALID = 'Pick a valid period of at most ' + ReportRange.MAX_YEARS + ' years that starts on or before today.';
 
@@ -13022,7 +13023,7 @@
       return { user: value === ReportFilter.UNASSIGNED ? ReportBreakdown.NONE : value };
     };
 
-    const loader = (boardId, report) => {
+    const loader = (boardId, report, options = {}) => {
       let inflight = null;
       return (params, handlers) => {
         if (inflight) inflight.abort();
@@ -13031,7 +13032,7 @@
         const url = '/api/boards/' + encodeURIComponent(boardId) + '/reports/' + report + '?' + query.toString();
         apiJson(url, 'GET', undefined, undefined, mine.signal).then((r) => {
           if (r.ok) return r.json().then(handlers.render);
-          if (r.status === 400) return handlers.invalid(INVALID);
+          if (r.status === 400) return options.explain ? refusalMessage(r).then(handlers.invalid) : handlers.invalid(INVALID);
           throw new Error('HTTP ' + r.status);
         }).catch((err) => {
           if (mine.signal.aborted) return;
@@ -13851,8 +13852,6 @@
     var initialized = false;
     var DAYS = 30;
     var BASIS_DAYS = [7, 14, 21, 30, 60, 90, 120];
-    var DAY_MS = ReportRange.DAY_MS;
-    var MAX_PROJECTION_DAYS = 365;
     var GEO = { W: 720, H: 300, padL: 46, padR: 32, padT: 16, padB: 34 };
 
     var roundTenth = ReportRange.roundTenth;
@@ -13863,7 +13862,6 @@
         axis: ReportValue.count.axis,
         remaining: 'Tasks remaining',
         projected: Math.ceil,
-        valueOf: ReportValue.count.valueOf,
         title: function (n) { return n + ' tasks remaining'; },
         status: function (n) { return n === 1 ? '1 task remaining.' : n + ' tasks remaining.'; },
       },
@@ -13872,7 +13870,6 @@
         axis: ReportValue.estimate.axis,
         remaining: 'Hours remaining',
         projected: roundTenth,
-        valueOf: ReportValue.estimate.valueOf,
         title: function (n) { return roundTenth(n) + ' hours remaining'; },
         status: function (n) { return roundTenth(n) + ' hours remaining.'; },
       },
@@ -13881,7 +13878,6 @@
         axis: ReportValue.points.axis,
         remaining: 'Points remaining',
         projected: roundTenth,
-        valueOf: ReportValue.points.valueOf,
         title: function (n) { return roundTenth(n) + ' points remaining'; },
         status: function (n) { return roundTenth(n) + ' points remaining.'; },
       },
@@ -13896,71 +13892,24 @@
       if (el) el.textContent = msg;
     }
 
-    function firstArrival(timeline, column) {
-      for (var i = 0; i < timeline.length; i++) {
-        if (timeline[i].col === column) return timeline[i].at;
-      }
-      return null;
-    }
+    // The chart's data from the server's report: each day is a local day, the actual days first and
+    // then the days of the projection.
+    const fromReport = (report) => {
+      return {
+        ends: report.days.map((day) => new Date(ReportBreakdown.parseDay(day))),
+        counts: report.counts,
+        projection: report.projection,
+        type: report.value_type,
+        matched: report.matched,
+        boardTasks: report.board_tasks,
+      };
+    };
 
-    function remainingByDay(tasks, opts) {
-      var ends = ReportRange.dayEnds(opts.start, new Date());
-      var type = VALUE_TYPES[opts.valueType] || VALUE_TYPES.count;
-      var from = null;
-      if (opts.from) {
-        from = Object.create(null);
-        opts.from.forEach(function (id) { from[id] = true; });
-      }
-      var counts = ends.map(function () { return 0; });
-      var burned = [];
-      tasks.forEach(function (t) {
-        var created = Date.parse(t.created_at);
-        if (isNaN(created)) return;
-        var value = type.valueOf(t);
-        var done = t.completed_at ? Date.parse(t.completed_at) : NaN;
-        var timeline = ColumnHistory.timelineFor(t, opts.cols);
-        var arrived = opts.targetDone ? (isNaN(done) ? null : done) : firstArrival(timeline, opts.target);
-        var inScope = !from || timeline.some(function (entry) { return from[entry.col]; });
-        if (arrived !== null && inScope) burned.push({ at: arrived, value: value });
-        var p = -1;
-        ends.forEach(function (e, di) {
-          var ms = e.getTime();
-          if (created > ms) return;
-          while (p + 1 < timeline.length && timeline[p + 1].at <= ms) p++;
-          var col = p >= 0 ? timeline[p].col : null;
-          if (opts.targetDone ? (!isNaN(done) && done <= ms) : col === opts.target) return;
-          if (from && !from[col]) return;
-          counts[di] += value;
-        });
-      });
-      var basis = opts.basis || DAYS;
-      var windowStart = new Date(ends[ends.length - 1]);
-      windowStart.setDate(windowStart.getDate() - basis);
-      windowStart = windowStart.getTime();
-      var total = 0;
-      burned.forEach(function (b) { if (b.at > windowStart) total += b.value; });
-      var series = projectSeries({ ends: ends, counts: counts }, total / basis);
-      series.type = opts.valueType;
-      return series;
-    }
-
-    function projectSeries(series, rate) {
-      var counts = series.counts;
-      var left = counts.length ? counts[counts.length - 1] : 0;
-      var ends = series.ends.slice();
-      var projection = [];
-      if (left > 0 && rate > 0) {
-        var days = Math.min(MAX_PROJECTION_DAYS, Math.ceil(left / rate));
-        var last = ends[ends.length - 1];
-        for (var k = 1; k <= days; k++) {
-          var d = new Date(last);
-          d.setDate(d.getDate() + k);
-          ends.push(d);
-          projection.push(Math.max(0, left - rate * k));
-        }
-      }
-      return { ends: ends, counts: counts, projection: projection, type: series.type };
-    }
+    const reportParams = (values, columnCount) => {
+      const out = { value_type: values.valueType, target: values.target, start: values.start, basis: values.basis };
+      if (values.from.length !== columnCount) out.columns = values.from.join(',');
+      return Object.assign(out, ReportFetch.user(values.user), ReportFetch.filters(values));
+    };
 
     function chartSvg(series) {
       var W = GEO.W, H = GEO.H, padL = GEO.padL, padR = GEO.padR, padT = GEO.padT, padB = GEO.padB;
@@ -14093,47 +14042,35 @@
       }].concat(ReportFilter.taskControls(data));
     }
 
-    function render(data, values) {
-      var columns = data.columns || [];
-      var start = ReportBreakdown.parseDay(values.start);
-      var today = new Date();
-      var earliest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ReportRange.MAX_DAYS).getTime();
-      var problem = null;
-      if (start === null || start > today.getTime()) problem = 'Pick a start date on or before today.';
-      else if (start < earliest) problem = 'Pick a start date within the last ' + ReportRange.MAX_YEARS + ' years.';
-      else if (!values.from.length) problem = 'Choose at least one From column.';
-      if (problem) {
-        clearChart();
-        setStatus(problem);
-        return;
-      }
-      var target = columns.filter(function (c) { return c.id === values.target; })[0];
-      var tasks = ReportFilter.filterTasks(data.tasks || [], values);
-      var series = remainingByDay(tasks, {
-        start: new Date(start),
-        valueType: values.valueType,
-        basis: parseInt(values.basis, 10),
-        target: values.target,
-        targetDone: !!(target && target.is_done),
-        from: values.from.length === columns.length ? null : values.from,
-        cols: ColumnHistory.lookup(data),
-      });
+    const show = (report) => {
+      const series = fromReport(report);
       renderChart(series);
-      var current = series.counts.length ? series.counts[series.counts.length - 1] : 0;
-      if ((data.tasks || []).length === 0) setStatus('No tasks on this board.');
-      else if (tasks.length === 0) setStatus('No tasks match the filter.');
+      const current = series.counts.length ? series.counts[series.counts.length - 1] : 0;
+      if (series.boardTasks === 0) setStatus('No tasks on this board.');
+      else if (series.matched === 0) setStatus('No tasks match the filter.');
       else setStatus(typeOf(series).status(current));
-    }
+    };
+
+    const invalid = (message) => {
+      clearChart();
+      setStatus(message);
+    };
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
+      const load = ReportFetch.loader(boardId, 'burndown', { explain: true });
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (data) {
+        const columnCount = (data.columns || []).length;
         var state = ReportFilter.open(qs('report-filter'), controls(data), function (values) {
-          render(data, values);
+          load(reportParams(values, columnCount), {
+            render: show,
+            invalid: invalid,
+            error: (err) => setStatus('Could not load the report: ' + err.message),
+          });
         }, function (err) {
           setStatus('Could not draw the chart: ' + err.message);
         });
@@ -14147,8 +14084,8 @@
     }
 
     return {
-      init: init, chartSvg: chartSvg, tipFor: tipFor, projectSeries: projectSeries,
-      remainingByDay: remainingByDay, controls: controls, render: render,
+      init: init, chartSvg: chartSvg, tipFor: tipFor, fromReport: fromReport, reportParams: reportParams,
+      controls: controls,
     };
   })();
 
@@ -16362,8 +16299,9 @@
   // Monte Carlo forecasting report page — predicts when N tasks will
   // be completed by running thousands of simulations sampled from the
   // board's historical daily throughput (arrivals into the target column,
-  // from "moved" history events). Renders client-side from the shared
-  // export-data dataset; pure inline SVG, no chart library.
+  // from "moved" history events). The server's monte-carlo report runs
+  // the simulation; this page draws its answer as inline SVG, no chart
+  // library.
   var MonteCarloPage = (function () {
     var initialized = false;
 
@@ -16373,24 +16311,24 @@
     // line colors.
     var PCTS = [95, 85, 70, 50];
     var PCT_COLORS = { 95: '#1b5e20', 85: '#7cb342', 70: '#e6b800', 50: '#fb8c00' };
-    var SIMULATIONS = 10000;
     var TODAY = 'Today';
 
     var lastData = null;   // export-data payload
     var lastForecast = null;
     var loadFailed = false;
     var hasRun = false;
+    let boardCount = 0;
+    let generation = 0;
     var COUNT_MODE = { FIXED: 'fixed', BOARD: 'board' };
     var countMode = COUNT_MODE.FIXED;
     var DEFAULT_RANGE_DAYS = 29;
-    var RELATIVE_MONTHS = { '6m': 6, '12m': 12 };
     var fixedCount = null;
     var MIN_BASIS = 5;
     const DAY = ReportRange.DAY_MS;
-    var MAX_CUSTOM_DAYS = 3660;
-    var lastBasis = null;  // { starts, counts } for the current settings
 
     function qs(id) { return document.getElementById(id); }
+
+    const dateOf = (text) => new Date(ReportBreakdown.parseDay(text));
 
     function setStatus(msg) {
       var el = qs('mc-status');
@@ -16407,11 +16345,7 @@
       return new Date(d.getFullYear(), d.getMonth(), d.getDate());
     }
 
-    function startDateMs(type, value) {
-      if (type !== 'date' || !value) return todayLocal().getTime();
-      var parts = value.split('-');
-      return new Date(+parts[0], +parts[1] - 1, +parts[2]).getTime();
-    }
+    const startParam = (type, value) => (type === 'date' && value ? { start: value } : {});
 
     function bindStartDate(input) {
       input.addEventListener('focus', function () {
@@ -16426,102 +16360,29 @@
       });
     }
 
-    // Per-day arrival counts into the target column over the last `days`
-    // days (oldest first). Arrivals come from "moved" history events whose
-    // destination matches the target column's current name.
-    function dailyThroughput(tasks, targetName, startMs, days) {
-      var counts = [];
-      for (var i = 0; i < days; i++) counts.push(0);
-      tasks.forEach(function (t) {
-        (t.history || []).forEach(function (e) {
-          if (!e || e.kind !== 'moved' || e.detail.indexOf('Moved from ') !== 0) return;
-          const m = ColumnHistory.parseMoveDetail(e.detail);
-          if (!m || m.to !== targetName) return;
-          var d = new Date(e.created_at);
-          if (isNaN(d.getTime())) return;
-          var day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-          var idx = Math.round((day.getTime() - startMs) / DAY);
-          if (idx >= 0 && idx < days) counts[idx]++;
-        });
-      });
-      var starts = [];
-      var first = new Date(startMs);
-      for (var j = 0; j < days; j++) {
-        starts.push(new Date(first.getFullYear(), first.getMonth(), first.getDate() + j));
-      }
-      return { starts: starts, counts: counts };
-    }
+    const addCalendarDays = (day, days) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
 
-    // Run `sims` simulations: each simulated day samples one historical
-    // day's throughput (uniformly, with replacement) until `nTasks` are
-    // done. Returns the sorted completion timestamps, or null when there is
-    // no historical throughput to sample from.
-    function runSimulation(counts, nTasks, sims, startMs) {
-      var total = 0, k;
-      for (k = 0; k < counts.length; k++) total += counts[k];
-      if (total === 0) return null;
-      var out = [];
-      var cap = 365 * 5; // give up after five simulated years
-      for (var s = 0; s < sims; s++) {
-        var done = 0, d = 0;
-        while (done < nTasks && d < cap) {
-          done += counts[(Math.random() * counts.length) | 0];
-          d++;
-        }
-        out.push(addCalendarDays(startMs, d).getTime());
-      }
-      out.sort(function (a, b) { return a - b; });
-      return out;
-    }
+    const percentileDate = (fc, p) => fc.percentiles.filter((entry) => entry.probability === p)[0].date;
 
-    function percentile(sorted, p) {
-      var i = Math.ceil(p / 100 * sorted.length) - 1;
-      if (i < 0) i = 0;
-      if (i >= sorted.length) i = sorted.length - 1;
-      return sorted[i];
-    }
-
-    function renderForecast(nTasks, startMs, sorted) {
-      var head = qs('mc-headline');
-      if (head) head.textContent = 'Forecast to complete ' + nTasks +
-        (nTasks === 1 ? ' task' : ' tasks') + ' starting ' + ReportChart.shortDate(new Date(startMs));
-      var lines = qs('mc-forecast-lines');
+    const renderForecast = (fc) => {
+      const head = qs('mc-headline');
+      if (head) head.textContent = 'Forecast to complete ' + fc.nTasks +
+        (fc.nTasks === 1 ? ' task' : ' tasks') + ' starting ' + ReportChart.shortDate(dateOf(fc.start));
+      const lines = qs('mc-forecast-lines');
       if (lines) {
-        var html = '';
-        PCTS.forEach(function (p) {
-          var at = percentile(sorted, p);
-          html += '<div class="mc-forecast-line" style="color:' + PCT_COLORS[p] + '">' +
-            escapeHtml(fmtForecastDate(at)) + ' (' + p + '% probability)</div>';
-        });
-        lines.innerHTML = html;
+        lines.innerHTML = PCTS.map((p) => '<div class="mc-forecast-line" style="color:' + PCT_COLORS[p] + '">' +
+          escapeHtml(fmtForecastDate(dateOf(percentileDate(fc, p)).getTime())) + ' (' + p + '% probability)</div>').join('');
       }
-      renderChart(sorted);
-    }
-
-    const addCalendarDays = (ms, days) => {
-      const d = new Date(ms);
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
-    };
-
-    const localMidnight = (ms) => addCalendarDays(ms, 0).getTime();
-
-    const bucketForecast = (sorted) => {
-      const first = localMidnight(sorted[0]);
-      const nDays = Math.max(1, Math.round((localMidnight(sorted[sorted.length - 1]) - first) / DAY) + 1);
-      const buckets = new Array(nDays).fill(0);
-      sorted.forEach((ms) => {
-        const idx = Math.round((localMidnight(ms) - first) / DAY);
-        if (idx >= 0 && idx < nDays) buckets[idx]++;
-      });
-      return { first, buckets };
+      renderChart(fc);
     };
 
     // Histogram of simulated completion dates (one bar per day) with dashed
     // vertical percentile lines, KanbanFlow-style.
-    function renderChart(sorted) {
+    function renderChart(fc) {
       var host = qs('mc-chart');
       if (!host) return;
-      const { first: minD, buckets } = bucketForecast(sorted);
+      const minD = dateOf(fc.histogram.first);
+      const buckets = fc.histogram.buckets;
       const nDays = buckets.length;
       const dayAt = (index) => addCalendarDays(minD, index);
       var max = 1;
@@ -16569,8 +16430,7 @@
       }
       // Percentile markers.
       PCTS.forEach(function (p) {
-        const at = percentile(sorted, p);
-        const pos = Math.round((localMidnight(at) - minD) / DAY);
+        const pos = Math.round((dateOf(percentileDate(fc, p)) - minD) / DAY);
         var px = padL + slot * pos + slot / 2;
         svg += '<line x1="' + px.toFixed(1) + '" y1="' + padT + '" x2="' + px.toFixed(1) +
           '" y2="' + (padT + innerH) + '" class="mc-pct" style="stroke:' + PCT_COLORS[p] + '"/>' +
@@ -16617,66 +16477,21 @@
       host.innerHTML = svg;
     }
 
-    function taskMatches(t, f) {
-      if (f.column) {
-        if (t.column_id !== f.column) return false;
-      } else if (f.openOnly && t.completed_at) {
-        return false;
-      }
-      return ReportBreakdown.matches(t, f);
-    }
-
-    function boardCount(tasks, f) {
-      var n = 0;
-      tasks.forEach(function (t) {
-        if (taskMatches(t, f)) n++;
-      });
-      return n;
-    }
-
-    function parseDay(str) {
-      var ms = ReportBreakdown.parseDay(str);
-      return ms === null ? null : new Date(ms);
-    }
-
-    function periodRange(value, fromStr, toStr, now) {
-      var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      var start = new Date(today);
-      if (value === 'custom') {
-        start = parseDay(fromStr);
-        var end = parseDay(toStr);
-        if (!start || !end || end < start) return null;
-        if (end > today) end = today;
-        if (end < start) return null;
-        var span = Math.round((end - start) / DAY) + 1;
-        return span > MAX_CUSTOM_DAYS ? null : { start: start.getTime(), days: span };
-      }
-      if (RELATIVE_MONTHS[value]) {
-        var target = start.getMonth() - RELATIVE_MONTHS[value];
-        start.setDate(1);
-        start.setMonth(target);
-        start.setDate(Math.min(today.getDate(), new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate()));
-      } else {
-        start.setDate(start.getDate() - (parseInt(value, 10) - 1));
-      }
-      return { start: start.getTime(), days: Math.round((today - start) / DAY) + 1 };
-    }
-
     function forecastRows(fc) {
       var rows = [['Probability', 'Completion date']];
       PCTS.forEach(function (p) {
-        rows.push([p + '%', isoDate(new Date(percentile(fc.sorted, p)))]);
+        rows.push([p + '%', percentileDate(fc, p)]);
       });
-      rows.push([], ['Tasks', fc.nTasks], ['Start date', isoDate(new Date(fc.startMs))],
+      rows.push([], ['Tasks', fc.nTasks], ['Start date', fc.start],
         ['Simulations', fc.sims], ['Completed tasks in the period', fc.basisTotal]);
       return rows;
     }
 
     function forecastLines(fc) {
       var lines = ['Forecast to complete ' + fc.nTasks + (fc.nTasks === 1 ? ' task' : ' tasks') +
-        ' starting ' + fmtForecastDate(fc.startMs), ''];
+        ' starting ' + fmtForecastDate(dateOf(fc.start).getTime()), ''];
       PCTS.forEach(function (p) {
-        lines.push(p + '% probability: ' + fmtForecastDate(percentile(fc.sorted, p)));
+        lines.push(p + '% probability: ' + fmtForecastDate(dateOf(percentileDate(fc, p)).getTime()));
       });
       lines.push('', 'Based on ' + fc.basisTotal + ' completed tasks in the selected period (' +
         fc.sims + ' simulations).');
@@ -16688,55 +16503,82 @@
         (total === 1 ? 'is 1.' : 'are ' + total + '.');
     }
 
-    function targetColumnName() {
-      var sel = qs('mc-target-column');
-      if (!sel || !sel.options.length) return '';
-      return sel.options[sel.selectedIndex].text;
-    }
-
-    function basisFilter() {
-      return { user: qs('mc-user').value, color: qs('mc-color').value, label: qs('mc-label').value };
-    }
-
-    function countFilter() {
-      return {
-        column: qs('mc-count-column').value,
-        openOnly: true,
-        user: qs('mc-count-user').value,
-        color: qs('mc-count-color').value,
-        label: qs('mc-count-label').value,
+    // The server's query for the form: the period, the target, the history filters and the count
+    // filters. Empty filters are left out.
+    const reportParams = (values) => {
+      const out = { period: values.period, target: values.target };
+      if (values.period === 'custom') Object.assign(out, { from: values.from, to: values.to });
+      const optional = {
+        user: values.user, color: values.color, label: values.label, count_column: values.countColumn,
+        count_user: values.countUser, count_color: values.countColor, count_label: values.countLabel,
       };
-    }
-
-    function currentBoardCount() {
-      return boardCount(lastData ? lastData.tasks || [] : [], countFilter());
-    }
-
-    function resolvedTaskCount() {
-      return countMode === COUNT_MODE.BOARD ? currentBoardCount() : fixedCount;
-    }
+      Object.keys(optional).forEach((key) => {
+        if (optional[key]) out[key] = optional[key];
+      });
+      return out;
+    };
 
     function showCount() {
-      var n = currentBoardCount();
-      qs('mc-count-current').textContent = n;
-      var shown = countMode === COUNT_MODE.BOARD ? n + (n === 1 ? ' task on board' : ' tasks on board')
+      qs('mc-count-current').textContent = boardCount;
+      const shown = countMode === COUNT_MODE.BOARD
+        ? boardCount + (boardCount === 1 ? ' task on board' : ' tasks on board')
         : (fixedCount === null ? '' : String(fixedCount));
       qs('mc-task-count').textContent = shown || 'Set task count';
     }
 
-    function refreshBasis() {
-      if (!lastData || !hasRun) return true;
-      var range = periodRange(qs('mc-period').value, qs('mc-from').value, qs('mc-to').value, new Date());
-      if (!range) {
-        setStatus('Pick a start date that is on or before the end date, within ten years.');
-        return false;
+    const showBasis = (report) => {
+      const first = dateOf(report.basis.from);
+      renderBasis({ starts: report.basis.counts.map((count, at) => addCalendarDays(first, at)), counts: report.basis.counts });
+    };
+
+    let loadBasis = null;
+    let loadForecast = null;
+
+    const refresh = () => {
+      if (!lastData) return;
+      generation += 1;
+      loadBasis(reportParams(formValues()), {
+        render: (report) => {
+          boardCount = report.board_count;
+          showCount();
+          if (hasRun) showBasis(report);
+          else setStatus('');
+        },
+        invalid: (message) => setStatus(message),
+        error: (err) => setStatus('Could not load the report: ' + err.message),
+      });
+    };
+
+    const showForecast = (report) => {
+      boardCount = report.board_count;
+      showCount();
+      showBasis(report);
+      if (countMode === COUNT_MODE.BOARD && boardCount < 1) {
+        clearForecast();
+        setStatus('No tasks on the board match the task count filters.');
+        return;
       }
-      var f = basisFilter();
-      var tasks = (lastData.tasks || []).filter(function (t) { return taskMatches(t, f); });
-      lastBasis = dailyThroughput(tasks, targetColumnName(), range.start, range.days);
-      renderBasis(lastBasis);
-      return true;
-    }
+      if (report.total < MIN_BASIS) {
+        clearForecast();
+        qs('mc-headline').textContent = 'Not enough throughput data';
+        qs('mc-forecast-lines').textContent = notEnoughMessage(report.total);
+        setStatus('The forecast is not shown: ' + notEnoughMessage(report.total));
+        return;
+      }
+      const fc = report.forecast;
+      if (!fc) {
+        clearForecast();
+        setStatus('The task count is out of range.');
+        return;
+      }
+      lastForecast = {
+        nTasks: fc.tasks, start: fc.start, percentiles: fc.percentiles, histogram: fc.histogram,
+        sims: fc.runs, basisTotal: report.total,
+      };
+      renderForecast(lastForecast);
+      qs('mc-export').hidden = false;
+      setStatus('Forecast based on ' + report.total + ' completed tasks in the selected period (' + fc.runs + ' simulations).');
+    };
 
     function clearForecast() {
       lastForecast = null;
@@ -16751,37 +16593,30 @@
         if (!loadFailed) setStatus('Loading board data...');
         return;
       }
-      var nTasks = resolvedTaskCount();
-      if (!nTasks || nTasks < 1) {
+      if (countMode === COUNT_MODE.FIXED && (!fixedCount || fixedCount < 1)) {
         clearForecast();
-        setStatus(countMode === COUNT_MODE.BOARD
-          ? 'No tasks on the board match the task count filters.'
-          : 'Enter how many tasks to forecast.');
+        setStatus('Enter how many tasks to forecast.');
         return;
       }
       var startInput = qs('mc-start-date');
-      var startMs = startDateMs(startInput.type, startInput.value);
       hasRun = true;
       qs('mc-getting-started').hidden = true;
       qs('mc-chart-title').hidden = false;
       qs('mc-basis-title').hidden = false;
-      if (!refreshBasis()) {
-        clearForecast();
-        return;
-      }
-      var total = lastBasis.counts.reduce(function (a, b) { return a + b; }, 0);
-      if (total < MIN_BASIS) {
-        clearForecast();
-        qs('mc-headline').textContent = 'Not enough throughput data';
-        qs('mc-forecast-lines').textContent = notEnoughMessage(total);
-        setStatus('The forecast is not shown: ' + notEnoughMessage(total));
-        return;
-      }
-      var sorted = runSimulation(lastBasis.counts, nTasks, SIMULATIONS, startMs);
-      lastForecast = { nTasks: nTasks, startMs: startMs, sorted: sorted, sims: SIMULATIONS, basisTotal: total };
-      renderForecast(nTasks, startMs, sorted);
-      qs('mc-export').hidden = false;
-      setStatus('Forecast based on ' + total + ' completed tasks in the selected period (' + SIMULATIONS + ' simulations).');
+      const params = Object.assign(reportParams(formValues()), startParam(startInput.type, startInput.value),
+        { tasks: countMode === COUNT_MODE.BOARD ? 'board' : String(fixedCount) });
+      const asked = generation;
+      loadForecast(params, {
+        render: (report) => {
+          if (asked === generation) showForecast(report);
+        },
+        invalid: (message) => {
+          if (asked !== generation) return;
+          clearForecast();
+          setStatus(message);
+        },
+        error: (err) => setStatus('Could not load the report: ' + err.message),
+      });
     }
 
     function exportPdf() {
@@ -16831,7 +16666,7 @@
         });
       });
       ['mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'].forEach(function (id) {
-        qs(id).addEventListener('change', showCount);
+        qs(id).addEventListener('change', refresh);
       });
     }
 
@@ -16898,12 +16733,14 @@
       from.setDate(from.getDate() - DEFAULT_RANGE_DAYS);
       qs('mc-from').value = isoDate(from);
       qs('mc-to').value = isoDate(today);
+      loadBasis = ReportFetch.loader(boardId, 'monte-carlo', { explain: true });
+      loadForecast = ReportFetch.loader(boardId, 'monte-carlo', { explain: true });
       qs('mc-period').addEventListener('change', function () {
         qs('mc-custom').hidden = qs('mc-period').value !== 'custom';
-        refreshBasis();
+        refresh();
       });
       ['mc-target-column', 'mc-from', 'mc-to', 'mc-user', 'mc-color', 'mc-label'].forEach(function (id) {
-        qs(id).addEventListener('change', refreshBasis);
+        qs(id).addEventListener('change', refresh);
       });
       var more = qs('mc-more'), moreWrap = qs('mc-more-wrap');
       more.addEventListener('change', function () {
@@ -16937,7 +16774,7 @@
         ReportBreakdown.fillFilters(data, 'mc-');
         ReportBreakdown.fillFilters(data, 'mc-count-');
         fillColumns(qs('mc-count-column'), cols);
-        showCount();
+        refresh();
         if (pending) {
           const values = pending;
           pending = null;
@@ -16951,11 +16788,9 @@
     }
 
     return {
-      init: init, startDateMs: startDateMs, bindStartDate: bindStartDate, taskMatches: taskMatches,
-      boardCount: boardCount, periodRange: periodRange, forecastRows: forecastRows,
-      forecastLines: forecastLines, dailyThroughput: dailyThroughput, notEnoughMessage: notEnoughMessage,
-      runSimulation: runSimulation, bucketForecast: bucketForecast,
-      PCTS: PCTS, PCT_COLORS: PCT_COLORS, SIMULATIONS: SIMULATIONS,
+      init: init, startParam: startParam, bindStartDate: bindStartDate, reportParams: reportParams,
+      forecastRows: forecastRows, forecastLines: forecastLines, notEnoughMessage: notEnoughMessage,
+      PCTS: PCTS, PCT_COLORS: PCT_COLORS,
     };
   })();
 

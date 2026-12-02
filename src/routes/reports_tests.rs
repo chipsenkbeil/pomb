@@ -7,8 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use super::reports::burndown::{self, BurndownQuery};
 use super::reports::cumulative_flow::{self, FlowQuery};
 use super::reports::cycle_lead::{self, CycleQuery};
+use super::reports::monte_carlo::{self, MonteCarloQuery};
 use super::reports::throughput::{self, ThroughputQuery};
 use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
@@ -305,8 +307,8 @@ async fn task_count_report_should_answer_a_read_token() {
 
     for (refused, reason) in [
         (
-            "burndown",
-            "report must be task-count, time-estimate, cycle-lead, time-in-column, throughput or cumulative-flow",
+            "velocity",
+            "report must be task-count, time-estimate, cycle-lead, time-in-column, throughput, cumulative-flow, burndown or monte-carlo",
         ),
         ("task-count?tz=Mars/Olympus", "tz must be an IANA time zone"),
     ] {
@@ -1195,4 +1197,598 @@ async fn throughput_and_flow_reports_should_answer_over_the_api() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+}
+
+const BURNDOWN_GOLDEN: &str = include_str!("../../tests/golden/reports/burndown_golden.json");
+const MONTE_CARLO_GOLDEN: &str = include_str!("../../tests/golden/reports/monte_carlo_golden.json");
+
+#[derive(Deserialize)]
+struct BurndownCase {
+    now: String,
+    query: Value,
+    expected: Option<BurndownWire>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct BurndownWire {
+    matched: usize,
+    days: BurndownDays,
+    counts: Vec<(f64, usize)>,
+    projection: BurndownProjection,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct BurndownDays {
+    from: String,
+    last: String,
+    n: usize,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct BurndownProjection {
+    n: usize,
+    every_tenth: Vec<(usize, f64)>,
+}
+
+#[derive(Deserialize)]
+struct SeenBurndown {
+    matched: usize,
+    days: Vec<String>,
+    counts: Vec<f64>,
+    projection: Vec<f64>,
+}
+
+#[must_use]
+fn runs<T: PartialEq + Copy>(values: &[T]) -> Vec<(T, usize)> {
+    let mut out: Vec<(T, usize)> = Vec::new();
+    for value in values {
+        match out.last_mut() {
+            Some((last, count)) if last == value => *count += 1,
+            _ => out.push((*value, 1)),
+        }
+    }
+    out
+}
+
+#[test]
+fn burndown_report_should_match_the_js_golden() {
+    // Replay each case and expect the old output, or a refusal where the old page refused
+    let cases: Vec<BurndownCase> = serde_json::from_str(BURNDOWN_GOLDEN).expect("golden");
+    let rows = flow_rows();
+    let mut answered = 0;
+    for case in &cases {
+        let label = format!("{} {}", case.now, case.query);
+        let query = BurndownQuery::new(&query_params(case.query.clone()), instant(&case.now));
+        match (&case.expected, query) {
+            (Some(expected), Ok(query)) => {
+                let built = burndown::build(&rows, &query);
+                let seen: SeenBurndown =
+                    serde_json::from_value(serde_json::to_value(&built).expect("serialize"))
+                        .expect("wire");
+                let wire = BurndownWire {
+                    matched: seen.matched,
+                    days: BurndownDays {
+                        from: seen.days[0].clone(),
+                        last: seen.days[seen.days.len() - 1].clone(),
+                        n: seen.days.len(),
+                    },
+                    counts: runs(&seen.counts),
+                    projection: BurndownProjection {
+                        n: seen.projection.len(),
+                        every_tenth: seen
+                            .projection
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .filter(|(at, _)| at % 10 == 0 || at + 1 == seen.projection.len())
+                            .collect(),
+                    },
+                };
+                assert_eq!(&wire, expected, "{label}");
+                answered += 1;
+            }
+            (None, Err(_)) => {}
+            (expected, built) => panic!("{label}: expected {expected:?}, got {built:?}"),
+        }
+    }
+
+    // Keep the golden whole
+    assert_eq!(cases.len(), 39);
+    assert!(answered > 30);
+}
+
+#[derive(Deserialize)]
+struct MonteCarloGolden {
+    cases: Vec<MonteCarloCase>,
+    picks: Vec<PickCase>,
+}
+
+#[derive(Deserialize)]
+struct MonteCarloCase {
+    now: String,
+    query: Value,
+    expected: Option<BasisWire>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct BasisWire {
+    matched: usize,
+    from: String,
+    n: usize,
+    counts: Vec<(u32, usize)>,
+    board_count: usize,
+}
+
+#[derive(Deserialize)]
+struct SeenBasis {
+    matched: usize,
+    board_count: usize,
+    basis: SeenBasisDays,
+}
+
+#[derive(Deserialize)]
+struct SeenBasisDays {
+    from: String,
+    counts: Vec<u32>,
+}
+
+#[derive(Deserialize)]
+struct PickCase {
+    days: Vec<String>,
+    percentiles: Vec<(u8, String)>,
+    histogram: Value,
+}
+
+#[test]
+fn monte_carlo_basis_should_match_the_js_golden() {
+    // Replay each basis and expect the old counts, or a refusal where the old page refused
+    let golden: MonteCarloGolden = serde_json::from_str(MONTE_CARLO_GOLDEN).expect("golden");
+    let rows = flow_rows();
+    let mut answered = 0;
+    for case in &golden.cases {
+        let label = format!("{} {}", case.now, case.query);
+        let query = MonteCarloQuery::new(&query_params(case.query.clone()), instant(&case.now));
+        match (&case.expected, query) {
+            (Some(expected), Ok(query)) => {
+                let built = monte_carlo::build(&rows, &query);
+                let seen: SeenBasis =
+                    serde_json::from_value(serde_json::to_value(&built).expect("serialize"))
+                        .expect("wire");
+                let wire = BasisWire {
+                    matched: seen.matched,
+                    from: seen.basis.from,
+                    n: seen.basis.counts.len(),
+                    counts: runs(&seen.basis.counts),
+                    board_count: seen.board_count,
+                };
+                assert_eq!(&wire, expected, "{label}");
+                answered += 1;
+            }
+            (None, Err(_)) => {}
+            (expected, built) => panic!("{label}: expected {expected:?}, got {built:?}"),
+        }
+    }
+
+    // Pick the percentiles and bucket the days as the old page did
+    for pick in &golden.picks {
+        let days: Vec<NaiveDate> = pick.days.iter().map(|day| day_of(day)).collect();
+        let seen: Vec<(u8, String)> = [95, 85, 70, 50]
+            .iter()
+            .filter_map(|&p| {
+                monte_carlo::percentile(&days, p).map(|day| (p, day.format("%Y-%m-%d").to_string()))
+            })
+            .collect();
+        assert_eq!(seen, pick.percentiles, "{:?}", pick.days);
+        let histogram = serde_json::to_value(monte_carlo::histogram(&days).expect("histogram"))
+            .expect("serialize");
+        assert_eq!(histogram, pick.histogram, "{:?}", pick.days);
+    }
+
+    // Keep the golden whole
+    assert_eq!(golden.cases.len(), 48);
+    assert_eq!(golden.picks.len(), 6);
+    assert!(answered > 35);
+}
+
+#[must_use]
+fn day_of(text: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("day")
+}
+
+#[must_use]
+fn monte_carlo_of(rows: &ReportRows, now: &str, params: Value) -> Value {
+    let query = MonteCarloQuery::new(&query_params(params), instant(now)).expect("query");
+    serde_json::to_value(monte_carlo::build(rows, &query)).expect("serialize")
+}
+
+#[test]
+fn monte_carlo_should_repeat_for_a_seed() {
+    // Run one seed twice and another seed once
+    let rows = flow_rows();
+    let now = "2026-11-03T18:00:00Z";
+    let params =
+        |seed: &str| json!({"tz": "America/Chicago", "period": "60", "tasks": "20", "seed": seed});
+    let first = monte_carlo_of(&rows, now, params("7"));
+    let again = monte_carlo_of(&rows, now, params("7"));
+    let other = monte_carlo_of(&rows, now, params("8"));
+
+    // Repeat byte for byte for one seed and differ for another
+    assert_eq!(
+        serde_json::to_string(&first).expect("text"),
+        serde_json::to_string(&again).expect("text")
+    );
+    assert_ne!(first["forecast"], other["forecast"]);
+    assert_eq!(first["basis"], other["basis"]);
+
+    // Echo the seed and answer with percentiles and a histogram, not raw dates
+    assert_eq!(first["forecast"]["seed"], 7);
+    assert_eq!(other["forecast"]["seed"], 8);
+    assert_eq!(first["forecast"]["runs"], 10_000);
+    assert_eq!(
+        first["forecast"]["percentiles"]
+            .as_array()
+            .expect("list")
+            .len(),
+        4
+    );
+    let buckets: u64 = first["forecast"]["histogram"]["buckets"]
+        .as_array()
+        .expect("buckets")
+        .iter()
+        .filter_map(Value::as_u64)
+        .sum();
+    assert_eq!(buckets, 10_000);
+
+    // Default the seed to 0
+    let default = monte_carlo_of(
+        &rows,
+        now,
+        json!({"tz": "America/Chicago", "period": "60", "tasks": "20"}),
+    );
+    assert_eq!(default["forecast"]["seed"], 0);
+    assert_eq!(
+        default["forecast"],
+        monte_carlo_of(&rows, now, params("0"))["forecast"]
+    );
+}
+
+#[must_use]
+fn steady_rows(per_day: usize) -> ReportRows {
+    let mut rows = flow_rows();
+    rows.tasks = (0..10)
+        .flat_map(|day| (0..per_day).map(move |n| (day, n)))
+        .map(|(day, n)| {
+            history_task(&json!({
+                "id": format!("t{day}-{n}"), "column_id": "done",
+                "created_at": "2026-10-01T12:00:00Z",
+                "history": [{"kind": "moved", "detail": "Moved from To do to Done",
+                    "created_at": format!("2026-10-{:02}T12:00:00Z", 22 + day),
+                    "column_id": "done"}],
+            }))
+        })
+        .collect();
+    rows
+}
+
+#[test]
+fn monte_carlo_should_forecast_a_constant_rate_exactly() {
+    for (per_day, days) in [(1_u64, 25_u64), (2, 13), (3, 9), (5, 5)] {
+        let rows = steady_rows(usize::try_from(per_day).expect("small"));
+        let built = monte_carlo_of(
+            &rows,
+            "2026-10-31T18:00:00Z",
+            json!({"tz": "UTC", "period": "10", "tasks": "25", "start": "2026-11-01", "seed": "3"}),
+        );
+
+        // Count the arrivals of every day of the period
+        assert_eq!(built["total"], per_day * 10);
+        assert_eq!(built["basis"]["from"], "2026-10-22");
+
+        // Finish every run on the same day, whatever the draws
+        let finish = (day_of("2026-11-01") + chrono::Days::new(days))
+            .format("%Y-%m-%d")
+            .to_string();
+        let forecast = &built["forecast"];
+        for percentile in forecast["percentiles"].as_array().expect("percentiles") {
+            assert_eq!(percentile["date"], finish, "{per_day} a day");
+        }
+        assert_eq!(forecast["histogram"]["first"], finish);
+        assert_eq!(forecast["histogram"]["buckets"], json!([10_000]));
+    }
+}
+
+#[test]
+fn monte_carlo_should_spread_runs_over_an_uneven_basis() {
+    // Land all ten arrivals of a ten day period on its last day, so a run finishes the single task
+    // on the first simulated day that draws that day, one in ten
+    let mut rows = flow_rows();
+    rows.tasks = (0..10)
+        .map(|n| {
+            history_task(&json!({
+                "id": format!("t{n}"), "column_id": "done",
+                "created_at": "2026-10-01T12:00:00Z",
+                "history": [{"kind": "moved", "detail": "Moved from To do to Done",
+                    "created_at": "2026-10-31T12:00:00Z", "column_id": "done"}],
+            }))
+        })
+        .collect();
+    let built = monte_carlo_of(
+        &rows,
+        "2026-10-31T18:00:00Z",
+        json!({"tz": "UTC", "period": "10", "tasks": "1", "start": "2026-11-01", "seed": "11"}),
+    );
+    assert_eq!(built["total"], 10);
+    let forecast = &built["forecast"];
+
+    // Order the dates from the least likely to the most
+    let start = day_of("2026-11-01");
+    let dates: Vec<NaiveDate> = forecast["percentiles"]
+        .as_array()
+        .expect("percentiles")
+        .iter()
+        .map(|percentile| day_of(percentile["date"].as_str().expect("date")))
+        .collect();
+    assert_eq!(dates.len(), 4);
+    assert!(dates.is_sorted_by(|a, b| a >= b), "{dates:?}");
+
+    // Follow the geometric spread: a median near day 7 and a 95th percentile near day 29
+    let offset = |day: NaiveDate| (day - start).num_days();
+    assert!((6..=8).contains(&offset(dates[3])), "{dates:?}");
+    assert!((27..=31).contains(&offset(dates[0])), "{dates:?}");
+
+    // Put a tenth of the runs on the first day and account for every run
+    let histogram = &forecast["histogram"];
+    assert_eq!(histogram["first"], "2026-11-02");
+    let buckets: Vec<u64> = histogram["buckets"]
+        .as_array()
+        .expect("buckets")
+        .iter()
+        .filter_map(Value::as_u64)
+        .collect();
+    assert_eq!(buckets.iter().sum::<u64>(), 10_000);
+    assert!((900..=1100).contains(&buckets[0]), "{buckets:?}");
+    assert!(buckets[0] > buckets[5], "{buckets:?}");
+
+    // Pin the seed so a change to the generator or the draw shows up
+    assert_eq!(
+        forecast["percentiles"],
+        json!([
+            {"probability": 95, "date": "2026-11-30"},
+            {"probability": 85, "date": "2026-11-19"},
+            {"probability": 70, "date": "2026-11-13"},
+            {"probability": 50, "date": "2026-11-08"},
+        ])
+    );
+}
+
+#[test]
+fn monte_carlo_should_forecast_only_with_tasks_and_enough_arrivals() {
+    let rows = flow_rows();
+    let now = "2026-11-03T18:00:00Z";
+    let at = |params: Value| monte_carlo_of(&rows, now, params);
+
+    // Skip the forecast without a task count
+    let built = at(json!({"tz": "America/Chicago", "period": "60"}));
+    assert!(built["forecast"].is_null());
+    assert_eq!(built["total"], 10);
+
+    // Skip it when the period holds fewer than 5 arrivals
+    let built = at(json!({"tz": "America/Chicago", "period": "7", "tasks": "5"}));
+    assert!(built["forecast"].is_null());
+    assert_eq!(built["total"], 2);
+
+    // Take the task count from the board when asked
+    let built = at(
+        json!({"tz": "America/Chicago", "period": "60", "tasks": "board",
+        "count_column": "todo"}),
+    );
+    assert_eq!(built["board_count"], 2);
+    assert_eq!(built["forecast"]["tasks"], 2);
+
+    // Skip it when the board count is 0
+    let built = at(
+        json!({"tz": "America/Chicago", "period": "60", "tasks": "board",
+        "count_column": "todo", "count_user": "none", "count_label": "y"}),
+    );
+    assert_eq!(built["board_count"], 0);
+    assert!(built["forecast"].is_null());
+
+    // Cap a run at 1825 days
+    let built = at(
+        json!({"tz": "America/Chicago", "period": "60", "tasks": "10000",
+        "start": "2026-11-03", "runs": "50"}),
+    );
+    assert_eq!(built["forecast"]["percentiles"][0]["date"], "2031-11-02");
+}
+
+#[test]
+fn burndown_and_monte_carlo_queries_should_refuse_a_bad_request() {
+    // List the bad burndown requests
+    let now = instant("2026-11-03T18:00:00Z");
+    let burndown = [
+        json!({}),
+        json!({"start": "2026-11-04"}),
+        json!({"start": "2023-11-03"}),
+        json!({"start": "soon"}),
+        json!({"start": "2026-10-01", "basis": "0"}),
+        json!({"start": "2026-10-01", "basis": "1096"}),
+        json!({"start": "2026-10-01", "basis": "many"}),
+        json!({"start": "2026-10-01", "columns": ""}),
+        json!({"start": "2026-10-01", "value_type": "nothing"}),
+        json!({"start": "2026-10-01", "label_mode": "xor"}),
+        json!({"start": "2026-10-01", "labels": "not json"}),
+        json!({"start": "2026-10-01", "tz": "Mars/Olympus"}),
+    ];
+
+    // Refuse every bad burndown request
+    for params in burndown {
+        assert!(
+            BurndownQuery::new(&query_params(params.clone()), now).is_err(),
+            "burndown {params}"
+        );
+    }
+    let burndown_reasons = [
+        (
+            json!({"start": "2026-11-04"}),
+            "start must be on or before today",
+        ),
+        (
+            json!({"start": "2023-11-03"}),
+            "start must be within the last 3 years",
+        ),
+        (
+            json!({"start": "soon"}),
+            "start must be a day as YYYY-MM-DD",
+        ),
+        (
+            json!({"start": "2026-10-01", "basis": "0"}),
+            "basis must be a number of days",
+        ),
+        (
+            json!({"start": "2026-10-01", "basis": "1096"}),
+            "basis must be a number of days",
+        ),
+        (
+            json!({"start": "2026-10-01", "columns": ""}),
+            "columns must name at least one column",
+        ),
+    ];
+    for (params, reason) in burndown_reasons {
+        let error = BurndownQuery::new(&query_params(params.clone()), now).expect_err("refused");
+        assert_eq!(error.to_string(), reason, "burndown {params}");
+    }
+
+    // Accept the edge of every limit
+    for params in [
+        json!({"start": "2026-10-01", "basis": "1"}),
+        json!({"start": "2026-10-01", "basis": "1095"}),
+        json!({"start": "2023-11-04"}),
+        json!({"start": "2026-11-03"}),
+    ] {
+        assert!(
+            BurndownQuery::new(&query_params(params.clone()), now).is_ok(),
+            "burndown {params}"
+        );
+    }
+    let monte_carlo = [
+        json!({"period": "soon"}),
+        json!({"period": "0"}),
+        json!({"period": "3661"}),
+        json!({"period": "custom"}),
+        json!({"period": "custom", "from": "2026-10-05", "to": "2026-10-01"}),
+        json!({"period": "custom", "from": "2026-11-04", "to": "2026-11-05"}),
+        json!({"period": "custom", "from": "2016-01-01", "to": "2026-11-03"}),
+        json!({"start": "soon"}),
+        json!({"tasks": "0"}),
+        json!({"tasks": "10001"}),
+        json!({"tasks": "many"}),
+        json!({"seed": "-1"}),
+        json!({"seed": "one"}),
+        json!({"runs": "0"}),
+        json!({"runs": "10001"}),
+        json!({"tz": "Mars/Olympus"}),
+    ];
+
+    // Refuse every bad Monte Carlo request
+    for params in monte_carlo {
+        assert!(
+            MonteCarloQuery::new(&query_params(params.clone()), now).is_err(),
+            "monte carlo {params}"
+        );
+    }
+    let monte_carlo_reasons = [
+        (
+            json!({"period": "soon"}),
+            "period must be a number of days, 6m, 12m or custom",
+        ),
+        (
+            json!({"period": "3661"}),
+            "period must be a number of days, 6m, 12m or custom",
+        ),
+        (
+            json!({"tasks": "0"}),
+            "tasks must be a number from 1 to 10000 or board",
+        ),
+        (
+            json!({"tasks": "10001"}),
+            "tasks must be a number from 1 to 10000 or board",
+        ),
+        (json!({"seed": "-1"}), "seed must be a whole number"),
+        (
+            json!({"runs": "0"}),
+            "runs must be a number from 1 to 10000",
+        ),
+        (
+            json!({"runs": "10001"}),
+            "runs must be a number from 1 to 10000",
+        ),
+    ];
+    for (params, reason) in monte_carlo_reasons {
+        let error = MonteCarloQuery::new(&query_params(params.clone()), now).expect_err("refused");
+        assert_eq!(error.to_string(), reason, "monte carlo {params}");
+    }
+
+    // Accept the edge of every limit
+    for params in [
+        json!({"period": "3660"}),
+        json!({"tasks": "1"}),
+        json!({"tasks": "10000"}),
+        json!({"runs": "1"}),
+        json!({"runs": "10000"}),
+        json!({"seed": "18446744073709551615"}),
+    ] {
+        assert!(
+            MonteCarloQuery::new(&query_params(params.clone()), now).is_ok(),
+            "monte carlo {params}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn burndown_and_monte_carlo_reports_should_answer_over_the_api() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let base = format!("/api/boards/{}/reports", fx.board_id);
+    let start = (Utc::now().date_naive() - chrono::Days::new(2)).format("%Y-%m-%d");
+
+    // Chart the two tasks of the board from two days back
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/burndown?tz=UTC&start={start}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 2);
+    assert_eq!(json["matched"], 2);
+    assert_eq!(json["value_type"], "count");
+    let counts = json["counts"].as_array().expect("counts").len();
+    assert!((3..=4).contains(&counts), "{text}");
+    assert!(
+        json["days"].as_array().expect("days").len() >= counts,
+        "{text}"
+    );
+    assert_eq!(json["days"][0], start.to_string());
+
+    // Count the open tasks of the board for the forecast
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/monte-carlo?tz=UTC&period=7&tasks=board"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_count"], 2);
+    assert_eq!(json["basis"]["counts"].as_array().expect("counts").len(), 7);
+    assert!(json["forecast"].is_null());
+
+    // Refuse a missing start and a bad number of runs
+    for refused in ["burndown", "monte-carlo?runs=0", "burndown?start=soon"] {
+        let (status, text) = get(&fx, &bearer, &format!("{base}/{refused}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {text}");
+    }
 }

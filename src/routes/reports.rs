@@ -1,8 +1,12 @@
+/// The burndown report.
+pub(crate) mod burndown;
 mod column_history;
 /// The cumulative flow report.
 pub(crate) mod cumulative_flow;
 /// The cycle and lead time report.
 pub(crate) mod cycle_lead;
+/// The Monte Carlo forecast report.
+pub(crate) mod monte_carlo;
 /// The throughput report.
 pub(crate) mod throughput;
 /// The time in column report.
@@ -22,8 +26,10 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use self::burndown::{Burndown, BurndownQuery};
 use self::cumulative_flow::{CumulativeFlow, FlowQuery};
 use self::cycle_lead::{CycleLead, CycleQuery};
+use self::monte_carlo::{MonteCarlo, MonteCarloQuery};
 use self::throughput::{Throughput, ThroughputQuery};
 use self::time_in_column::{TaskTimeInColumn, TimeInColumn, TimeQuery};
 use super::slot::Slot;
@@ -205,25 +211,27 @@ pub(crate) struct ReportParams {
     /// `last-month` or `custom`, which ends no later than today. For `throughput`, `12w` (the
     /// default) or `24w` for that many weeks ending with this one, `this-year`, `last-year`, a
     /// number of days ending today, or `custom`, which ends no later than today. No flow period
-    /// spans more than 3 years.
+    /// spans more than 3 years. For `monte-carlo`, the days of arrivals to sample: `30` (the
+    /// default) or another number of days up to 3660, `6m`, `12m` or `custom`.
     period: Option<String>,
-    /// For `throughput` and `cumulative-flow`, what each task adds: `count` (the default),
-    /// `estimate` for its hours of estimate or `points`.
+    /// For `throughput`, `cumulative-flow` and `burndown`, what each task adds: `count` (the
+    /// default), `estimate` for its hours of estimate or `points`.
     value_type: Option<String>,
-    /// For `throughput`, the id of the column whose arrivals are counted. The first done column
-    /// when absent, or the last column when none is done.
+    /// For `throughput`, `burndown` and `monte-carlo`, the id of the column whose arrivals are
+    /// counted. The first done column when absent, or the last column when none is done.
     target: Option<String>,
     /// For `throughput`, keeps the tasks one holder owns: `u:USER_ID`, `a:AGENT_NAME`, or
     /// `unassigned` for the tasks nobody owns.
     owner: Option<String>,
-    /// For `throughput` and `cumulative-flow`, keeps the tasks that carry these labels, as a JSON
-    /// array of label names such as `["bug","ui"]`.
+    /// For `throughput`, `cumulative-flow` and `burndown`, keeps the tasks that carry these
+    /// labels, as a JSON array of label names such as `["bug","ui"]`.
     labels: Option<String>,
     /// How `labels` match: `and` (the default) keeps a task that carries every label and `or`
     /// keeps one that carries any.
     label_mode: Option<String>,
     /// For `time-in-column`, the ids of the columns to show, separated by commas. Every column of
-    /// the board when absent.
+    /// the board when absent. For `burndown`, the ids of the columns a task has to have sat in,
+    /// separated by commas, every column when absent.
     columns: Option<String>,
     /// For `time-in-column`, the id of one task: the answer then lists the columns that task sat
     /// in, and the filters do not apply.
@@ -238,6 +246,31 @@ pub(crate) struct ReportParams {
     color: Option<String>,
     /// Keeps the tasks with one label.
     label: Option<String>,
+    /// For `burndown`, the first day of the chart as `YYYY-MM-DD`, on or before today and within
+    /// 3 years of it. For `monte-carlo`, the day the forecast starts, today when absent.
+    start: Option<String>,
+    /// For `burndown`, the days of completions the rate that draws the projection averages over:
+    /// 30 by default.
+    basis: Option<String>,
+    /// For `monte-carlo`, how many tasks to forecast: a number from 1 to 10000, or `board` for the
+    /// tasks the `count_*` filters pick. No forecast when absent.
+    tasks: Option<String>,
+    /// For `monte-carlo`, the id of the column the tasks to count sit in. The open tasks of any
+    /// column when absent.
+    count_column: Option<String>,
+    /// For `monte-carlo`, keeps the counted tasks of one member by user id, or the tasks with no
+    /// member for `none`.
+    count_user: Option<String>,
+    /// For `monte-carlo`, keeps the counted tasks of one color by color id, or the tasks with no
+    /// color for `none`.
+    count_color: Option<String>,
+    /// For `monte-carlo`, keeps the counted tasks with one label.
+    count_label: Option<String>,
+    /// For `monte-carlo`, the seed of the simulation, a whole number. 0 by default, and the answer
+    /// repeats it.
+    seed: Option<String>,
+    /// For `monte-carlo`, the number of simulations, from 1 to 10000, which is the default.
+    runs: Option<String>,
 }
 
 /// A filter value that keeps everything, the tasks with nothing set, or the tasks holding one id.
@@ -896,6 +929,10 @@ pub(crate) enum ReportBody {
     Throughput(Throughput),
     /// The `cumulative-flow` report.
     CumulativeFlow(CumulativeFlow),
+    /// The `burndown` report.
+    Burndown(Burndown),
+    /// The `monte-carlo` report.
+    MonteCarlo(MonteCarlo),
 }
 
 /// Returns the first day of the week the account's settings name.
@@ -918,6 +955,10 @@ enum Plan {
     Throughput(ThroughputQuery),
     /// A `cumulative-flow` report.
     CumulativeFlow(FlowQuery),
+    /// A `burndown` report.
+    Burndown(BurndownQuery),
+    /// A `monte-carlo` report.
+    MonteCarlo(MonteCarloQuery),
 }
 
 impl Plan {
@@ -941,11 +982,17 @@ impl Plan {
             "cumulative-flow" => FlowQuery::new(&params, now)
                 .map(Self::CumulativeFlow)
                 .map_err(refuse),
+            "burndown" => BurndownQuery::new(&params, now)
+                .map(Self::Burndown)
+                .map_err(refuse),
+            "monte-carlo" => MonteCarloQuery::new(&params, now)
+                .map(Self::MonteCarlo)
+                .map_err(refuse),
             other => {
                 let name = ReportName::parse(other).ok_or_else(|| {
                     AppError::bad_request(
                         "report must be task-count, time-estimate, cycle-lead, time-in-column, \
-                         throughput or cumulative-flow",
+                         throughput, cumulative-flow, burndown or monte-carlo",
                     )
                 })?;
                 ReportQuery::new(params, now)
@@ -973,12 +1020,14 @@ impl Plan {
             Self::CumulativeFlow(query) => ReportBody::CumulativeFlow(
                 cumulative_flow::build(&rows, &query).map_err(|error| error.to_string())?,
             ),
+            Self::Burndown(query) => ReportBody::Burndown(burndown::build(&rows, &query)),
+            Self::MonteCarlo(query) => ReportBody::MonteCarlo(monte_carlo::build(&rows, &query)),
         })
     }
 }
 
 /// Returns a report of the board. `report` is `task-count`, `time-estimate`, `cycle-lead`,
-/// `time-in-column`, `throughput` or `cumulative-flow`.
+/// `time-in-column`, `throughput`, `cumulative-flow`, `burndown` or `monte-carlo`.
 ///
 /// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
 /// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
@@ -1006,6 +1055,22 @@ impl Plan {
 /// appears only for a deleted column that held a task in the period. `value_type`, `user`,
 /// `color`, `labels` and `label_mode` narrow and weigh the tasks.
 ///
+/// `burndown` gives what was left at the end of each day from `start` to today in the zone `tz`
+/// names. A task counts as burned down once it is done, or once its history first puts it in the
+/// column `target` names when that column is not a done column, and `columns` keeps only the tasks
+/// that sat in one of those columns. `projection` then runs the remainder out at the rate of the
+/// last `basis` days, for at most 365 days past today. `value_type`, `user`, `color`, `labels` and
+/// `label_mode` narrow and weigh the tasks.
+///
+/// `monte-carlo` counts the arrivals into the column `target` names on each day of `period`
+/// (`30`, the default, or another number of days, `6m`, `12m` or `custom` with `from` and `to`),
+/// after `user`, `color` and `label` narrow the tasks, and `board_count` counts the tasks the
+/// `count_*` filters pick. With `tasks` and at least 5 arrivals, it simulates `runs` runs from
+/// `start`, each drawing a day of the arrivals until the tasks are done, and answers the date for
+/// 95, 85, 70 and 50 percent and how many runs ended on each day. The simulation is seeded, so
+/// the same `seed` and parameters give the same answer, and a run that needs more than 1825 days
+/// stops there.
+///
 /// The server builds 3 whole-board responses at once, 1 for each account, and one that waits more
 /// than 10 seconds gets 503 `busy`. A `task` request reads one task and never waits.
 #[utoipa::path(
@@ -1015,12 +1080,12 @@ impl Plan {
     tag = "Boards",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead`, `time-in-column`, `throughput` or `cumulative-flow`"),
+        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead`, `time-in-column`, `throughput`, `cumulative-flow`, `burndown` or `monte-carlo`"),
         ReportParams,
     ),
     responses(
         (status = 200, description = "The report", body = ReportBody),
-        (status = 400, description = "Invalid input: an unknown report, time zone, group, period, value type or label mode, labels that are not a JSON array, a day that is not YYYY-MM-DD, a custom period that ends before it starts, or a flow period of more than 3 years"),
+        (status = 400, description = "Invalid input: an unknown report, time zone, group, period, value type or label mode, labels that are not a JSON array, a day that is not YYYY-MM-DD, a custom period that ends before it starts, a flow period of more than 3 years, a burndown start after today or more than 3 years back, no burndown column, or a forecast count, seed or number of runs out of range"),
         (status = 401, description = "Missing or invalid credentials"),
         (status = 404, description = "Board or task not found"),
         (status = 503, description = "`busy`: the server is sending its limit of whole-board reads, or this account is, and this one waited more than 10 seconds for its turn"),

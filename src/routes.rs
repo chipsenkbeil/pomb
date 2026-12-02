@@ -18009,8 +18009,8 @@ async fn throughput_page(
 }
 
 /// Burndown report page: tasks remaining to be done per day as a line chart (KanbanFlow's Burndown
-/// chart: "shows how many tasks remain to be done"). Renders client-side from the shared
-/// export-data dataset.
+/// chart: "shows how many tasks remain to be done"). Draws what the server's burndown report
+/// answers.
 #[derive(Template)]
 #[template(path = "burndown.html")]
 struct BurndownTemplate {
@@ -18191,8 +18191,8 @@ async fn board_history_page(
 
 /// Monte Carlo forecasting report page: predicts when tasks will be completed by running thousands
 /// of simulations sampled from the board's historical throughput (KanbanFlow's Monte Carlo
-/// forecasting: "predict when your tasks will be completed"). Renders client-side from the shared
-/// export-data dataset.
+/// forecasting: "predict when your tasks will be completed"). Draws what the server's Monte Carlo
+/// report answers.
 #[derive(Template)]
 #[template(path = "monte_carlo.html")]
 struct MonteCarloTemplate {

@@ -247,7 +247,7 @@ fn bucket_starts(bucket: Bucket, range: DayRange, week_start: WeekStart) -> Vec<
 }
 
 /// Returns the id of the board's first done column, or of its last column when none is done.
-fn default_target(rows: &ReportRows) -> String {
+pub(crate) fn default_target(rows: &ReportRows) -> String {
     rows.columns
         .iter()
         .find(|column| column.is_done)

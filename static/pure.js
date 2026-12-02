@@ -170,50 +170,17 @@ function boardEventPlan(events, cardColumns) {
 
     function roundTenth(n) { return Math.round(n * 10) / 10; }
 
-    function dayEnds(start, end) {
-      var ends = [];
-      var d = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 59, 59, 999);
-      var last = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999);
-      while (d.getTime() <= last.getTime()) {
-        ends.push(d);
-        d = new Date(d);
-        d.setDate(d.getDate() + 1);
-      }
-      return ends;
-    }
-
     return {
       DAY_MS: DAY_MS, MAX_YEARS: MAX_YEARS, MAX_DAYS: MAX_DAYS,
-      roundTenth: roundTenth, dayEnds: dayEnds,
+      roundTenth: roundTenth,
     };
   })();
 
   var ReportValue = (function () {
     return {
-      count: {
-        text: 'Task count',
-        axis: 'Task count',
-        unit: 'tasks',
-        valueOf: function () { return 1; },
-      },
-      estimate: {
-        text: 'Time estimate',
-        axis: 'Time estimate (hours)',
-        unit: 'hours',
-        valueOf: function (t) {
-          var hours = Number(t.estimate_hours);
-          return hours > 0 ? hours : 0;
-        },
-      },
-      points: {
-        text: 'Points',
-        axis: 'Points',
-        unit: 'points',
-        valueOf: function (t) {
-          var points = Number(t.points);
-          return points > 0 ? points : 0;
-        },
-      },
+      count: { text: 'Task count', axis: 'Task count', unit: 'tasks' },
+      estimate: { text: 'Time estimate', axis: 'Time estimate (hours)', unit: 'hours' },
+      points: { text: 'Points', axis: 'Points', unit: 'points' },
     };
   })();
 

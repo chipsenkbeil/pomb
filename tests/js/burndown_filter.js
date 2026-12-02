@@ -1,8 +1,12 @@
+// The burndown page's controls, the query it sends, the chart it draws from the report and how it
+// shows a refusal. The math behind the counts and the projection is checked against server goldens.
+// Run with node against static/app.js; exits 1 on any failure:
+//   node tests/js/burndown_filter.js static/app.js
 var fs = require('fs');
 var src = fs.readFileSync(process.argv[2], 'utf8');
 const prelude = require('./support/report_prelude.js');
 const { block, fn } = prelude.extractors(src);
-const { ColumnHistory, LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
+const { LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 var page = {};
 var document = {
   getElementById: function (id) {
@@ -10,20 +14,22 @@ var document = {
     return page[id];
   },
 };
+const requests = [];
+let reply = { ok: false, status: 400 };
+const apiJson = (url, method, body, headers, signal) => {
+  requests.push({ url, signal });
+  return new Promise((resolve) => setTimeout(() => resolve(reply), 0));
+};
 const accountPrefs = prelude.accountPrefs(1);
 LocalTime.use(accountPrefs);
 eval(fn('  function daysIntoWeek(d) {'));
+eval(fn('  function refusalMessage(res) {'));
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var ReportFilter = (function () {'));
+eval(block('  var ReportFetch = (function () {'));
 eval(block('  var BurndownPage = (function () {'));
 
 const { check, finish } = require('./support/check.js');
-function at(offset, h) {
-  var d = new Date();
-  d.setDate(d.getDate() + offset);
-  d.setHours(h, 0, 0, 0);
-  return d.toISOString();
-}
 function day(offset) {
   var d = new Date();
   d.setDate(d.getDate() + offset);
@@ -36,25 +42,10 @@ var data = {
     { id: 'doing', name: 'Doing', former_names: [], is_done: false },
     { id: 'done', name: 'Finished', former_names: [], is_done: true },
   ],
-  tasks: [
-    { id: 'a', column_id: 'todo', created_at: at(-10, 9), estimate_hours: 2, points: 3 },
-    { id: 'b', column_id: 'doing', created_at: at(-10, 9), estimate_hours: 3, points: 5 },
-    { id: 'c', column_id: 'done', created_at: at(-2, 9), completed_at: at(-1, 12), estimate_hours: 5 },
-  ],
+  users: [],
+  colors: [],
+  tasks: [],
 };
-function counts(extra) {
-  var opts = { start: day(-3), valueType: 'count', target: 'done', targetDone: true, from: null,
-    cols: ColumnHistory.lookup(data) };
-  Object.keys(extra || {}).forEach(function (k) { opts[k] = extra[k]; });
-  return BurndownPage.remainingByDay(data.tasks, opts).counts;
-}
-
-check('count mode counts open tasks per day from the start date', counts(), [2, 3, 2, 2]);
-check('time estimate mode sums hours', counts({ valueType: 'estimate' }), [5, 10, 5, 5]);
-check('points mode sums points', counts({ valueType: 'points' }), [8, 8, 8, 8]);
-check('from columns keep only tasks in them', counts({ from: ['doing'] }), [1, 1, 1, 1]);
-check('a target column that is not done counts tasks sitting in it as finished',
-  counts({ target: 'doing', targetDone: false }), [1, 2, 2, 2]);
 
 var controls = BurndownPage.controls(data);
 function control(id) { return controls.filter(function (c) { return c.id === id; })[0]; }
@@ -64,69 +55,55 @@ check('from columns default to every column', control('from').value, ['todo', 'd
 check('value types offered', control('valueType').options.map(function (o) { return o.text; }),
   ['Task count', 'Time estimate', 'Points']);
 check('the default start date is 30 days ago', control('start').value, isoDate(day(-30)));
-
-var series = BurndownPage.remainingByDay(data.tasks, { start: day(-3), valueType: 'estimate',
-  target: 'done', targetDone: true, from: null, cols: ColumnHistory.lookup(data) });
-check('estimate axis label', />Time estimate \(hours\)<\/text>/.test(BurndownPage.chartSvg(series)), true);
-var count = BurndownPage.remainingByDay(data.tasks, { start: day(-3), valueType: 'count',
-  target: 'done', targetDone: true, from: null, cols: ColumnHistory.lookup(data) });
-check('count axis label', />Task count<\/text>/.test(BurndownPage.chartSvg(count)), true);
-check('estimate tooltip says hours', BurndownPage.tipFor(series, 1).rows[0].label, 'Hours remaining');
-var pointSeries = BurndownPage.remainingByDay(data.tasks, { start: day(-3), valueType: 'points',
-  target: 'done', targetDone: true, from: null, cols: ColumnHistory.lookup(data) });
-check('points axis label', />Points<\/text>/.test(BurndownPage.chartSvg(pointSeries)), true);
-check('points tooltip says points', BurndownPage.tipFor(pointSeries, 1).rows[0].label, 'Points remaining');
-
-var burn = [];
-for (var q = 0; q < 6; q++) burn.push({ id: 'o' + q, column_id: 'todo', created_at: at(-10, 9) });
-for (var r = 0; r < 4; r++) burn.push({ id: 'n' + r, column_id: 'done', created_at: at(-12, 9), completed_at: at(-1, 12) });
-for (var u = 0; u < 3; u++) burn.push({ id: 'p' + u, column_id: 'done', created_at: at(-20, 9), completed_at: at(-10, 12) });
-function projected(basis) {
-  var s = BurndownPage.remainingByDay(burn, { start: day(-3), valueType: 'count', basis: basis,
-    target: 'done', targetDone: true, from: null, cols: ColumnHistory.lookup(data) });
-  return s.projection[0];
-}
-check('a 7 day basis burns 4 tasks over 7 days', projected(7), 6 - 4 / 7);
-check('a 14 day basis burns 7 tasks over 14 days', projected(14), 6 - 7 / 14);
-check('without a basis the 30 day default applies', projected(undefined), 6 - 7 / 30);
 check('basis choices', control('basis').options.map(function (o) { return o.value; }),
   ['7', '14', '21', '30', '60', '90', '120']);
 check('the default basis is 30 days', control('basis').value, '30');
-var line = BurndownPage.chartSvg(BurndownPage.remainingByDay(burn, { start: day(-3), valueType: 'count',
-  basis: 7, target: 'done', targetDone: true, from: null, cols: ColumnHistory.lookup(data) }));
-check('the projection is drawn as a polyline', /<polyline[^>]*class="chart-projection"/.test(line), true);
+
+const report = (over) => Object.assign({ value_type: 'count', matched: 3, board_tasks: 4,
+  days: ['2026-10-01', '2026-10-02', '2026-10-03'], counts: [2, 3, 2], projection: [] }, over);
+var series = BurndownPage.fromReport(report({ projection: [1, 0], days: ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05'] }));
+check('the report keeps its totals', [series.type, series.matched, series.boardTasks], ['count', 3, 4]);
+check('the report days are local dates', series.ends.map(isoDate),
+  ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05']);
+check('the report keeps its counts and projection', [series.counts, series.projection], [[2, 3, 2], [1, 0]]);
+
+var estimate = BurndownPage.fromReport(report({ value_type: 'estimate' }));
+check('estimate axis label', />Time estimate \(hours\)<\/text>/.test(BurndownPage.chartSvg(estimate)), true);
+check('count axis label', />Task count<\/text>/.test(BurndownPage.chartSvg(BurndownPage.fromReport(report()))), true);
+check('estimate tooltip says hours', BurndownPage.tipFor(estimate, 1).rows[0].label, 'Hours remaining');
+var points = BurndownPage.fromReport(report({ value_type: 'points' }));
+check('points axis label', />Points<\/text>/.test(BurndownPage.chartSvg(points)), true);
+check('points tooltip says points', BurndownPage.tipFor(points, 1).rows[0].label, 'Points remaining');
+check('the projection is drawn as a polyline', /<polyline[^>]*class="chart-projection"/.test(BurndownPage.chartSvg(series)), true);
 check('the stylesheet dashes the projection line',
   /\.chart-projection\s*\{[^}]*stroke-dasharray:\s*6 4/.test(fs.readFileSync('static/style.css', 'utf8')), true);
 
-var routed = [];
-for (var w = 0; w < 6; w++) routed.push({ id: 'r' + w, column_id: 'doing', created_at: at(-10, 9) });
-for (var z = 0; z < 4; z++) {
-  routed.push({ id: 'm' + z, column_id: 'done', created_at: at(-12, 9), completed_at: at(-1, 12), history: [
-    { kind: 'created', detail: 'Task created in To-do', column_id: 'todo', created_at: at(-12, 9) },
-    { kind: 'moved', detail: 'Moved from To-do to Finished', column_id: 'done', created_at: at(-1, 12) },
-  ] });
-}
-function routedProjection(from) {
-  return BurndownPage.remainingByDay(routed, { start: day(-3), valueType: 'count', basis: 7, target: 'done',
-    targetDone: true, from: from, cols: ColumnHistory.lookup(data) }).projection;
-}
-check('the rate counts tasks that came from a From column', routedProjection(['todo', 'doing']).length > 0, true);
-check('the first projected day uses that rate', routedProjection(['todo', 'doing'])[0], 6 - 4 / 7);
-check('completions that never sat in a From column add no rate', routedProjection(['doing']), []);
-function status(patch) {
-  var values = { valueType: 'count', target: 'done', from: ['todo', 'doing', 'done'], start: isoDate(day(-3)),
-    basis: '30', user: '', color: '', labels: [], labelMode: 'and' };
-  Object.keys(patch).forEach(function (k) { values[k] = patch[k]; });
-  page['burndown-status'] = { textContent: '' };
-  page['burndown-chart'] = { innerHTML: 'old' };
-  BurndownPage.render(data, values);
-  return [page['burndown-status'].textContent, page['burndown-chart'].innerHTML];
-}
-check('a future start date draws nothing', status({ start: isoDate(day(2)) }),
-  ['Pick a start date on or before today.', '']);
-check('a start date older than 3 years draws nothing', status({ start: isoDate(day(-1200)) }),
-  ['Pick a start date within the last 3 years.', '']);
-check('an empty From selection draws nothing', status({ from: [] }), ['Choose at least one From column.', '']);
-check('an empty start date draws nothing', status({ start: '' }), ['Pick a start date on or before today.', '']);
+var base = { valueType: 'estimate', target: 'doing', from: ['todo', 'doing', 'done'], start: '2026-10-01', basis: '14',
+  user: '', color: '', labels: [], labelMode: 'and' };
+function params(over) { return BurndownPage.reportParams(Object.assign({}, base, over), 3); }
+check('every column and no filter', params({}), { value_type: 'estimate', target: 'doing', start: '2026-10-01',
+  basis: '14', label_mode: 'and' });
+check('a subset of columns is listed by id', params({ from: ['todo', 'done'] }).columns, 'todo,done');
+check('no column at all is sent as an empty list', params({ from: [] }).columns, '');
+check('unassigned becomes none', params({ user: 'unassigned' }).user, 'none');
+check('a user is passed as it is', params({ user: 'u1' }).user, 'u1');
+check('a color is passed as it is', params({ color: 'red' }).color, 'red');
+check('labels go as a JSON array with their mode', [params({ labels: ['x', 'a,b'], labelMode: 'or' }).labels,
+  params({ labels: ['x'], labelMode: 'or' }).label_mode], ['["x","a,b"]', 'or']);
 
-finish();
+const load = ReportFetch.loader('b1', 'burndown', { explain: true });
+const shown = [];
+const handlersOf = {
+  render: (r) => shown.push(['render', r]),
+  invalid: (m) => shown.push(['invalid', m]),
+  error: (e) => shown.push(['error', e.message]),
+};
+const of = (kind) => shown.filter((s) => s[0] === kind);
+reply = { ok: false, status: 400, text: () => Promise.resolve(JSON.stringify({ message: 'start must be on or before today' })) };
+load({ start: '2999-01-01' }, handlersOf);
+check('the loader asks for the report with the zone and its query',
+  /^\/api\/boards\/b1\/reports\/burndown\?tz=.*&start=2999-01-01$/.test(requests[0].url), true);
+setTimeout(() => {
+  check('a refusal shows the server message', of('invalid'), [['invalid', 'start must be on or before today']]);
+  finish();
+}, 0);
