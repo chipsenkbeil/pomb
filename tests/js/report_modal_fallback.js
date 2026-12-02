@@ -82,6 +82,7 @@ const moveWithWip = (id, body) => api('/api/tasks/' + id + '/move', 'POST', body
 eval(fn('  function modalTaskBoard() {'));
 eval(fn('  function boardNameFor(id) {'));
 eval(fn('  function openCopyDialog(taskId) {'));
+eval(fn('  function reloadWithToast(message) {'));
 eval(fn('  function doCopyTask() {'));
 var copySource = null;
 eval(fn('  function openMoveDialog(taskId, anchorCard, bulkIds) {'));

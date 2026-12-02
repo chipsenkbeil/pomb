@@ -58,7 +58,14 @@ var document = {
   },
   addEventListener: function () {},
 };
-var window = { innerWidth: 1000, innerHeight: 800, location: { reload: function () { requests.push(['reload']); } } };
+let stored = {};
+const window = {
+  innerWidth: 1000,
+  innerHeight: 800,
+  location: { reload: () => { requests.push(['reload']); } },
+  sessionStorage: { setItem: (k, v) => { stored[k] = v; } },
+};
+eval(slice('  function reloadWithToast(', '  var taskDialogsInitialized'));
 eval(slice('  var selectedIds = [];', '  function initSelection'));
 
 function card(id, col, lane, index) {
@@ -235,14 +242,25 @@ pending.push(flush().then(function () {
 Promise.all(pending).then(function () {
   check('the context menu opens the bulk menu for a selected card', /isSelected\(card\) && selectedCards\(\)\.length > 1\) openBulkMenu/.test(src), true);
   apiOk = false;
-  toasts.length = 0;
+  stored = {};
   requests.length = 0;
   moveSelectionTo(['d1', 'a2'], { dataset: { columnId: 'c9' } }, 0);
-  setTimeout(function () {
-    check('a failed bulk move shows a toast', toasts, ['Could not move the selected tasks.']);
-    check('a failed bulk move does not reload at once', requests.filter(function (r) { return r[0] === 'reload'; }).length, 0);
-    finish();
-    process.exit(0);
+  setTimeout(() => {
+    const reloads = () => requests.filter((r) => r[0] === 'reload').length;
+    check('bulk_move_toast_survives_reload reloads once', reloads(), 1);
+    check('bulk_move_toast_survives_reload keeps the message', stored['pomb.pendingToast'], 'Could not move the selected tasks.');
+    stored = {};
+    requests.length = 0;
+    setSelection(['a1'], 'a1');
+    confirms.length = 0;
+    key('Delete');
+    confirms[0][2]();
+    setTimeout(() => {
+      check('bulk_delete_toast_survives_reload reloads once', reloads(), 1);
+      check('bulk_delete_toast_survives_reload keeps the message', stored['pomb.pendingToast'], 'Could not delete 1 task.');
+      finish();
+      process.exit(0);
+    }, 0);
   }, 0);
 });
 

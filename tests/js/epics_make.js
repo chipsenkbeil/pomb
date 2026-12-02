@@ -88,6 +88,7 @@ eval(fn('  function makeEpicProblems(problems) {'));
 eval(fn('  function makeEpic(id, picked, finish) {'));
 eval(fn('  function startMakeEpic(id, name, finish) {'));
 eval(fn('  function makeModalEpic(id) {'));
+eval(fn('  function reloadWithToast(message) {'));
 eval(fn('  function makeCardEpic(task) {'));
 
 var JSON_HEADERS = { 'Content-Type': 'application/json', 'Accept': 'application/json' };

@@ -585,9 +585,8 @@
     if (today) today.classList.add('done-group-label--target');
   }
 
-  function reloadSelectionSoon(failed) {
-    if (failed) setTimeout(function () { window.location.reload(); }, 2500);
-    else window.location.reload();
+  function reloadSelectionSoon(message) {
+    reloadWithToast(message);
   }
 
   function moveSelectionTo(ids, toList, position) {
@@ -600,13 +599,11 @@
     };
     postBulk(body, body.column_id)
       .then(function (res) {
-        if (res === null) { reloadSelectionSoon(true); return; }
-        if (!res.ok) toast('Could not move the selected tasks.');
-        reloadSelectionSoon(!res.ok);
+        if (res === null) { reloadSelectionSoon(); return; }
+        reloadSelectionSoon(res.ok ? undefined : 'Could not move the selected tasks.');
       })
       .catch(function () {
-        toast('Could not move the selected tasks.');
-        reloadSelectionSoon(true);
+        reloadSelectionSoon('Could not move the selected tasks.');
       });
   }
 
@@ -622,11 +619,9 @@
         return api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'DELETE').then(drained);
       })).then(function (results) {
         var failed = results.filter(function (res) { return !res.ok; }).length;
-        if (failed) toast('Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.'));
-        reloadSelectionSoon(failed > 0);
+        reloadSelectionSoon(failed ? 'Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.') : undefined);
       }).catch(function () {
-        toast('Could not delete tasks.');
-        reloadSelectionSoon(true);
+        reloadSelectionSoon('Could not delete tasks.');
       });
     });
   }
@@ -2207,6 +2202,13 @@
       window.sessionStorage.removeItem('pomb.pendingToast');
     } catch (e) {}
     if (message) toast(message);
+  }
+
+  function reloadWithToast(message) {
+    if (message) {
+      try { window.sessionStorage.setItem('pomb.pendingToast', message); } catch (e) {}
+    }
+    window.location.reload();
   }
 
   var taskDialogsInitialized = false;
@@ -5219,10 +5221,7 @@
   function makeCardEpic(task) {
     if (!task) return;
     startMakeEpic(task.id, task.name, function (problems) {
-      if (problems) {
-        try { window.sessionStorage.setItem('pomb.pendingToast', problems); } catch (e) {}
-      }
-      window.location.reload();
+      reloadWithToast(problems);
     });
   }
 
@@ -5705,8 +5704,7 @@
         document.getElementById('copy-task-dialog').hidden = true;
         var message = 'Task was copied to column ' + columnName + '.';
         if (modalTaskId()) { modalDirty = true; toast(message); return; }
-        try { window.sessionStorage.setItem('pomb.pendingToast', message); } catch (e) {}
-        window.location.reload();
+        reloadWithToast(message);
       });
     }).catch(function () { toast('Could not copy task.'); }).then(function () { copyBtn.disabled = false; });
   }
