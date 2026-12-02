@@ -43,6 +43,7 @@ function load() {
   list.querySelectorAll = (sel) => {
     if (sel === '.task-card') return list.children.filter((el) => el.isCard);
     if (sel === '.task-card, .filter-fold') return list.children.filter((el) => el.isCard || isFold(el));
+    if (sel === '.filter-fold') return list.children.filter(isFold);
     return [];
   };
   list.insertBefore = (row, ref) => { list.children.splice(list.children.indexOf(ref), 0, row); };
@@ -178,5 +179,16 @@ page.chrome.openFold(fold);
 check('opening a fold at the top leaves the column at the top', page.list.scrollTop, 0);
 page.chrome.closeFold();
 check('closing a fold at the top leaves the column at the top', page.list.scrollTop, 0);
+
+page = load();
+page.chrome.panelFoldMode = () => 'collapse';
+page.els['f-color'].value = 'red';
+page.chrome.applyFilter();
+page.list.scrollTop = 100;
+const before = page.list.children.filter((el) => el.className === 'filter-fold');
+page.chrome.applyFilter();
+const after = page.list.children.filter((el) => el.className === 'filter-fold');
+check('refolded rows replace the old fold rows', after.some((row) => before.includes(row)), false);
+check('a refolded fold row at the top keeps the column place', page.list.scrollTop, 100);
 
 finish();

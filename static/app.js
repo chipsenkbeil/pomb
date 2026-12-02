@@ -18795,10 +18795,13 @@
     scrollToAnchor(list, anchor) {
       if (!anchor) return;
       const successor = anchor.card._run ? anchor.card._run.slice(0, 1) : [];
-      const kept = [anchor.card, ...successor, ...anchor.earlier.slice().reverse()]
+      const replacement = anchor.card._run && !list.contains(anchor.card)
+        ? [...list.querySelectorAll('.filter-fold')].filter((row) => row._run && row._run.includes(anchor.card._run[0]))
+        : [];
+      const kept = [anchor.card, ...replacement, ...successor, ...anchor.earlier.slice().reverse()]
         .find((card) => list.contains(card) && this.cardShown(card));
       if (!kept) return;
-      const offset = kept === anchor.card || kept === successor[0] ? anchor.offset : 0;
+      const offset = kept === anchor.card || kept === replacement[0] || kept === successor[0] ? anchor.offset : 0;
       list.scrollTop += kept.getBoundingClientRect().top - list.getBoundingClientRect().top - offset;
     },
     holdScroll(list, change) {
