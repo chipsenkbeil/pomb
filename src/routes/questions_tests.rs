@@ -46,6 +46,7 @@ struct Fixture {
     role_lead: String,
     role_reviewer: String,
     bob: String,
+    carol: String,
     board_id: String,
     todo: String,
     blocked: String,
@@ -92,7 +93,11 @@ fn fixture() -> Fixture {
         "session={}",
         db.create_session(&bob_id, "").expect("bob session")
     );
-    db.create_user("carol").expect("carol");
+    let carol_id = db.create_user("carol").expect("carol");
+    let carol = format!(
+        "session={}",
+        db.create_session(&carol_id, "").expect("carol session")
+    );
     db.set_board_member(&board_id, "carol", BoardRole::Viewer)
         .expect("viewer");
     let todo = db.create_column(&board_id, "Todo", None).expect("column");
@@ -121,6 +126,7 @@ fn fixture() -> Fixture {
         role_lead,
         role_reviewer,
         bob,
+        carol,
         board_id,
         todo,
         blocked,
@@ -2378,4 +2384,140 @@ async fn set_task_labels_should_release_the_claim_only_when_it_adds_needs_human(
     let after = row(&fx, &task);
     assert!(after.claim.is_none());
     assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
+}
+
+async fn modal_html(fx: &Fixture, caller: Caller<'_>, task: &str) -> String {
+    let (status, html) = send(fx, caller, "GET", &format!("/api/tasks/{task}/modal"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    html.as_str().expect("html").to_string()
+}
+
+#[tokio::test]
+async fn the_task_modal_should_draw_an_open_question_with_live_choice_buttons() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let for_owner = card(&fx, json!({})).await;
+    let for_bob = card(&fx, json!({})).await;
+    let for_role = card(&fx, json!({})).await;
+    ask(&fx, &for_owner, question_to(&fx, None)).await;
+    ask(&fx, &for_bob, question_to(&fx, Some("bob"))).await;
+    ask(&fx, &for_role, question_to(&fx, Some("lead"))).await;
+    let member = Caller::Header("cookie", &fx.bob);
+
+    // Draw a button per choice for the owner of an owner question, with its column and the star
+    let owner_sees = modal_html(&fx, Caller::Browser, &for_owner).await;
+    assert_eq!(owner_sees.matches("data-question-choice=").count(), 2);
+    assert!(
+        owner_sees.contains("data-question-choice=\"1\""),
+        "{owner_sees}"
+    );
+    assert!(owner_sees.contains("&rarr; Review"), "{owner_sees}");
+    assert!(owner_sees.contains(">recommended</small>"), "{owner_sees}");
+    assert!(owner_sees.contains("data-question-form="), "{owner_sees}");
+    assert!(owner_sees.contains("The rollback path is untested"));
+    assert!(owner_sees.contains(">For owner</p>"), "{owner_sees}");
+
+    // Draw none for a member the owner's question is not for, and none for the owner on a member's
+    let member_sees = modal_html(&fx, member, &for_owner).await;
+    assert!(
+        !member_sees.contains("data-question-choice="),
+        "{member_sees}"
+    );
+    assert!(member_sees.contains("Ship the migration now?"));
+    let owner_on_bobs = modal_html(&fx, Caller::Browser, &for_bob).await;
+    assert!(
+        !owner_on_bobs.contains("data-question-choice="),
+        "{owner_on_bobs}"
+    );
+
+    // Draw buttons for the addressed member, and none in a browser for a role's question
+    let bob_sees = modal_html(&fx, member, &for_bob).await;
+    assert_eq!(bob_sees.matches("data-question-choice=").count(), 2);
+    let owner_on_role = modal_html(&fx, Caller::Browser, &for_role).await;
+    assert!(
+        !owner_on_role.contains("data-question-choice="),
+        "{owner_on_role}"
+    );
+    assert!(
+        !owner_on_role.contains("data-question-form="),
+        "{owner_on_role}"
+    );
+}
+
+#[tokio::test]
+async fn the_task_modal_should_show_an_answered_question_with_its_answerer_and_no_buttons() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let picked = card(&fx, json!({})).await;
+    let typed = card(&fx, json!({})).await;
+    let (_, first) = ask(&fx, &picked, question(&fx)).await;
+    let (_, second) = ask(&fx, &typed, question(&fx)).await;
+    let first = first["id"].as_str().expect("id");
+    let second = second["id"].as_str().expect("id");
+
+    // Answer one question with a choice and the other with an Other text
+    answer(&fx, Caller::Browser, &picked, first, json!({"choice": 2})).await;
+    answer(
+        &fx,
+        Caller::Browser,
+        &typed,
+        second,
+        json!({"other": "Wait <a week>"}),
+    )
+    .await;
+
+    // Show the chosen label and the answerer with no buttons
+    let chose = modal_html(&fx, Caller::Browser, &picked).await;
+    assert!(!chose.contains("data-question-choice="), "{chose}");
+    assert!(!chose.contains("data-question-form="), "{chose}");
+    assert!(
+        chose.contains("Chose: <strong>Review first</strong>"),
+        "{chose}"
+    );
+    assert!(chose.contains("by admin"), "{chose}");
+
+    // Show the Other text escaped, with no buttons
+    let other = modal_html(&fx, Caller::Browser, &typed).await;
+    assert!(!other.contains("data-question-choice="), "{other}");
+    assert!(
+        other.contains("Other: <strong>Wait &lt;a week&gt;</strong>"),
+        "{other}"
+    );
+}
+
+#[tokio::test]
+async fn the_task_modal_should_draw_no_buttons_for_a_token_or_a_viewer() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    ask(&fx, &task, question_to(&fx, None)).await;
+
+    // Draw buttons for the owner in the browser as the baseline
+    let owner = modal_html(&fx, Caller::Browser, &task).await;
+    assert!(owner.contains("data-question-choice="), "{owner}");
+
+    // Draw none for a token, and none for a viewer of the board
+    let token = modal_html(&fx, Caller::Lead, &task).await;
+    assert!(!token.contains("data-question-choice="), "{token}");
+    assert!(token.contains("Ship the migration now?"));
+    let viewer = modal_html(&fx, Caller::Header("cookie", &fx.carol), &task).await;
+    assert!(!viewer.contains("data-question-choice="), "{viewer}");
+    assert!(!viewer.contains("data-question-form="), "{viewer}");
+    assert!(viewer.contains("Ship the migration now?"));
+}
+
+#[tokio::test]
+async fn the_task_modal_should_draw_a_choice_with_no_column_without_an_arrow() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let mut asked = question(&fx);
+    asked["choices"] =
+        json!([{"label": "Leave it be"}, {"label": "Ship it", "column_id": fx.done}]);
+    ask(&fx, &task, asked).await;
+
+    let html = modal_html(&fx, Caller::Browser, &task).await;
+
+    assert!(html.contains("1. Leave it be</button>"), "{html}");
+    assert_eq!(html.matches("&rarr;").count(), 1, "{html}");
 }

@@ -10439,6 +10439,52 @@
       });
   }
 
+  const lockQuestion = (block, locked) => {
+    if (!block) return;
+    block.querySelectorAll('button, input').forEach((control) => { control.disabled = locked; });
+  };
+
+  const answerQuestion = (commentId, body, block) => {
+    const id = modalTaskId();
+    if (!id || !commentId) return Promise.resolve(false);
+    lockQuestion(block, true);
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments/' + encodeURIComponent(commentId) + '/answer', 'POST', body)
+      .then((res) => {
+        if (!res.ok) throw new Error('answer failed');
+        modalDirty = true;
+        refreshModal();
+        return true;
+      })
+      .catch(() => {
+        lockQuestion(block, false);
+        toast('Could not save the answer.');
+        return false;
+      });
+  };
+
+  const answerQuestionClick = (target) => {
+    const pick = target.closest('[data-question-choice]');
+    if (!pick) return false;
+    if (pick.disabled) return true;
+    answerQuestion(pick.getAttribute('data-question-comment'), { choice: Number(pick.getAttribute('data-question-choice')) }, pick.closest('.tm-question'));
+    return true;
+  };
+
+  const answerQuestionSubmit = (form) => {
+    const input = form.querySelector('[data-question-other]');
+    const text = input ? input.value.trim() : '';
+    if (!text) return false;
+    answerQuestion(form.getAttribute('data-question-form'), { other: text }, form.closest('.tm-question'));
+    return true;
+  };
+
+  const answerQuestionSubmitEvent = (e) => {
+    const form = e.target.closest('[data-question-form]');
+    if (!form) return;
+    e.preventDefault();
+    answerQuestionSubmit(form);
+  };
+
   function hasFiles(e) {
     var types = e.dataTransfer && e.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
@@ -11222,6 +11268,8 @@
       deleteTimeEntry(del.getAttribute('data-delete-entry'));
     });
 
+    document.addEventListener('submit', answerQuestionSubmitEvent);
+
     // The per-comment ⋮ menu carries Delete; the
     // smiley opens the reaction picker.
     document.addEventListener('click', function (e) {
@@ -11234,6 +11282,7 @@
         reactToComment(pickedFor, emojiPick.getAttribute('data-emoji'));
         return;
       }
+      if (answerQuestionClick(e.target)) return;
       var pill = e.target.closest('[data-comment-react]');
       if (pill && !document.querySelector('.board-wrap[data-role="viewer"]')) { closeEmojiPop(); reactToComment(pill.getAttribute('data-comment-react'), pill.getAttribute('data-emoji')); return; }
       if (!e.target.closest('.tm-emoji-pop')) closeEmojiPop();

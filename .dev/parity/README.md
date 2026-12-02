@@ -56,8 +56,8 @@ workdir) and `--auth none`, so the first request creates the owner, named
 `owner`. It seeds the Golden Master board
 (`dev tools seedgoldenmaster`, `.dev/golden-master-board.json`) and the
 Visual Test board (`dev parity seedvisualtest`), the Epic Test board
-(`dev parity seedepic`) and the Panel Test board (`dev parity seedpanel`),
-and writes `state.json`. The
+(`dev parity seedepic`), the Panel Test board (`dev parity seedpanel`) and
+the Question Test board (`dev parity seedquestion`), and writes `state.json`. The
 server clock is frozen with libfaketime: the Golden Master board is seeded on
 2026-09-30 15:22 and served from 2026-10-16 18:00 (America/Chicago), the day of
 the goldens. The browser clock is pinned to the same instant.
@@ -132,8 +132,8 @@ Each entry:
 ```
 
 `golden` is the path of a `*.styles.json` under the goldens folder.
-`{gm}`, `{vt}`, `{ep}` and `{pn}` are the Golden Master, Visual Test, Epic
-Test and Panel Test board ids.
+`{gm}`, `{vt}`, `{ep}`, `{pn}` and `{qn}` are the Golden Master, Visual Test,
+Epic Test, Panel Test and Question Test board ids.
 
 Setup and teardown steps (one key each): `goto`, `click` (with `nth`,
 `button`), `dblclick`, `hover`, `contextmenu`, `clickAt` ([x,y], `button`),

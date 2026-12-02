@@ -3261,6 +3261,50 @@ struct CommentView {
     via_title: Option<String>,
     /// The reaction pills under the comment.
     reactions: Vec<ReactionPill>,
+    /// The question the comment poses, or `None` for a plain comment.
+    question: Option<QuestionView>,
+}
+
+/// A question comment shaped for the modal.
+#[derive(Clone, Debug)]
+struct QuestionView {
+    /// Who the question asks: the addressee, or `owner` when it names none.
+    asks: String,
+    /// The question.
+    text: String,
+    /// The choices, numbered from 1.
+    choices: Vec<QuestionChoiceView>,
+    /// Why the agent could not decide alone.
+    why: String,
+    /// The answer, or `None` while the question is open.
+    answer: Option<QuestionAnswerView>,
+    /// Whether the viewer is the one the question is for and it is still open, so the modal
+    /// draws live buttons.
+    live: bool,
+}
+
+/// One choice of a question shaped for the modal.
+#[derive(Clone, Debug)]
+struct QuestionChoiceView {
+    /// The choice's number, counting from 1.
+    number: u32,
+    /// What picking the choice means.
+    label: String,
+    /// The name of the column the choice moves the card to, or `None` when it moves none.
+    column: Option<String>,
+    /// Whether the agent recommends the choice.
+    recommended: bool,
+}
+
+/// The answer of a question shaped for the modal.
+#[derive(Clone, Debug)]
+struct QuestionAnswerView {
+    /// The label of the choice picked, or the Other text.
+    text: String,
+    /// Whether the answer is an Other text.
+    other: bool,
+    /// The account that answered.
+    answered_by: String,
 }
 
 /// One attachment shaped for the modal's Attachments section.
@@ -4293,6 +4337,7 @@ impl TaskView {
                         token_title(name, c.label.as_deref(), c.parent_token.as_ref())
                     }),
                 reactions: reaction_pills(&c.reactions, handle),
+                question: None,
             })
             .collect();
         let shown_in: Vec<HashSet<String>> = std::iter::once(row.description.as_str())
@@ -16001,6 +16046,86 @@ fn answers_as_addressee(
     )))
 }
 
+/// Fills the question of each comment view in `views` from the comment of `comments` with the
+/// same id. Buttons are live for the viewer `user` holding `role` on `board`
+/// when `user` is in a browser session and the question is open and for them: the board owner for
+/// an owner question, the named member for a member question, and nobody for a role question,
+/// which only a token issued as that role answers.
+fn fill_questions(
+    db: &AccountDb,
+    user: &AuthUser,
+    board: Option<&OwnedBoard>,
+    role: BoardRole,
+    comments: &[TaskComment],
+    views: &mut [CommentView],
+) -> Result<(), AppError> {
+    for view in views.iter_mut() {
+        let Some(question) = comments
+            .iter()
+            .find(|comment| comment.id == view.id)
+            .and_then(|comment| comment.question.as_ref())
+        else {
+            continue;
+        };
+
+        // Resolve the column name each choice shows
+        let column_name = |column_id: &Option<String>| -> Result<Option<String>, AppError> {
+            let Some(id) = column_id else {
+                return Ok(None);
+            };
+            let column = db.column(id).map_err(AppError::from)?;
+            Ok(column.map(|column| column.row().name.clone()))
+        };
+
+        // Number the choices and mark the recommended one
+        let mut choices = Vec::with_capacity(question.choices.len());
+        for (index, choice) in question.choices.iter().enumerate() {
+            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            choices.push(QuestionChoiceView {
+                number,
+                label: choice.label.clone(),
+                column: column_name(&choice.column_id)?,
+                recommended: number == question.recommended,
+            });
+        }
+
+        // Shape the answer when the question is answered
+        let answer = question.answer.as_ref().map(|answer| QuestionAnswerView {
+            text: answer.other.clone().unwrap_or_else(|| {
+                answer
+                    .choice
+                    .and_then(|number| question.choice(number))
+                    .map_or_else(String::new, |picked| picked.label.clone())
+            }),
+            other: answer.other.is_some(),
+            answered_by: answer.answered_by.clone(),
+        });
+
+        // Draw live buttons only for the viewer the open question is for
+        let live = answer.is_none()
+            && role.writes()
+            && user.kind == CredentialKind::Session
+            && board.is_some_and(|board| {
+                answers_as_addressee(db, user, board, question)
+                    .is_ok_and(|addressed| addressed || role.is_owner())
+            });
+
+        // Hand the question to the comment view
+        view.question = Some(QuestionView {
+            asks: question
+                .addressee
+                .clone()
+                .unwrap_or_else(|| OWNER_ADDRESSEE.to_string()),
+            text: question.text.clone(),
+            choices,
+            why: question.why.clone(),
+            answer,
+            live,
+        });
+    }
+    Ok(())
+}
+
 /// Request body to hand a card to the lead or the planner.
 #[derive(Deserialize, ToSchema)]
 struct EscalateInput {
@@ -17878,6 +18003,14 @@ async fn task_modal(
         Some(board) => db.board_role(board).map_err(AppError::from)?,
         None => BoardRole::Viewer,
     };
+    fill_questions(
+        db,
+        &user,
+        board.as_ref(),
+        role,
+        &row.row().comments,
+        &mut task.comments,
+    )?;
     let groups = relation_groups(db, &board_id, &id)?;
     let custom_css = board_custom_css(db, &board_id)?;
     let is_epic = row.row().kind == TaskKind::Epic;

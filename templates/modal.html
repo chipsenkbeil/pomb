@@ -110,6 +110,20 @@
                 </div>
               </div>
               <div class="tm-comment-body"><div class="tm-md tm-md-rendered">{{ c.body_html|safe }}</div><div class="tm-md-raw">{{ c.body }}</div></div>
+              {% if let Some(q) = c.question %}
+              <div class="tm-question" data-question="{{ c.id }}">
+                <p class="tm-question-text">{{ q.text }}</p>
+                <p class="tm-question-for">For {{ q.asks }}</p>
+                {% if q.live %}
+                <div class="tm-question-choices">{% for ch in q.choices %}<button type="button" class="tm-question-choice{% if ch.recommended %} tm-question-recommended{% endif %}" data-question-comment="{{ c.id }}" data-question-choice="{{ ch.number }}">{{ ch.number }}. {{ ch.label }}{% if let Some(column) = ch.column %} <small class="tm-question-column">&rarr; {{ column }}</small>{% endif %}{% if ch.recommended %} <small class="tm-question-star">recommended</small>{% endif %}</button>{% endfor %}</div>
+                <form class="tm-question-other" data-question-form="{{ c.id }}"><input type="text" class="tm-question-input" data-question-other maxlength="5000" placeholder="Other answer" aria-label="Other answer" autocomplete="off"><button type="submit" class="tm-question-submit">Answer</button></form>
+                {% else %}
+                <ol class="tm-question-list">{% for ch in q.choices %}<li{% if ch.recommended %} class="tm-question-recommended"{% endif %}>{{ ch.label }}{% if let Some(column) = ch.column %} <small class="tm-question-column">&rarr; {{ column }}</small>{% endif %}{% if ch.recommended %} <small class="tm-question-star">recommended</small>{% endif %}</li>{% endfor %}</ol>
+                {% endif %}
+                <p class="tm-question-why">{{ q.why }}</p>
+                {% if let Some(a) = q.answer %}<p class="tm-question-answer">{% if a.other %}Other: {% else %}Chose: {% endif %}<strong>{{ a.text }}</strong> <small>by {{ a.answered_by }}</small></p>{% endif %}
+              </div>
+              {% endif %}
               {% if !c.reactions.is_empty() %}<div class="tm-reactions">{% for p in c.reactions %}<button type="button" class="tm-reaction{% if p.mine %} tm-reaction-mine{% endif %}" data-comment-react="{{ c.id }}" data-emoji="{{ p.emoji }}" aria-pressed="{{ p.mine }}">{{ p.emoji }} <span class="tm-reaction-count">{{ p.count }}</span></button>{% endfor %}</div>{% endif %}
             </div>
             <div id="tm-cmenu-{{ c.id }}" class="tm-menu tm-cmenu" hidden role="menu">

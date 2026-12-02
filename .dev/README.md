@@ -434,6 +434,8 @@ drive Playwright through node, so run them where it is installed (set
 - `dev parity seedepic BASE_URL COOKIE_JAR`: seed the "Pomb Epic Test" board
 - `dev parity seedpanel BASE_URL COOKIE_JAR`: seed the "Pomb Panel Test"
   board
+- `dev parity seedquestion BASE_URL COOKIE_JAR`: seed the "Pomb Question
+  Test" board
 - `dev parity seedvisualtest BASE_URL COOKIE_JAR`: seed the "Pomb Visual
   Test" board
 

@@ -217,6 +217,7 @@ faketime package on Linux). Stop the server with
         local vt = seed({ "dev", "parity", "seedvisualtest", base, jar }, work .. "/seed-vt.err")
         local ep = seed({ "dev", "parity", "seedepic", base, jar }, work .. "/seed-ep.err")
         local pn = seed({ "dev", "parity", "seedpanel", base, jar }, work .. "/seed-pn.err")
+        local qn = seed({ "dev", "parity", "seedquestion", base, jar }, work .. "/seed-qn.err")
 
         -- Read the server's date header
         local date_header = ""
@@ -230,7 +231,7 @@ faketime package on Linux). Stop the server with
         local state = json.encode({
             base = base,
             jar = jar,
-            boards = { gm = gm, vt = vt, ep = ep, pn = pn },
+            boards = { gm = gm, vt = vt, ep = ep, pn = pn, qn = qn },
             faketime = serve_time,
             ftfile = ftfile,
             tz = tz,
