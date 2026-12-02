@@ -99,7 +99,7 @@ pub use self::membership::{
     NewAccount, RecoverOutcome, RegisterOutcome, Revoked,
 };
 pub use self::notifications::{Change, NotificationPage};
-use self::outbox::txn_remove_webhook_outbox;
+use self::outbox::{txn_index_outbox_by_due, txn_remove_webhook_outbox};
 pub use self::public::PublicDb;
 pub use self::sharing::{BoardMember, MemberSet, OwnerChange};
 use self::sharing::{
@@ -1243,7 +1243,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 108;
+pub const SCHEMA_VERSION: u64 = 109;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1358,6 +1358,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "d0552de4baac93898bf137ad20f80d2b9944491958fd33d597a3192a34ef5054",
     "ca0a21c7cba93d0cfad5e4875aa60c1c4e67dfae585294b86551f13283634611",
     "75b46749080be5bf2e1be918dd52c99e4575a9d0db3e2937b5c0a72aceb1cfc2",
+    "9cf5427c8ebec465dc93a6550aaa57fb6d356bdb7fe098f3e8947329b75556fc",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1592,6 +1593,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 106) {
         grant_lead_decide_locked(txn)?;
+    }
+    if from.is_none_or(|version| version < 109) {
+        txn_index_outbox_by_due(txn)?;
     }
     Ok(())
 }
@@ -2818,6 +2822,9 @@ const INBOUND_BY_BOARD: MultimapTableDefinition<'_, &str, &str> =
 /// webhook id -> delivery key for [`OutboxRow`] rows.
 const WEBHOOK_OUTBOX_BY_HOOK: MultimapTableDefinition<'_, &str, &str> =
     MultimapTableDefinition::new("webhook_outbox_by_hook");
+/// due stamp (empty for a row with no attempt time) -> delivery key for [`OutboxRow`] rows.
+const WEBHOOK_OUTBOX_BY_DUE: MultimapTableDefinition<'_, &str, &str> =
+    MultimapTableDefinition::new("webhook_outbox_by_due");
 /// board id -> id of each deleted task in its recycle bin.
 const BIN_BY_BOARD: MultimapTableDefinition<'_, &str, &str> =
     MultimapTableDefinition::new("recycle_bin_by_board");
@@ -6910,6 +6917,7 @@ impl Db {
             txn.open_multimap_table(GRANTS_BY_ROLE)?;
             txn.open_table(WEBHOOK_OUTBOX)?;
             txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)?;
+            txn.open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)?;
             txn.open_multimap_table(BOARDS_BY_OWNER)?;
             txn.open_table(ACCOUNT_SETTINGS)?;
             txn.open_table(AVATARS)?;
@@ -19023,6 +19031,7 @@ mod schema_fingerprint_tests {
             multimap(GRANTS_BY_BOARD),
             multimap(GRANTS_BY_ROLE),
             multimap(WEBHOOK_OUTBOX_BY_HOOK),
+            multimap(WEBHOOK_OUTBOX_BY_DUE),
             multimap(LINKS_BY_TARGET),
             table(BOARD_MEMBERS),
             multimap(MEMBERS_BY_BOARD),

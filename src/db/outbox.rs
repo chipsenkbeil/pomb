@@ -5,9 +5,9 @@ use redb::{ReadableTable, WriteTransaction};
 use serde_json::{Map, Value, json};
 
 use super::{
-    COLUMNS, Db, DbResult, META, USERNAMES, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_HOOK, WEBHOOKS,
-    WEBHOOKS_BY_BOARD, mmap_get, mmap_insert, mmap_remove, read_in, read_one, txn_indexed_rows,
-    txn_mmap_get, write_one,
+    COLUMNS, Db, DbContext, DbResult, META, USERNAMES, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_DUE,
+    WEBHOOK_OUTBOX_BY_HOOK, WEBHOOKS, WEBHOOKS_BY_BOARD, mmap_get, mmap_insert, mmap_remove,
+    read_in, read_one, txn_indexed_rows, txn_mmap_get, write_one,
 };
 use crate::models::{
     Actor, ActorKind, ColumnRow, HistoryKind, OutboxRow, TaskComment, TaskRow, WebhookEvent,
@@ -219,6 +219,7 @@ fn txn_queue_rows(
             };
             write_one(txn, WEBHOOK_OUTBOX, &row.id, &row)?;
             mmap_insert(txn, WEBHOOK_OUTBOX_BY_HOOK, &hook.id, &row.id)?;
+            mmap_insert(txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), &row.id)?;
         }
         txn_trim_outbox(txn, &hook.id)?;
     }
@@ -256,7 +257,9 @@ fn txn_trim_outbox(txn: &WriteTransaction, webhook_id: &str) -> DbResult<()> {
     let keys = txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)?;
     let mut sizes = Vec::with_capacity(keys.len());
     {
-        let table = txn.open_table(WEBHOOK_OUTBOX)?;
+        let table = txn
+            .open_table(WEBHOOK_OUTBOX)
+            .context("Failed to open the outbox")?;
         for key in &keys {
             sizes.push(
                 table
@@ -278,13 +281,55 @@ fn txn_trim_outbox(txn: &WriteTransaction, webhook_id: &str) -> DbResult<()> {
     Ok(())
 }
 
-/// Removes event `key` from the outbox table inside an open write transaction and returns it.
+/// Returns the key of `row` in the due index: its next attempt time, or the empty string that
+/// sorts a row with none first.
+#[must_use]
+pub(crate) fn due_stamp(row: &OutboxRow) -> &str {
+    row.next_attempt_at.as_deref().unwrap_or("")
+}
+
+/// Removes event `key` and its due index entry inside an open write transaction and returns it.
 pub(crate) fn txn_remove_event(txn: &WriteTransaction, key: &str) -> DbResult<Option<OutboxRow>> {
     let raw = txn
-        .open_table(WEBHOOK_OUTBOX)?
-        .remove(key)?
+        .open_table(WEBHOOK_OUTBOX)
+        .context("Failed to open the outbox")?
+        .remove(key)
+        .context("Failed to remove an event")?
         .map(|guard| guard.value().to_vec());
-    Ok(raw.map(|raw| serde_json::from_slice(&raw)).transpose()?)
+    let row: Option<OutboxRow> = raw
+        .map(|raw| serde_json::from_slice(&raw))
+        .transpose()
+        .context("Failed to read the removed event")?;
+    if let Some(row) = &row {
+        mmap_remove(txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(row), key)
+            .context("Failed to drop the due index entry of an event")?;
+    }
+    Ok(row)
+}
+
+/// Adds every stored event to the due index, an unreadable one under the empty stamp so the next
+/// claim finds and drops it, inside an open write transaction.
+pub(crate) fn txn_index_outbox_by_due(txn: &WriteTransaction) -> DbResult<()> {
+    let mut entries = Vec::new();
+    {
+        let table = txn
+            .open_table(WEBHOOK_OUTBOX)
+            .context("Failed to open the outbox")?;
+        let rows = table.iter().context("Failed to list the outbox")?;
+        for item in rows {
+            let (key, raw) = item.context("Failed to read an outbox row")?;
+            let stamp = serde_json::from_slice::<OutboxRow>(raw.value())
+                .ok()
+                .and_then(|row| row.next_attempt_at)
+                .unwrap_or_default();
+            entries.push((stamp, key.value().to_string()));
+        }
+    }
+    for (stamp, key) in entries {
+        mmap_insert(txn, WEBHOOK_OUTBOX_BY_DUE, &stamp, &key)
+            .context("Failed to index an outbox row by due time")?;
+    }
+    Ok(())
 }
 
 /// Removes every event queued for webhook `webhook_id`, inside an open write transaction.

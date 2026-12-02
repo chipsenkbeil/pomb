@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use redb::{ReadableMultimapTable, ReadableTable, WriteTransaction};
 
-use super::outbox::txn_remove_event;
+use super::outbox::{due_stamp, txn_remove_event};
 use super::{
-    Db, DbResult, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_HOOK, WEBHOOKS, mmap_remove, txn_read_one,
-    write_one,
+    Db, DbContext, DbResult, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_DUE, WEBHOOK_OUTBOX_BY_HOOK,
+    WEBHOOKS, mmap_insert, mmap_remove, txn_read_one, write_one,
 };
 use crate::models::{OutboxRow, WebhookEvent, WebhookRow};
 
@@ -87,20 +87,41 @@ impl Db {
     ) -> DbResult<Vec<Delivery>> {
         let mut due = Vec::new();
         let mut undecodable = Vec::new();
+        let mut dangling = Vec::new();
         let mut taken: HashSet<String> = HashSet::new();
         {
             let txn = self.db.begin_read()?;
             let table = txn.open_table(WEBHOOK_OUTBOX)?;
+            let index = txn
+                .open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+                .context("Failed to open the due index")?;
             let hooks = txn.open_table(WEBHOOKS)?;
+            let bound = stamp(now);
+            let mut stamps: BTreeMap<String, String> = BTreeMap::new();
+            let due_keys = index
+                .range(..=bound.as_str())
+                .context("Failed to read the due index")?;
+            for item in due_keys {
+                let (at, values) = item.context("Failed to read a due index entry")?;
+                for value in values {
+                    let value = value.context("Failed to read a due index key")?;
+                    stamps.insert(value.value().to_string(), at.value().to_string());
+                }
+            }
             let mut enabled: HashMap<String, bool> = HashMap::new();
-            for item in table.iter()? {
+            for (key, at) in stamps {
                 if due.len() >= limit {
                     break;
                 }
-                let (key, guard) = item?;
-                let key = key.value().to_string();
+                let found = table
+                    .get(key.as_str())
+                    .context("Failed to read a due event")?;
+                let Some(guard) = found else {
+                    dangling.push((at, key));
+                    continue;
+                };
                 let Ok(row) = serde_json::from_slice::<OutboxRow>(guard.value()) else {
-                    undecodable.push(key);
+                    undecodable.push((at, key));
                     continue;
                 };
                 if !is_due(&row, now) {
@@ -124,13 +145,22 @@ impl Db {
                 }
             }
         }
-        if due.is_empty() && undecodable.is_empty() {
+        if due.is_empty() && undecodable.is_empty() && dangling.is_empty() {
             return Ok(Vec::new());
         }
         let held_until = stamp(now + lease);
         let txn = self.db.begin_write()?;
-        for key in &undecodable {
-            txn.open_table(WEBHOOK_OUTBOX)?.remove(key.as_str())?;
+        for (at, key) in &dangling {
+            mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, at, key)
+                .context("Failed to drop a stale due index entry")?;
+        }
+        for (at, key) in &undecodable {
+            txn.open_table(WEBHOOK_OUTBOX)
+                .context("Failed to open the outbox")?
+                .remove(key.as_str())
+                .context("Failed to drop an unreadable event")?;
+            mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, at, key)
+                .context("Failed to drop a stale due index entry")?;
             eprintln!("pomb: dropped a webhook event that could not be read");
         }
         if !undecodable.is_empty() {
@@ -150,6 +180,10 @@ impl Db {
                 txn_drop_event(&txn, &key)?;
                 continue;
             };
+            mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), &key)
+                .context("Failed to leave the old due stamp")?;
+            mmap_insert(&txn, WEBHOOK_OUTBOX_BY_DUE, &held_until, &key)
+                .context("Failed to index the lease stamp")?;
             row.next_attempt_at = Some(held_until.clone());
             write_one(&txn, WEBHOOK_OUTBOX, &key, &row)?;
             claimed.push(Delivery {
@@ -179,8 +213,12 @@ impl Db {
     pub fn retry_delivery(&self, key: &str, retry_at: DateTime<Utc>) -> DbResult<()> {
         let txn = self.db.begin_write()?;
         if let Some(mut row) = txn_read_one::<OutboxRow>(&txn, WEBHOOK_OUTBOX, key)? {
+            mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), key)
+                .context("Failed to leave the old due stamp")?;
             row.attempts += 1;
             row.next_attempt_at = Some(stamp(retry_at));
+            mmap_insert(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), key)
+                .context("Failed to index the retry stamp")?;
             write_one(&txn, WEBHOOK_OUTBOX, key, &row)?;
         }
         txn.commit()?;
@@ -191,7 +229,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::NewWebhook;
+    use crate::db::{META, NewWebhook, SCHEMA_VERSION, SCHEMA_VERSION_KEY};
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -279,6 +317,10 @@ mod tests {
             .expect("table")
             .insert("00000000000000000000", b"not json".as_slice())
             .expect("insert");
+        txn.open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+            .expect("due index")
+            .insert("", "00000000000000000000")
+            .expect("insert");
         txn.commit().expect("commit");
         let claimed = fx.claim(10, &HashSet::new());
         assert_eq!(claimed.len(), 1);
@@ -297,6 +339,10 @@ mod tests {
         txn.open_table(WEBHOOK_OUTBOX)
             .expect("table")
             .insert("00000000000000000000", b"not json".as_slice())
+            .expect("insert");
+        txn.open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+            .expect("due index")
+            .insert("", "00000000000000000000")
             .expect("insert");
         txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)
             .expect("index")
@@ -333,5 +379,203 @@ mod tests {
         let claimed = fx.claim(10, &HashSet::new());
         assert!(claimed.is_empty());
         assert!(fx.db.webhook_outbox(&hook.id).expect("outbox").is_empty());
+        assert!(due_index(&fx.db).is_empty());
+    }
+
+    #[test]
+    fn claim_deliveries_should_drop_a_due_index_entry_without_an_event() {
+        let fx = Fixture::new();
+        fx.webhook();
+        fx.queue("Readable");
+        let txn = fx.db.db.begin_write().expect("write");
+        txn.open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+            .expect("due index")
+            .insert("", UNREADABLE_KEY)
+            .expect("insert");
+        txn.commit().expect("commit");
+        assert_eq!(fx.claim(10, &HashSet::new()).len(), 1);
+        assert!(
+            due_index(&fx.db)
+                .iter()
+                .all(|(_, key)| key != UNREADABLE_KEY)
+        );
+    }
+
+    const UNREADABLE_KEY: &str = "00000000000000000000";
+
+    fn due_index(db: &Db) -> Vec<(String, String)> {
+        let txn = db.db.begin_read().expect("read");
+        let index = txn
+            .open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+            .expect("due index");
+        let mut entries = Vec::new();
+        for item in index.iter().expect("iter") {
+            let (at, values) = item.expect("item");
+            for value in values {
+                entries.push((
+                    at.value().to_string(),
+                    value.expect("value").value().to_string(),
+                ));
+            }
+        }
+        entries
+    }
+
+    fn indexed_rows(db: &Db, hook: &str) -> Vec<(String, String)> {
+        let mut entries: Vec<_> = db
+            .webhook_outbox(hook)
+            .expect("outbox")
+            .into_iter()
+            .map(|row| (row.next_attempt_at.unwrap_or_default(), row.id))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn claim_deliveries_should_leave_a_backed_off_row_unread() {
+        let fx = Fixture::new();
+        fx.webhook();
+        let later = stamp(Utc::now() + TimeDelta::hours(1));
+
+        // Store unreadable bytes under a due stamp in the future
+        let txn = fx.db.db.begin_write().expect("write");
+        txn.open_table(WEBHOOK_OUTBOX)
+            .expect("table")
+            .insert(UNREADABLE_KEY, b"not json".as_slice())
+            .expect("insert");
+        txn.open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+            .expect("due index")
+            .insert(later.as_str(), UNREADABLE_KEY)
+            .expect("insert");
+        txn.commit().expect("commit");
+
+        // Claim and check that the row was neither claimed nor dropped
+        assert!(fx.claim(10, &HashSet::new()).is_empty());
+        let txn = fx.db.db.begin_read().expect("read");
+        let table = txn.open_table(WEBHOOK_OUTBOX).expect("table");
+        let kept = table.get(UNREADABLE_KEY).expect("get").expect("row");
+        assert_eq!(kept.value(), b"not json");
+        assert_eq!(due_index(&fx.db), [(later, UNREADABLE_KEY.to_string())]);
+    }
+
+    #[test]
+    fn claim_deliveries_should_keep_the_oldest_first_order() {
+        let fx = Fixture::new();
+        let hooks = [fx.webhook(), fx.webhook(), fx.webhook()];
+        fx.queue("One");
+
+        // Back the oldest event off into the past so the index order differs from the key order
+        let mut keys: Vec<String> = hooks
+            .iter()
+            .flat_map(|hook| fx.db.webhook_outbox(&hook.id).expect("outbox"))
+            .map(|row| row.id)
+            .collect();
+        keys.sort();
+        assert_eq!(keys.len(), 3);
+        fx.db
+            .retry_delivery(&keys[0], Utc::now() - TimeDelta::minutes(1))
+            .expect("retry");
+
+        // Claim two and expect the two oldest keys
+        let claimed: Vec<String> = fx
+            .claim(2, &HashSet::new())
+            .into_iter()
+            .map(|delivery| delivery.key)
+            .collect();
+        assert_eq!(claimed, keys[..2]);
+    }
+
+    #[test]
+    fn outbox_index_should_follow_retry_and_removal() {
+        let fx = Fixture::new();
+        let hook = fx.webhook();
+        fx.queue("One");
+        fx.queue("Two");
+        let keys: Vec<String> = indexed_rows(&fx.db, &hook.id)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+
+        // New events sit under the empty stamp
+        assert_eq!(due_index(&fx.db), indexed_rows(&fx.db, &hook.id));
+        assert!(due_index(&fx.db).iter().all(|(at, _)| at.is_empty()));
+
+        // A retry moves its entry to the retry stamp
+        fx.db
+            .retry_delivery(&keys[0], Utc::now() + TimeDelta::hours(1))
+            .expect("retry");
+        let after_retry = due_index(&fx.db);
+        assert_eq!(after_retry, indexed_rows(&fx.db, &hook.id));
+        assert_eq!(after_retry[0], (String::new(), keys[1].clone()));
+        assert_eq!(after_retry[1].1, keys[0]);
+
+        // A claim moves its entry to the lease stamp, and a finish removes it
+        assert_eq!(fx.claim(10, &HashSet::new()).len(), 1);
+        assert_eq!(due_index(&fx.db), indexed_rows(&fx.db, &hook.id));
+        fx.db.finish_delivery(&keys[1]).expect("finish");
+        assert_eq!(due_index(&fx.db), indexed_rows(&fx.db, &hook.id));
+        assert_eq!(due_index(&fx.db).len(), 1);
+
+        // Removing the webhook clears what is left
+        assert!(fx.db.delete_webhook(&hook.id).expect("delete"));
+        assert!(due_index(&fx.db).is_empty());
+    }
+
+    #[test]
+    fn schema_upgrade_should_index_existing_outbox_rows() {
+        let fx = Fixture::new();
+        let hook = fx.webhook();
+        fx.queue("One");
+        fx.queue("Two");
+        let later = Utc::now() + TimeDelta::hours(1);
+        let keys: Vec<String> = indexed_rows(&fx.db, &hook.id)
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        fx.db.retry_delivery(&keys[0], later).expect("retry");
+
+        // Leave a file as schema version 108 wrote it, with no index and one unreadable row
+        let txn = fx.db.db.begin_write().expect("write");
+        assert!(
+            txn.delete_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
+                .expect("drop index")
+        );
+        txn.open_table(WEBHOOK_OUTBOX)
+            .expect("table")
+            .insert(UNREADABLE_KEY, b"not json".as_slice())
+            .expect("insert");
+        txn.open_table(META)
+            .expect("meta")
+            .insert(SCHEMA_VERSION_KEY, 108)
+            .expect("stamp");
+        txn.commit().expect("commit");
+        let Fixture { _dir: dir, db, .. } = fx;
+        drop(db);
+
+        // Reopen and expect every row indexed under its own stamp and the file restamped
+        let db = Db::connect(dir.path().join("claim.redb").to_str().expect("utf8")).expect("open");
+        assert_eq!(
+            due_index(&db),
+            [
+                (String::new(), UNREADABLE_KEY.to_string()),
+                (String::new(), keys[1].clone()),
+                (stamp(later), keys[0].clone()),
+            ]
+        );
+        let txn = db.db.begin_read().expect("read");
+        let stamped = txn.open_table(META).expect("meta");
+        let version = stamped
+            .get(SCHEMA_VERSION_KEY)
+            .expect("get")
+            .expect("stamp");
+        assert_eq!(version.value(), SCHEMA_VERSION);
+
+        // The next claim drops the unreadable row the upgrade indexed
+        let claimed = db
+            .claim_deliveries(Utc::now(), TimeDelta::seconds(30), 10, &HashSet::new())
+            .expect("claim");
+        assert_eq!(claimed.len(), 1);
+        assert!(due_index(&db).iter().all(|(_, key)| key != UNREADABLE_KEY));
     }
 }
