@@ -12888,7 +12888,7 @@
   })();
 
   var ReportBreakdown = (function () {
-    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', responsible: 'Responsible', user: 'User' };
+    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', responsible: 'Responsible', user: 'User', swimlane: 'Swimlane' };
 
     var NONE = 'none';
     var DEFAULT_RANGE_DAYS = 6;
@@ -12936,6 +12936,21 @@
       fill(document.getElementById(prefix + 'label'), Object.keys(labels).sort().map(function (l) {
         return { value: l, text: l };
       }));
+      fillSwimlanes(data, prefix);
+    }
+
+    function fillSwimlanes(data, prefix) {
+      const select = document.getElementById(prefix + 'swimlane');
+      if (!select) return;
+      const options = ReportLanes.options(data);
+      if (options.length) {
+        fill(select, options.filter((o) => o.value !== ''));
+        select.parentNode.hidden = false;
+        return;
+      }
+      const group = document.getElementById(prefix + 'group');
+      const option = group && group.querySelector('option[value="swimlane"]');
+      if (option) option.remove();
     }
 
     const zoneName = () => {
@@ -12956,6 +12971,7 @@
           user: qs('rb-user').value,
           color: qs('rb-color').value,
           label: qs('rb-label').value,
+          swimlane: qs('rb-swimlane').value,
         });
         return '/api/boards/' + encodeURIComponent(boardId) + '/reports/' + report + '?' + query.toString();
       }
@@ -12980,7 +12996,7 @@
       var from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - DEFAULT_RANGE_DAYS);
       qs('rb-from').value = isoDate(from);
       qs('rb-to').value = isoDate(today);
-      ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label'].forEach(function (id) {
+      ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane'].forEach(function (id) {
         qs(id).addEventListener('change', refresh);
       });
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {

@@ -6,9 +6,9 @@ function block(start) {
   var to = src.indexOf('\n  })();', from) + '\n  })();'.length;
   return src.slice(from, to);
 }
-var document = { getElementById: function () { return null; } };
+var document = { getElementById: function () { return null; }, createElement: function () { return {}; } };
 function escapeHtml(s) { return String(s); }
-const { isoDate } = require('../../static/pure.js');
+const { ReportLanes, isoDate } = require('../../static/pure.js');
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var TimeEstimatePage = (function () {'));
 
@@ -31,8 +31,37 @@ const dotHtml = ReportBreakdown.tableHtml({
 check('report_dot_should_paint_a_custom_colour_from_its_hex', [dotHtml.indexOf('background:#14b8a6') > 0, dotHtml.indexOf('background:yellow') > 0], [true, true]);
 check('estimate prints six hours as 6h 00m', TimeEstimatePage.fmtEstimate(6), '6h 00m');
 
+const fakeSelect = () => {
+  const self = { children: [], parentNode: { hidden: true }, appendChild: (o) => { self.children.push(o); } };
+  return self;
+};
+const fakeGroup = () => {
+  const group = {
+    removed: 0,
+    querySelector: (q) => (q === 'option[value="swimlane"]' ? { remove: () => { group.removed += 1; } } : null),
+  };
+  return group;
+};
+const fillWith = (data, prefix, extra) => {
+  const els = Object.assign({ user: fakeSelect(), color: fakeSelect(), label: fakeSelect(), swimlane: fakeSelect(), group: fakeGroup() }, extra);
+  document.getElementById = (id) => (id.indexOf(prefix) === 0 ? els[id.slice(prefix.length)] || null : null);
+  ReportBreakdown.fillFilters(data, prefix);
+  document.getElementById = () => null;
+  return els;
+};
+const lane = (id, name, archived) => ({ id, name, archived: !!archived });
+const two = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l2', 'Second')] }, 'rb-');
+check('two lanes fill the swimlane select and show its label',
+  [two.swimlane.children.map((o) => o.value), two.swimlane.parentNode.hidden, two.group.removed], [['l1', 'l2'], false, 0]);
+const one = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l3', 'Old', true)] }, 'rb-');
+check('one non-archived lane keeps the label hidden and drops the group option',
+  [one.swimlane.children.length, one.swimlane.parentNode.hidden, one.group.removed], [0, true, 1]);
+const bare = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l2', 'Second')] }, 'mc-', { swimlane: undefined });
+check('a form with no swimlane select still fills', bare.user.children.length, 1);
+
 var tc = fs.readFileSync('templates/_report_breakdown.html', 'utf8');
-check('five Group by values, Color the default', [(tc.match(/<option value="(total|color|label|responsible|user)"/g) || []).length, /value="color" selected/.test(tc)], [5, true]);
+check('six Group by values, Color the default', [(tc.match(/<option value="(total|color|label|responsible|user|swimlane)"/g) || []).length, /value="color" selected/.test(tc)], [6, true]);
+check('the form carries a hidden Swimlane select', /<label hidden>Swimlane\s*<select id="rb-swimlane">/.test(tc), true);
 check('Last 7 days is the default period', /value="7" selected/.test(tc), true);
 check('both reports include the sidebar', ['task_count', 'time_estimate'].every(function (n) {
   return fs.readFileSync('templates/' + n + '.html', 'utf8').indexOf('_report_breakdown.html') > 0;

@@ -52,6 +52,7 @@ function setup() {
   };
   const document = {
     getElementById(id) {
+      if (id.endsWith('swimlane')) return null;
       if (!els[id]) els[id] = makeEl(id);
       return els[id];
     },

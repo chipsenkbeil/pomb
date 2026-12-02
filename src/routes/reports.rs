@@ -128,6 +128,8 @@ pub(crate) enum Group {
     Responsible,
     /// One row for each member, with a task under each of its members.
     User,
+    /// One row for each swimlane.
+    Swimlane,
 }
 
 impl Group {
@@ -140,6 +142,7 @@ impl Group {
             "label" => Some(Self::Label),
             "responsible" => Some(Self::Responsible),
             "user" => Some(Self::User),
+            "swimlane" => Some(Self::Swimlane),
             _ => None,
         }
     }
@@ -207,8 +210,8 @@ pub(crate) struct ReportParams {
     /// of `cycle-lead` follow, and the days of a `timeline`. `UTC` when absent.
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
-    /// `color`, `label`, `responsible` or `user`. For `throughput`, the days each value adds up:
-    /// `day`, `week` (the default), `2w`, `3w`, `4w` or `month`.
+    /// `color`, `label`, `responsible`, `user` or `swimlane`. For `throughput`, the days each value
+    /// adds up: `day`, `week` (the default), `2w`, `3w`, `4w` or `month`.
     group: Option<String>,
     /// For `task-count` and `time-estimate`, the days of archived columns to keep: a number of
     /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
@@ -526,7 +529,9 @@ impl ReportQuery {
         let group = match params.group.as_deref() {
             None | Some("") => Group::Total,
             Some(name) => Group::parse(name).ok_or_else(|| {
-                QueryError("group must be total, color, label, responsible or user".to_string())
+                QueryError(
+                    "group must be total, color, label, responsible, user or swimlane".to_string(),
+                )
             })?,
         };
         let period = parse_period(&params, DEFAULT_PERIOD_DAYS)?;
@@ -656,7 +661,6 @@ pub(crate) struct ReportRows {
     /// The tasks of the board, in board order.
     pub(crate) tasks: Vec<TaskRow>,
     /// The swimlanes of the board, in board order.
-    #[expect(dead_code, reason = "no report reads the lanes yet")]
     pub(crate) swimlanes: Vec<SwimlaneRow>,
 }
 
@@ -763,6 +767,8 @@ struct Lookup<'a> {
     colors: HashMap<&'a str, &'a ColorRow>,
     /// The handles by user id.
     users: HashMap<&'a str, &'a str>,
+    /// The swimlanes by id.
+    swimlanes: HashMap<&'a str, &'a SwimlaneRow>,
 }
 
 impl Lookup<'_> {
@@ -817,6 +823,16 @@ impl Lookup<'_> {
                 .iter()
                 .map(|id| Cell::new(id, self.user_name(id), None))
                 .collect(),
+            Group::Swimlane => vec![match task.swimlane_id.as_deref() {
+                Some(id) => Cell::new(
+                    id,
+                    self.swimlanes
+                        .get(id)
+                        .map_or("Unknown swimlane", |lane| lane.name.as_str()),
+                    None,
+                ),
+                None => Cell::new("", "No swimlane", None),
+            }],
         }
     }
 }
@@ -902,6 +918,7 @@ pub(crate) fn build(name: ReportName, rows: &ReportRows, query: &ReportQuery) ->
             .iter()
             .map(|u| (u.id.as_str(), u.username.as_str()))
             .collect(),
+        swimlanes: rows.swimlanes.iter().map(|l| (l.id.as_str(), l)).collect(),
     };
     let position: HashMap<&str, usize> = rows
         .columns
@@ -912,6 +929,11 @@ pub(crate) fn build(name: ReportName, rows: &ReportRows, query: &ReportQuery) ->
     let mut table = Table::new(rows.columns.len());
     if query.group == Group::Total {
         table.row_for(Cell::new("total", "Total", None));
+    }
+    if query.group == Group::Swimlane {
+        for lane in rows.swimlanes.iter().filter(|lane| !lane.archived) {
+            table.row_for(Cell::new(&lane.id, &lane.name, None));
+        }
     }
 
     // Add each task that passes to the rows its group puts it in
@@ -1085,7 +1107,8 @@ impl Plan {
 /// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
 /// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
 /// follow, and the server reads the clock itself for today. A task in an archived column counts
-/// only when it finished inside the period. `user`, `color` and `label` narrow the tasks.
+/// only when it finished inside the period. `user`, `color`, `label` and `swimlane` narrow the
+/// tasks.
 ///
 /// `cycle-lead` gives the mean cycle and lead days of the tasks that completed in each of the last
 /// 12 weeks, and the tasks behind them. The weeks run from the account's first day of the week in

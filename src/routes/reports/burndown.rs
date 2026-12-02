@@ -38,7 +38,7 @@ pub(crate) struct BurndownQuery {
     target: Option<String>,
     /// The ids of the columns a task has to have sat in, or [`None`] for every column.
     from: Option<HashSet<String>>,
-    /// The member, color and label filters.
+    /// The member, color, label and swimlane filters.
     filter: Filter,
 }
 

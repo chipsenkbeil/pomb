@@ -6,6 +6,7 @@ use chrono_tz::America::{Chicago, Sao_Paulo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use utoipa::OpenApi;
 
 use super::reports::burndown::{self, BurndownQuery};
 use super::reports::cumulative_flow::{self, FlowQuery};
@@ -16,9 +17,9 @@ use super::reports::throughput::{self, ThroughputQuery};
 use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::timeline::{self, TimelineQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_TODO_COLUMN, held_disk};
+use super::{ApiDoc, ROUTE_ACCESS, RouteClass, router};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
 use crate::models::{
@@ -179,6 +180,11 @@ fn report_query_should_refuse_an_unknown_report_name() {
 
 #[test]
 fn report_query_should_refuse_a_bad_group_or_period() {
+    let error = params(json!({"group": "size"})).expect_err("group");
+    assert_eq!(
+        error,
+        "group must be total, color, label, responsible, user or swimlane"
+    );
     for bad in [
         json!({"group": "size"}),
         json!({"period": "soon"}),
@@ -189,6 +195,101 @@ fn report_query_should_refuse_a_bad_group_or_period() {
     ] {
         assert!(params(bad.clone()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn task_count_should_group_by_swimlane_with_empty_lanes_as_zero_rows() {
+    // Build a board with a main lane, an empty lane and two archived lanes
+    let mut rows = rows_of(&json!({
+        "columns": [{"id": "todo", "name": "To do"}, {"id": "done", "name": "Done"}],
+        "colors": [],
+        "users": [],
+        "tasks": [
+            {"id": "a", "column_id": "todo", "swimlane_id": "old", "color_id": null,
+             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "completed_at": null},
+            {"id": "b", "column_id": "done", "swimlane_id": "main", "color_id": null,
+             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "completed_at": null},
+            {"id": "c", "column_id": "todo", "swimlane_id": null, "color_id": null,
+             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "completed_at": null},
+        ],
+    }));
+    rows.swimlanes = [
+        ("main", "Main", 0, false),
+        ("empty", "Empty", 1, false),
+        ("quiet", "Quiet", 2, true),
+        ("old", "Old", 3, true),
+    ]
+    .iter()
+    .map(|(id, name, position, archived)| {
+        serde_json::from_value(json!({
+            "id": id, "board_id": "board", "name": name, "position": position,
+            "archived": archived,
+        }))
+        .expect("lane")
+    })
+    .collect();
+
+    // Group the counts by swimlane
+    let query = params(json!({"tz": "America/Chicago", "group": "swimlane"})).expect("query");
+    let seen = serde_json::to_value(build(ReportName::TaskCount, &rows, &query)).expect("json");
+
+    // Every open lane has a row in board order, then the archived lane that holds a task
+    assert_eq!(seen["group"], "swimlane");
+    assert_eq!(
+        seen["rows"],
+        json!([
+            {"label": "Main", "value": null, "sums": [0.0, 1.0]},
+            {"label": "Empty", "value": null, "sums": [0.0, 0.0]},
+            {"label": "Old", "value": null, "sums": [1.0, 0.0]},
+            {"label": "No swimlane", "value": null, "sums": [1.0, 0.0]},
+        ])
+    );
+    assert_eq!(seen["matched"], 3);
+}
+
+#[tokio::test]
+async fn swimlane_filter_should_be_covered_by_route_access_and_doc_tests() {
+    // The reports route is classified as a board route
+    let class = ROUTE_ACCESS
+        .iter()
+        .find(|(_, path, _, _)| *path == "/api/boards/:id/reports/:report")
+        .map(|(_, _, class, _)| *class);
+    assert_eq!(class, Some(RouteClass::Board));
+
+    // The generated spec lists the swimlane parameter and the swimlane group
+    let spec: Value =
+        serde_json::from_str(&ApiDoc::openapi().to_json().expect("json")).expect("spec");
+    let operation = &spec["paths"]["/api/boards/{id}/reports/{report}"]["get"];
+    let parameters = operation["parameters"].as_array().expect("parameters");
+    let named = |name: &str| {
+        parameters
+            .iter()
+            .find(|parameter| parameter["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} parameter"))
+    };
+    assert!(
+        named("swimlane")["description"]
+            .as_str()
+            .expect("description")
+            .contains("swimlane")
+    );
+    assert!(
+        named("group")["description"]
+            .as_str()
+            .expect("description")
+            .contains("`swimlane`")
+    );
+
+    // The reference served at /docs/api.md names both
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let (status, docs) = get(&fx, &format!("Bearer {raw}"), "/docs/api.md").await;
+    assert_eq!(status, StatusCode::OK, "{docs}");
+    assert!(docs.contains("`user` or `swimlane`"), "{docs}");
 }
 
 #[test]

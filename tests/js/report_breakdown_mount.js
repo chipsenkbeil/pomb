@@ -9,7 +9,7 @@ const block = (start) => {
   return src.slice(from, to);
 };
 
-const ids = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-custom'];
+const ids = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
 const elements = {};
 const listeners = {};
 ids.forEach((id) => {
@@ -22,13 +22,15 @@ ids.forEach((id) => {
 });
 elements['rb-group'].value = 'color';
 elements['rb-period'].value = '7';
+elements['rb-group'].querySelector = () => null;
+elements['rb-swimlane'].value = 'lane-1';
 const document = {
   getElementById: (id) => elements[id],
   createElement: () => ({}),
 };
 
 const escapeHtml = (s) => String(s);
-const { isoDate } = require('../../static/pure.js');
+const { ReportLanes, isoDate } = require('../../static/pure.js');
 
 const timers = [];
 const setTimeout = (fn) => { timers.push(fn); return timers.length; };
@@ -64,6 +66,7 @@ const run = async () => {
   const params = new URLSearchParams(first.url.split('?')[1]);
   check('the url names the board and the report', first.url.split('?')[0], '/api/boards/b%201/reports/task-count');
   check('the url carries the zone and the group', [params.get('group'), params.get('period'), params.get('tz').length > 0], ['color', '7', true]);
+  check('the url carries the swimlane', params.get('swimlane'), 'lane-1');
   check('the first load renders the server table', seen.render, [{ rows: [] }]);
 
   listeners['rb-group']();
