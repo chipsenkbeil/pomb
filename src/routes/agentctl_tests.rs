@@ -15,13 +15,14 @@ use super::test_support::{
 use super::{ApiDoc, DeviceApproveForm, ErrorCode, child_refusal, device_grant, router};
 use crate::auth::new_api_token_record;
 use crate::db::{
-    BootstrapToken, ChildTokenRefusal, Db, FencedWrite, MAX_API_TOKENS_PER_ACCOUNT, NewComment,
+    BootstrapToken, ChildTokenRefusal, Db, FencedWrite, LinkAddOutcome, MAX_API_TOKENS_PER_ACCOUNT,
+    NewComment,
 };
 use crate::limit::Limits;
 use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
     DeviceAuthRow, DeviceAuthStatus, FieldDefRow, FieldKind, FieldOwner, HistoryKind, Hours,
-    MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR, TimeEntryRow, TimerMode,
+    LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR, TimeEntryRow, TimerMode,
 };
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -12827,6 +12828,106 @@ async fn a_board_limited_token_should_not_be_offered_cards_the_server_refuses_to
         owner_html.contains(&secret_umbrella),
         "the account owner still sees the cards the hidden board holds: {owner_html} held={held} below={below} middle={secret_middle} free={free}"
     );
+}
+
+#[tokio::test]
+async fn a_board_limited_token_should_remove_a_bulk_relation_inside_its_boards_when_the_task_links_outside_them()
+ {
+    let (_dir, fx) = fixture();
+    let (_far, _, far_task) = other_board(&fx);
+    let card = create(&fx, json!({"column_id": fx.col_todo, "name": "Card"})).await;
+    let near = create(&fx, json!({"column_id": fx.col_todo, "name": "Near"})).await;
+    for target in [&near, &far_task] {
+        let added = fx
+            .db
+            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM)
+            .expect("link");
+        assert!(matches!(added, LinkAddOutcome::Added(_)));
+    }
+    let (_, lead) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
+
+    let (status, text) = bearer_json(
+        &fx,
+        &lead,
+        "POST",
+        &format!("/api/boards/{}/tasks/bulk", fx.board_id),
+        json!({
+            "task_ids": [card],
+            "action": "relations",
+            "remove_links": [{"kind": "related", "target_id": near}],
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        links_of(&fx, &card).await,
+        vec![("related".to_string(), far_task)]
+    );
+}
+
+#[tokio::test]
+async fn a_board_limited_token_should_be_refused_a_bulk_relation_removal_that_reaches_outside_its_boards()
+ {
+    let (_dir, fx) = fixture();
+    let (far, _, far_task) = other_board(&fx);
+    let card = create(&fx, json!({"column_id": fx.col_todo, "name": "Card"})).await;
+    let near = create(&fx, json!({"column_id": fx.col_todo, "name": "Near"})).await;
+    for target in [&near, &far_task] {
+        let added = fx
+            .db
+            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM)
+            .expect("link");
+        assert!(matches!(added, LinkAddOutcome::Added(_)));
+    }
+    let (_, lead) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
+
+    let answer = bearer_json(
+        &fx,
+        &lead,
+        "POST",
+        &format!("/api/boards/{}/tasks/bulk", fx.board_id),
+        json!({
+            "task_ids": [card],
+            "action": "relations",
+            "remove_links": [{"kind": "related", "target_id": far_task}],
+        }),
+    )
+    .await;
+
+    assert_board_denied(answer, "tasks.edit", &far).await;
+    let mut held = links_of(&fx, &card).await;
+    held.sort();
+    let mut both = vec![
+        ("related".to_string(), near),
+        ("related".to_string(), far_task),
+    ];
+    both.sort();
+    assert_eq!(held, both);
+}
+
+#[tokio::test]
+async fn a_board_limited_token_should_be_refused_a_bulk_relation_added_outside_its_boards() {
+    let (_dir, fx) = fixture();
+    let (far, _, far_task) = other_board(&fx);
+    let card = create(&fx, json!({"column_id": fx.col_todo, "name": "Card"})).await;
+    let (_, lead) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
+
+    let answer = bearer_json(
+        &fx,
+        &lead,
+        "POST",
+        &format!("/api/boards/{}/tasks/bulk", fx.board_id),
+        json!({
+            "task_ids": [card],
+            "action": "relations",
+            "add_links": [{"kind": "related", "target_id": far_task}],
+        }),
+    )
+    .await;
+
+    assert_board_denied(answer, "tasks.edit", &far).await;
+    assert!(links_of(&fx, &card).await.is_empty());
 }
 
 async fn limited_picker(fx: &Fixture, token: &str, card: &str, mode: &str) -> String {

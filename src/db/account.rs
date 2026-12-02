@@ -1906,8 +1906,11 @@ impl AccountDb {
     ) -> DbResult<ChangeOutcome<LinkRefusal>> {
         let mut ids = Vec::with_capacity(tasks.len());
         for task in tasks {
-            if !edit.remove.is_empty() {
-                self.check_links_granted(&task.row().id)?;
+            if self.restricted() {
+                for (_, target_id) in edit.remove {
+                    self.check_task_granted(target_id)
+                        .context("Failed to check the task grant")?;
+                }
             }
             for link in self.db.list_task_links(&task.row().id)?.unwrap_or_default() {
                 if edit.remove.contains(&(link.kind, link.target_id.clone())) {
