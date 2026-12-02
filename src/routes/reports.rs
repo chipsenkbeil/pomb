@@ -218,14 +218,14 @@ pub(crate) struct ReportParams {
     /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
     /// `time-in-column`, the time to count: `all` (the default) or a number of days back from now.
     /// For `cumulative-flow`, a number of days ending today (`30`, the default), `this-month`,
-    /// `last-month` or `custom`, which ends no later than today. For `throughput` and `due-date`,
-    /// `12w` (the default) or `24w` for that many weeks ending with this one, `this-year`,
-    /// `last-year`, a number of days ending today, or `custom`, which ends no later than today.
-    /// `due-date` is the exception, and keeps the tasks due in that period, which runs to the end
-    /// of the current week or year, or that many days ahead for a number of days, and whose
-    /// custom `to` may be in the future. No flow period spans more than 3 years. For
-    /// `monte-carlo`, the days of arrivals to sample: `30` (the default) or another number of
-    /// days up to 3660, `6m`, `12m` or `custom`.
+    /// `last-month` or `custom`, which ends no later than today. For `throughput`, `due-date`
+    /// and `cycle-lead`, `12w` (the default) or `24w` for that many weeks ending with this one,
+    /// `this-year`, `last-year`, a number of days ending today, or `custom`, which ends no later
+    /// than today. `due-date` is the exception, and keeps the tasks due in that period, which runs
+    /// to the end of the current week or year, or that many days ahead for a number of days, and
+    /// whose custom `to` may be in the future. `cycle-lead` keeps the tasks whose span ends in the
+    /// period. No flow period spans more than 3 years. For `monte-carlo`, the days of arrivals to
+    /// sample: `30` (the default) or another number of days up to 3660, `6m`, `12m` or `custom`.
     period: Option<String>,
     /// For `throughput`, `cumulative-flow` and `burndown`, what each task adds: `count` (the
     /// default), `estimate` for its hours of estimate or `points`.
@@ -238,8 +238,8 @@ pub(crate) struct ReportParams {
     /// For `throughput`, keeps the tasks one holder owns: `u:USER_ID`, `a:AGENT_NAME`, or
     /// `unassigned` for the tasks nobody owns.
     owner: Option<String>,
-    /// For `throughput`, `cumulative-flow`, `burndown` and `due-date`, keeps the tasks that carry
-    /// these labels, as a JSON array of label names such as `["bug","ui"]`.
+    /// For `throughput`, `cumulative-flow`, `burndown`, `due-date` and `cycle-lead`, keeps the tasks
+    /// that carry these labels, as a JSON array of label names such as `["bug","ui"]`.
     labels: Option<String>,
     /// How `labels` match, for the reports that read it: `and` (the default) keeps a task that
     /// carries every label and `or` keeps one that carries any.
@@ -256,16 +256,22 @@ pub(crate) struct ReportParams {
     /// The last day of a `custom` period, as `YYYY-MM-DD`, never before `from`.
     to: Option<String>,
     /// Keeps the tasks of one member by user id, or the tasks with no member for `none`. The
-    /// `due-date` report reads it too.
+    /// `due-date` and `cycle-lead` reports read it too.
     user: Option<String>,
     /// Keeps the tasks of one color by color id, or the tasks with no color for `none`. The
-    /// `due-date` report reads it too.
+    /// `due-date` and `cycle-lead` reports read it too.
     color: Option<String>,
-    /// Keeps the tasks with one label. The `due-date` report reads it too.
+    /// Keeps the tasks with one label. The `due-date` and `cycle-lead` reports read it too.
     label: Option<String>,
     /// Keeps the tasks of one swimlane by id, where a task with no swimlane sits in the board's
     /// main swimlane. Every swimlane when absent or empty.
     swimlane: Option<String>,
+    /// For `cycle-lead`, where a task's span starts: `created` (the default), `first-move` or the
+    /// id of a column, for the task's first arrival there.
+    span_from: Option<String>,
+    /// For `cycle-lead`, where a task's span ends: `done` (the default) for its completion, or the
+    /// id of a column, for its first arrival there at or after the start of the span.
+    span_to: Option<String>,
     /// For `burndown`, the first day of the chart as `YYYY-MM-DD`, on or before today and within
     /// 3 years of it. For `monte-carlo`, the day the forecast starts, today when absent.
     start: Option<String>,
@@ -1089,9 +1095,10 @@ impl Plan {
         let rows = ReportRows::load(account, board_id)?;
         Ok(match self {
             Self::Breakdown(name, query) => ReportBody::Breakdown(build(name, &rows, &query)),
-            Self::CycleLead(query) => {
-                ReportBody::CycleLead(cycle_lead::build(&rows, &query, week_start_of(account)?))
-            }
+            Self::CycleLead(query) => ReportBody::CycleLead(
+                cycle_lead::build(&rows, &query, week_start_of(account)?)
+                    .map_err(|error| error.to_string())?,
+            ),
             Self::TimeInColumn(query) => {
                 ReportBody::TimeInColumn(time_in_column::board_table(&rows, &query))
             }
@@ -1123,10 +1130,13 @@ impl Plan {
 /// only when it finished inside the period. `user`, `color`, `label` and `swimlane` narrow the
 /// tasks.
 ///
-/// `cycle-lead` gives the mean cycle and lead days of the tasks that completed in each of the last
-/// 12 weeks, and the tasks behind them. The weeks run from the account's first day of the week in
-/// the zone `tz` names, and the cycle of a task starts at its first move, or at its creation when
-/// it never moved.
+/// `cycle-lead` gives the mean days from one point of a task to another in each week of `period`,
+/// and the tasks behind them. `span_from` picks where the span starts (the task's creation, its
+/// first move, or its first arrival in a column) and `span_to` where it ends (its completion, or
+/// its first arrival in a column after the start). A task with no such point is skipped, and the
+/// report keeps the tasks whose span ends in the period. `user`, `color`, `label`, `labels`,
+/// `label_mode` and `swimlane` narrow the tasks, and the weeks run from the account's first day of
+/// the week in the zone `tz` names.
 ///
 /// `time-in-column` gives the milliseconds each task spent in each column and the stays behind
 /// them. `period` counts the last days only, `columns` narrows the columns and `user`, `color` and

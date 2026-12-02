@@ -14317,16 +14317,18 @@
     };
   })();
 
-  // Cycle & lead time report page. Average cycle/lead time per week
-  // (last 12 weeks) with a 3-week moving-average trend line.
-  // The server computes the weeks and the trend and the page draws them.
-  // Definitions (KanbanFlow): lead time = creation -> completion; cycle time
-  // = first column move -> completion (falls back to creation when the task
-  // was never moved).
+  // Cycle & lead time report page. The average days between two points of
+  // a task per week of the chosen period, with a 3-week moving-average trend
+  // line and a dot per task. The server computes the weeks, the trend and
+  // each task's span and the page draws them. Created to any done column is
+  // the lead time, and the first column move to any done column is the
+  // cycle time.
   var CycleLeadPage = (function () {
     var initialized = false;
     var WEEK_MS = 7 * 86400000;
-    var metric = 'cycle';
+    const FROM_CREATED = 'created';
+    const FROM_FIRST_MOVE = 'first-move';
+    const TO_DONE = 'done';
     var hidden = {};
 
     function qs(id) { return document.getElementById(id); }
@@ -14343,58 +14345,75 @@
           const parts = w.start.split('-');
           return new Date(+parts[0], +parts[1] - 1, +parts[2]);
         }),
-        avg: report.weeks.map((w) => ({ cycle: w.cycle, lead: w.lead, n: w.n })),
-        trend: {
-          cycle: report.weeks.map((w) => w.cycle_trend),
-          lead: report.weeks.map((w) => w.lead_trend),
-        },
+        avg: report.weeks.map((w) => ({ span: w.span, n: w.n })),
+        trend: report.weeks.map((w) => w.trend),
         tasks: report.tasks.map((t) => {
           return {
             id: t.id,
             name: t.name,
-            doneAt: Date.parse(t.done_at),
-            fromAt: { cycle: Date.parse(t.cycle_from), lead: Date.parse(t.lead_from) },
-            cycle: t.cycle,
-            lead: t.lead,
+            fromAt: Date.parse(t.from_at),
+            toAt: Date.parse(t.to_at),
+            span: t.span,
           };
         }),
       };
+    };
+
+    const controls = (data, now) => {
+      const columns = (data.columns || []).map((c) => ({ value: c.id, text: c.name }));
+      return [{
+        id: 'spanFrom', label: 'From', value: FROM_CREATED,
+        options: [
+          { value: FROM_CREATED, text: 'Created' },
+          { value: FROM_FIRST_MOVE, text: 'First column move' },
+        ].concat(columns),
+      }, {
+        id: 'spanTo', label: 'To', value: TO_DONE,
+        options: [{ value: TO_DONE, text: 'Any done column' }].concat(columns),
+      }].concat(ThroughputPage.periodControls(now))
+        .concat(ReportFilter.taskControls(data));
+    };
+
+    const reportParams = (values) => {
+      const period = ThroughputPage.PERIOD;
+      return Object.assign({ span_from: values.spanFrom, span_to: values.spanTo },
+        ReportFetch.period(values, period.ABSOLUTE, period.RELATIVE),
+        ReportFetch.user(values.user), ReportFetch.filters(values));
     };
 
     function fmtDays(v) {
       return (Math.round(v * 10) / 10) + ' days';
     }
 
-    function taskDots(data, tasks, metric, x, y) {
+    function taskDots(data, tasks, x, y) {
       var n = data.starts.length;
       var from = data.starts[0].getTime();
       var span = n * WEEK_MS;
       var out = '';
       tasks.forEach(function (tk) {
-        var f = Math.min(n - 1, Math.max(0, (tk.doneAt - from) / span * (n - 1)));
-        out += '<circle cx="' + x(f).toFixed(1) + '" cy="' + y(tk[metric]).toFixed(1) +
+        const f = Math.min(n - 1, Math.max(0, (tk.toAt - from) / span * (n - 1)));
+        out += '<circle cx="' + x(f).toFixed(1) + '" cy="' + y(tk.span).toFixed(1) +
           '" r="3.5" class="chart-task-dot" tabindex="0" role="button"' +
           ' data-task-id="' + escapeHtml(tk.id) + '"' +
           ' data-name="' + escapeHtml(tk.name) + '"' +
-          ' data-from="' + escapeHtml(ReportChart.longDate(new Date(tk.fromAt[metric]))) + '"' +
-          ' data-to="' + escapeHtml(ReportChart.longDate(new Date(tk.doneAt))) + '"' +
-          ' data-days="' + escapeHtml(fmtDays(tk[metric])) + '"' +
-          ' aria-label="' + escapeHtml(tk.name) + ', ' + escapeHtml(fmtDays(tk[metric])) + '"/>';
+          ' data-from="' + escapeHtml(ReportChart.longDate(new Date(tk.fromAt))) + '"' +
+          ' data-to="' + escapeHtml(ReportChart.longDate(new Date(tk.toAt))) + '"' +
+          ' data-days="' + escapeHtml(fmtDays(tk.span)) + '"' +
+          ' aria-label="' + escapeHtml(tk.name) + ', ' + escapeHtml(fmtDays(tk.span)) + '"/>';
       });
       return out;
     }
 
     function chartSvg(data, view) {
-      var metric = view.metric;
       var hidden = view.hidden;
       var tasks = data.tasks || [];
       var W = 720, H = 300, padL = 52, padR = 32, padT = 16, padB = 34;
       var innerW = W - padL - padR, innerH = H - padT - padB;
-      var vals = data.avg.map(function (a) { return a[metric]; });
-      const trend = data.trend[metric];
+      const vals = data.avg.map((a) => a.span);
+      const trend = data.trend;
       var max = 1;
       vals.concat(trend).forEach(function (v) { if (v > max) max = v; });
-      tasks.forEach(function (tk) { if (tk[metric] > max) max = tk[metric]; });
+      tasks.forEach(function (tk) { if (tk.span > max) max = tk.span; });
       max = Math.ceil(max / 10) * 10 || 10;
 
       var n = vals.length;
@@ -14439,7 +14458,7 @@
             ' avg, week of ' + escapeHtml(ReportChart.longDate(data.starts[k])) +
             ' (' + data.avg[k].n + (data.avg[k].n === 1 ? ' task' : ' tasks') + ')</title></circle>';
         }
-        svg += taskDots(data, tasks, metric, x, y);
+        svg += taskDots(data, tasks, x, y);
       }
       svg += '</svg>';
       return svg;
@@ -14447,7 +14466,7 @@
 
     function renderChart(data) {
       var host = qs('cycle-lead-chart');
-      if (host) host.innerHTML = chartSvg(data, { metric: metric, hidden: hidden });
+      if (host) host.innerHTML = chartSvg(data, { hidden: hidden });
     }
 
     var lastData = null;
@@ -14459,57 +14478,64 @@
       if (lastData) renderChart(lastData);
     }
 
-    function setMetric(m) {
-      metric = m;
-      var cb = qs('cycle-lead-cycle'), lb = qs('cycle-lead-lead');
-      if (cb) { cb.classList.toggle('kf-btn-active', m === 'cycle'); cb.setAttribute('aria-pressed', m === 'cycle' ? 'true' : 'false'); }
-      if (lb) { lb.classList.toggle('kf-btn-active', m === 'lead'); lb.setAttribute('aria-pressed', m === 'lead' ? 'true' : 'false'); }
-      if (lastData) renderChart(lastData);
-    }
+    const draw = (report) => {
+      lastData = fromReport(report);
+      renderChart(lastData);
+      const total = report.tasks.length;
+      setStatus(total === 0
+        ? 'No task reached the end point in the period.'
+        : (total === 1 ? '1 task reached the end point in the period.'
+                       : total + ' tasks reached the end point in the period.'));
+    };
+
+    const invalid = (message) => {
+      lastData = null;
+      const blank = qs('cycle-lead-chart');
+      if (blank) blank.innerHTML = '';
+      setStatus(message);
+    };
+
+    const rows = () => {
+      if (!lastData) return [];
+      return [['Week starting', 'Average days', 'Tasks']].concat(lastData.starts.map((start, i) => {
+        return [isoDate(start), ReportRange.roundTenth(lastData.avg[i].span), lastData.avg[i].n];
+      }));
+    };
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      var cb = qs('cycle-lead-cycle'), lb = qs('cycle-lead-lead');
-      if (cb) cb.addEventListener('click', function () { setMetric('cycle'); });
-      if (lb) lb.addEventListener('click', function () { setMetric('lead'); });
       Array.prototype.forEach.call(document.querySelectorAll('[data-series]'), function (btn) {
         btn.addEventListener('click', function () { toggleSeries(btn.getAttribute('data-series')); });
       });
       var host = qs('cycle-lead-chart');
       if (host) ReportChart.attachDots(host, '.chart-task-dot', openModal);
-      const query = new URLSearchParams({ tz: ReportBreakdown.zoneName() });
-      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/reports/cycle-lead?' + query.toString(), 'GET').then((r) => {
+      const load = ReportFetch.loader(boardId, 'cycle-lead', { explain: true });
+      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then((r) => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
-      }).then((report) => {
-        const buckets = fromReport(report);
-        lastData = buckets;
-        renderChart(buckets);
+      }).then((data) => {
+        const state = ReportFilter.open(qs('report-filter'), controls(data, new Date()), (values) => {
+          load(reportParams(values), {
+            render: draw,
+            invalid: invalid,
+            error: (err) => setStatus('Could not load the report: ' + err.message),
+          });
+        }, (err) => {
+          setStatus('Could not draw the chart: ' + err.message);
+        });
         ReportTools.mount({
           report: 'cycle-lead', title: 'Cycle and lead time', boardId: boardId, chartId: 'cycle-lead-chart',
-          getFilters: function () { return { metric: metric }; },
-          applyFilters: function (values) {
-            if (values.metric === 'cycle' || values.metric === 'lead') setMetric(values.metric);
-          },
-          rows: function () {
-            return [['Week starting', 'Average cycle time (days)', 'Average lead time (days)', 'Tasks completed']]
-              .concat(buckets.starts.map(function (start, i) {
-                return [isoDate(start), buckets.avg[i].cycle, buckets.avg[i].lead, buckets.avg[i].n];
-              }));
-          },
+          getFilters: state.applied, applyFilters: state.apply, rows: rows,
         });
-        const total = report.completed;
-        setStatus(total === 0
-          ? 'No completed tasks in the last 12 weeks.'
-          : (total === 1 ? '1 task completed in the last 12 weeks.'
-                         : total + ' tasks completed in the last 12 weeks.'));
-      }).catch(function (err) {
+      }).catch((err) => {
         setStatus('Could not load task data: ' + err.message);
       });
     }
 
-    return { init: init, chartSvg: chartSvg, fromReport: fromReport };
+    return {
+      init: init, chartSvg: chartSvg, fromReport: fromReport, controls: controls, reportParams: reportParams,
+    };
   })();
 
   // Cumulative flow report page — tasks in each column over time

@@ -660,20 +660,67 @@ type CycleWeekWire = (String, f64, f64, usize);
 
 type CycleTaskWire = (String, String, i64, i64, i64, f64, f64);
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct CycleWire {
     completed: usize,
     weeks: Vec<CycleWeekWire>,
     tasks: Vec<CycleTaskWire>,
 }
 
+type SpanWeekWire = (String, f64, usize);
+
+type SpanTaskWire = (String, String, i64, i64, f64);
+
+#[derive(Debug, PartialEq)]
+struct SpanWire {
+    completed: usize,
+    weeks: Vec<SpanWeekWire>,
+    tasks: Vec<SpanTaskWire>,
+}
+
+impl CycleWire {
+    fn lead(&self) -> SpanWire {
+        SpanWire {
+            completed: self.completed,
+            weeks: self
+                .weeks
+                .iter()
+                .map(|(start, _, lead, n)| (start.clone(), *lead, *n))
+                .collect(),
+            tasks: self
+                .tasks
+                .iter()
+                .map(|(id, name, done, _, lead_from, _, lead)| {
+                    (id.clone(), name.clone(), *lead_from, *done, *lead)
+                })
+                .collect(),
+        }
+    }
+
+    fn cycle(&self) -> SpanWire {
+        SpanWire {
+            completed: self.completed,
+            weeks: self
+                .weeks
+                .iter()
+                .map(|(start, cycle, _, n)| (start.clone(), *cycle, *n))
+                .collect(),
+            tasks: self
+                .tasks
+                .iter()
+                .map(|(id, name, done, cycle_from, _, cycle, _)| {
+                    (id.clone(), name.clone(), *cycle_from, *done, *cycle)
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct SeenWeek {
     start: String,
-    cycle: f64,
-    lead: f64,
-    cycle_trend: f64,
-    lead_trend: f64,
+    span: f64,
+    trend: f64,
     n: usize,
 }
 
@@ -681,11 +728,9 @@ struct SeenWeek {
 struct SeenTask {
     id: String,
     name: String,
-    done_at: String,
-    cycle_from: String,
-    lead_from: String,
-    cycle: f64,
-    lead: f64,
+    from_at: String,
+    to_at: String,
+    span: f64,
 }
 
 #[derive(Deserialize)]
@@ -695,24 +740,18 @@ struct SeenCycle {
     completed: usize,
 }
 
-fn cycle_wire(body: &impl serde::Serialize) -> CycleWire {
+fn cycle_wire(body: &impl serde::Serialize) -> SpanWire {
     let seen: SeenCycle =
         serde_json::from_value(serde_json::to_value(body).expect("serialize")).expect("cycle");
-    let series = |pick: fn(&SeenWeek) -> f64| seen.weeks.iter().map(pick).collect::<Vec<_>>();
-    assert_eq!(
-        series(|week| week.cycle_trend),
-        cycle_lead::moving_average(&series(|week| week.cycle))
-    );
-    assert_eq!(
-        series(|week| week.lead_trend),
-        cycle_lead::moving_average(&series(|week| week.lead))
-    );
-    CycleWire {
+    let spans: Vec<f64> = seen.weeks.iter().map(|week| week.span).collect();
+    let trend: Vec<f64> = seen.weeks.iter().map(|week| week.trend).collect();
+    assert_eq!(trend, cycle_lead::moving_average(&spans));
+    SpanWire {
         completed: seen.completed,
         weeks: seen
             .weeks
             .into_iter()
-            .map(|week| (week.start, week.cycle, week.lead, week.n))
+            .map(|week| (week.start, week.span, week.n))
             .collect(),
         tasks: seen
             .tasks
@@ -721,11 +760,9 @@ fn cycle_wire(body: &impl serde::Serialize) -> CycleWire {
                 (
                     task.id,
                     task.name,
-                    at_ms(&task.done_at),
-                    at_ms(&task.cycle_from),
-                    at_ms(&task.lead_from),
-                    task.cycle,
-                    task.lead,
+                    at_ms(&task.from_at),
+                    at_ms(&task.to_at),
+                    task.span,
                 )
             })
             .collect(),
@@ -743,7 +780,7 @@ fn task_rows(tasks: &[Value]) -> ReportRows {
 }
 
 #[test]
-fn cycle_lead_report_should_match_the_js_golden() {
+fn cycle_lead_spans_should_reproduce_the_cycle_and_lead_golden() {
     let golden: CycleGolden = serde_json::from_str(CYCLE_GOLDEN).expect("golden");
     let rows = task_rows(&golden.tasks);
     let mut replayed = 0;
@@ -751,19 +788,263 @@ fn cycle_lead_report_should_match_the_js_golden() {
         let now = DateTime::parse_from_rfc3339(&case.now)
             .expect("now")
             .to_utc();
-        let query =
-            CycleQuery::new(&query_params(json!({"tz": "America/Chicago"})), now).expect("query");
-        let built = cycle_lead::build(&rows, &query, case.week_start);
-        assert_eq!(
-            cycle_wire(&built),
-            case.expected,
-            "{} {:?}",
-            case.now,
-            case.week_start
-        );
+        let span = |from: &str| {
+            let params = json!({"tz": "America/Chicago", "span_from": from, "span_to": "done"});
+            let query = CycleQuery::new(&query_params(params), now).expect("query");
+            cycle_wire(&cycle_lead::build(&rows, &query, case.week_start).expect("report"))
+        };
+        let label = format!("{} {:?}", case.now, case.week_start);
+        assert_eq!(span("created"), case.expected.lead(), "lead {label}");
+        assert_eq!(span("first-move"), case.expected.cycle(), "cycle {label}");
         replayed += 1;
     }
     assert_eq!(replayed, 8);
+}
+
+fn cycle_report(rows: &ReportRows, params: Value) -> Value {
+    let query =
+        CycleQuery::new(&query_params(params), instant("2026-10-12T12:00:00Z")).expect("query");
+    let built = cycle_lead::build(rows, &query, WeekStart::Monday).expect("report");
+    serde_json::to_value(built).expect("serialize")
+}
+
+fn cycle_spans(built: &Value) -> Vec<(String, f64)> {
+    built["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .map(|task| {
+            (
+                task["id"].as_str().expect("id").to_owned(),
+                task["span"].as_f64().expect("span"),
+            )
+        })
+        .collect()
+}
+
+fn cycle_week<'a>(built: &'a Value, start: &str) -> &'a Value {
+    built["weeks"]
+        .as_array()
+        .expect("weeks")
+        .iter()
+        .find(|week| week["start"] == start)
+        .expect("week")
+}
+
+#[test]
+fn cycle_lead_report_should_measure_between_the_chosen_points() {
+    // Send each task through the columns at the times its history gives
+    let moved = |from: &str, to: &str, column: &str, at: &str| {
+        json!({"kind": "moved", "detail": format!("Moved from {from} to {to}"),
+            "created_at": at, "column_id": column})
+    };
+    let created = |at: &str| {
+        json!({"kind": "created", "detail": "Task created in To do",
+            "created_at": at, "column_id": "todo"})
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        history_task(&json!({
+            "id": "a", "column_id": "done", "created_at": "2026-10-01T12:00:00Z",
+            "completed_at": "2026-10-09T12:00:00Z",
+            "history": [
+                created("2026-10-01T12:00:00Z"),
+                moved("To do", "Doing", "doing", "2026-10-03T12:00:00Z"),
+                moved("Doing", "Review", "review", "2026-10-05T12:00:00Z"),
+                moved("Review", "Done", "done", "2026-10-09T12:00:00Z"),
+            ],
+        })),
+        history_task(&json!({
+            "id": "b", "column_id": "done", "created_at": "2026-10-02T12:00:00Z",
+            "completed_at": "2026-10-10T12:00:00Z",
+            "history": [
+                created("2026-10-02T12:00:00Z"),
+                moved("To do", "Done", "done", "2026-10-10T12:00:00Z"),
+            ],
+        })),
+        history_task(&json!({
+            "id": "c", "column_id": "review", "created_at": "2026-10-01T12:00:00Z",
+            "history": [
+                created("2026-10-01T12:00:00Z"),
+                moved("To do", "Doing", "doing", "2026-10-04T12:00:00Z"),
+                moved("Doing", "Review", "review", "2026-10-06T12:00:00Z"),
+                moved("Review", "Doing", "doing", "2026-10-07T12:00:00Z"),
+                moved("Doing", "Review", "review", "2026-10-08T12:00:00Z"),
+            ],
+        })),
+    ];
+    let spans = |from: &str, to: &str| {
+        cycle_spans(&cycle_report(
+            &rows,
+            json!({"span_from": from, "span_to": to}),
+        ))
+    };
+    let days = |pairs: &[(&str, f64)]| -> Vec<(String, f64)> {
+        pairs
+            .iter()
+            .map(|(id, span)| ((*id).to_owned(), *span))
+            .collect()
+    };
+
+    // Measure from the creation and the first move to a completion
+    assert_eq!(spans("created", "done"), days(&[("a", 8.0), ("b", 8.0)]));
+    assert_eq!(spans("first-move", "done"), days(&[("a", 6.0), ("b", 0.0)]));
+    assert_eq!(spans("", ""), spans("created", "done"));
+
+    // Measure from a column, and skip the task that never sat in it
+    assert_eq!(spans("doing", "done"), days(&[("a", 6.0)]));
+
+    // Measure to a column, which a task not yet done reaches too
+    assert_eq!(spans("created", "review"), days(&[("a", 4.0), ("c", 5.0)]));
+    assert_eq!(spans("doing", "review"), days(&[("a", 2.0), ("c", 2.0)]));
+
+    // End at the first arrival after the start, never one before it
+    assert_eq!(spans("review", "doing"), days(&[("c", 1.0)]));
+
+    // Skip every task when no column has the id
+    let built = cycle_report(&rows, json!({"span_from": "nowhere"}));
+    assert!(cycle_spans(&built).is_empty());
+    assert_eq!(built["completed"], 0);
+
+    // Put the two done tasks in the week they finished in
+    let built = cycle_report(&rows, json!({}));
+    let week = cycle_week(&built, "2026-10-05");
+    assert_eq!(
+        (week["n"].clone(), week["span"].clone()),
+        (json!(2), json!(8.0))
+    );
+    assert_eq!(built["completed"], 2);
+}
+
+#[test]
+fn cycle_lead_report_should_keep_only_the_tasks_that_end_inside_the_period() {
+    // End one task at each side of the edges of a 7 day period that ends on Monday 12 October
+    let task = |id: &str, done: &str| {
+        history_task(&json!({
+            "id": id, "column_id": "done", "created_at": "2026-09-01T12:00:00Z",
+            "completed_at": done, "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task("before", "2026-10-05T23:59:59Z"),
+        task("first", "2026-10-06T00:00:00Z"),
+        task("last", "2026-10-12T23:59:59Z"),
+        task("after", "2026-10-13T00:00:00Z"),
+    ];
+    let ids = |params: Value| -> Vec<String> {
+        cycle_spans(&cycle_report(&rows, params))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+
+    // Drop the tasks outside the days, and keep the one in the partial first week
+    assert_eq!(ids(json!({"period": "7"})), ["first", "last"]);
+    let built = cycle_report(&rows, json!({"period": "7"}));
+    assert_eq!(cycle_week(&built, "2026-10-05")["n"], json!(1));
+    assert_eq!(cycle_week(&built, "2026-10-12")["n"], json!(1));
+
+    // Cut a custom period to its first day
+    let custom = json!({"period": "custom", "from": "2026-10-06", "to": "2026-10-06"});
+    assert_eq!(ids(custom), ["first"]);
+
+    // Run a period of weeks to the end of the current week
+    assert_eq!(
+        ids(json!({"period": "12w"})),
+        ["before", "first", "last", "after"]
+    );
+
+    // Refuse a period over 3 years and one that starts after today
+    let now = instant("2026-10-12T12:00:00Z");
+    for (from, to) in [("2020-01-01", "2026-10-01"), ("2026-10-20", "2026-10-25")] {
+        let bad = query_params(json!({"period": "custom", "from": from, "to": to}));
+        assert!(CycleQuery::new(&bad, now).is_err(), "{from} {to}");
+    }
+}
+
+#[test]
+fn cycle_lead_report_should_narrow_by_period_and_filters() {
+    // Finish three tasks in two weeks, each with its own member, color and label
+    let task = |id: &str, created: &str, done: &str, member: &str, color: &str, label: &str| {
+        history_task(&json!({
+            "id": id, "column_id": "done", "created_at": created, "completed_at": done,
+            "member_ids": [member], "color_id": color, "labels": [label], "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task(
+            "p",
+            "2026-10-01T12:00:00Z",
+            "2026-10-09T12:00:00Z",
+            "u1",
+            "red",
+            "x",
+        ),
+        task(
+            "q",
+            "2026-10-06T12:00:00Z",
+            "2026-10-10T12:00:00Z",
+            "u2",
+            "blue",
+            "x",
+        ),
+        task(
+            "r",
+            "2026-08-30T12:00:00Z",
+            "2026-09-01T12:00:00Z",
+            "u1",
+            "blue",
+            "y",
+        ),
+    ];
+    let ids = |built: &Value| -> Vec<String> {
+        cycle_spans(built).into_iter().map(|(id, _)| id).collect()
+    };
+    let counted = |built: &Value| -> u64 {
+        built["weeks"]
+            .as_array()
+            .expect("weeks")
+            .iter()
+            .map(|week| week["n"].as_u64().expect("n"))
+            .sum()
+    };
+
+    // Keep every task in the default 12 weeks and average the two that share a week
+    let built = cycle_report(&rows, json!({}));
+    assert_eq!(ids(&built), ["p", "q", "r"]);
+    assert_eq!(counted(&built), 3);
+    assert_eq!(cycle_week(&built, "2026-10-05")["span"], json!(6.0));
+    assert_eq!(cycle_week(&built, "2026-08-31")["span"], json!(2.0));
+
+    // Drop the task that finished before a 7 day period, and keep it counted as completed
+    let built = cycle_report(&rows, json!({"period": "7"}));
+    assert_eq!(ids(&built), ["p", "q"]);
+    assert_eq!(counted(&built), 2);
+    assert_eq!(built["completed"], 3);
+
+    // Narrow by each filter, and let the weekly average follow
+    let built = cycle_report(&rows, json!({"user": "u1"}));
+    assert_eq!(ids(&built), ["p", "r"]);
+    assert_eq!(cycle_week(&built, "2026-10-05")["span"], json!(8.0));
+    assert_eq!(built["completed"], 2);
+    let built = cycle_report(&rows, json!({"color": "blue"}));
+    assert_eq!(ids(&built), ["q", "r"]);
+    let built = cycle_report(&rows, json!({"label": "x"}));
+    assert_eq!(ids(&built), ["p", "q"]);
+    let built = cycle_report(
+        &rows,
+        json!({"labels": "[\"x\",\"y\"]", "label_mode": "or"}),
+    );
+    assert_eq!(ids(&built), ["p", "q", "r"]);
+    let built = cycle_report(&rows, json!({"user": "u2", "color": "red"}));
+    assert!(ids(&built).is_empty());
+    assert_eq!(counted(&built), 0);
+
+    // Refuse a period that is not valid
+    let bad = query_params(json!({"period": "soon"}));
+    assert!(CycleQuery::new(&bad, instant("2026-10-12T12:00:00Z")).is_err());
 }
 
 #[test]
@@ -795,7 +1076,7 @@ fn cycle_lead_weeks_should_follow_week_start() {
 
     // List the week starts the report gives for a week start
     let starts = |week_start| -> Vec<NaiveDate> {
-        cycle_wire(&cycle_lead::build(&rows, &query, week_start))
+        cycle_wire(&cycle_lead::build(&rows, &query, week_start).expect("report"))
             .weeks
             .iter()
             .map(|week| NaiveDate::parse_from_str(&week.0, "%Y-%m-%d").expect("day"))

@@ -5,27 +5,29 @@
 {% block shell_body %}
 <!-- Cycle & lead time report page. Full-page report (KanbanFlow parity:
      Cycle & lead time is a destination in the 15-item Reports menu); a chart
-     of average cycle/lead time per week with a moving-average trend line. -->
+     of the average time between two points of a task per week with a
+     moving-average trend line. -->
 <p class="settings-hint">
-  How long tasks take to move through the workflow on
-  <strong>{{ board_name }}</strong>: average time per week over the
-  last 12 weeks. <strong>Lead time</strong> runs from task creation to
-  completion; <strong>cycle time</strong> runs from the first column move
-  to completion.
+  How long tasks take to get from one point to another on
+  <strong>{{ board_name }}</strong>: the page measures from the point you
+  pick under <strong>From</strong> to the point under <strong>To</strong>
+  and shows the average per week of the chosen period. Created to any done
+  column is the lead time, and the first column move to any done column is
+  the cycle time.
 </p>
 
 <div id="report-tools" class="report-tools"></div>
-<div class="kf-btn-group" role="group" aria-label="Metric">
-  <button type="button" id="cycle-lead-cycle" class="kf-btn kf-btn-active" aria-pressed="true">Cycle time</button>
-  <button type="button" id="cycle-lead-lead" class="kf-btn" aria-pressed="false">Lead time</button>
+<div class="chart-layout">
+  {% include "_report_filter.html" %}
+  <div class="chart-main">
+    <div id="cycle-lead-chart" class="chart-host" role="group" aria-label="Cycle and lead time chart"></div>
+    <div class="chart-legend">
+      <button type="button" class="chart-legend-item" data-series="metric" aria-pressed="true"><span class="chart-legend-dot chart-legend-green"></span>Time from one point to another</button>
+      <button type="button" class="chart-legend-item" data-series="trend" aria-pressed="true"><span class="chart-legend-line chart-legend-trend"></span>Trend (moving average)</button>
+    </div>
+    <p id="cycle-lead-status" class="settings-hint" role="status"></p>
+  </div>
 </div>
-
-<div id="cycle-lead-chart" class="chart-host" role="group" aria-label="Cycle and lead time chart"></div>
-<div class="chart-legend">
-  <button type="button" class="chart-legend-item" data-series="metric" aria-pressed="true"><span class="chart-legend-dot chart-legend-green"></span>Cycle/Lead time</button>
-  <button type="button" class="chart-legend-item" data-series="trend" aria-pressed="true"><span class="chart-legend-line chart-legend-trend"></span>Trend (moving average)</button>
-</div>
-<p id="cycle-lead-status" class="settings-hint" role="status"></p>
 {% endblock %}
 {% block shell_scripts %}
 <div id="modal-root"></div>

@@ -8,9 +8,15 @@ var document = {
   querySelector: function (sel) { return currentDocument.querySelector(sel); },
 };
 globalThis.document = document;
-const { ColumnHistory, LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml } = require('../../static/pure.js');
+const { ColumnHistory, LocalTime, ReportChart, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 const accountPrefs = prelude.accountPrefs(1);
 LocalTime.use(accountPrefs);
+const ReportFilter = { taskControls: () => [{ id: 'user' }, { id: 'color' }, { id: 'labels' }] };
+const ReportFetch = {
+  period: (values, absolute) => (values.period === absolute ? { period: 'custom' } : { period: values.period }),
+  user: (value) => (value ? { user: value } : {}),
+  filters: () => ({ label_mode: 'and' }),
+};
 eval(fn('  function daysIntoWeek(d) {'));
 eval(block('  var ThroughputPage = (function () {'));
 eval(block('  var BurndownPage = (function () {'));
@@ -60,9 +66,9 @@ check('burndown crosshair tooltip lists the remaining count', BurndownPage.tipFo
   { title: '4 October 12:00 AM', rows: [{ label: 'Tasks remaining', value: 3 }] });
 check('burndown draws a hidden crosshair', /<line class="chart-crosshair"[^>]*visibility="hidden"/.test(bd), true);
 
-var VIEW = { metric: 'cycle', hidden: {} };
+var VIEW = { hidden: {} };
 const flat = week.map(() => 1);
-const cl = CycleLeadPage.chartSvg({ starts: week, avg: week.map(() => ({ cycle: 1, lead: 2, n: 1 })), trend: { cycle: flat, lead: flat } }, VIEW);
+const cl = CycleLeadPage.chartSvg({ starts: week, avg: week.map(() => ({ span: 1, n: 1 })), trend: flat }, VIEW);
 check('cycle axis labels use the short form', ticks(cl).slice(6).every(function (t) { return SHORT.test(t); }), true);
 
 var cf = CumulativeFlowPage.chartSvg({ ends: ends, order: ['A'], counts: [ends.map(function () { return 1; })] });
@@ -79,25 +85,38 @@ const dayText = (d) => {
 };
 const cyc = CycleLeadPage.fromReport({
   completed: 1,
-  weeks: week.map((d) => ({ start: dayText(d), cycle: 8, lead: 18, cycle_trend: 8, lead_trend: 18, n: 1 })),
+  weeks: week.map((d) => ({ start: dayText(d), span: 18, trend: 16, n: 1 })),
   tasks: [
-    { id: 't1', name: 'Fix login', done_at: daysAgo(2, 9), cycle_from: daysAgo(10, 9), lead_from: daysAgo(20, 9), cycle: 8, lead: 18 },
+    { id: 't1', name: 'Fix login', from_at: daysAgo(20, 9), to_at: daysAgo(2, 9), span: 18 },
   ],
 });
 check('report weeks become local dates', cyc.starts, week);
-check('report weeks keep their averages and trend', [cyc.avg[0], cyc.trend.cycle[0], cyc.trend.lead[0]], [{ cycle: 8, lead: 18, n: 1 }, 8, 18]);
-check('report tasks carry epoch milliseconds', cyc.tasks[0].fromAt, { cycle: Date.parse(daysAgo(10, 9)), lead: Date.parse(daysAgo(20, 9)) });
+check('report weeks keep their averages and trend', [cyc.avg[0], cyc.trend[0]], [{ span: 18, n: 1 }, 16]);
+check('report tasks carry epoch milliseconds', [cyc.tasks[0].fromAt, cyc.tasks[0].toAt],
+  [Date.parse(daysAgo(20, 9)), Date.parse(daysAgo(2, 9))]);
 function dots(svg) { return svg.match(/<circle[^>]*class="chart-task-dot"[^>]*>/g) || []; }
 function attr(el, name) { var m = new RegExp(' ' + name + '="([^"]*)"').exec(el); return m && m[1]; }
-var cycleDots = dots(CycleLeadPage.chartSvg(cyc, { metric: 'cycle', hidden: {} }));
-check('cycle time draws one dot per completed task', cycleDots.length, 1);
-check('cycle dot names the task', attr(cycleDots[0], 'data-name'), 'Fix login');
-check('cycle dot carries the task id for the click', attr(cycleDots[0], 'data-task-id'), 't1');
-check('cycle dot ends at the completion', attr(cycleDots[0], 'data-to'), ReportChart.longDate(new Date(daysAgo(2, 9))));
-var leadDots = dots(CycleLeadPage.chartSvg(cyc, { metric: 'lead', hidden: {} }));
-check('lead time draws the same task', leadDots.length, 1);
-check('lead dot counts days from creation', attr(leadDots[0], 'data-days'), '18 days');
-check('lead dot starts at creation', attr(leadDots[0], 'data-from'), ReportChart.longDate(new Date(daysAgo(20, 9))));
+var cycleDots = dots(CycleLeadPage.chartSvg(cyc, { hidden: {} }));
+check('the chart draws one dot per task', cycleDots.length, 1);
+check('a dot names the task', attr(cycleDots[0], 'data-name'), 'Fix login');
+check('a dot carries the task id for the click', attr(cycleDots[0], 'data-task-id'), 't1');
+check('a dot ends at the To point', attr(cycleDots[0], 'data-to'), ReportChart.longDate(new Date(daysAgo(2, 9))));
+check('a dot counts the days of the span', attr(cycleDots[0], 'data-days'), '18 days');
+check('a dot starts at the From point', attr(cycleDots[0], 'data-from'), ReportChart.longDate(new Date(daysAgo(20, 9))));
+
+const spanControls = CycleLeadPage.controls({ columns: [{ id: 'todo', name: 'To do' }, { id: 'shipped', name: 'Shipped' }] }, new Date());
+check('CycleLeadPage.controls runs From, To, the period and the task filters', spanControls.map((c) => c.id),
+  ['spanFrom', 'spanTo', 'period', 'from', 'to', 'days', 'user', 'color', 'labels']);
+check('From offers created, the first move and each column', spanControls[0].options,
+  [{ value: 'created', text: 'Created' }, { value: 'first-move', text: 'First column move' },
+    { value: 'todo', text: 'To do' }, { value: 'shipped', text: 'Shipped' }]);
+check('To offers any done column then each column', spanControls[1].options,
+  [{ value: 'done', text: 'Any done column' }, { value: 'todo', text: 'To do' }, { value: 'shipped', text: 'Shipped' }]);
+check('the defaults are created to any done column', [spanControls[0].value, spanControls[1].value], ['created', 'done']);
+check('no columns leaves the fixed points', CycleLeadPage.controls({}, new Date()).slice(0, 2).map((c) => c.options.length), [2, 1]);
+check('the request carries both points, the period and the filters',
+  CycleLeadPage.reportParams({ spanFrom: 'first-move', spanTo: 'review', period: '24w', user: 'u1' }),
+  { span_from: 'first-move', span_to: 'review', period: '24w', user: 'u1', label_mode: 'and' });
 
 var tipHandlers = {};
 var tipBox = null;
@@ -123,14 +142,14 @@ tipHandlers.click(dotEvent);
 tipHandlers.keydown(dotEvent);
 check('clicking or pressing Enter on a dot opens its task', opened, ['t1', 't1']);
 
-var hiddenSvg = CycleLeadPage.chartSvg(cyc, { metric: 'cycle', hidden: { metric: true } });
+var hiddenSvg = CycleLeadPage.chartSvg(cyc, { hidden: { metric: true } });
 check('hiding the metric series drops its line, dots and task dots',
   [/class="chart-line"/.test(hiddenSvg), /class="chart-dot"/.test(hiddenSvg), dots(hiddenSvg).length], [false, false, 0]);
 check('hiding the metric series keeps the trend', /class="chart-trend"/.test(hiddenSvg), true);
-var noTrend = CycleLeadPage.chartSvg(cyc, { metric: 'cycle', hidden: { trend: true } });
+var noTrend = CycleLeadPage.chartSvg(cyc, { hidden: { trend: true } });
 check('hiding the trend drops only the trend',
   [/class="chart-trend"/.test(noTrend), /class="chart-line"/.test(noTrend), dots(noTrend).length], [false, true, 1]);
-check('showing the series again restores it', dots(CycleLeadPage.chartSvg(cyc, { metric: 'cycle', hidden: { metric: false } })).length, 1);
+check('showing the series again restores it', dots(CycleLeadPage.chartSvg(cyc, { hidden: { metric: false } })).length, 1);
 
 currentDocument = { querySelector: function (sel) {
   return sel === '.bshell-report .bshell-back' ? { getAttribute: function () { return '/b/abc'; } } : null;
