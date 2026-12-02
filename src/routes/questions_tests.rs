@@ -2521,3 +2521,109 @@ async fn the_task_modal_should_draw_a_choice_with_no_column_without_an_arrow() {
     assert!(html.contains("1. Leave it be</button>"), "{html}");
     assert_eq!(html.matches("&rarr;").count(), 1, "{html}");
 }
+
+async fn questions_html(fx: &Fixture, caller: Caller<'_>) -> String {
+    let (status, html) = send(fx, caller, "GET", "/questions", None).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    html.as_str().expect("html").to_string()
+}
+
+#[tokio::test]
+async fn questions_page_should_group_open_questions_by_board() {
+    let fx = fixture();
+
+    // Ask the owner on this board and on a second board, and ask a role on this board
+    mark_blocked(&fx).await;
+    let first = card(&fx, json!({})).await;
+    ask(&fx, &first, question_to(&fx, None)).await;
+    let other = fx.db.create_board(&fx.user_id, "Other").expect("board");
+    let column = fx
+        .db
+        .create_column(&other, "Elsewhere", None)
+        .expect("column");
+    let (status, config) = send(
+        &fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{other}/config"),
+        Some(json!({"blocked_column_id": column})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let (status, made) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": column, "name": "Far card"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let far = made["id"].as_str().expect("id");
+    let (status, asked) = ask(&fx, far, question_without_columns(&fx)).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let for_lead = card(&fx, json!({})).await;
+    ask(&fx, &for_lead, question_to(&fx, Some("lead"))).await;
+
+    let html = questions_html(&fx, Caller::Browser).await;
+
+    // Each board holds its own card, column and question, and none holds the lead's
+    let section = |board: &str| {
+        let marker = format!("data-questions-board=\"{board}\"");
+        let from = html.find(&marker).expect("board section");
+        let rest = &html[from..];
+        rest[..rest.find("</section>").expect("section end")].to_string()
+    };
+    assert_eq!(html.matches("data-questions-board=").count(), 2, "{html}");
+    assert_eq!(html.matches("data-question-row=").count(), 2, "{html}");
+    let own = section(&fx.board_id);
+    assert!(
+        own.contains(&format!("<a href=\"/t/{first}\">Card</a>")),
+        "{own}"
+    );
+    assert!(own.contains("<td>Waiting</td>"), "{own}");
+    assert!(own.contains("Ship the migration now?"), "{own}");
+    assert!(own.contains("The rollback path is untested"), "{own}");
+    assert!(
+        own.contains("2. Review first <small class=\"tm-question-column\">&rarr; Review</small>"),
+        "{own}"
+    );
+    let elsewhere = section(&other);
+    assert!(
+        elsewhere.contains(&format!("<a href=\"/t/{far}\">Far card</a>")),
+        "{elsewhere}"
+    );
+    assert!(elsewhere.contains("<td>Elsewhere</td>"), "{elsewhere}");
+    assert!(!html.contains(&format!("/t/{for_lead}")), "{html}");
+    assert!(html.contains("data-page=\"questions\""), "{html}");
+    assert!(html.contains("href=\"/questions\""), "{html}");
+}
+
+#[test]
+fn question_age_should_word_each_bucket_at_its_boundaries() {
+    let cases = [
+        (0, "just now"),
+        (59, "just now"),
+        (60, "1m ago"),
+        (3599, "59m ago"),
+        (3600, "1h ago"),
+        (86399, "23h ago"),
+        (86400, "1d ago"),
+    ];
+    for (seconds, words) in cases {
+        assert_eq!(super::question_age(seconds), words, "{seconds}");
+    }
+}
+
+#[tokio::test]
+async fn questions_page_should_show_an_empty_state() {
+    let fx = fixture();
+
+    let html = questions_html(&fx, Caller::Browser).await;
+
+    assert!(
+        html.contains("<p class=\"settings-hint\" id=\"questions-empty\">No open questions.</p>"),
+        "{html}"
+    );
+    assert!(!html.contains("data-question-row="), "{html}");
+}

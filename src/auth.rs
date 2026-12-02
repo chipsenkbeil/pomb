@@ -894,6 +894,7 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     ),
     (Method::GET, "/boards/new", Permission::BoardsRead),
     (Method::GET, "/boards/archived", Permission::BoardsRead),
+    (Method::GET, "/questions", Permission::TasksRead),
     (Method::GET, "/timer/log", Permission::TimeRead),
     (Method::GET, "/timer/statistics", Permission::TimeRead),
     (Method::GET, "/admin", Permission::SettingsRead),

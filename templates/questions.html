@@ -1,0 +1,30 @@
+{% extends "shell.html" %}
+{% block title %}Open questions | Pomb{% endblock %}
+{% block body_attrs %}{% if chrome.dark %} class="dark"{% endif %}{% endblock %}
+{% block shell_class %} bshell-nonav{% endblock %}
+{% block shell_title %}Open questions{% endblock %}
+{% block shell_body %}
+<p class="settings-hint" id="questions-empty"{% if !boards.is_empty() %} hidden{% endif %}>No open questions.</p>
+<div id="questions-boards">{% for board in boards %}
+<section class="questions-board" data-questions-board="{{ board.id }}">
+<h2 class="questions-board-name"><a href="/b/{{ board.id }}">{{ board.name }}</a></h2>
+<div class="bshell-scroll"><table class="bshell-table">
+<thead><tr><th>Card</th><th>Column</th><th>Asked</th><th class="num"></th></tr></thead>
+<tbody>{% for row in board.rows %}
+<tr class="questions-row" data-question-row="{{ row.comment_id }}"><td><a href="/t/{{ row.task_id }}">{{ row.task_name }}</a></td><td>{{ row.column_name }}</td><td>{{ row.age }}</td>
+<td class="num"><button type="button" class="kf-btn" data-question-open="{{ row.comment_id }}" aria-expanded="false">Answer</button></td></tr>
+<tr class="questions-panel-row" data-question-panel="{{ row.comment_id }}" hidden><td colspan="4">
+<div class="tm-question" data-question="{{ row.comment_id }}" data-question-task="{{ row.task_id }}">
+<p class="tm-question-text">{{ row.text }}</p>
+<div class="tm-question-choices">{% for ch in row.choices %}<button type="button" class="tm-question-choice{% if ch.recommended %} tm-question-recommended{% endif %}" data-question-comment="{{ row.comment_id }}" data-question-choice="{{ ch.number }}">{{ ch.number }}. {{ ch.label }}{% if let Some(column) = ch.column %} <small class="tm-question-column">&rarr; {{ column }}</small>{% endif %}{% if ch.recommended %} <small class="tm-question-star">recommended</small>{% endif %}</button>{% endfor %}</div>
+<form class="tm-question-other" data-question-form="{{ row.comment_id }}"><input type="text" class="tm-question-input" data-question-other maxlength="5000" placeholder="Other answer" aria-label="Other answer" autocomplete="off"><button type="submit" class="tm-question-submit">Answer</button></form>
+<p class="tm-question-why">{{ row.why }}</p>
+</div></td></tr>
+{% endfor %}</tbody></table></div>
+</section>
+{% endfor %}</div>
+<p class="form-error" id="questions-error" hidden></p>
+{% endblock %}
+{% block shell_scripts %}
+<div hidden data-page="questions"></div>
+{% endblock %}

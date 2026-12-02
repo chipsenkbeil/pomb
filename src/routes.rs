@@ -78,8 +78,8 @@ use crate::db::{
     InstanceDb, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
     MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT, MemberSet,
     MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OwnedBoard, OwnedColumn,
-    OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard,
+    OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
     PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
     QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked,
     RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused,
@@ -437,6 +437,7 @@ pub fn router(state: AppState) -> Router {
         .route("/b/:board_id/settings/delete", get(board_delete_page))
         .route("/boards/new", get(new_board_page))
         .route("/boards/archived", get(archived_boards_page))
+        .route("/questions", get(questions_page))
         .route(
             "/api/boards/:id/save-as-template",
             post(save_board_as_template),
@@ -1505,6 +1506,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         ),
         (Method::GET, "/boards/new", Rc::Account, Wr::No),
         (Method::GET, "/boards/archived", Rc::Account, Wr::No),
+        (Method::GET, "/questions", Rc::Account, Wr::No),
         (
             Method::POST,
             "/api/boards/:id/save-as-template",
@@ -5698,6 +5700,48 @@ struct ArchivedBoardsTemplate {
     board_id: String,
 }
 
+/// The open questions page.
+#[derive(Template)]
+#[template(path = "questions.html")]
+struct QuestionsTemplate {
+    /// The boards that hold an open question for the viewer.
+    boards: Vec<QuestionBoardView>,
+    /// Top bar data.
+    chrome: ShellChrome,
+    /// The id of the board the page highlights, empty for none.
+    board_id: String,
+}
+
+/// The open questions of one board.
+struct QuestionBoardView {
+    /// The board's id.
+    id: String,
+    /// The board's name.
+    name: String,
+    /// The questions, oldest first.
+    rows: Vec<QuestionRowView>,
+}
+
+/// One open question on the questions page.
+struct QuestionRowView {
+    /// The id of the card the question is on.
+    task_id: String,
+    /// The card's title.
+    task_name: String,
+    /// The name of the column the card sits in now.
+    column_name: String,
+    /// How long ago the question was asked.
+    age: String,
+    /// The id of the comment that holds the question.
+    comment_id: String,
+    /// The question.
+    text: String,
+    /// Why the asker could not decide alone.
+    why: String,
+    /// The choices, numbered from 1.
+    choices: Vec<QuestionChoiceView>,
+}
+
 #[derive(Template)]
 #[template(path = "task_card.html")]
 struct TaskCardTemplate {
@@ -9499,6 +9543,33 @@ struct OpenQuestionItem {
     age_seconds: i64,
 }
 
+/// Reads the open questions addressed to `user` while holding a whole-board slot, and returns the
+/// 503 `busy` response when none frees up in time.
+async fn read_open_questions(
+    state: &AppState,
+    account: AccountDb,
+    user: &AuthUser,
+) -> Result<Result<Vec<OpenQuestion>, Box<Response>>, AppError> {
+    let reader = QuestionReader {
+        role_id: user.role_id.clone(),
+        member: (user.kind == CredentialKind::Session).then(|| user.username.clone()),
+    };
+    let slot = match Slot::Board(account.account_id().as_str())
+        .acquire(state)
+        .await
+    {
+        Ok(slot) => slot,
+        Err(busy) => return Ok(Err(busy)),
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        let _held = slot;
+        account.open_questions(&reader).map_err(AppError::from)
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))??;
+    Ok(Ok(found))
+}
+
 /// Lists the unanswered questions addressed to the caller.
 ///
 /// Reads every board the caller can read, like `GET /api/search`, and returns each open question
@@ -9525,23 +9596,10 @@ async fn list_open_questions(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
 ) -> Result<Response, AppError> {
-    let reader = QuestionReader {
-        role_id: user.role_id.clone(),
-        member: (user.kind == CredentialKind::Session).then(|| user.username.clone()),
-    };
-    let slot = match Slot::Board(account.account_id().as_str())
-        .acquire(&state)
-        .await
-    {
-        Ok(slot) => slot,
+    let found = match read_open_questions(&state, account, &user).await? {
+        Ok(found) => found,
         Err(busy) => return Ok(*busy),
     };
-    let found = tokio::task::spawn_blocking(move || {
-        let _held = slot;
-        account.open_questions(&reader).map_err(AppError::from)
-    })
-    .await
-    .map_err(|error| AppError::internal(error.to_string()))??;
     let now = chrono::Utc::now();
     let items: Vec<OpenQuestionItem> = found
         .into_iter()
@@ -16046,6 +16104,32 @@ fn answers_as_addressee(
     )))
 }
 
+/// Numbers the choices of `question` from 1, names the column each one moves the card to and
+/// marks the recommended one.
+fn question_choice_views(
+    db: &AccountDb,
+    question: &CommentQuestion,
+) -> Result<Vec<QuestionChoiceView>, AppError> {
+    let mut choices = Vec::with_capacity(question.choices.len());
+    for (index, choice) in question.choices.iter().enumerate() {
+        let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        let column = match &choice.column_id {
+            Some(id) => db
+                .column(id)
+                .map_err(AppError::from)?
+                .map(|column| column.row().name.clone()),
+            None => None,
+        };
+        choices.push(QuestionChoiceView {
+            number,
+            label: choice.label.clone(),
+            column,
+            recommended: number == question.recommended,
+        });
+    }
+    Ok(choices)
+}
+
 /// Fills the question of each comment view in `views` from the comment of `comments` with the
 /// same id. Buttons are live for the viewer `user` holding `role` on `board`
 /// when `user` is in a browser session and the question is open and for them: the board owner for
@@ -16068,26 +16152,7 @@ fn fill_questions(
             continue;
         };
 
-        // Resolve the column name each choice shows
-        let column_name = |column_id: &Option<String>| -> Result<Option<String>, AppError> {
-            let Some(id) = column_id else {
-                return Ok(None);
-            };
-            let column = db.column(id).map_err(AppError::from)?;
-            Ok(column.map(|column| column.row().name.clone()))
-        };
-
-        // Number the choices and mark the recommended one
-        let mut choices = Vec::with_capacity(question.choices.len());
-        for (index, choice) in question.choices.iter().enumerate() {
-            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            choices.push(QuestionChoiceView {
-                number,
-                label: choice.label.clone(),
-                column: column_name(&choice.column_id)?,
-                recommended: number == question.recommended,
-            });
-        }
+        let choices = question_choice_views(db, question)?;
 
         // Shape the answer when the question is answered
         let answer = question.answer.as_ref().map(|answer| QuestionAnswerView {
@@ -25215,6 +25280,74 @@ async fn archived_boards_page(
         chrome,
         board_id: String::new(),
     })
+}
+
+/// Words the time since a question was asked as `just now`, minutes, hours or days.
+#[must_use]
+fn question_age(seconds: i64) -> String {
+    match seconds {
+        ..60 => "just now".to_string(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    }
+}
+
+/// Lists the open questions addressed to the viewer across boards, grouped by board, each with an
+/// answer panel. It reads them through the same getter as `GET /api/questions/open`, holds a
+/// whole-board slot while it reads, and answers 503 `busy` when none frees up in time.
+async fn questions_page(
+    State(state): State<AppState>,
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Response, AppError> {
+    // Read the open questions under a whole-board slot
+    let chrome = shell_chrome(&state, &account, &user.username)?;
+    let found = match read_open_questions(&state, account.clone(), &user).await? {
+        Ok(found) => found,
+        Err(busy) => return Ok(*busy),
+    };
+
+    // Shape each question as a row and group the rows under their boards
+    let now = chrono::Utc::now();
+    let mut boards: Vec<QuestionBoardView> = Vec::new();
+    for open in found {
+        let Some(question) = open.comment.question else {
+            continue;
+        };
+        let age_seconds = chrono::DateTime::parse_from_rfc3339(&open.comment.created_at)
+            .map_or(0, |asked| (now - asked.to_utc()).num_seconds().max(0));
+        let choices = question_choice_views(&account, &question)?;
+        let row = QuestionRowView {
+            task_id: open.task_id,
+            task_name: open.task_name,
+            column_name: open.column_name,
+            age: question_age(age_seconds),
+            comment_id: open.comment.id,
+            text: question.text,
+            why: question.why,
+            choices,
+        };
+        match boards.iter_mut().find(|board| board.id == open.board_id) {
+            Some(board) => board.rows.push(row),
+            None => boards.push(QuestionBoardView {
+                id: open.board_id,
+                name: open.board_name,
+                rows: vec![row],
+            }),
+        }
+    }
+
+    // Render the page
+    let page = QuestionsTemplate {
+        boards,
+        chrome,
+        board_id: String::new(),
+    };
+    let html = page
+        .render()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(Html(html).into_response())
 }
 
 #[derive(Deserialize, ToSchema)]

@@ -87,6 +87,65 @@
     });
   };
 
+  pages['questions'] = () => {
+    const list = document.getElementById('questions-boards');
+    const empty = document.getElementById('questions-empty');
+    const err = document.getElementById('questions-error');
+
+    const lock = (block, locked) => {
+      block.querySelectorAll('button, input').forEach((control) => { control.disabled = locked; });
+    };
+
+    const leave = (block) => {
+      const panel = block.closest('[data-question-panel]');
+      const section = panel.closest('[data-questions-board]');
+      panel.previousElementSibling.remove();
+      panel.remove();
+      if (section.querySelectorAll('[data-question-row]').length === 0) section.remove();
+      if (!list.querySelector('[data-questions-board]')) empty.hidden = false;
+    };
+
+    const answer = (block, commentId, body) => {
+      err.hidden = true;
+      lock(block, true);
+      return fetch('/api/tasks/' + encodeURIComponent(block.getAttribute('data-question-task')) + '/comments/' + encodeURIComponent(commentId) + '/answer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body),
+      }).then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        leave(block);
+      }).catch((ex) => {
+        lock(block, false);
+        err.textContent = 'Could not save the answer: ' + ex.message;
+        err.hidden = false;
+      });
+    };
+
+    list.addEventListener('click', (e) => {
+      const open = e.target.closest('[data-question-open]');
+      if (open) {
+        const panel = open.closest('tr').nextElementSibling;
+        panel.hidden = !panel.hidden;
+        open.setAttribute('aria-expanded', String(!panel.hidden));
+        return;
+      }
+      const pick = e.target.closest('[data-question-choice]');
+      if (!pick || pick.disabled) return;
+      answer(pick.closest('.tm-question'), pick.getAttribute('data-question-comment'), { choice: Number(pick.getAttribute('data-question-choice')) });
+    });
+
+    list.addEventListener('submit', (e) => {
+      const form = e.target.closest('[data-question-form]');
+      if (!form) return;
+      e.preventDefault();
+      const text = form.querySelector('[data-question-other]').value.trim();
+      if (!text) return;
+      answer(form.closest('.tm-question'), form.getAttribute('data-question-form'), { other: text });
+    });
+  };
+
   pages['admin'] = function () {
     var panes = document.querySelectorAll('.settings-pane');
     var navItems = document.querySelectorAll('.bshell-nav-item');
