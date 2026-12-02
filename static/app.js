@@ -13415,16 +13415,9 @@
       return pick ? pick.id : '';
     }
 
-    function controls(data, now) {
-      var columns = data.columns || [];
+    function periodControls(now) {
       var today = ReportChart.dayStart(now);
       return [{
-        id: 'valueType', label: 'Value type', value: DEFAULT_VALUE_TYPE,
-        options: VALUE_TYPES.map(function (key) { return { value: key, text: ReportValue[key].text }; }),
-      }, {
-        id: 'target', label: 'Target column', value: defaultTarget(columns),
-        options: columns.map(function (c) { return { value: c.id, text: c.name }; }),
-      }, {
         id: 'period', label: 'Period', value: PERIOD.WEEKS_12,
         options: [
           { value: PERIOD.WEEKS_12, text: 'Last 12 weeks' },
@@ -13443,7 +13436,19 @@
       }, {
         id: 'days', label: 'Days back', type: 'number', max: ReportRange.MAX_DAYS, value: String(DEFAULT_DAYS_BACK),
         when: { id: 'period', value: PERIOD.RELATIVE },
-      }, ownerControl(data), ReportFilter.colorControl(data)]
+      }];
+    }
+
+    function controls(data, now) {
+      var columns = data.columns || [];
+      return [{
+        id: 'valueType', label: 'Value type', value: DEFAULT_VALUE_TYPE,
+        options: VALUE_TYPES.map(function (key) { return { value: key, text: ReportValue[key].text }; }),
+      }, {
+        id: 'target', label: 'Target column', value: defaultTarget(columns),
+        options: columns.map(function (c) { return { value: c.id, text: c.name }; }),
+      }].concat(periodControls(now))
+        .concat([ownerControl(data), ReportFilter.colorControl(data)])
         .concat(ReportFilter.swimlaneControl(data))
         .concat(ReportFilter.labelControls(data))
         .concat([{
@@ -13496,7 +13501,8 @@
 
     return {
       init: init, chartSvg: chartSvg, tipFor: tipFor, fromReport: fromReport,
-      reportParams: reportParams, controls: controls,
+      reportParams: reportParams, controls: controls, periodControls: periodControls,
+      GROUPS: GROUPS, PERIOD: PERIOD,
     };
   })();
 
@@ -14811,57 +14817,142 @@
       });
     }
 
-    function render(rows) {
-      var host = qs('due-date-summary');
-      if (host) {
-        var counts = { 'On time': 0, 'Late': 0, 'Overdue': 0, 'Upcoming': 0 };
-        rows.forEach(function (r) { counts[r.status]++; });
-        function item(label, cls, n) {
-          return '<span class="report-summary-item"><strong>' + n + '</strong>' +
-            '<span class="' + cls + '">' + label + '</span></span>';
-        }
-        host.innerHTML =
-          item('On time', 'report-status-ontime', counts['On time']) +
-          item('Late', 'report-status-late', counts['Late']) +
-          item('Overdue', 'report-status-overdue', counts['Overdue']) +
-          item('Upcoming', 'report-status-upcoming', counts['Upcoming']);
-      }
-      var table = qs('due-date-table');
-      var tbody = qs('due-date-rows');
-      if (table && tbody) {
-        if (rows.length === 0) {
-          table.hidden = true;
-        } else {
-          table.hidden = false;
-          tbody.innerHTML = rows.map(function (r) {
-            return '<tr><td>' + escapeHtml(r.name) + '</td>' +
-              '<td>' + escapeHtml(r.dueText) + '</td>' +
-              '<td>' + escapeHtml(r.doneText) + '</td>' +
-              '<td class="' + r.cls + '">' + r.status + '</td></tr>';
-          }).join('');
-        }
-      }
-      var withDue = rows.length;
-      var onTime = rows.filter(function (r) { return r.status === 'On time'; }).length;
-      setStatus(withDue === 0
-        ? 'No tasks with due dates on this board.'
-        : onTime + ' of ' + withDue + ' tasks with due dates completed on time.');
+    const VALUE_TYPES = {
+      on_time: { text: 'On time %', head: 'On time' },
+      overdue: { text: 'Overdue %', head: 'Overdue' },
+    };
+    const DEFAULT_VALUE_TYPE = 'on_time';
+    const ANY_DONE = '';
+    const DEFAULT_GROUP = 'week';
+
+    const controls = (data, now) => {
+      return [{
+        id: 'valueType', label: 'Value type', value: DEFAULT_VALUE_TYPE,
+        options: Object.keys(VALUE_TYPES).map((key) => ({ value: key, text: VALUE_TYPES[key].text })),
+      }, {
+        id: 'target', label: 'Target column', value: ANY_DONE,
+        options: [{ value: ANY_DONE, text: 'Any done column' }]
+          .concat((data.columns || []).map((c) => ({ value: c.id, text: c.name }))),
+      }].concat(ThroughputPage.periodControls(now))
+        .concat(ReportFilter.taskControls(data))
+        .concat([{
+          id: 'group', label: 'Group by', value: DEFAULT_GROUP,
+          options: Object.keys(ThroughputPage.GROUPS).map((key) => ({ value: key, text: ThroughputPage.GROUPS[key].text })),
+        }]);
+    };
+
+    const reportParams = (values) => {
+      const period = ThroughputPage.PERIOD;
+      return Object.assign({ group: values.group },
+        values.target ? { target: values.target } : {},
+        ReportFetch.period(values, period.ABSOLUTE, period.RELATIVE),
+        ReportFetch.user(values.user), ReportFetch.filters(values));
+    };
+
+    // Give each group of the report its start day and the chosen percentage as text.
+    const groupsOf = (report, valueType) => {
+      return (report.groups || []).map((g) => {
+        const share = g[valueType];
+        return {
+          start: g.start,
+          due: g.due,
+          valueText: share === null || share === undefined ? '—' : ReportRange.roundTenth(share) + '%',
+        };
+      });
+    };
+
+    function setShown(id, shown) {
+      var el = qs(id);
+      if (el) el.hidden = !shown;
     }
+
+    function renderSummary(rows) {
+      var host = qs('due-date-summary');
+      if (!host) return;
+      var counts = { 'On time': 0, 'Late': 0, 'Overdue': 0, 'Upcoming': 0 };
+      rows.forEach(function (r) { counts[r.status]++; });
+      function item(label, cls, n) {
+        return '<span class="report-summary-item"><strong>' + n + '</strong>' +
+          '<span class="' + cls + '">' + label + '</span></span>';
+      }
+      host.innerHTML = rows.length === 0 ? '' :
+        item('On time', 'report-status-ontime', counts['On time']) +
+        item('Late', 'report-status-late', counts['Late']) +
+        item('Overdue', 'report-status-overdue', counts['Overdue']) +
+        item('Upcoming', 'report-status-upcoming', counts['Upcoming']);
+    }
+
+    function renderGroups(groups, valueType) {
+      var head = qs('due-date-value-head');
+      if (head) head.textContent = VALUE_TYPES[valueType].head;
+      var tbody = qs('due-date-group-rows');
+      if (tbody) {
+        tbody.innerHTML = groups.map(function (g) {
+          return '<tr><td>' + escapeHtml(g.start) + '</td>' +
+            '<td>' + g.due + '</td>' +
+            '<td>' + escapeHtml(g.valueText) + '</td></tr>';
+        }).join('');
+      }
+      setShown('due-date-groups', groups.length > 0);
+    }
+
+    function renderRows(rows) {
+      var tbody = qs('due-date-rows');
+      if (tbody) {
+        tbody.innerHTML = rows.map(function (r) {
+          return '<tr><td>' + escapeHtml(r.name) + '</td>' +
+            '<td>' + escapeHtml(r.dueText) + '</td>' +
+            '<td>' + escapeHtml(r.doneText) + '</td>' +
+            '<td class="' + r.cls + '">' + r.status + '</td></tr>';
+        }).join('');
+      }
+      setShown('due-date-table', rows.length > 0);
+    }
+
+    // Draw the report, or the empty block when no task is due in the period.
+    const show = (report, valueType) => {
+      const rows = rowsOf(report);
+      setShown('due-date-empty', rows.length === 0);
+      setShown('due-date-content', rows.length > 0);
+      renderSummary(rows);
+      renderGroups(groupsOf(report, valueType), valueType);
+      renderRows(rows);
+      var onTime = rows.filter(function (r) { return r.status === 'On time'; }).length;
+      setStatus(rows.length === 0 ? '' : onTime + ' of ' + rows.length + ' tasks due in the period were on time.');
+    };
+
+    const invalid = (message) => {
+      setShown('due-date-empty', false);
+      setShown('due-date-content', false);
+      renderSummary([]);
+      setStatus(message);
+    };
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/reports/due-date', 'GET').then(function (r) {
+      const load = ReportFetch.loader(boardId, 'due-date', { explain: true });
+      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
-      }).then(function (report) {
-        render(rowsOf(report));
+      }).then(function (data) {
+        ReportFilter.open(qs('report-filter'), controls(data, new Date()), function (values) {
+          load(reportParams(values), {
+            render: (report) => show(report, values.valueType),
+            invalid: invalid,
+            error: (err) => setStatus('Could not load the report: ' + err.message),
+          });
+        }, function (err) {
+          setStatus('Could not draw the report: ' + err.message);
+        });
       }).catch(function (err) {
         setStatus('Could not load task data: ' + err.message);
       });
     }
 
-    return { init: init, rowsOf: rowsOf };
+    return {
+      init: init, rowsOf: rowsOf, controls: controls, reportParams: reportParams, groupsOf: groupsOf,
+    };
   })();
 
   const TimelinePage = (() => {

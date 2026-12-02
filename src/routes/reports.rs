@@ -195,7 +195,7 @@ impl ValueType {
 
 /// The days a flow report covers, both ends included.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct DayRange {
+pub(crate) struct DayRange {
     /// The first day.
     first: NaiveDate,
     /// The last day.
@@ -211,15 +211,17 @@ pub(crate) struct ReportParams {
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
     /// `color`, `label`, `responsible`, `user` or `swimlane`. For `throughput`, the days each value
-    /// adds up: `day`, `week` (the default), `2w`, `3w`, `4w` or `month`.
+    /// adds up: `day`, `week` (the default), `2w`, `3w`, `4w` or `month`. For `due-date`, the same
+    /// sizes group the due dates.
     group: Option<String>,
     /// For `task-count` and `time-estimate`, the days of archived columns to keep: a number of
     /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
     /// `time-in-column`, the time to count: `all` (the default) or a number of days back from now.
     /// For `cumulative-flow`, a number of days ending today (`30`, the default), `this-month`,
-    /// `last-month` or `custom`, which ends no later than today. For `throughput`, `12w` (the
-    /// default) or `24w` for that many weeks ending with this one, `this-year`, `last-year`, a
-    /// number of days ending today, or `custom`, which ends no later than today. No flow period
+    /// `last-month` or `custom`, which ends no later than today. For `throughput` and `due-date`,
+    /// `12w` (the default) or `24w` for that many weeks ending with this one, `this-year`,
+    /// `last-year`, a number of days ending today, or `custom`, which ends no later than today.
+    /// `due-date` keeps the tasks due in that period. No flow period
     /// spans more than 3 years. For `monte-carlo`, the days of arrivals to sample: `30` (the
     /// default) or another number of days up to 3660, `6m`, `12m` or `custom`.
     period: Option<String>,
@@ -227,16 +229,18 @@ pub(crate) struct ReportParams {
     /// default), `estimate` for its hours of estimate or `points`.
     value_type: Option<String>,
     /// For `throughput`, `burndown` and `monte-carlo`, the id of the column whose arrivals are
-    /// counted. The first done column when absent, or the last column when none is done.
+    /// counted. The first done column when absent, or the last column when none is done. For
+    /// `due-date`, the id of the column whose first arrival meets a due date, and any done column
+    /// when absent.
     target: Option<String>,
     /// For `throughput`, keeps the tasks one holder owns: `u:USER_ID`, `a:AGENT_NAME`, or
     /// `unassigned` for the tasks nobody owns.
     owner: Option<String>,
-    /// For `throughput`, `cumulative-flow` and `burndown`, keeps the tasks that carry these
-    /// labels, as a JSON array of label names such as `["bug","ui"]`.
+    /// For `throughput`, `cumulative-flow`, `burndown` and `due-date`, keeps the tasks that carry
+    /// these labels, as a JSON array of label names such as `["bug","ui"]`.
     labels: Option<String>,
-    /// How `labels` match: `and` (the default) keeps a task that carries every label and `or`
-    /// keeps one that carries any.
+    /// How `labels` match, for the reports that read it: `and` (the default) keeps a task that
+    /// carries every label and `or` keeps one that carries any.
     label_mode: Option<String>,
     /// For `time-in-column`, the ids of the columns to show, separated by commas. Every column of
     /// the board when absent. For `burndown`, the ids of the columns a task has to have sat in,
@@ -249,11 +253,13 @@ pub(crate) struct ReportParams {
     from: Option<String>,
     /// The last day of a `custom` period, as `YYYY-MM-DD`, never before `from`.
     to: Option<String>,
-    /// Keeps the tasks of one member by user id, or the tasks with no member for `none`.
+    /// Keeps the tasks of one member by user id, or the tasks with no member for `none`. The
+    /// `due-date` report reads it too.
     user: Option<String>,
-    /// Keeps the tasks of one color by color id, or the tasks with no color for `none`.
+    /// Keeps the tasks of one color by color id, or the tasks with no color for `none`. The
+    /// `due-date` report reads it too.
     color: Option<String>,
-    /// Keeps the tasks with one label.
+    /// Keeps the tasks with one label. The `due-date` report reads it too.
     label: Option<String>,
     /// Keeps the tasks of one swimlane by id, where a task with no swimlane sits in the board's
     /// main swimlane. Every swimlane when absent or empty.
@@ -1056,7 +1062,9 @@ impl Plan {
             "monte-carlo" => MonteCarloQuery::new(&params, now)
                 .map(Self::MonteCarlo)
                 .map_err(refuse),
-            "due-date" => Ok(Self::DueDate(DueDateQuery::new(now))),
+            "due-date" => DueDateQuery::new(&params, now)
+                .map(Self::DueDate)
+                .map_err(refuse),
             "timeline" => TimelineQuery::new(&params, now)
                 .map(Self::Timeline)
                 .map_err(refuse),
@@ -1094,7 +1102,10 @@ impl Plan {
             ),
             Self::Burndown(query) => ReportBody::Burndown(burndown::build(&rows, &query)),
             Self::MonteCarlo(query) => ReportBody::MonteCarlo(monte_carlo::build(&rows, &query)),
-            Self::DueDate(query) => ReportBody::DueDate(due_date::build(&rows, &query)),
+            Self::DueDate(query) => ReportBody::DueDate(
+                due_date::build(&rows, &query, week_start_of(account)?)
+                    .map_err(|error| error.to_string())?,
+            ),
             Self::Timeline(query) => ReportBody::Timeline(timeline::build(&rows, &query)),
         })
     }
@@ -1147,11 +1158,16 @@ impl Plan {
 /// the same `seed` and parameters give the same answer, and a run that needs more than 1825 days
 /// stops there.
 ///
-/// `due-date` lists every task whose `due_at` reads as a time, earliest due date first, with its
-/// `due_at`, its `completed_at` (null when it is open) and a `status`: `on_time` when it completed
-/// at or before the due date or the due date was marked done, `late` when it completed after,
-/// `overdue` when the due date has passed and it is open, and `upcoming` otherwise. It takes no
-/// parameters, and the server reads the clock.
+/// `due-date` lists the tasks whose `due_at` reads as a time and falls in `period`, earliest due
+/// date first, with its `due_at`, its `completed_at` (the time it met the due date, null when it
+/// has not) and a `status`: `on_time` when it was met at or before the due date or the due date was
+/// marked done, `late` when it was met after, `overdue` when the due date has passed and it is not
+/// met, and `upcoming` otherwise. With no `target` a task is met when it completes. With a `target`
+/// column it is met at its first arrival there. `groups` then gives, for each bucket of `group`
+/// between the first and last day of `period`, the tasks due (`due`) and the percentage of them
+/// that were on time (`on_time`) and late or overdue (`overdue`), null when none is due. `user`,
+/// `color`, `label`, `labels`, `label_mode` and `swimlane` narrow the tasks, and the weeks run from
+/// the account's first day of the week in the zone `tz` names.
 ///
 /// `timeline` lists the bars of the tasks that are not epics and have a timeline, earliest start
 /// first. Each bar names its column, its `start` and `end` days, the day it is due in the zone

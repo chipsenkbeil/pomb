@@ -2,20 +2,53 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::{DAY_LEN, ReportRows, parse_ms, stamp};
+use super::column_history::Bands;
+use super::throughput::{Bucket, Window, bucket_starts};
+use super::{
+    DAY_LEN, Filter, LocalCalendar, QueryError, ReportParams, ReportRows, parse_ms, parse_zone,
+    stamp,
+};
+use crate::models::{TaskRow, WeekStart};
 
 /// What a due date report request asks for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DueDateQuery {
+    /// The zone whose days the buckets run between.
+    calendar: LocalCalendar,
     /// The instant the handler read the clock.
     now: DateTime<Utc>,
+    /// The days the due dates must fall in.
+    window: Window,
+    /// The days each group of due dates covers.
+    bucket: Bucket,
+    /// The id of the column whose first arrival meets a due date, or any done column for [`None`].
+    target: Option<String>,
+    /// The member, color, label and swimlane filters.
+    filter: Filter,
 }
 
 impl DueDateQuery {
-    /// Returns the query as of `now`.
-    #[must_use]
-    pub(crate) fn new(now: DateTime<Utc>) -> Self {
-        Self { now }
+    /// Returns the query `params` names, as of `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when a name or day is not valid, or the period reaches back more
+    /// than 3 years or starts after today.
+    pub(crate) fn new(params: &ReportParams, now: DateTime<Utc>) -> Result<Self, QueryError> {
+        let query = Self {
+            calendar: LocalCalendar::new(parse_zone(params)?),
+            now,
+            window: Window::parse(params)?,
+            bucket: Bucket::parse(params.group.as_deref())?,
+            target: params.target.clone().filter(|target| !target.is_empty()),
+            filter: Filter::for_flow(params)?,
+        };
+
+        // Refuse a period no first day of the week can make valid
+        query
+            .window
+            .range(query.calendar, now, WeekStart::default())?;
+        Ok(query)
     }
 }
 
@@ -42,18 +75,68 @@ pub(crate) struct DueDateRow {
     name: String,
     /// The due date as RFC3339 in UTC.
     due_at: String,
-    /// When the task completed as RFC3339 in UTC, or null when it is not completed.
+    /// When the task met its due date as RFC3339 in UTC: its completion for any done column, or
+    /// its first arrival in the target column. Null when it has not.
     completed_at: Option<String>,
     /// How the task stands against its due date.
     status: DueStatus,
 }
 
-/// The due date report: every task with a due date, earliest due date first.
+/// The tasks due in one bucket of days.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub(crate) struct DueGroup {
+    /// The first day of the bucket as `YYYY-MM-DD`. The first bucket may start before the period,
+    /// at the start of its week or month.
+    start: String,
+    /// The tasks due in the bucket.
+    due: usize,
+    /// The percentage of those tasks that were on time, or null when none is due.
+    on_time: Option<f64>,
+    /// The percentage of those tasks that were late or overdue, or null when none is due.
+    overdue: Option<f64>,
+}
+
+/// The due date report: the tasks due in the period, earliest due date first.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub(crate) struct DueDate {
-    /// The tasks with a due date that reads as a time, earliest due date first, and in board
-    /// order among equal ones.
+    /// The size of each group.
+    group: Bucket,
+    /// The id of the column whose first arrival meets a due date, or null for any done column.
+    target: Option<String>,
+    /// The tasks that pass the filters with a due date that reads as a time and falls in the
+    /// period, earliest due date first, and in board order among equal ones.
     rows: Vec<DueDateRow>,
+    /// One entry for each bucket that overlaps the period, oldest first.
+    groups: Vec<DueGroup>,
+}
+
+/// How many tasks of a bucket are due, on time and overdue.
+#[derive(Copy, Clone, Debug, Default)]
+struct Tally {
+    /// The tasks due.
+    due: usize,
+    /// The tasks met at or before their due date.
+    on_time: usize,
+    /// The tasks met after their due date or still open past it.
+    overdue: usize,
+}
+
+impl Tally {
+    /// Counts a task that stands as `status`.
+    fn add(&mut self, status: DueStatus) {
+        self.due += 1;
+        match status {
+            DueStatus::OnTime => self.on_time += 1,
+            DueStatus::Late | DueStatus::Overdue => self.overdue += 1,
+            DueStatus::Upcoming => {}
+        }
+    }
+
+    /// Returns the percentage `count` makes of the tasks due, or [`None`] when none is due.
+    #[must_use]
+    fn share(self, count: usize) -> Option<f64> {
+        (self.due > 0).then(|| count as f64 * 100.0 / self.due as f64)
+    }
 }
 
 /// Returns the milliseconds since the epoch of the due date `text`, where a lowercase `t` or `z`
@@ -94,35 +177,98 @@ fn status_of(due: i64, done: Option<i64>, marked: bool, now: i64) -> DueStatus {
     }
 }
 
-/// Lists the tasks of `rows` that have a due date, as `query` asks.
+/// Returns when `task` met its due date in milliseconds, and whether its due date was marked done.
+///
+/// With no `target` the task is met at its completion and the flag counts. With a target column it
+/// is met at its first arrival there and the flag is ignored.
 #[must_use]
-pub(crate) fn build(rows: &ReportRows, query: &DueDateQuery) -> DueDate {
-    // Classify each task whose due date reads as a time
-    let now = query.now.timestamp_millis();
-    let mut found: Vec<(i64, DueDateRow)> = rows
-        .tasks
-        .iter()
-        .filter_map(|task| {
-            let due = task.due_at.as_deref().and_then(parse_due)?;
-            let done = task
-                .completed_at
+fn met_at(task: &TaskRow, target: Option<&str>, bands: &mut Bands) -> (Option<i64>, bool) {
+    match target {
+        None => (
+            task.completed_at
                 .as_deref()
                 .filter(|at| !at.is_empty())
-                .and_then(parse_ms);
-            let row = DueDateRow {
+                .and_then(parse_ms),
+            task.due_done,
+        ),
+        Some(target) => (
+            bands
+                .timeline(task)
+                .iter()
+                .find(|step| step.col == target)
+                .map(|step| step.at),
+            false,
+        ),
+    }
+}
+
+/// Lists the tasks of `rows` that are due in the period and groups them by due date, as `query`
+/// asks, with the weeks starting on `week_start`.
+///
+/// # Errors
+///
+/// Returns [`QueryError`] when the period reaches back more than 3 years or starts after today.
+pub(crate) fn build(
+    rows: &ReportRows,
+    query: &DueDateQuery,
+    week_start: WeekStart,
+) -> Result<DueDate, QueryError> {
+    // Work out the days covered and the bucket each one falls in
+    let range = query.window.range(query.calendar, query.now, week_start)?;
+    let calendar = query.calendar;
+    let starts = bucket_starts(query.bucket, range, week_start);
+    let start_at: Vec<i64> = starts
+        .iter()
+        .map(|start| calendar.day_start(*start).timestamp_millis())
+        .collect();
+    let from = calendar.day_start(range.first).timestamp_millis();
+    let to = calendar.day_end(range.last).timestamp_millis();
+
+    // Classify each kept task that is due in the period and count it in its bucket
+    let now = query.now.timestamp_millis();
+    let mut bands = Bands::lookup(rows);
+    let mut tallies = vec![Tally::default(); starts.len()];
+    let mut found: Vec<(i64, DueDateRow)> = Vec::new();
+    for task in rows.tasks.iter().filter(|task| query.filter.keeps(task)) {
+        let Some(due) = task.due_at.as_deref().and_then(parse_due) else {
+            continue;
+        };
+        if !(from..to).contains(&due) {
+            continue;
+        }
+        let (met, marked) = met_at(task, query.target.as_deref(), &mut bands);
+        let status = status_of(due, met, marked, now);
+        let slot = start_at.partition_point(|start| *start <= due);
+        if let Some(tally) = tallies.get_mut(slot.saturating_sub(1)) {
+            tally.add(status);
+        }
+        found.push((
+            due,
+            DueDateRow {
                 id: task.id.clone(),
                 name: task.name.clone(),
                 due_at: stamp(due),
-                completed_at: done.map(stamp),
-                status: status_of(due, done, task.due_done, now),
-            };
-            Some((due, row))
-        })
-        .collect();
+                completed_at: met.map(stamp),
+                status,
+            },
+        ));
+    }
 
     // Put the earliest due date first, keeping board order among equal ones
     found.sort_by_key(|(due, _)| *due);
-    DueDate {
+    Ok(DueDate {
+        group: query.bucket,
+        target: query.target.clone(),
         rows: found.into_iter().map(|(_, row)| row).collect(),
-    }
+        groups: starts
+            .iter()
+            .zip(tallies)
+            .map(|(start, tally)| DueGroup {
+                start: start.format("%Y-%m-%d").to_string(),
+                due: tally.due,
+                on_time: tally.share(tally.on_time),
+                overdue: tally.share(tally.overdue),
+            })
+            .collect(),
+    })
 }

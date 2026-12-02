@@ -39,7 +39,7 @@ pub(crate) enum Bucket {
 
 impl Bucket {
     /// Returns the bucket the query value names, [`Bucket::Week`] for none.
-    fn parse(name: Option<&str>) -> Result<Self, QueryError> {
+    pub(crate) fn parse(name: Option<&str>) -> Result<Self, QueryError> {
         match name {
             None | Some("" | "week") => Ok(Self::Week),
             Some("day") => Ok(Self::Day),
@@ -88,7 +88,7 @@ impl Bucket {
 
 /// The days a throughput report covers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Window {
+pub(crate) enum Window {
     /// This many weeks that end with the current one.
     Weeks(u64),
     /// From the first of January to today.
@@ -99,6 +99,76 @@ enum Window {
     Days(u64),
     /// From the first day to the last, or to today when that comes first.
     Custom(NaiveDate, NaiveDate),
+}
+
+impl Window {
+    /// Returns the window the `period`, `from` and `to` parameters name, the last 12 weeks for
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when the period or a day is not valid.
+    pub(crate) fn parse(params: &ReportParams) -> Result<Self, QueryError> {
+        match params.period.as_deref() {
+            None | Some("" | "12w") => Ok(Self::Weeks(SHORT_WEEKS)),
+            Some("24w") => Ok(Self::Weeks(LONG_WEEKS)),
+            Some("this-year") => Ok(Self::ThisYear),
+            Some("last-year") => Ok(Self::LastYear),
+            Some("custom") => parse_custom(params).map(|(from, to)| Self::Custom(from, to)),
+            Some(days) => days
+                .parse::<u64>()
+                .ok()
+                .filter(|days| (1..=MAX_PERIOD_DAYS).contains(days))
+                .map(Self::Days)
+                .ok_or_else(|| {
+                    QueryError(
+                        "period must be 12w, 24w, this-year, last-year, a number of days or custom"
+                            .to_string(),
+                    )
+                }),
+        }
+    }
+
+    /// Returns the days the window covers as of `now`, with the weeks starting on `week_start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueryError`] when the period reaches back more than 3 years or starts after today.
+    pub(crate) fn range(
+        self,
+        calendar: LocalCalendar,
+        now: DateTime<Utc>,
+        week_start: WeekStart,
+    ) -> Result<DayRange, QueryError> {
+        let today = calendar.day_of(now);
+        let back = |day: NaiveDate, days: u64| day.checked_sub_days(Days::new(days)).unwrap_or(day);
+        let year_day = |year: i32, month: u32, day: u32| {
+            NaiveDate::from_ymd_opt(year, month, day).unwrap_or(today)
+        };
+        let (first, last) = match self {
+            Self::Weeks(weeks) => (
+                back(week_of(today, week_start), DAYS_PER_WEEK * (weeks - 1)),
+                today,
+            ),
+            Self::ThisYear => (year_day(today.year(), 1, 1), today),
+            Self::LastYear => (
+                year_day(today.year() - 1, 1, 1),
+                year_day(today.year() - 1, 12, 31),
+            ),
+            Self::Days(days) => (back(today, days - 1), today),
+            Self::Custom(from, to) => {
+                let last = to.min(today);
+                if last < from {
+                    return Err(QueryError(
+                        "period must cover at most 3 years and start on or before today"
+                            .to_string(),
+                    ));
+                }
+                (from, last)
+            }
+        };
+        calendar.range(first, last)
+    }
 }
 
 /// What a throughput request asks for.
@@ -131,24 +201,7 @@ impl ThroughputQuery {
     /// than 3 years or starts after today.
     pub(crate) fn new(params: &ReportParams, now: DateTime<Utc>) -> Result<Self, QueryError> {
         // Read the period window
-        let window = match params.period.as_deref() {
-            None | Some("" | "12w") => Window::Weeks(SHORT_WEEKS),
-            Some("24w") => Window::Weeks(LONG_WEEKS),
-            Some("this-year") => Window::ThisYear,
-            Some("last-year") => Window::LastYear,
-            Some("custom") => parse_custom(params).map(|(from, to)| Window::Custom(from, to))?,
-            Some(days) => days
-                .parse::<u64>()
-                .ok()
-                .filter(|days| (1..=MAX_PERIOD_DAYS).contains(days))
-                .map(Window::Days)
-                .ok_or_else(|| {
-                    QueryError(
-                        "period must be 12w, 24w, this-year, last-year, a number of days or custom"
-                            .to_string(),
-                    )
-                })?,
-        };
+        let window = Window::parse(params)?;
 
         // Build the query from the rest of the parameters
         let query = Self {
@@ -169,34 +222,7 @@ impl ThroughputQuery {
 
     /// Returns the days the report covers.
     fn range(&self, week_start: WeekStart) -> Result<DayRange, QueryError> {
-        let today = self.calendar.day_of(self.now);
-        let back = |day: NaiveDate, days: u64| day.checked_sub_days(Days::new(days)).unwrap_or(day);
-        let year_day = |year: i32, month: u32, day: u32| {
-            NaiveDate::from_ymd_opt(year, month, day).unwrap_or(today)
-        };
-        let (first, last) = match self.window {
-            Window::Weeks(weeks) => (
-                back(week_of(today, week_start), DAYS_PER_WEEK * (weeks - 1)),
-                today,
-            ),
-            Window::ThisYear => (year_day(today.year(), 1, 1), today),
-            Window::LastYear => (
-                year_day(today.year() - 1, 1, 1),
-                year_day(today.year() - 1, 12, 31),
-            ),
-            Window::Days(days) => (back(today, days - 1), today),
-            Window::Custom(from, to) => {
-                let last = to.min(today);
-                if last < from {
-                    return Err(QueryError(
-                        "period must cover at most 3 years and start on or before today"
-                            .to_string(),
-                    ));
-                }
-                (from, last)
-            }
-        };
-        self.calendar.range(first, last)
+        self.window.range(self.calendar, self.now, week_start)
     }
 
     /// Returns whether `task` passes the filters and belongs to the owner the query names.
@@ -238,7 +264,11 @@ pub(crate) struct Throughput {
 }
 
 /// Returns the first day of each bucket that overlaps `range`, oldest first.
-fn bucket_starts(bucket: Bucket, range: DayRange, week_start: WeekStart) -> Vec<NaiveDate> {
+pub(crate) fn bucket_starts(
+    bucket: Bucket,
+    range: DayRange,
+    week_start: WeekStart,
+) -> Vec<NaiveDate> {
     std::iter::successors(Some(bucket.first_start(range.first, week_start)), |start| {
         bucket.next_start(*start)
     })

@@ -2135,7 +2135,13 @@ fn due_date_report_should_match_the_js_golden() {
             tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
             swimlanes: Vec::new(),
         };
-        let built = due_date::build(&rows, &DueDateQuery::new(instant(&case.now)));
+        let now = instant(&case.now);
+        let params =
+            query_params(json!({"period": "custom", "from": "2026-10-01", "to": "2027-12-31"}));
+        let query = DueDateQuery::new(&params, now).expect("query");
+        let built = due_date::build(&rows, &query, WeekStart::Monday).expect("report");
+        let next_day = now.date_naive() + chrono::Days::new(1);
+        let period_end = at_ms(&format!("{next_day}T00:00:00Z"));
         let seen: SeenDue =
             serde_json::from_value(serde_json::to_value(&built).expect("serialize")).expect("wire");
         let wire: Vec<(String, i64, String, bool)> = seen
@@ -2150,12 +2156,266 @@ fn due_date_report_should_match_the_js_golden() {
                 )
             })
             .collect();
-        assert_eq!(wire, case.rows, "{}", case.now);
+        let due_in_period: Vec<_> = case
+            .rows
+            .iter()
+            .filter(|row| row.1 < period_end)
+            .cloned()
+            .collect();
+        assert_eq!(wire, due_in_period, "{}", case.now);
     }
 
     // Keep the golden whole
     assert_eq!(golden.cases.len(), 4);
     assert_eq!(golden.cases[0].rows.len(), 19);
+}
+
+#[must_use]
+fn due_report(rows: &ReportRows, params: Value) -> Value {
+    let query =
+        DueDateQuery::new(&query_params(params), instant("2026-11-04T12:00:00Z")).expect("query");
+    let built = due_date::build(rows, &query, WeekStart::Monday).expect("report");
+    serde_json::to_value(built).expect("serialize")
+}
+
+#[test]
+fn due_date_report_should_give_on_time_and_overdue_shares_per_group() {
+    // Put four tasks due in one week and one due today, with a due date, completion and flag each
+    let task = |id: &str, due: &str, done: Value, marked: bool| {
+        history_task(&json!({
+            "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+            "due_at": due, "completed_at": done, "due_done": marked, "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task(
+            "on_time",
+            "2026-10-27T12:00:00Z",
+            json!("2026-10-27T10:00:00Z"),
+            false,
+        ),
+        task(
+            "late",
+            "2026-10-28T12:00:00Z",
+            json!("2026-10-30T10:00:00Z"),
+            false,
+        ),
+        task("overdue", "2026-10-29T12:00:00Z", Value::Null, false),
+        task("marked", "2026-10-30T12:00:00Z", Value::Null, true),
+        task("upcoming", "2026-11-04T18:00:00Z", Value::Null, false),
+        task("outside", "2026-09-01T12:00:00Z", Value::Null, false),
+    ];
+
+    // Group the tasks due in the last 30 days by the weeks that start on Monday
+    let built = due_report(&rows, json!({"period": "30"}));
+    let wire: Vec<(String, u64, Value, Value)> = built["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|group| {
+            (
+                group["start"].as_str().expect("start").to_owned(),
+                group["due"].as_u64().expect("due"),
+                group["on_time"].clone(),
+                group["overdue"].clone(),
+            )
+        })
+        .collect();
+    let empty = |start: &str| (start.to_owned(), 0, Value::Null, Value::Null);
+    assert_eq!(
+        wire,
+        vec![
+            empty("2026-10-05"),
+            empty("2026-10-12"),
+            empty("2026-10-19"),
+            ("2026-10-26".to_owned(), 4, json!(50.0), json!(50.0)),
+            ("2026-11-02".to_owned(), 1, json!(0.0), json!(0.0)),
+        ]
+    );
+    assert_eq!(built["rows"].as_array().expect("rows").len(), 5);
+}
+
+#[test]
+fn due_date_report_should_meet_a_column_target_at_its_first_arrival() {
+    // Send each task through the review column at the times its history gives
+    let task = |id: &str, due: &str, reviews: &[&str], column: &str| {
+        let mut history = vec![json!({"kind": "created", "detail": "Task created in To do",
+            "created_at": "2026-10-01T12:00:00Z", "column_id": "todo"})];
+        for at in reviews {
+            history.push(
+                json!({"kind": "moved", "detail": "Moved from To do to Review",
+                "created_at": at, "column_id": "review"}),
+            );
+            history.push(
+                json!({"kind": "moved", "detail": "Moved from Review to Doing",
+                "created_at": at.replace("T12", "T13"), "column_id": "doing"}),
+            );
+        }
+        history_task(&json!({
+            "id": id, "column_id": column, "created_at": "2026-10-01T12:00:00Z",
+            "due_at": due, "history": history,
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task(
+            "twice",
+            "2026-10-28T12:00:00Z",
+            &["2026-10-27T12:00:00Z", "2026-10-31T12:00:00Z"],
+            "doing",
+        ),
+        task(
+            "after",
+            "2026-10-28T12:00:00Z",
+            &["2026-10-29T12:00:00Z"],
+            "doing",
+        ),
+        task("never", "2026-10-28T12:00:00Z", &[], "doing"),
+    ];
+
+    // Meet the target at the first arrival, not the latest, and never for a task that stayed out
+    let built = due_report(&rows, json!({"period": "30", "target": "review"}));
+    let status = |id: &str| {
+        built["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == id)
+            .map(|row| (row["status"].clone(), row["completed_at"].clone()))
+            .expect("row")
+    };
+    assert_eq!(
+        status("twice"),
+        (json!("on_time"), json!("2026-10-27T12:00:00.000Z"))
+    );
+    assert_eq!(
+        status("after"),
+        (json!("late"), json!("2026-10-29T12:00:00.000Z"))
+    );
+    assert_eq!(status("never"), (json!("overdue"), Value::Null));
+    assert_eq!(built["target"], "review");
+    assert_eq!(built["groups"][3]["on_time"], json!(100.0 / 3.0));
+    assert_eq!(built["groups"][3]["overdue"], json!(200.0 / 3.0));
+}
+
+#[test]
+fn due_date_report_should_count_only_the_tasks_the_filters_keep() {
+    // Give three tasks due the same day a member, a color and a label each
+    let task = |id: &str, member: &str, color: &str, label: &str| {
+        history_task(&json!({
+            "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+            "due_at": "2026-10-28T12:00:00Z", "member_ids": [member], "color_id": color,
+            "labels": [label], "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task("a", "u1", "red", "x"),
+        task("b", "u2", "blue", "x"),
+        task("c", "u1", "blue", "y"),
+    ];
+    let ids = |params: Value| -> Vec<String> {
+        let built = due_report(&rows, params);
+        let kept: Vec<String> = built["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_owned())
+            .collect();
+        let counted: u64 = built["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|group| group["due"].as_u64().expect("due"))
+            .sum();
+        assert_eq!(counted, kept.len() as u64, "{built}");
+        kept
+    };
+
+    // Narrow by each filter and expect the group counts to follow
+    assert_eq!(ids(json!({"period": "30"})), ["a", "b", "c"]);
+    assert_eq!(ids(json!({"period": "30", "user": "u1"})), ["a", "c"]);
+    assert_eq!(ids(json!({"period": "30", "color": "blue"})), ["b", "c"]);
+    assert_eq!(ids(json!({"period": "30", "label": "x"})), ["a", "b"]);
+    assert_eq!(
+        ids(json!({"period": "30", "labels": "[\"x\",\"y\"]", "label_mode": "or"})),
+        ["a", "b", "c"]
+    );
+    assert!(ids(json!({"period": "30", "user": "u2", "color": "red"})).is_empty());
+}
+
+#[test]
+fn due_date_report_should_start_its_weeks_on_the_first_day_the_account_sets() {
+    // Put a task due on a Sunday, which a Sunday week opens and a Monday week closes
+    let mut rows = flow_rows();
+    rows.tasks = vec![history_task(&json!({
+        "id": "sunday", "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+        "due_at": "2026-11-01T12:00:00Z", "history": [],
+    }))];
+    let query = DueDateQuery::new(
+        &query_params(json!({"period": "14"})),
+        instant("2026-11-04T12:00:00Z"),
+    )
+    .expect("query");
+    let starts = |week_start: WeekStart| -> Vec<String> {
+        let built = due_date::build(&rows, &query, week_start).expect("report");
+        let wire = serde_json::to_value(built).expect("serialize");
+        wire["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .filter(|group| group["due"] == 1)
+            .map(|group| group["start"].as_str().expect("start").to_owned())
+            .collect()
+    };
+    assert_eq!(starts(WeekStart::Monday), ["2026-10-26"]);
+    assert_eq!(starts(WeekStart::Sunday), ["2026-11-01"]);
+}
+
+#[test]
+fn due_date_query_should_refuse_a_bad_request() {
+    let now = instant("2026-11-03T18:00:00Z");
+    let period = "period must be 12w, 24w, this-year, last-year, a number of days or custom";
+    let span = "period must cover at most 3 years and start on or before today";
+    let bad = [
+        (json!({"period": "soon"}), period),
+        (json!({"period": "0"}), period),
+        (
+            json!({"period": "custom", "from": "2026-11-04", "to": "2026-11-05"}),
+            span,
+        ),
+        (
+            json!({"period": "custom", "from": "2020-01-01", "to": "2026-11-01"}),
+            span,
+        ),
+        (
+            json!({"group": "decade"}),
+            "group must be day, week, 2w, 3w, 4w or month",
+        ),
+        (
+            json!({"labels": "not json"}),
+            "labels must be a JSON array of label names",
+        ),
+        (json!({"label_mode": "xor"}), "label_mode must be and or or"),
+        (
+            json!({"tz": "Mars/Olympus"}),
+            "tz must be an IANA time zone, not Mars/Olympus",
+        ),
+    ];
+    for (params, message) in bad {
+        let error = DueDateQuery::new(&query_params(params.clone()), now).expect_err("refused");
+        assert_eq!(error.to_string(), message, "{params}");
+    }
+    for good in [
+        json!({}),
+        json!({"period": "last-year", "group": "month", "target": "done"}),
+    ] {
+        assert!(
+            DueDateQuery::new(&query_params(good.clone()), now).is_ok(),
+            "{good}"
+        );
+    }
 }
 
 #[derive(Deserialize)]
@@ -2321,9 +2581,8 @@ async fn due_date_and_timeline_reports_should_answer_over_the_api() {
     let (status, text) = get(&fx, &bearer, &format!("{base}/due-date")).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let json: Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(json["rows"][0]["id"], fx.task_id.as_str());
-    assert_eq!(json["rows"][0]["due_at"], "2030-01-02T03:00:00.000Z");
-    assert_eq!(json["rows"][0]["status"], "upcoming");
+    assert_eq!(json["rows"], json!([]));
+    assert_eq!(json["groups"].as_array().expect("groups").len(), 12);
     let (status, text) = get(&fx, &bearer, &format!("{base}/timeline?tz=America/Chicago")).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let json: Value = serde_json::from_str(&text).expect("json");
@@ -2335,4 +2594,35 @@ async fn due_date_and_timeline_reports_should_answer_over_the_api() {
     // Refuse a zone that does not exist
     let (status, text) = get(&fx, &bearer, &format!("{base}/timeline?tz=Mars/Olympus")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+    // Move the due date into the past and read it back inside a custom period
+    let patch = axum::http::Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/tasks/{}", fx.task_id))
+        .header("authorization", format!("Bearer {raw}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"due_at": "2020-01-02T03:00:00Z"}).to_string(),
+        ))
+        .expect("request");
+    let patched = fx.app.clone().oneshot(patch).await.expect("oneshot");
+    assert_eq!(patched.status(), StatusCode::OK);
+    let period = "period=custom&from=2020-01-01&to=2020-12-31&group=month";
+    let (status, text) = get(&fx, &bearer, &format!("{base}/due-date?{period}")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["rows"][0]["id"], fx.task_id.as_str());
+    assert_eq!(json["rows"][0]["due_at"], "2020-01-02T03:00:00.000Z");
+    assert_eq!(json["rows"][0]["status"], "overdue");
+    assert_eq!(json["group"], "month");
+    assert_eq!(json["groups"][0]["start"], "2020-01-01");
+    assert_eq!(json["groups"][0]["due"], 1);
+    assert_eq!(json["groups"][0]["overdue"], 100.0);
+    assert_eq!(json["groups"][1]["on_time"], Value::Null);
+
+    // Refuse a bad period, group or label mode
+    for bad in ["period=soon", "group=decade", "label_mode=xor"] {
+        let (status, text) = get(&fx, &bearer, &format!("{base}/due-date?{bad}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {text}");
+    }
 }
