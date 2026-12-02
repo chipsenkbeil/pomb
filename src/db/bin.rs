@@ -647,6 +647,9 @@ mod tests {
                 parent_token: None,
                 role_id: None,
                 role_name: None,
+                cost_micros: None,
+                input_tokens: None,
+                output_tokens: None,
             },
         )
         .expect("entry")

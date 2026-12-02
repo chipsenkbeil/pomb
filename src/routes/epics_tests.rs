@@ -2442,6 +2442,9 @@ async fn a_refused_timer_stop_should_leave_the_card_a_task_with_its_timer_runnin
                     parent_token: None,
                     role_id: None,
                     role_name: None,
+                    cost_micros: None,
+                    input_tokens: None,
+                    output_tokens: None,
                 },
             )
             .expect("under the cap");
@@ -2641,6 +2644,9 @@ async fn a_stop_at_the_bytes_margin_should_leave_the_card_a_task() {
         parent_token: None,
         role_id: None,
         role_name: None,
+        cost_micros: None,
+        input_tokens: None,
+        output_tokens: None,
     };
     let entry_bytes = serde_json::to_vec(&entry).expect("entry").len() as i64;
 
@@ -2733,6 +2739,9 @@ async fn a_stop_at_the_bytes_margin_should_leave_the_card_a_task() {
                 parent_token: None,
                 role_id: None,
                 role_name: None,
+                cost_micros: None,
+                input_tokens: None,
+                output_tokens: None,
             },
         )
         .expect("a smaller entry fits");

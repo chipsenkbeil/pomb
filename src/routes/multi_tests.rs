@@ -734,6 +734,9 @@ async fn delete_account_should_remove_every_owned_row() {
             parent_token: None,
             role_id: None,
             role_name: None,
+            cost_micros: None,
+            input_tokens: None,
+            output_tokens: None,
         })
         .expect("entry");
     let device = call(

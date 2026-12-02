@@ -1810,6 +1810,112 @@ async fn time_entry_should_store_the_token_role_id() {
 }
 
 #[tokio::test]
+async fn log_time_should_store_the_reported_cost() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+    let raw = &fx.tokens[ALICE];
+    let uri = format!("/api/tasks/{task}/time");
+
+    // Log an entry that reports its cost and tokens
+    let entry = json!({
+        "minutes": 5,
+        "cost_usd": 0.000123,
+        "input_tokens": 1200,
+        "output_tokens": 3,
+    });
+    let reply = act(raw, &fx, "POST", &uri, entry).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body[0]["cost_usd"], 0.000123);
+    assert_eq!(reply.body[0]["input_tokens"], 1200);
+    assert_eq!(reply.body[0]["output_tokens"], 3);
+
+    // The stored row holds the exact micros
+    let rows = fx.db.list_entries(&task).expect("entries");
+    assert_eq!(rows[0].cost_micros, Some(123));
+    assert_eq!(rows[0].input_tokens, Some(1200));
+    assert_eq!(rows[0].output_tokens, Some(3));
+
+    // An entry that reports nothing answers none of the keys
+    let reply = act(raw, &fx, "POST", &uri, json!({"minutes": 5})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let plain = fx
+        .db
+        .list_entries(&task)
+        .expect("entries")
+        .into_iter()
+        .find(|row| row.cost_micros.is_none())
+        .expect("entry without a report");
+    assert_eq!((plain.input_tokens, plain.output_tokens), (None, None));
+    let shown = reply
+        .body
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|item| item["id"] == plain.id)
+        .expect("shown");
+    for key in ["cost_usd", "input_tokens", "output_tokens"] {
+        assert!(shown.get(key).is_none(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn log_time_should_refuse_a_negative_cost() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+    let raw = &fx.tokens[ALICE];
+    let uri = format!("/api/tasks/{task}/time");
+    let refused = [
+        (
+            json!({"minutes": 5, "cost_usd": -0.01}),
+            "cost_usd must be between 0 and 10000",
+        ),
+        (
+            json!({"minutes": 5, "cost_usd": 10000.01}),
+            "cost_usd must be between 0 and 10000",
+        ),
+        (
+            json!({"minutes": 5, "cost_usd": 0.0000001}),
+            "cost_usd must have at most 6 decimal places",
+        ),
+        (
+            json!({"minutes": 5, "input_tokens": -1}),
+            "input_tokens must be between 0 and 1000000000000",
+        ),
+        (
+            json!({"minutes": 5, "input_tokens": 1_000_000_000_001_i64}),
+            "input_tokens must be between 0 and 1000000000000",
+        ),
+        (
+            json!({"minutes": 5, "output_tokens": -1}),
+            "output_tokens must be between 0 and 1000000000000",
+        ),
+        (
+            json!({"minutes": 5, "output_tokens": 1_000_000_000_001_i64}),
+            "output_tokens must be between 0 and 1000000000000",
+        ),
+    ];
+    for (body, message) in refused {
+        let reply = act(raw, &fx, "POST", &uri, body.clone()).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            reply.body.to_string().contains(message),
+            "{body}: {}",
+            reply.body
+        );
+    }
+    assert!(fx.db.list_entries(&task).expect("entries").is_empty());
+
+    let edge = json!({
+        "minutes": 5,
+        "cost_usd": 10000,
+        "input_tokens": 1_000_000_000_000_i64,
+        "output_tokens": 0,
+    });
+    let reply = act(raw, &fx, "POST", &uri, edge).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+#[tokio::test]
 async fn roleless_token_should_keep_the_free_text_role() {
     let fx = Fixture::new();
     let task = acting_task(&fx);

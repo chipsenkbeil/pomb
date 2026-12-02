@@ -1553,6 +1553,9 @@ impl Builder<'_> {
                 parent_token: None,
                 role_id: entry.role_id,
                 role_name: entry.role_name,
+                cost_micros: None,
+                input_tokens: None,
+                output_tokens: None,
             });
         }
         Ok(rows)

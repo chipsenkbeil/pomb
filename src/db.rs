@@ -686,6 +686,12 @@ pub struct NewTimeEntry<'a> {
     pub role_id: Option<&'a str>,
     /// The role's name when the token was issued.
     pub role_name: Option<&'a str>,
+    /// What the session cost in millionths of a US dollar, as the author reported it.
+    pub cost_micros: Option<u64>,
+    /// Input tokens the session used, as reported.
+    pub input_tokens: Option<u64>,
+    /// Output tokens the session produced, as reported.
+    pub output_tokens: Option<u64>,
 }
 
 impl NewTimeEntry<'_> {
@@ -710,6 +716,9 @@ impl NewTimeEntry<'_> {
             parent_token: self.parent_token.cloned(),
             role_id: self.role_id.map(str::to_string),
             role_name: self.role_name.map(str::to_string),
+            cost_micros: self.cost_micros,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
         }
     }
 }
@@ -1243,7 +1252,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 110;
+pub const SCHEMA_VERSION: u64 = 111;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1360,6 +1369,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "75b46749080be5bf2e1be918dd52c99e4575a9d0db3e2937b5c0a72aceb1cfc2",
     "9cf5427c8ebec465dc93a6550aaa57fb6d356bdb7fe098f3e8947329b75556fc",
     "99d26b663a9550816bba126f857f8004360699092c490ce4f80ab8088f8da194",
+    "dbf26c26240559393b0712ecea5716c093efa152f679f2deae7afb757555f3ce",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -13287,6 +13297,9 @@ impl Db {
                     parent_token: None,
                     role_id: None,
                     role_name: None,
+                    cost_micros: None,
+                    input_tokens: None,
+                    output_tokens: None,
                 },
             )?
             .unwrap_or_default())
@@ -19534,6 +19547,9 @@ mod ownership_tests {
                     parent_token: None,
                     role_id: None,
                     role_name: None,
+                    cost_micros: None,
+                    input_tokens: None,
+                    output_tokens: None,
                 })
                 .expect("entry"),
             None,
@@ -20616,6 +20632,9 @@ mod storage_tests {
             parent_token: None,
             role_id: None,
             role_name: None,
+            cost_micros: None,
+            input_tokens: None,
+            output_tokens: None,
         };
         let refused = db.create_entry_full(&account, entry).expect_err("too long");
         assert_eq!(refused.to_string(), "reason must be at most 1024 bytes");

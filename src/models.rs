@@ -3731,6 +3731,18 @@ pub struct TimeEntryRow {
     /// row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_name: Option<String>,
+    /// What the session cost in millionths of a US dollar, as the author reported it. [`None`]
+    /// when none was reported and for an older row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
+    /// Input tokens the session used, as reported. [`None`] when none were reported and for an
+    /// older row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    /// Output tokens the session produced, as reported. [`None`] when none were reported and for
+    /// an older row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
 }
 
 impl TimeEntryRow {

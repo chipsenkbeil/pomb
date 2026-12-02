@@ -2614,6 +2614,16 @@ struct TimeEntryItem {
     /// The role's name when the token was issued. Absent for any other entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     role_name: Option<String>,
+    /// What the session cost in US dollars, as the author reported it. Absent when none was
+    /// reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_usd: Option<f64>,
+    /// Input tokens the session used, as reported. Absent when none were reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    /// Output tokens the session produced, as reported. Absent when none were reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
 }
 
 impl TimeEntryItem {
@@ -2641,6 +2651,9 @@ impl TimeEntryItem {
             parent_token: row.parent_token,
             role_id: row.role_id,
             role_name: row.role_name,
+            cost_usd: row.cost_micros.map(|micros| micros as f64 / MICROS_PER_USD),
+            input_tokens: row.input_tokens,
+            output_tokens: row.output_tokens,
         }
     }
 }
@@ -17693,10 +17706,63 @@ struct LogTimeInput {
     /// Role the time was logged in, such as `planner`, `implementer`, `reviewer` or `lead`, at
     /// most 64 characters after trimming. Blank means none. Time reports group by it.
     role: Option<String>,
+    /// What the session cost in US dollars, as a decimal of at most 6 places from 0 to 10000.
+    /// Pomb stores the figure as reported and prices nothing. Absent means none reported.
+    cost_usd: Option<f64>,
+    /// Input tokens the session used, 0 to 1000000000000. Absent means none reported.
+    input_tokens: Option<i64>,
+    /// Output tokens the session produced, 0 to 1000000000000. Absent means none reported.
+    output_tokens: Option<i64>,
 }
 
 /// Longest time entry `role`, in characters.
 const MAX_ENTRY_ROLE_CHARS: usize = 64;
+
+/// The most dollars one time entry may report as its cost.
+const MAX_ENTRY_COST_USD: f64 = 10_000.0;
+
+/// The most tokens one time entry may report in either count.
+const MAX_ENTRY_TOKENS: i64 = 1_000_000_000_000;
+
+/// Millionths of a dollar in one dollar.
+const MICROS_PER_USD: f64 = 1_000_000.0;
+
+/// The most a reported cost may sit from a whole number of millionths, which refuses a seventh
+/// decimal place and forgives float rounding.
+const COST_MICROS_TOLERANCE: f64 = 1e-4;
+
+/// Returns the millionths of a dollar in `cost_usd`, refusing a value that is negative, above
+/// [`MAX_ENTRY_COST_USD`], not finite or finer than 6 decimal places.
+fn reported_cost_micros(cost_usd: Option<f64>) -> Result<Option<u64>, AppError> {
+    let Some(cost) = cost_usd else {
+        return Ok(None);
+    };
+    if !(0.0..=MAX_ENTRY_COST_USD).contains(&cost) {
+        return Err(AppError::bad_request(
+            "cost_usd must be between 0 and 10000",
+        ));
+    }
+    let scaled = cost * MICROS_PER_USD;
+    let micros = scaled.round();
+    if (scaled - micros).abs() > COST_MICROS_TOLERANCE {
+        return Err(AppError::bad_request(
+            "cost_usd must have at most 6 decimal places",
+        ));
+    }
+    Ok(Some(micros as u64))
+}
+
+/// Returns the token count a caller sent for `name`, refusing a negative count and one above
+/// [`MAX_ENTRY_TOKENS`].
+fn reported_tokens(name: &str, count: Option<i64>) -> Result<Option<u64>, AppError> {
+    match count {
+        None => Ok(None),
+        Some(count) if (0..=MAX_ENTRY_TOKENS).contains(&count) => Ok(Some(count.cast_unsigned())),
+        Some(_) => Err(AppError::bad_request(format!(
+            "{name} must be between 0 and 1000000000000"
+        ))),
+    }
+}
 
 /// The most minutes one logged stretch holds.
 const MAX_ENTRY_MINUTES: i64 = 1440;
@@ -17742,7 +17808,7 @@ fn logged_start(text: Option<&str>, now: DateTime<Utc>) -> Result<String, AppErr
     request_body = LogTimeInput,
     responses(
         (status = 200, description = "The task's time entries, newest first", body = Vec<TimeEntryItem>),
-        (status = 400, description = "Neither or both of minutes and seconds, minutes outside 1 to 1440, seconds outside 1 to 86400, a started_at that is not RFC3339 or lies in the future, or a role over 64 characters"),
+        (status = 400, description = "Neither or both of minutes and seconds, minutes outside 1 to 1440, seconds outside 1 to 86400, a started_at that is not RFC3339 or lies in the future, a role over 64 characters, a cost_usd outside 0 to 10000 or finer than 6 decimal places, or an input_tokens or output_tokens outside 0 to 1000000000000"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: the account holds its most time entries or stored bytes, or 500 entries (5000 for a token) that started this UTC day"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -17769,6 +17835,9 @@ async fn log_time(
     if role.is_some_and(|role| role.chars().count() > MAX_ENTRY_ROLE_CHARS) {
         return Err(AppError::bad_request("role must be at most 64 characters"));
     }
+    let cost_micros = reported_cost_micros(input.cost_usd)?;
+    let input_tokens = reported_tokens("input_tokens", input.input_tokens)?;
+    let output_tokens = reported_tokens("output_tokens", input.output_tokens)?;
 
     // The entry and its history event are one write
     let note = input.note.unwrap_or_default();
@@ -17789,6 +17858,9 @@ async fn log_time(
         parent_token: user.parent_token.as_ref(),
         role_id: user.role_id.as_deref(),
         role_name: user.role_name.as_deref(),
+        cost_micros,
+        input_tokens,
+        output_tokens,
     };
     let logged = format!("Logged {}", logged_amount(seconds));
     if db
@@ -18941,6 +19013,9 @@ async fn create_manual_time(
         parent_token: user.parent_token.as_ref(),
         role_id: user.role_id.as_deref(),
         role_name: user.role_name.as_deref(),
+        cost_micros: None,
+        input_tokens: None,
+        output_tokens: None,
     };
     let id = db
         .log_task_time(
@@ -30350,6 +30425,9 @@ fn record_timer_session(
         parent_token: actor.parent_token,
         role_id: actor.role_id,
         role_name: actor.role_name,
+        cost_micros: None,
+        input_tokens: None,
+        output_tokens: None,
     };
     let logged_on_task = match task {
         Some(task) => {
@@ -32945,6 +33023,9 @@ mod tests {
                     parent_token: None,
                     role_id: None,
                     role_name: None,
+                    cost_micros: None,
+                    input_tokens: None,
+                    output_tokens: None,
                 },
             )
             .expect("entry");
@@ -36717,6 +36798,9 @@ mod tests {
                 parent_token: None,
                 role_id: None,
                 role_name: None,
+                cost_micros: None,
+                input_tokens: None,
+                output_tokens: None,
             },
         )
         .expect("pomodoro entry");
@@ -39400,6 +39484,9 @@ mod tests {
                     parent_token: None,
                     role_id: None,
                     role_name: None,
+                    cost_micros: None,
+                    input_tokens: None,
+                    output_tokens: None,
                 },
             )
             .expect("entry")
