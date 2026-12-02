@@ -4662,7 +4662,7 @@ pub struct DiskLimits {
     /// Free disk space in MiB below which writes stop, from 0 (no floor) to 1048576. It applies in
     /// both modes, and a backup must also leave this much free.
     pub min_free_mib: u32,
-    /// Largest attachment file in MiB, from 1 to 50. It applies in both modes, to every account.
+    /// Largest attachment file in MiB, from 1 to 8191. It applies in both modes, to every account.
     /// Absent means 50.
     #[serde(default = "DiskLimits::default_max_attachment_mib")]
     pub max_attachment_mib: u32,
@@ -4677,8 +4677,9 @@ impl DiskLimits {
     pub const DEFAULT_MIN_FREE_MIB: u32 = 256;
     /// Free space floor that turns the floor off.
     pub const FLOOR_OFF_MIB: u32 = 0;
-    /// Largest attachment limit in MiB the admin may set, the size the archive format carries.
-    pub const MAX_ATTACHMENT_MIB: u32 = 50;
+    /// Largest attachment limit in MiB the admin may set: 8191, the most the archive's tar header
+    /// writes for one file.
+    pub const MAX_ATTACHMENT_MIB: u32 = 8191;
     /// Largest database limit or free space floor in MiB the admin may set: 1 TiB.
     pub const MAX_MIB: u32 = 1_048_576;
     /// Smallest attachment limit in MiB the admin may set.
@@ -6163,10 +6164,11 @@ mod attachment_limit_tests {
     }
 
     #[test]
-    fn validate_should_hold_the_attachment_limit_to_one_through_fifty() {
+    fn validate_should_hold_the_attachment_limit_to_what_the_archive_carries() {
         assert!(with(1).validate().is_ok());
         assert!(with(50).validate().is_ok());
-        for refused in [0, 51] {
+        assert!(with(8191).validate().is_ok());
+        for refused in [0, 8192] {
             let error = with(refused).validate().unwrap_err();
             assert!(error.contains("max_attachment_mib"), "{refused}: {error}");
         }

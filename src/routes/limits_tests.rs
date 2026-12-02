@@ -3773,6 +3773,38 @@ async fn the_admin_page_should_show_the_largest_use_beside_each_storage_limit() 
 }
 
 #[tokio::test]
+async fn admin_settings_should_accept_an_attachment_limit_above_fifty_mib() {
+    const LIMIT_MIB: u32 = 300;
+    let fx = Fixture::multi();
+
+    // Save the limit through the admin settings
+    fx.set_disk(DiskLimits {
+        max_attachment_mib: LIMIT_MIB,
+        ..DiskLimits::default()
+    })
+    .await;
+
+    // Read the stored limit back
+    assert_eq!(
+        fx.db
+            .instance_settings()
+            .expect("read")
+            .disk
+            .max_attachment_mib,
+        LIMIT_MIB
+    );
+
+    // Find the new ceiling and the saved value on the admin page
+    let page = fx.admin("GET", "/admin", None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = page.body.as_str().expect("html");
+    assert!(
+        html.contains("name=\"max_attachment_mib\" required min=\"1\" max=\"8191\" value=\"300\""),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn the_single_mode_storage_pane_should_show_the_use_beside_its_limits() {
     const FILE_BYTES: usize = 1536 * 1024;
     let fx = Fixture::new(InstanceMode::Single, unthrottled_limits(), |_| roomy());

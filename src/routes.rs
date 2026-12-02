@@ -8648,7 +8648,7 @@ struct AdminSettingsInput {
     /// required.
     limits: RateLimits,
     /// When writes that grow the database stop, and the most one attachment file may hold. Every
-    /// field is required except `max_attachment_mib`, from 1 to 50, which takes 50 when absent.
+    /// field is required except `max_attachment_mib`, from 1 to 8191, which takes 50 when absent.
     disk: DiskLimits,
     /// When member boards nobody uses are deleted. Every field is required.
     prune: PruneSettings,
@@ -16327,14 +16327,14 @@ const JSON_UPLOAD_BODY_LIMIT: usize =
     (AccountDb::MAX_JSON_ATTACHMENT_BYTES as usize).div_ceil(3) * 4 + ATTACHMENT_ENVELOPE_BYTES;
 
 /// Uploads a file attachment to a task. The bytes are stored in a file beside the database
-/// (50 MiB cap, lower when the admin sets it lower) and downloaded via the file route. Returns
-/// the stored attachment metadata.
+/// (the admin's limit, default 50 MiB, at most 8191 MiB) and downloaded via the file route.
+/// Returns the stored attachment metadata.
 ///
 /// Send the file itself as `application/octet-stream` with its `name` (and optional `mime`) in the
-/// query, which the server writes to disk as it arrives, up to 50 MiB. A JSON body with the bytes
-/// base64-encoded adds a third to the size and holds a file of at most 5 MiB. The server takes 8
-/// uploads at once, 4 to one account's tasks, and an upload that waits more than 10 seconds for
-/// its turn gets 503 `busy`.
+/// query, which the server writes to disk as it arrives, up to the admin's limit. A JSON body with
+/// the bytes base64-encoded adds a third to the size and holds a file of at most 5 MiB. The server
+/// takes 8 uploads at once, 4 to one account's tasks, and an upload that waits more than 10
+/// seconds for its turn gets 503 `busy`.
 ///
 /// Send `multipart/form-data` (what `curl -F file=@a.txt -F file=@b.txt` sends) to attach several
 /// files in one request. Each part that has a file name is one file, named by that file name and
@@ -16368,7 +16368,7 @@ const JSON_UPLOAD_BODY_LIMIT: usize =
     )),
     responses(
         (status = 200, description = "The stored attachment metadata, or for a multipart upload an `UploadResults` object with one result per file", body = UploadReply),
-        (status = 400, description = "Invalid file name or data, a raw file over 50 MiB, a JSON file over 5 MiB (the message states the limit), or a multipart body that breaks off (the message names the files stored before it, which stay attached)"),
+        (status = 400, description = "Invalid file name or data, a raw file over the admin's limit (default 50 MiB), a JSON file over 5 MiB (the message states the limit), or a multipart body that breaks off (the message names the files stored before it, which stay attached)"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`quota_exceeded`: the task holds its most attachments, or the account or the board its most stored bytes. `duplicate_attachment`: the task already holds a file with this name or these bytes"),
         (status = 503, description = "`busy`: 8 uploads are running, or 4 to this account's tasks, and this one waited more than 10 seconds for its turn"),
@@ -16739,12 +16739,12 @@ struct ReplaceAttachmentQuery {
 /// original is gone once the reply arrives, though a backup taken earlier still holds it. The
 /// `attachment_replaced` event in the task's history names the attachment and who replaced it.
 ///
-/// Send the new file as `application/octet-stream`, up to the same size as an upload (50 MiB, lower
-/// when the admin sets it lower), or as JSON `{"mime", "data"}` with the bytes base64-encoded, up
-/// to 5 MiB. The new file is held to the same limits as an upload: the account and the board keep
-/// their stored-bytes quotas, counting the old file as freed. A file with the same bytes as
-/// another attachment of the task is a duplicate. The replace shares the upload slots, so it can
-/// answer 503 `busy` the same way.
+/// Send the new file as `application/octet-stream`, up to the same size as an upload (the admin's
+/// limit, default 50 MiB, at most 8191 MiB), or as JSON `{"mime", "data"}` with the bytes
+/// base64-encoded, up to 5 MiB. The new file is held to the same limits as an upload: the account
+/// and the board keep their stored-bytes quotas, counting the old file as freed. A file with the
+/// same bytes as another attachment of the task is a duplicate. The replace shares the upload
+/// slots, so it can answer 503 `busy` the same way.
 ///
 /// A link holds an address and a text document has its own versioned save, so both are refused
 /// with 400. A cover image replaced by a file that is not an image stops being the cover.
@@ -16764,7 +16764,7 @@ struct ReplaceAttachmentQuery {
     )),
     responses(
         (status = 200, description = "The attachment's metadata with the new size and type", body = TaskAttachment),
-        (status = 400, description = "The attachment is a link or a text document, the MIME type is invalid, or the file is over its size limit (50 MiB raw, 5 MiB as JSON)"),
+        (status = 400, description = "The attachment is a link or a text document, the MIME type is invalid, or the file is over its size limit (the admin's limit raw, 5 MiB as JSON)"),
         (status = 403, description = "`permission_denied`: the token lacks `attachments.replace`, which only the admin preset holds"),
         (status = 404, description = "Task or attachment not found"),
         (status = 409, description = "`quota_exceeded`: the account or the board would hold more than its most stored bytes. `duplicate_attachment`: another attachment of the task holds these bytes"),
@@ -23756,17 +23756,17 @@ fn run_import(
 ///
 /// The archive is read and checked whole, then stored in one transaction. An archive that breaks
 /// a limit is refused and nothing is written. Every limit of the API holds: your quotas (409
-/// `quota_exceeded`), every text cap, the 50 MiB attachment size, the size of one task, the time
-/// entries one day may start and the account's stored bytes. The import adds its own caps (413
-/// `payload_too_large`): a body of at most 256 MiB, an archive that unpacks to at most 512 MiB (a
-/// gzip stream is cut off at that size), a `board.json` of at most 32 MiB, at most 50,000 files, and
-/// no more tasks, columns, swimlanes, fields, subtasks, comments, attachments or time entries than
-/// the most the admin could allow. An archive that is not a board archive gets 400: a path with
-/// `..` or an absolute path, a symlink, a hard link, a directory or any entry that is not a regular
-/// file, a path twice, a file outside `board.json` and `attachments/<attachment id>/<file name>`,
-/// a `board.json` that does not parse or names an id no row of it holds, an attachment whose `file`
-/// names a path the archive does not hold (the refusal names the file), or a format other than
-/// `pomb-board-archive`.
+/// `quota_exceeded`), every text cap, the admin's attachment size limit (default 50 MiB, at most
+/// 8191 MiB), the size of one task, the time entries one day may start and the account's stored
+/// bytes. The import adds its own caps (413 `payload_too_large`): a body of at most 256 MiB, an
+/// archive that unpacks to at most 512 MiB (a gzip stream is cut off at that size), a `board.json`
+/// of at most 32 MiB, at most 50,000 files, and no more tasks, columns, swimlanes, fields,
+/// subtasks, comments, attachments or time entries than the most the admin could allow. An archive
+/// that is not a board archive gets 400: a path with `..` or an absolute path, a symlink, a hard
+/// link, a directory or any entry that is not a regular file, a path twice, a file outside
+/// `board.json` and `attachments/<attachment id>/<file name>`, a `board.json` that does not parse
+/// or names an id no row of it holds, an attachment whose `file` names a path the archive does not
+/// hold (the refusal names the file), or a format other than `pomb-board-archive`.
 ///
 /// The server takes 8 uploads at once, 4 from one account, shared with attachment uploads, and an
 /// import that waits more than 10 seconds for its turn gets 503 `busy`.
