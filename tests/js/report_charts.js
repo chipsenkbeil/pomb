@@ -106,6 +106,22 @@ check('a dot ends at the To point', attr(cycleDots[0], 'data-to'), ReportChart.l
 check('a dot counts the days of the span', attr(cycleDots[0], 'data-days'), '18 days');
 check('a dot starts at the From point', attr(cycleDots[0], 'data-from'), ReportChart.longDate(new Date(daysAgo(20, 9))));
 
+const twin = CycleLeadPage.fromReport({
+  completed: 2,
+  weeks: week.map((d) => ({ start: dayText(d), span: 18, n: 2 })),
+  lines: [],
+  tasks: [
+    { id: 'a1', name: 'First', from_at: daysAgo(20, 9), to_at: daysAgo(2, 9), span: 18 },
+    { id: 'a2', name: 'Second', from_at: daysAgo(20, 9), to_at: daysAgo(2, 9), span: 18 },
+  ],
+});
+const twinDots = dots(CycleLeadPage.chartSvg(twin, { hidden: {} }));
+const twinX = twinDots.map((d) => +attr(d, 'cx'));
+check('overlapping_task_dots_should_spread_apart', [twinDots.length, +(twinX[1] - twinX[0]).toFixed(1),
+  attr(twinDots[0], 'cy') === attr(twinDots[1], 'cy'), attr(twinDots[0], 'data-task-id'), attr(twinDots[1], 'data-task-id')],
+[2, 7, true, 'a1', 'a2']);
+check('a pair of dots stays centred on the point a lone dot takes', +((twinX[0] + twinX[1]) / 2).toFixed(1), +attr(cycleDots[0], 'cx'));
+
 const spanControls = CycleLeadPage.controls({ columns: [{ id: 'todo', name: 'To do' }, { id: 'shipped', name: 'Shipped' }] }, new Date());
 check('CycleLeadPage.controls runs From, To, the period and the task filters', spanControls.map((c) => c.id),
   ['spanFrom', 'spanTo', 'lines', 'window', 'period', 'from', 'to', 'days', 'user', 'color', 'labels']);

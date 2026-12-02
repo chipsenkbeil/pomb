@@ -14326,6 +14326,7 @@
   var CycleLeadPage = (function () {
     var initialized = false;
     var WEEK_MS = 7 * 86400000;
+    const DOT_SPREAD_PX = 7;
     const FROM_CREATED = 'created';
     const FROM_FIRST_MOVE = 'first-move';
     const TO_DONE = 'done';
@@ -14412,9 +14413,24 @@
       var from = data.starts[0].getTime();
       var span = n * WEEK_MS;
       var out = '';
-      tasks.forEach(function (tk) {
+      const placed = tasks.map((tk) => {
         const f = Math.min(n - 1, Math.max(0, (tk.toAt - from) / span * (n - 1)));
-        out += '<circle cx="' + x(f).toFixed(1) + '" cy="' + y(tk.span).toFixed(1) +
+        return { tk: tk, cx: x(f), cy: y(tk.span) };
+      });
+      const groups = {};
+      placed.forEach((p) => {
+        const key = Math.round(p.cx) + ',' + Math.round(p.cy);
+        (groups[key] = groups[key] || []).push(p);
+      });
+      Object.keys(groups).forEach((key) => {
+        const group = groups[key];
+        group.forEach((p, i) => {
+          p.cx += (i - (group.length - 1) / 2) * DOT_SPREAD_PX;
+        });
+      });
+      placed.forEach((p) => {
+        const tk = p.tk;
+        out += '<circle cx="' + p.cx.toFixed(1) + '" cy="' + p.cy.toFixed(1) +
           '" r="3.5" class="chart-task-dot" tabindex="0" role="button"' +
           ' data-task-id="' + escapeHtml(tk.id) + '"' +
           ' data-name="' + escapeHtml(tk.name) + '"' +
