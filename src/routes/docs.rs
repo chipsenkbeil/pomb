@@ -19,11 +19,11 @@ const COMPOSITIONS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 pub const SKILL: &str = include_str!("docs/skill.md");
 
 /// Version of [`SKILL`], carried in its frontmatter and reported as `skill_version`.
-pub const SKILL_VERSION: &str = "47";
+pub const SKILL_VERSION: &str = "48";
 
 /// SHA-256 of [`SKILL`] per version, oldest first.
 #[cfg(test)]
-const SKILL_FINGERPRINTS: [(&str, &str); 47] = [
+const SKILL_FINGERPRINTS: [(&str, &str); 48] = [
     (
         "1",
         "c935bab15837c98040da423a9e4479bee899b60c4a8eb39a8cad0338d4c2e57e",
@@ -211,6 +211,10 @@ const SKILL_FINGERPRINTS: [(&str, &str); 47] = [
     (
         "47",
         "e8859f91fbac8cdaeef16e045b1527dc68b1758206a9c87afe3e51f7575fa927",
+    ),
+    (
+        "48",
+        "b801814c7b849f94d32e698d56483c7e3afe54d8fd1bede8c7388083e344415a",
     ),
 ];
 
@@ -747,8 +751,8 @@ mod tests {
         let version = format!("metadata:\n  version: \"{SKILL_VERSION}\"");
         assert!(frontmatter.contains(&version), "{frontmatter}");
         assert!(
-            SKILL.lines().count() <= 216,
-            "the skill runs past 216 lines"
+            SKILL.lines().count() <= 217,
+            "the skill runs past 217 lines"
         );
         assert!(
             LLMS_TXT.lines().count() <= 20,

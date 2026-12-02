@@ -10,9 +10,11 @@ use tower::ServiceExt;
 use super::reports::burndown::{self, BurndownQuery};
 use super::reports::cumulative_flow::{self, FlowQuery};
 use super::reports::cycle_lead::{self, CycleQuery};
+use super::reports::due_date::{self, DueDateQuery};
 use super::reports::monte_carlo::{self, MonteCarloQuery};
 use super::reports::throughput::{self, ThroughputQuery};
 use super::reports::time_in_column::{self, TimeQuery};
+use super::reports::timeline::{self, TimelineQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
@@ -308,7 +310,7 @@ async fn task_count_report_should_answer_a_read_token() {
     for (refused, reason) in [
         (
             "velocity",
-            "report must be task-count, time-estimate, cycle-lead, time-in-column, throughput, cumulative-flow, burndown or monte-carlo",
+            "report must be task-count, time-estimate, cycle-lead, time-in-column, throughput, cumulative-flow, burndown, monte-carlo, due-date or timeline",
         ),
         ("task-count?tz=Mars/Olympus", "tz must be an IANA time zone"),
     ] {
@@ -1791,4 +1793,258 @@ async fn burndown_and_monte_carlo_reports_should_answer_over_the_api() {
         let (status, text) = get(&fx, &bearer, &format!("{base}/{refused}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {text}");
     }
+}
+
+const DUE_GOLDEN: &str = include_str!("../../tests/golden/reports/due_date_golden.json");
+const TIMELINE_GOLDEN: &str = include_str!("../../tests/golden/reports/timeline_golden.json");
+
+#[derive(Deserialize)]
+struct DueGolden {
+    tasks: Vec<Value>,
+    cases: Vec<DueCase>,
+}
+
+#[derive(Deserialize)]
+struct DueCase {
+    now: String,
+    tasks: (usize, usize),
+    rows: Vec<(String, i64, String, bool)>,
+}
+
+#[derive(Deserialize)]
+struct SeenDue {
+    rows: Vec<SeenDueRow>,
+}
+
+#[derive(Deserialize)]
+struct SeenDueRow {
+    name: String,
+    due_at: String,
+    completed_at: Option<String>,
+    status: String,
+}
+
+#[must_use]
+fn golden_tasks(tasks: &[Value]) -> Vec<TaskRow> {
+    tasks
+        .iter()
+        .map(|task| {
+            let mut task = task.clone();
+            task["history"] = json!([]);
+            task["created_at"] = json!("2026-01-01T00:00:00Z");
+            history_task(&task)
+        })
+        .collect()
+}
+
+#[test]
+fn due_date_report_should_match_the_js_golden() {
+    // Replay each case and expect the rows the old page classified
+    let golden: DueGolden = serde_json::from_str(DUE_GOLDEN).expect("golden");
+    for case in &golden.cases {
+        let rows = ReportRows {
+            columns: Vec::new(),
+            colors: Vec::new(),
+            users: Vec::new(),
+            tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
+        };
+        let built = due_date::build(&rows, &DueDateQuery::new(instant(&case.now)));
+        let seen: SeenDue =
+            serde_json::from_value(serde_json::to_value(&built).expect("serialize")).expect("wire");
+        let wire: Vec<(String, i64, String, bool)> = seen
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.name.clone(),
+                    at_ms(&row.due_at),
+                    row.status.clone(),
+                    row.completed_at.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(wire, case.rows, "{}", case.now);
+    }
+
+    // Keep the golden whole
+    assert_eq!(golden.cases.len(), 4);
+    assert_eq!(golden.cases[0].rows.len(), 19);
+}
+
+#[derive(Deserialize)]
+struct TimelineGolden {
+    columns: Vec<Value>,
+    tasks: Vec<Value>,
+    cases: Vec<TimelineCase>,
+}
+
+type BarWire = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+#[derive(Deserialize)]
+struct TimelineCase {
+    now: String,
+    tasks: (usize, usize),
+    bars: Vec<BarWire>,
+    first: String,
+    last: String,
+}
+
+#[derive(Deserialize)]
+struct SeenTimeline {
+    first: String,
+    last: String,
+    bars: Vec<SeenBar>,
+}
+
+#[derive(Deserialize)]
+struct SeenBar {
+    id: String,
+    name: String,
+    column: Option<String>,
+    start: String,
+    end: String,
+    due: Option<String>,
+    color_id: Option<String>,
+}
+
+#[test]
+fn timeline_report_should_match_the_js_golden() {
+    // Replay each case and expect the bars and the range the old page drew
+    let golden: TimelineGolden = serde_json::from_str(TIMELINE_GOLDEN).expect("golden");
+    let columns: Vec<ColumnRow> = golden
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, column)| {
+            serde_json::from_value(json!({
+                "id": column["id"], "board_id": "board", "name": column["name"],
+                "position": position, "wip_limit": null, "is_done": false,
+                "former_names": [],
+            }))
+            .expect("column")
+        })
+        .collect();
+    for case in &golden.cases {
+        let rows = ReportRows {
+            columns: columns.clone(),
+            colors: Vec::new(),
+            users: Vec::new(),
+            tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
+        };
+        let query = TimelineQuery::new(
+            &query_params(json!({"tz": "America/Chicago"})),
+            instant(&case.now),
+        )
+        .expect("query");
+        let built = timeline::build(&rows, &query);
+        let seen: SeenTimeline =
+            serde_json::from_value(serde_json::to_value(&built).expect("serialize")).expect("wire");
+
+        // Leave the name tie-break to the page, as the server does
+        assert!(
+            seen.bars
+                .windows(2)
+                .all(|pair| (&pair[0].start, &pair[0].end) <= (&pair[1].start, &pair[1].end)),
+            "{}: bars out of order",
+            case.now
+        );
+        let mut bars: Vec<BarWire> = seen
+            .bars
+            .into_iter()
+            .map(|bar| {
+                (
+                    bar.id,
+                    bar.name,
+                    bar.column.unwrap_or_default(),
+                    bar.start,
+                    bar.end,
+                    bar.due,
+                    bar.color_id,
+                )
+            })
+            .collect();
+        bars.sort_by(|a, b| (&a.3, &a.4, &a.1).cmp(&(&b.3, &b.4, &b.1)));
+        assert_eq!(bars, case.bars, "{}", case.now);
+        assert_eq!(
+            (seen.first, seen.last),
+            (case.first.clone(), case.last.clone())
+        );
+    }
+
+    // Keep the golden whole
+    assert_eq!(golden.cases.len(), 8);
+    assert_eq!(golden.cases[0].bars.len(), 12);
+}
+
+#[test]
+fn timeline_query_should_refuse_an_unknown_zone() {
+    let refused = TimelineQuery::new(&query_params(json!({"tz": "Mars/Olympus"})), fixed_now());
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn due_date_and_timeline_reports_should_answer_over_the_api() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let base = format!("/api/boards/{}/reports", fx.board_id);
+
+    // Answer with no tasks that have a due date or a timeline
+    let (status, text) = get(&fx, &bearer, &format!("{base}/due-date")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["rows"], json!([]));
+    let (status, text) = get(&fx, &bearer, &format!("{base}/timeline?tz=UTC")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["bars"], json!([]));
+    let first = day_of(json["first"].as_str().expect("first"));
+    let last = day_of(json["last"].as_str().expect("last"));
+    assert_eq!((last - first).num_days(), 44, "{text}");
+
+    // Give a task a due date and a timeline, and read each report again
+    let (record, raw) = new_api_token_record(&fx.user_id, "worker", AuthScope::Work, None);
+    fx.db.create_api_token(&record).expect("token");
+    let patch = axum::http::Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/tasks/{}", fx.task_id))
+        .header("authorization", format!("Bearer {raw}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({
+                "due_at": "2030-01-02T03:00:00Z",
+                "timeline_start": "2030-01-01",
+                "timeline_end": "2030-01-03",
+            })
+            .to_string(),
+        ))
+        .expect("request");
+    let patched = fx.app.clone().oneshot(patch).await.expect("oneshot");
+    assert_eq!(patched.status(), StatusCode::OK);
+    let (status, text) = get(&fx, &bearer, &format!("{base}/due-date")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["rows"][0]["id"], fx.task_id.as_str());
+    assert_eq!(json["rows"][0]["due_at"], "2030-01-02T03:00:00.000Z");
+    assert_eq!(json["rows"][0]["status"], "upcoming");
+    let (status, text) = get(&fx, &bearer, &format!("{base}/timeline?tz=America/Chicago")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["bars"][0]["id"], fx.task_id.as_str());
+    assert_eq!(json["bars"][0]["start"], "2030-01-01");
+    assert_eq!(json["bars"][0]["end"], "2030-01-03");
+    assert_eq!(json["bars"][0]["due"], "2030-01-01");
+
+    // Refuse a zone that does not exist
+    let (status, text) = get(&fx, &bearer, &format!("{base}/timeline?tz=Mars/Olympus")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
 }

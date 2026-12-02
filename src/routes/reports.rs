@@ -5,12 +5,16 @@ mod column_history;
 pub(crate) mod cumulative_flow;
 /// The cycle and lead time report.
 pub(crate) mod cycle_lead;
+/// The due date report.
+pub(crate) mod due_date;
 /// The Monte Carlo forecast report.
 pub(crate) mod monte_carlo;
 /// The throughput report.
 pub(crate) mod throughput;
 /// The time in column report.
 pub(crate) mod time_in_column;
+/// The timeline report.
+pub(crate) mod timeline;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -29,9 +33,11 @@ use utoipa::{IntoParams, ToSchema};
 use self::burndown::{Burndown, BurndownQuery};
 use self::cumulative_flow::{CumulativeFlow, FlowQuery};
 use self::cycle_lead::{CycleLead, CycleQuery};
+use self::due_date::{DueDate, DueDateQuery};
 use self::monte_carlo::{MonteCarlo, MonteCarloQuery};
 use self::throughput::{Throughput, ThroughputQuery};
 use self::time_in_column::{TaskTimeInColumn, TimeInColumn, TimeQuery};
+use self::timeline::{Timeline, TimelineQuery};
 use super::slot::Slot;
 use super::{AppError, found};
 use crate::AppState;
@@ -198,7 +204,7 @@ struct DayRange {
 #[into_params(parameter_in = Query)]
 pub(crate) struct ReportParams {
     /// An IANA time zone such as `America/Chicago`, whose calendar days the period and the weeks
-    /// of `cycle-lead` follow. `UTC` when absent.
+    /// of `cycle-lead` follow, and the days of a `timeline`. `UTC` when absent.
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
     /// `color`, `label`, `responsible` or `user`. For `throughput`, the days each value adds up:
@@ -933,6 +939,10 @@ pub(crate) enum ReportBody {
     Burndown(Burndown),
     /// The `monte-carlo` report.
     MonteCarlo(MonteCarlo),
+    /// The `due-date` report.
+    DueDate(DueDate),
+    /// The `timeline` report.
+    Timeline(Timeline),
 }
 
 /// Returns the first day of the week the account's settings name.
@@ -959,6 +969,10 @@ enum Plan {
     Burndown(BurndownQuery),
     /// A `monte-carlo` report.
     MonteCarlo(MonteCarloQuery),
+    /// A `due-date` report.
+    DueDate(DueDateQuery),
+    /// A `timeline` report.
+    Timeline(TimelineQuery),
 }
 
 impl Plan {
@@ -988,11 +1002,15 @@ impl Plan {
             "monte-carlo" => MonteCarloQuery::new(&params, now)
                 .map(Self::MonteCarlo)
                 .map_err(refuse),
+            "due-date" => Ok(Self::DueDate(DueDateQuery::new(now))),
+            "timeline" => TimelineQuery::new(&params, now)
+                .map(Self::Timeline)
+                .map_err(refuse),
             other => {
                 let name = ReportName::parse(other).ok_or_else(|| {
                     AppError::bad_request(
                         "report must be task-count, time-estimate, cycle-lead, time-in-column, \
-                         throughput, cumulative-flow, burndown or monte-carlo",
+                         throughput, cumulative-flow, burndown, monte-carlo, due-date or timeline",
                     )
                 })?;
                 ReportQuery::new(params, now)
@@ -1022,12 +1040,15 @@ impl Plan {
             ),
             Self::Burndown(query) => ReportBody::Burndown(burndown::build(&rows, &query)),
             Self::MonteCarlo(query) => ReportBody::MonteCarlo(monte_carlo::build(&rows, &query)),
+            Self::DueDate(query) => ReportBody::DueDate(due_date::build(&rows, &query)),
+            Self::Timeline(query) => ReportBody::Timeline(timeline::build(&rows, &query)),
         })
     }
 }
 
 /// Returns a report of the board. `report` is `task-count`, `time-estimate`, `cycle-lead`,
-/// `time-in-column`, `throughput`, `cumulative-flow`, `burndown` or `monte-carlo`.
+/// `time-in-column`, `throughput`, `cumulative-flow`, `burndown`, `monte-carlo`, `due-date` or
+/// `timeline`.
 ///
 /// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
 /// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
@@ -1071,6 +1092,17 @@ impl Plan {
 /// the same `seed` and parameters give the same answer, and a run that needs more than 1825 days
 /// stops there.
 ///
+/// `due-date` lists every task whose `due_at` reads as a time, earliest due date first, with its
+/// `due_at`, its `completed_at` (null when it is open) and a `status`: `on_time` when it completed
+/// at or before the due date or the due date was marked done, `late` when it completed after,
+/// `overdue` when the due date has passed and it is open, and `upcoming` otherwise. It takes no
+/// parameters, and the server reads the clock.
+///
+/// `timeline` lists the bars of the tasks that are not epics and have a timeline, earliest start
+/// first. Each bar names its column, its `start` and `end` days, the day it is due in the zone
+/// `tz` names, and its `color_id`. `first` and `last` frame the chart: a week before the earliest
+/// of today, a bar and a due date, and two weeks after the latest, at least 45 days wide.
+///
 /// The server builds 3 whole-board responses at once, 1 for each account, and one that waits more
 /// than 10 seconds gets 503 `busy`. A `task` request reads one task and never waits.
 #[utoipa::path(
@@ -1080,7 +1112,7 @@ impl Plan {
     tag = "Boards",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead`, `time-in-column`, `throughput`, `cumulative-flow`, `burndown` or `monte-carlo`"),
+        ("report" = String, Path, description = "`task-count`, `time-estimate`, `cycle-lead`, `time-in-column`, `throughput`, `cumulative-flow`, `burndown`, `monte-carlo`, `due-date` or `timeline`"),
         ReportParams,
     ),
     responses(

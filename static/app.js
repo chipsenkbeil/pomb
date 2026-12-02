@@ -14549,10 +14549,7 @@
   })();
 
   // Due date performance report page. How well tasks meet their due
-  // dates, rendered from the shared export-data dataset.
-  // Categories: on time (completed_at <= due_at, or the due date was marked
-  // done), late (completed_at > due_at), overdue (due date passed, not
-  // completed), upcoming (due date in the future, not completed).
+  // dates, drawn from the server's due-date report, which classifies each task.
   var DueDatePage = (function () {
     var initialized = false;
 
@@ -14569,38 +14566,25 @@
         ', ' + LocalTime.clockOf(d);
     }
 
-    // Classify each task that has a parseable due date.
-    function classify(tasks) {
-      var now = Date.now();
-      var rows = [];
-      tasks.forEach(function (t) {
-        if (!t.due_at) return;
-        var due = parseDueAt(t.due_at);
-        if (isNaN(due.getTime())) return;
-        var done = t.completed_at ? new Date(t.completed_at) : null;
-        if (done && isNaN(done.getTime())) done = null;
-        var status, cls;
-        if (done) {
-          if (done.getTime() <= due.getTime()) { status = 'On time'; cls = 'report-status-ontime'; }
-          else { status = 'Late'; cls = 'report-status-late'; }
-        } else if (t.due_done) {
-          status = 'On time'; cls = 'report-status-ontime';
-        } else if (due.getTime() < now) {
-          status = 'Overdue'; cls = 'report-status-overdue';
-        } else {
-          status = 'Upcoming'; cls = 'report-status-upcoming';
-        }
-        rows.push({
-          name: t.name || '(untitled)',
-          dueMs: due.getTime(),
-          dueText: fmtDateTime(due.getTime()),
-          doneText: done ? fmtDateTime(done.getTime()) : '—',
-          status: status,
-          cls: cls,
-        });
+    const STATUSES = {
+      on_time: { label: 'On time', cls: 'report-status-ontime' },
+      late: { label: 'Late', cls: 'report-status-late' },
+      overdue: { label: 'Overdue', cls: 'report-status-overdue' },
+      upcoming: { label: 'Upcoming', cls: 'report-status-upcoming' },
+    };
+
+    // Give each row of the report its date text, label and class.
+    function rowsOf(report) {
+      return (report.rows || []).map((r) => {
+        const status = STATUSES[r.status];
+        return {
+          name: r.name || '(untitled)',
+          dueText: fmtDateTime(Date.parse(r.due_at)),
+          doneText: r.completed_at ? fmtDateTime(Date.parse(r.completed_at)) : '—',
+          status: status.label,
+          cls: status.cls,
+        };
       });
-      rows.sort(function (a, b) { return a.dueMs - b.dueMs; });
-      return rows;
     }
 
     function render(rows) {
@@ -14643,17 +14627,17 @@
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
+      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/reports/due-date', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
-      }).then(function (data) {
-        render(classify(data.tasks || []));
+      }).then(function (report) {
+        render(rowsOf(report));
       }).catch(function (err) {
         setStatus('Could not load task data: ' + err.message);
       });
     }
 
-    return { init: init };
+    return { init: init, rowsOf: rowsOf };
   })();
 
   const TimelinePage = (() => {
@@ -14661,9 +14645,6 @@
     const MIN_ZOOM = 30;
     const MAX_ZOOM = 80;
     const ROW_HEIGHT = 28;
-    const LEAD_DAYS = 7;
-    const TRAIL_DAYS = 14;
-    const MIN_DAYS = 45;
     const MIN_ROWS = 3;
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -14675,6 +14656,7 @@
     const folded = new Set();
     let boardId = '';
     let bars = [];
+    let frame = null;
     let columns = [];
     let tasks = [];
 
@@ -14724,36 +14706,19 @@
 
     const cardsOf = (tasks) => (tasks || []).filter((task) => task.kind !== 'epic');
 
-    const collectBars = (data) => {
-      const columns = new Map((data.columns || []).map((column) => [column.id, column.name]));
-      const colors = palette();
-      return (data.tasks || []).flatMap((task) => {
-        const start = isoDay(task.timeline_start);
-        const end = isoDay(task.timeline_end);
-        if (start === null || end === null || end < start) return [];
-        const due = task.due_at ? new Date(task.due_at) : null;
-        return [{
-          id: task.id,
-          name: task.name,
-          column: columns.get(task.column_id) || '',
-          start,
-          end,
-          due: due && !Number.isNaN(due.getTime()) ? localDay(due) : null,
-          color: colors.byId.get(task.color_id) || colors.fallback,
-        }];
-      }).sort((a, b) => a.start - b.start || a.end - b.end || a.name.localeCompare(b.name));
-    };
+    const byPlace = (a, b) => a.start - b.start || a.end - b.end || a.name.localeCompare(b.name);
 
-    const rangeOf = (list, today) => {
-      let first = today;
-      let last = today;
-      list.forEach((bar) => {
-        first = Math.min(first, bar.start, bar.due ?? bar.start);
-        last = Math.max(last, bar.end, bar.due ?? bar.end);
-      });
-      first -= LEAD_DAYS;
-      last += TRAIL_DAYS;
-      return { first, last: Math.max(last, first + MIN_DAYS - 1) };
+    const barsOf = (report) => {
+      const colors = palette();
+      return (report.bars || []).map((bar) => ({
+        id: bar.id,
+        name: bar.name,
+        column: bar.column || '',
+        start: isoDay(bar.start),
+        end: isoDay(bar.end),
+        due: bar.due ? isoDay(bar.due) : null,
+        color: colors.byId.get(bar.color_id) || colors.fallback,
+      })).sort(byPlace);
     };
 
     const monthRow = (first, last) => {
@@ -14817,8 +14782,9 @@
     };
 
     const render = () => {
+      if (!frame) return;
       const today = localDay(new Date());
-      const { first, last } = rangeOf(bars, today);
+      const { first, last } = frame;
       const days = last - first + 1;
       viewFirst = first;
       const canvas = qs('tlp-canvas');
@@ -14895,13 +14861,19 @@
       });
     };
 
-    const load = () => apiJson(`/api/boards/${encodeURIComponent(boardId)}/export-data`, 'GET').then((response) => {
+    const fetchJson = (url) => apiJson(url, 'GET').then((response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json();
-    }).then((data) => {
+    });
+
+    const load = () => Promise.all([
+      fetchJson(`/api/boards/${encodeURIComponent(boardId)}/export-data`),
+      fetchJson(`/api/boards/${encodeURIComponent(boardId)}/reports/timeline?${new URLSearchParams({ tz: ReportBreakdown.zoneName() })}`),
+    ]).then(([data, report]) => {
       columns = data.columns || [];
       tasks = cardsOf(data.tasks);
-      bars = collectBars({ ...data, tasks });
+      bars = barsOf(report);
+      frame = { first: isoDay(report.first), last: isoDay(report.last) };
       render();
       renderPanel();
       if (firstLoad) {
@@ -14921,10 +14893,7 @@
       }).then((response) => {
         if (!response.ok) throw new Error('save failed');
         const centre = centreDay();
-        Object.assign(bar, range);
-        bars.sort((a, b) => a.start - b.start || a.end - b.end || a.name.localeCompare(b.name));
-        render();
-        centreOn(centre);
+        return load().then(() => centreOn(centre));
       }).catch(() => {
         render();
         toast('Could not save the timeline.');
@@ -15049,7 +15018,7 @@
       load();
     };
 
-    return { init, rangeOf, isoDay, isoOf, shifted, clampZoom, cardsOf };
+    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf };
   })();
 
   var BoardHistoryPage = (function () {
