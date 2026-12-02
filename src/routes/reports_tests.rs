@@ -21,7 +21,9 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_TODO_COLUMN, held_disk};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::{AccountId, AuthScope, ColorRow, ColumnRow, TaskRow, UserRow, WeekStart};
+use crate::models::{
+    AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskRow, UserRow, WeekStart,
+};
 use crate::{AppState, BODY_LIMIT_BYTES};
 
 const GOLDEN: &str = include_str!("../../tests/golden/reports/golden.json");
@@ -116,6 +118,7 @@ fn rows_of(fixture: &Value) -> ReportRows {
         colors,
         users,
         tasks,
+        swimlanes: Vec::new(),
     }
 }
 
@@ -322,6 +325,74 @@ async fn task_count_report_should_answer_a_read_token() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn report_swimlane_should_keep_one_lane_and_put_unlaned_tasks_in_the_main_lane() {
+    // Make a reader token and a board with a main lane and a second lane
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let board = fx.db.create_board(&fx.user_id, "Lanes").expect("board");
+    let column = fx
+        .db
+        .create_column(&board, TEST_TODO_COLUMN, None)
+        .expect("column");
+    let main = fx.db.create_swimlane(&board, "Main").expect("main lane");
+    let second = fx
+        .db
+        .create_swimlane(&board, "Second")
+        .expect("second lane");
+
+    // Put one task in no lane and one in each lane
+    for (name, lane) in [
+        ("Unlaned", None),
+        ("In main", Some(main.as_str())),
+        ("In second", Some(second.as_str())),
+    ] {
+        fx.db
+            .create_task(&column, lane, name, 1, None)
+            .expect("task");
+    }
+    let base = format!("/api/boards/{board}/reports");
+
+    // Count the tasks each report keeps for each swimlane query
+    let counts = [
+        (String::new(), 3),
+        ("?swimlane=".to_string(), 3),
+        (format!("?swimlane={main}"), 2),
+        (format!("?swimlane={second}"), 1),
+        ("?swimlane=nope".to_string(), 0),
+    ];
+    for (report, field) in [
+        ("task-count", "matched"),
+        ("cumulative-flow", "matched"),
+        ("time-in-column", "rows"),
+    ] {
+        for (query, expected) in &counts {
+            let uri = format!("{base}/{report}{query}");
+            let (status, text) = get(&fx, &bearer, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            let json: Value = serde_json::from_str(&text).expect("json");
+            let seen = json[field]
+                .as_array()
+                .map_or_else(|| json[field].as_u64(), |rows| Some(rows.len() as u64));
+            assert_eq!(seen, Some(*expected), "{uri}: {text}");
+        }
+    }
+
+    // Move the main lane and count again
+    let mut config = serde_json::Map::new();
+    config.insert(MAIN_SWIMLANE_KEY.to_string(), json!(second));
+    fx.db.set_board_config(&board, &config).expect("config");
+    for (lane, expected) in [(&main, 1), (&second, 2)] {
+        let uri = format!("{base}/task-count?swimlane={lane}");
+        let (status, text) = get(&fx, &bearer, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        let json: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(json["matched"], expected, "{uri}: {text}");
+    }
+}
+
 const CYCLE_GOLDEN: &str = include_str!("../../tests/golden/reports/cycle_lead_golden.json");
 const TIME_GOLDEN: &str = include_str!("../../tests/golden/reports/time_in_column_golden.json");
 
@@ -455,6 +526,7 @@ fn task_rows(tasks: &[Value]) -> ReportRows {
         colors: Vec::new(),
         users: Vec::new(),
         tasks: tasks.iter().map(history_task).collect(),
+        swimlanes: Vec::new(),
     }
 }
 
@@ -696,6 +768,7 @@ fn time_rows(golden: &TimeGolden) -> ReportRows {
         colors: Vec::new(),
         users: Vec::new(),
         tasks: golden.tasks.iter().map(history_task).collect(),
+        swimlanes: Vec::new(),
     }
 }
 
@@ -924,6 +997,7 @@ fn flow_rows() -> ReportRows {
         colors,
         users,
         tasks,
+        swimlanes: Vec::new(),
     }
 }
 
@@ -1847,6 +1921,7 @@ fn due_date_report_should_match_the_js_golden() {
             colors: Vec::new(),
             users: Vec::new(),
             tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
+            swimlanes: Vec::new(),
         };
         let built = due_date::build(&rows, &DueDateQuery::new(instant(&case.now)));
         let seen: SeenDue =
@@ -1938,6 +2013,7 @@ fn timeline_report_should_match_the_js_golden() {
             colors: Vec::new(),
             users: Vec::new(),
             tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
+            swimlanes: Vec::new(),
         };
         let query = TimelineQuery::new(
             &query_params(json!({"tz": "America/Chicago"})),

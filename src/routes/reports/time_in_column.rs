@@ -60,7 +60,7 @@ impl TimeQuery {
             now: now.timestamp_millis(),
             columns,
             days,
-            filter: Filter::new(params.user, params.color, params.label),
+            filter: Filter::new(params.user, params.color, params.label, params.swimlane),
             task: params.task.filter(|id| !id.is_empty()),
         })
     }

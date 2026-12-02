@@ -663,6 +663,16 @@ function boardEventPlan(events, cardColumns) {
     };
   })();
 
+  const ReportLanes = (() => {
+    const options = (data) => {
+      const lanes = ((data && data.swimlanes) || []).filter((lane) => !lane.archived);
+      if (lanes.length < 2) return [];
+      return [{ value: '', text: 'Show all' }].concat(lanes.map((lane) => ({ value: lane.id, text: lane.name })));
+    };
+
+    return { options };
+  })();
+
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, escapeHtml: escapeHtml, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching };
 }

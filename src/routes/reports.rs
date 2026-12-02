@@ -43,7 +43,7 @@ use super::{AppError, found};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::db::AccountDb;
-use crate::models::{ColorRow, ColumnRow, Responsible, TaskRow, UserRow, WeekStart};
+use crate::models::{ColorRow, ColumnRow, Responsible, SwimlaneRow, TaskRow, UserRow, WeekStart};
 
 /// Days a period for archived columns may reach back.
 const MAX_PERIOD_DAYS: u64 = 36_500;
@@ -252,6 +252,9 @@ pub(crate) struct ReportParams {
     color: Option<String>,
     /// Keeps the tasks with one label.
     label: Option<String>,
+    /// Keeps the tasks of one swimlane by id, where a task with no swimlane sits in the board's
+    /// main swimlane. Every swimlane when absent or empty.
+    swimlane: Option<String>,
     /// For `burndown`, the first day of the chart as `YYYY-MM-DD`, on or before today and within
     /// 3 years of it. For `monte-carlo`, the day the forecast starts, today when absent.
     start: Option<String>,
@@ -311,6 +314,8 @@ struct Filter {
     color: Pick,
     /// The label a task carries.
     label: Option<String>,
+    /// The swimlane a task sits in.
+    swimlane: Option<String>,
     /// The labels a task carries, all of them or any one.
     labels: Vec<String>,
     /// How a task matches `labels`.
@@ -329,11 +334,17 @@ enum LabelMode {
 impl Filter {
     /// Returns the filter the query values name.
     #[must_use]
-    fn new(user: Option<String>, color: Option<String>, label: Option<String>) -> Self {
+    fn new(
+        user: Option<String>,
+        color: Option<String>,
+        label: Option<String>,
+        swimlane: Option<String>,
+    ) -> Self {
         Self {
             user: Pick::parse(user),
             color: Pick::parse(color),
             label: label.filter(|label| !label.is_empty()),
+            swimlane: swimlane.filter(|lane| !lane.is_empty()),
             labels: Vec::new(),
             mode: LabelMode::All,
         }
@@ -369,11 +380,12 @@ impl Filter {
                 params.user.clone(),
                 params.color.clone(),
                 params.label.clone(),
+                params.swimlane.clone(),
             )
         })
     }
 
-    /// Returns whether `task` passes the member, color and label filters.
+    /// Returns whether `task` passes the member, color, label and swimlane filters.
     #[must_use]
     fn keeps(&self, task: &TaskRow) -> bool {
         let user = match &self.user {
@@ -396,7 +408,11 @@ impl Filter {
                 LabelMode::All => self.labels.iter().all(held),
                 LabelMode::Any => self.labels.iter().any(held),
             };
-        user && color && label && labels
+        let swimlane = self
+            .swimlane
+            .as_ref()
+            .is_none_or(|lane| task.swimlane_id.as_ref() == Some(lane));
+        user && color && label && labels && swimlane
     }
 }
 
@@ -521,7 +537,7 @@ impl ReportQuery {
             now,
             group,
             period,
-            filter: Filter::new(params.user, params.color, params.label),
+            filter: Filter::new(params.user, params.color, params.label, params.swimlane),
         })
     }
 
@@ -639,6 +655,9 @@ pub(crate) struct ReportRows {
     pub(crate) users: Vec<UserRow>,
     /// The tasks of the board, in board order.
     pub(crate) tasks: Vec<TaskRow>,
+    /// The swimlanes of the board, in board order.
+    #[expect(dead_code, reason = "no report reads the lanes yet")]
+    pub(crate) swimlanes: Vec<SwimlaneRow>,
 }
 
 impl ReportRows {
@@ -657,11 +676,24 @@ impl ReportRows {
                 tasks.push(task);
             }
         }
+        let swimlanes = account
+            .list_swimlanes(board_id)
+            .map_err(|e| e.to_string())?;
+        let main = account
+            .board(board_id)
+            .map_err(|e| e.to_string())?
+            .and_then(|board| board.row().main_swimlane(&swimlanes));
+        for task in &mut tasks {
+            if task.swimlane_id.is_none() {
+                task.swimlane_id.clone_from(&main);
+            }
+        }
         Ok(Self {
             columns,
             colors,
             users,
             tasks,
+            swimlanes,
         })
     }
 }
