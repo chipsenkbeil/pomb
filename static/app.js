@@ -1613,9 +1613,9 @@
       colMenuColumnId = th.dataset.columnId;
       // the Collapse item reads "Expand" for an already-collapsed column.
       var collapseBtn = document.getElementById('column-menu').querySelector('[data-col-act="collapse"]');
-      if (collapseBtn) collapseBtn.textContent = th.dataset.collapsed === '1' ? 'Expand' : 'Collapse';
+      if (collapseBtn) collapseBtn.querySelector('.menu-item-label').textContent = th.dataset.collapsed === '1' ? 'Expand' : 'Collapse';
       var watchBtn = document.getElementById('column-menu').querySelector('[data-col-act="watch"]');
-      if (watchBtn) watchBtn.textContent = th.dataset.watched === '1' ? 'Unwatch' : 'Watch';
+      if (watchBtn) watchBtn.querySelector('.menu-item-label').textContent = th.dataset.watched === '1' ? 'Unwatch' : 'Watch';
       placeMenu(document.getElementById('column-menu'), e.clientX, e.clientY);
     });
 

@@ -41579,6 +41579,44 @@ mod tests {
         assert!(page.contains("<option value=\"beginning\">At the beginning</option>"));
     }
 
+    #[tokio::test]
+    async fn board_page_should_show_column_menu_icons_and_help_icons() {
+        // Load the board page
+        let (_dir, fx) = kf221_fixture();
+        let (status, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Cut out the column menu
+        let start = page.find("id=\"column-menu\"").expect("column menu");
+        let menu = &page[start..start + page[start..].find("</div>").expect("menu end")];
+
+        // Each owner row holds an icon and a label span
+        for act in ["edit", "collapse", "details", "watch"] {
+            let button = format!("data-col-act=\"{act}\"><span class=\"menu-item-icon\"");
+            assert!(menu.contains(&button), "icon on {act}");
+        }
+        assert_eq!(menu.matches("<span class=\"menu-item-label\">").count(), 4);
+
+        // Each help icon carries its id, title and aria-label
+        for (id, text) in [
+            ("ec-description-help", "A short note about the column."),
+            (
+                "ec-wip-help",
+                "The most cards the column should hold. Adding one past it asks you to confirm.",
+            ),
+        ] {
+            assert!(page.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(
+                page.contains(&format!("<title>{text}</title>")),
+                "title for {id}"
+            );
+            assert!(
+                page.contains(&format!("aria-label=\"{text}\"")),
+                "label for {id}"
+            );
+        }
+    }
+
     /// Sends one Bearer-authenticated request through a clone of `app`.
     async fn send_bearer(
         app: &axum::Router,

@@ -731,10 +731,10 @@
 </div>
 
 <div id="column-menu" class="menu-pop menu-floating" hidden role="menu" aria-label="Column menu">
-{% if role.is_owner() %}  <button type="button" data-col-act="edit">Edit</button>{% endif %}
-{% if role.is_owner() %}  <button type="button" data-col-act="collapse">Collapse</button>{% endif %}
-  <button type="button" data-col-act="details">Show details</button>
-  <button type="button" data-col-act="watch">Watch</button>
+{% if role.is_owner() %}  <button type="button" data-col-act="edit"><span class="menu-item-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5L5.5 13 2.5 13.5 3 10.5z"/></svg></span><span class="menu-item-label">Edit</span></button>{% endif %}
+{% if role.is_owner() %}  <button type="button" data-col-act="collapse"><span class="menu-item-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h11M5.5 4.5L8 7l2.5-2.5M5.5 11.5L8 9l2.5 2.5"/></svg></span><span class="menu-item-label">Collapse</span></button>{% endif %}
+  <button type="button" data-col-act="details"><span class="menu-item-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2V11.5"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg></span><span class="menu-item-label">Show details</span></button>
+  <button type="button" data-col-act="watch"><span class="menu-item-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg></span><span class="menu-item-label">Watch</span></button>
 </div>
 
 <div id="lane-order" hidden>{% for band in bands %}<span data-lane-id="{{ band.id }}" data-lane-name="{{ band.name }}" data-lane-description="{{ band.description }}" data-lane-limits="{{ band.limits_json() }}" data-lane-collapsed="{% if band.collapsed %}1{% else %}0{% endif %}" data-task-count="{{ band.task_count }}"></span>{% endfor %}</div>
@@ -892,7 +892,7 @@
       <input type="text" id="ec-name" maxlength="200" autocomplete="off">
     </label>
     <label class="dlg-field">
-      <span>Description</span>
+      <span>Description <svg id="ec-description-help" class="help-icon" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="A short note about the column."><title>A short note about the column.</title><circle cx="6" cy="6" r="6" fill="#333333"/><text x="6" y="9.5" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" font-weight="700" fill="#ffffff">?</text></svg></span>
       <input type="text" id="ec-description" maxlength="500" placeholder="Add description" autocomplete="off">
     </label>
     <label class="dlg-field">
@@ -908,7 +908,7 @@
     </label>
     <div class="dlg-row">
       <label class="dlg-field">
-        <span>WIP limit</span>
+        <span>WIP limit <svg id="ec-wip-help" class="help-icon" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="The most cards the column should hold. Adding one past it asks you to confirm."><title>The most cards the column should hold. Adding one past it asks you to confirm.</title><circle cx="6" cy="6" r="6" fill="#333333"/><text x="6" y="9.5" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" font-weight="700" fill="#ffffff">?</text></svg></span>
         <input type="number" id="ec-wip" min="1" placeholder="Add limit">
       </label>
       <label class="dlg-field">
