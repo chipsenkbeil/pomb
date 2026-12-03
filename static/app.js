@@ -17709,6 +17709,14 @@
 
   var MENU_KEEPS_OPEN = { dark: true, legend: true, 'large-names': true };
 
+  const finishRestore = (res) => {
+    if (res.ok) {
+      window.location.reload();
+      return null;
+    }
+    return toastRefusal(res, 'Could not restore the task.');
+  };
+
   var BoardChrome = {
     initialized: false,
     LABEL_MODE: { AND: 'and', OR: 'or' },
@@ -19832,11 +19840,9 @@
                 'Restore anyway')
                 .then(function (res) {
                   if (!res) return null;
-                  return drained(res).then(function () {
-                    if (!res.ok) { toast('Could not restore the task.'); return; }
-                    window.location.reload();
-                  });
-                });
+                  return finishRestore(res);
+                })
+                .catch(() => { toast('Could not restore the task.'); });
             });
           });
           cell.appendChild(btn);
