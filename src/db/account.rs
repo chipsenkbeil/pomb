@@ -39,11 +39,11 @@ use crate::auth::{
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, Actor, AgentRoleRow, ApiTokenRecord, Avatar, BinRow,
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
-    CoverChange, DeviceAuthRow, EscalationTier, EventKind, FieldDefRow, Hours, InboundAddressRow,
-    LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow,
-    PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow,
-    TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow,
-    TimeEntryRow, UserRow, WebhookRow,
+    CoverChange, DeviceAuthRow, EntryKind, EscalationTier, EventKind, FieldDefRow, Hours,
+    InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken,
+    PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings,
+    SwimlaneRow, TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink,
+    TaskRow, TimeEntryRow, UserRow, WebhookRow,
 };
 use crate::permissions::Permission;
 
@@ -3050,6 +3050,18 @@ impl AccountDb {
     /// Deletes a time entry and writes its history event in one write.
     pub fn delete_entry(&self, entry: &OwnedEntry, actor: Actor<'_>) -> DbResult<bool> {
         self.db.delete_entry(&entry.row().id, actor)
+    }
+
+    /// Deletes every time entry of `task` that the account logged and whose kind is `kind`, each
+    /// with its history event, in one write, and returns how many went.
+    pub fn delete_task_entries_of_kind(
+        &self,
+        task: &OwnedTask,
+        kind: EntryKind,
+        actor: Actor<'_>,
+    ) -> DbResult<usize> {
+        self.db
+            .delete_task_entries_of_kind(&self.account, &task.row().id, kind, actor)
     }
 
     /// Returns the account's running timer, if one runs, refusing a timer on a task outside the

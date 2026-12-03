@@ -12929,15 +12929,52 @@ impl Db {
     /// one write, past the stored-bytes quota so a full account can still free space. Returns false when the entry does not exist.
     pub fn delete_entry(&self, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
-        let Some(entry) = txn_read_one::<TimeEntryRow>(&txn, TIME_ENTRIES, entry_id)? else {
+        if !Self::delete_entry_in(&txn, entry_id, actor)? {
+            return Ok(false);
+        }
+        txn.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes every time entry of the task `task_id` that `account` logged and whose `kind` is
+    /// `kind`, each with its own `time_deleted` event, in one write transaction. Returns how many
+    /// entries went.
+    pub fn delete_task_entries_of_kind(
+        &self,
+        account: &AccountId,
+        task_id: &str,
+        kind: EntryKind,
+        actor: Actor<'_>,
+    ) -> DbResult<usize> {
+        let txn = self.db.begin_write()?;
+        let mut ids = Vec::new();
+        for entry_id in txn_mmap_get(&txn, ENTRIES_BY_TASK, task_id)? {
+            if let Some(entry) = txn_read_one::<TimeEntryRow>(&txn, TIME_ENTRIES, &entry_id)?
+                && entry.account_id == account.as_str()
+                && entry.kind == kind.as_str()
+            {
+                ids.push(entry_id);
+            }
+        }
+        for entry_id in &ids {
+            Self::delete_entry_in(&txn, entry_id, actor)?;
+        }
+        txn.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Deletes the time entry `entry_id` inside `txn` and writes its `time_deleted` event, and
+    /// returns false when the entry does not exist.
+    fn delete_entry_in(txn: &WriteTransaction, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
+        let Some(entry) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, entry_id)? else {
             return Ok(false);
         };
-        let before = txn_account_minutes(&txn, &entry.account_id, &entry.task_id)?;
+        let before = txn_account_minutes(txn, &entry.account_id, &entry.task_id)?;
         {
             let mut tbl = txn.open_table(TIME_ENTRIES)?;
-            txn_remove_entry(&txn, &mut tbl, entry_id)?;
+            txn_remove_entry(txn, &mut tbl, entry_id)?;
         }
-        mmap_remove(&txn, ENTRIES_BY_TASK, &entry.task_id, entry_id)?;
+        mmap_remove(txn, ENTRIES_BY_TASK, &entry.task_id, entry_id)?;
         if !entry.task_id.is_empty() {
             let change = EventChange {
                 from: Some(format_minutes(before)),
@@ -12945,7 +12982,7 @@ impl Db {
             };
             let detail = format!("Deleted a {}m time entry", entry.minutes);
             txn_push_task_event(
-                &txn,
+                txn,
                 &entry.task_id,
                 HistoryKind::TimeDeleted,
                 &detail,
@@ -12957,7 +12994,6 @@ impl Db {
                 },
             )?;
         }
-        txn.commit()?;
         Ok(true)
     }
 

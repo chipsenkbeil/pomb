@@ -167,7 +167,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tasks/:id/watch", post(watch_task))
         .route("/api/markdown/preview", post(markdown_preview))
         .route("/api/tasks/:id/checklist/:index", post(set_checklist_item))
-        .route("/api/tasks/:id/time", post(log_time).get(get_task_time))
+        .route(
+            "/api/tasks/:id/time",
+            post(log_time).get(get_task_time).delete(delete_task_time),
+        )
         .route(
             "/api/tasks/:id/subtasks",
             post(create_subtask).delete(delete_all_subtasks),
@@ -1027,6 +1030,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         ),
         (Method::POST, "/api/tasks/:id/time", Rc::Task, Wr::Grows),
         (Method::GET, "/api/tasks/:id/time", Rc::Task, Wr::No),
+        (Method::DELETE, "/api/tasks/:id/time", Rc::Task, Wr::Exempt),
         (Method::POST, "/api/tasks/:id/subtasks", Rc::Task, Wr::Grows),
         (
             Method::DELETE,
@@ -18555,6 +18559,59 @@ async fn get_task_time(
     time_entries_response(db, &id, TimeEntriesFormat::of(&headers, &user))
 }
 
+/// Query of a bulk time entry delete.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct DeleteTimeQuery {
+    /// The kind of entry to delete: `pomodoro`, `stopwatch`, `short_break`, `long_break` or
+    /// `manual`. Required.
+    kind: Option<String>,
+}
+
+/// How many time entries a bulk delete removed.
+#[derive(serde::Serialize, ToSchema)]
+struct DeletedEntries {
+    /// How many entries the request deleted.
+    deleted: usize,
+}
+
+/// Deletes every time entry of one kind that the caller logged on a task and returns how many
+/// went. Each deleted entry writes its own `time_deleted` event on the task.
+#[utoipa::path(
+    delete,
+    path = "/api/tasks/{id}/time",
+    operation_id = "delete_task_time",
+    tag = "Time",
+    params(
+        ("id" = String, Path, description = "Task id"),
+        DeleteTimeQuery,
+    ),
+    responses(
+        (status = 200, description = "How many entries were deleted", body = DeletedEntries),
+        (status = 400, description = "A missing `kind`, or one that is not `pomodoro`, `stopwatch`, `short_break`, `long_break` or `manual`"),
+        (status = 404, description = "Task not found"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn delete_task_time(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteTimeQuery>,
+) -> Result<Json<DeletedEntries>, AppError> {
+    let db = &account;
+    let task = writable_task(db, &user, &id, "task not found")?;
+    let Some(kind) = query.kind.as_deref().and_then(EntryKind::parse) else {
+        return Err(AppError::bad_request(
+            "kind is required and must be pomodoro, stopwatch, short_break, long_break or manual",
+        ));
+    };
+    let deleted = db
+        .delete_task_entries_of_kind(&task, kind, user.actor())
+        .map_err(AppError::from)?;
+    Ok(Json(DeletedEntries { deleted }))
+}
+
 /// Returns a single time entry as JSON (powers the edit-entry dialog).
 #[utoipa::path(
     get,
@@ -32323,6 +32380,9 @@ the operations below add or edit them by hand. An entry carries `minutes` and `s
 timer entry keeps second precision.
 
 - `POST /api/tasks/{id}/time` logs 1 to 1440 minutes on a task, with an optional note.
+- `DELETE /api/tasks/{id}/time?kind=K` deletes every entry of kind `K` (`pomodoro`, `stopwatch`,
+  `short_break`, `long_break` or `manual`) that the caller logged on the task, and answers
+  `{"deleted": N}`.
 - `POST /api/time/manual` logs a `date` (`YYYY-MM-DD`) and a `from` and `to` time (`HH:MM` or
   `HH:MM:SS`, 24-hour) in the server's local timezone. A time in the future or a range under one
   minute is a 400.
@@ -32594,6 +32654,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         move_task,
         bulk_tasks,
         get_task_time,
+        delete_task_time,
         log_time,
         watch_task,
         set_checklist_item,
@@ -40758,6 +40819,141 @@ mod tests {
 
         let (status, _) = send(&fx, "PUT", &uri, Some(edit)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[must_use]
+    fn bulk_entry(task: &str, kind: EntryKind) -> NewTimeEntry<'_> {
+        NewTimeEntry {
+            task_id: Some(task),
+            started_at: "2026-10-29T10:00:00+00:00",
+            minutes: 5,
+            seconds: 300,
+            note: "",
+            kind,
+            interrupted: false,
+            interrupt_reason: None,
+            labels: &[],
+            created_by: "a",
+            activity_id: None,
+            role: None,
+            token_name: None,
+            parent_token: None,
+            role_id: None,
+            role_name: None,
+            cost_micros: None,
+            input_tokens: None,
+            output_tokens: None,
+        }
+    }
+
+    #[must_use]
+    fn kinds_on(fx: &Kf221Fixture, task: &str) -> Vec<String> {
+        let mut kinds: Vec<String> = fx
+            .db
+            .list_entries(task)
+            .expect("entries")
+            .into_iter()
+            .map(|entry| entry.kind)
+            .collect();
+        kinds.sort();
+        kinds
+    }
+
+    /// A bulk delete removes the caller's entries of the named kind on that task, counts them, and
+    /// leaves other kinds and other tasks alone.
+    #[tokio::test]
+    async fn task_time_bulk_delete_should_remove_only_that_kind_and_count_them() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let (_, other) = create_task_json(&fx, serde_json::json!({})).await;
+        let id = task["id"].as_str().expect("id");
+        let other_id = other["id"].as_str().expect("id");
+
+        // Seed two pomodoros and a manual entry on one task, and a pomodoro on another
+        for (on, kind) in [
+            (id, EntryKind::Pomodoro),
+            (id, EntryKind::Pomodoro),
+            (id, EntryKind::Manual),
+            (other_id, EntryKind::Pomodoro),
+        ] {
+            fx.db
+                .create_entry_full(&fx.user_id, bulk_entry(on, kind))
+                .expect("entry")
+                .expect("id");
+        }
+
+        // Delete the pomodoros and keep the other kind and the other task
+        let uri = format!("/api/tasks/{id}/time?kind=pomodoro");
+        let (status, body) = send(&fx, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(body, serde_json::json!({"deleted": 2}));
+        assert_eq!(kinds_on(&fx, id), [EntryKind::Manual.as_str()]);
+        assert_eq!(kinds_on(&fx, other_id), [EntryKind::Pomodoro.as_str()]);
+
+        // Each deletion writes its own event with the minutes before and after
+        let events: Vec<_> = fx
+            .db
+            .task(id)
+            .expect("read")
+            .expect("task")
+            .history
+            .into_iter()
+            .filter(|event| event.kind == HistoryKind::TimeDeleted)
+            .map(|event| (event.from, event.to))
+            .collect();
+        let pair = |from: &str, to: &str| (Some(from.to_string()), Some(to.to_string()));
+        assert_eq!(events, [pair("15m", "10m"), pair("10m", "5m")]);
+
+        // A second call finds nothing left to delete
+        let (status, body) = send(&fx, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).expect("json"),
+            serde_json::json!({"deleted": 0})
+        );
+    }
+
+    /// A kind that is missing, empty or not one of the five is a 400 that deletes nothing.
+    #[tokio::test]
+    async fn task_time_bulk_delete_should_refuse_an_unknown_kind() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let id = task["id"].as_str().expect("id");
+        fx.db
+            .create_entry_full(&fx.user_id, bulk_entry(id, EntryKind::Pomodoro))
+            .expect("entry")
+            .expect("id");
+        for query in ["", "?kind=", "?kind=nap", "?kind=Pomodoro"] {
+            let uri = format!("/api/tasks/{id}/time{query}");
+            let (status, body) = send(&fx, "DELETE", &uri, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        }
+        assert_eq!(kinds_on(&fx, id), [EntryKind::Pomodoro.as_str()]);
+    }
+
+    /// Another account's task, or none, answers 404 and keeps the other account's entries.
+    #[tokio::test]
+    async fn task_time_bulk_delete_should_hide_another_accounts_task() {
+        let (_dir, fx) = kf221_fixture();
+        let other = fx.db.create_user("guest").expect("user");
+        let board = fx.db.create_board(&other, "Theirs").expect("board");
+        let column = fx.db.create_column(&board, "Todo", None).expect("column");
+        let theirs = fx
+            .db
+            .create_task(&column, None, "secret", 1, None)
+            .expect("task");
+        fx.db
+            .create_entry_full(&other, bulk_entry(&theirs, EntryKind::Pomodoro))
+            .expect("entry")
+            .expect("id");
+        for id in [theirs.as_str(), "no-such-task"] {
+            let uri = format!("/api/tasks/{id}/time?kind=pomodoro");
+            let (status, body) = send(&fx, "DELETE", &uri, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert!(body.contains("task not found"), "{body}");
+        }
+        assert_eq!(kinds_on(&fx, &theirs), [EntryKind::Pomodoro.as_str()]);
     }
 
     /// A task-less short break with a break activity appears in the timer log and adds its minutes

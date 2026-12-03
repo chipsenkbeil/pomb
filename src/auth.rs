@@ -955,6 +955,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     (Method::GET, "/api/tasks/:id/time", Permission::TimeRead),
     (Method::POST, "/api/tasks/:id/time", Permission::TimeWrite),
     (
+        Method::DELETE,
+        "/api/tasks/:id/time",
+        Permission::TimeDelete,
+    ),
+    (
         Method::POST,
         "/api/tasks/:id/subtasks",
         Permission::SubtasksEdit,
@@ -2558,6 +2563,7 @@ mod tests {
         ),
         (Method::PUT, "/api/time/entries/:id", AuthScope::Admin),
         (Method::DELETE, "/api/time/entries/:id", AuthScope::Admin),
+        (Method::DELETE, "/api/tasks/:id/time", AuthScope::Admin),
         (Method::POST, "/api/time/manual", AuthScope::Work),
         (Method::POST, "/api/timer/start", AuthScope::Work),
         (Method::POST, "/api/timer/stop", AuthScope::Work),

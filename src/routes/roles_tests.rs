@@ -398,6 +398,38 @@ async fn a_member_should_see_only_the_time_it_logged_itself() {
     assert_eq!((total(&fx.alice), total(&fx.bob)), (12, 5));
 }
 
+#[tokio::test]
+async fn a_bulk_time_delete_should_remove_only_the_entries_the_caller_logged() {
+    let fx = Fixture::new();
+    let uri = fx.fill("/api/tasks/{task}/time");
+    for (who, minutes) in [(OWNER, 7), (MEMBER, 5)] {
+        let logged = fx
+            .send(who, "POST", &uri, Some(json!({"minutes": minutes})))
+            .await;
+        assert!(logged.status.is_success(), "{}", logged.body);
+    }
+    let minutes_of = |account: &AccountId| {
+        fx.db
+            .account(account)
+            .needing(BoardRole::Viewer)
+            .list_entries(&fx.task)
+            .expect("entries")
+            .iter()
+            .map(|entry| entry.minutes)
+            .collect::<Vec<_>>()
+    };
+
+    let uri = format!("{uri}?kind=manual");
+    let member = fx.send(MEMBER, "DELETE", &uri, None).await;
+    assert_eq!(member.status, StatusCode::OK, "{}", member.body);
+    assert_eq!(member.body, json!({"deleted": 1}));
+    assert_eq!(minutes_of(&fx.alice), [7]);
+
+    let owner = fx.send(OWNER, "DELETE", &uri, None).await;
+    assert_eq!(owner.body, json!({"deleted": 1}));
+    assert!(minutes_of(&fx.alice).is_empty());
+}
+
 #[test]
 fn account_db_should_refuse_a_time_entry_by_a_viewer_and_a_stranger() {
     let fx = Fixture::new();
@@ -1498,6 +1530,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 200, 200],
     ),
     (
+        Method::DELETE,
+        "/api/tasks/:id/time",
+        BoardRole::Member,
+        [200, 200, 403],
+    ),
+    (
         Method::POST,
         "/api/tasks/:id/subtasks",
         BoardRole::Member,
@@ -2327,6 +2365,9 @@ async fn status_as(
     };
     if *method == Method::DELETE && pattern == "/api/boards/:id/members" {
         target.push_str(&format!("?username={}", fx.b_ids.handle));
+    }
+    if *method == Method::DELETE && pattern == "/api/tasks/:id/time" {
+        target.push_str("?kind=manual");
     }
     let cookie = match caller {
         Some(BoardRole::Owner) => &fx.a_cookie,
