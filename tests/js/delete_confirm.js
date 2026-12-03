@@ -23,7 +23,7 @@ function cardIn(columnId) {
 
 var plain = 'Delete "Ship it"?';
 check('a done column warns', deleteConfirmMessage('Ship it', cardIn('finished')),
-  plain + ' Deleted tasks are removed permanently.');
+  plain + ' It stays in the Recycle bin for 30 days.');
 check('another column keeps the plain confirm', deleteConfirmMessage('Ship it', cardIn('todo')), plain);
 check('a column named Done that is not a done column keeps the plain confirm',
   deleteConfirmMessage('Ship it', cardIn('Done')), plain);

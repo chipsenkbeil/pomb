@@ -2283,7 +2283,7 @@
       '.columnHeader[data-column-id="' + cssEscape(list.dataset.columnId) + '"]') : null;
     var message = 'Delete "' + name + '"?';
     if (header && header.dataset.isDone === '1') {
-      message += ' Deleted tasks are removed permanently.';
+      message += ' It stays in the Recycle bin for 30 days.';
     }
     return message;
   }
