@@ -20540,9 +20540,132 @@
       .then(function (page) { if (page) Notifications.setUnread(page.unread); });
   }
 
+  const archivedBoardMatches = (boards, query) => {
+    const q = String(query || '').trim().toLowerCase();
+    return (boards || []).filter((b) => b.archived === true && (q === '' || String(b.name || '').toLowerCase().indexOf(q) !== -1));
+  };
+
+  const unarchiveRequest = (id) => ({
+    url: '/api/boards/' + encodeURIComponent(id) + '/config',
+    method: 'PUT',
+    body: { archived: false },
+  });
+
+  const addToBoardsList = (b) => {
+    const all = document.getElementById('bs-all');
+    if (!all) return;
+    const li = document.createElement('li');
+    li.className = 'bs-item';
+    li.setAttribute('data-board-id', b.id);
+    li.setAttribute('data-board-name', b.name);
+    const a = document.createElement('a');
+    a.href = '/b/' + encodeURIComponent(b.id);
+    a.textContent = b.name;
+    li.appendChild(a);
+    all.appendChild(li);
+  };
+
+  const initArchivedPanel = (dropdown) => {
+    const link = dropdown.querySelector('.bs-archived');
+    const panel = document.getElementById('bs-archived-panel');
+    const back = document.getElementById('bs-archived-back');
+    const search = document.getElementById('bs-archived-search');
+    const list = document.getElementById('bs-archived-list');
+    const empty = document.getElementById('bs-archived-empty');
+    const error = document.getElementById('bs-archived-error');
+    if (!link || !panel || !back || !search || !list || !empty || !error) return () => {};
+    const mainParts = dropdown.querySelectorAll('.bs-search-row, #bs-all, .bs-archived, .bs-create');
+    let boards = [];
+    let loads = 0;
+
+    const fail = (text) => {
+      error.textContent = text;
+      error.hidden = false;
+    };
+
+    const unarchive = (b, btn) => {
+      const req = unarchiveRequest(b.id);
+      error.hidden = true;
+      btn.disabled = true;
+      apiJson(req.url, req.method, req.body)
+        .then((res) => {
+          if (!res.ok) {
+            btn.disabled = false;
+            return refusalMessage(res).then((message) => fail('Could not unarchive board. ' + message));
+          }
+          boards = boards.filter((x) => x.id !== b.id);
+          addToBoardsList(b);
+          render();
+        })
+        .catch(() => {
+          btn.disabled = false;
+          fail('Could not unarchive board.');
+        });
+    };
+
+    const render = () => {
+      const shown = archivedBoardMatches(boards, search.value);
+      list.textContent = '';
+      shown.forEach((b) => {
+        const li = document.createElement('li');
+        li.className = 'bs-archived-item';
+        const a = document.createElement('a');
+        a.href = '/b/' + encodeURIComponent(b.id);
+        a.textContent = b.name;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'bs-unarchive';
+        btn.textContent = 'Unarchive';
+        btn.addEventListener('click', () => unarchive(b, btn));
+        li.appendChild(a);
+        li.appendChild(btn);
+        list.appendChild(li);
+      });
+      empty.hidden = shown.length !== 0;
+    };
+
+    const load = () => {
+      const seq = ++loads;
+      apiJson('/api/boards?include_archived=true', 'GET')
+        .then((res) => (seq === loads ? jsonIfJson(res) : undefined))
+        .then((body) => {
+          if (seq !== loads) return;
+          if (!Array.isArray(body)) return fail('Could not load archived boards.');
+          boards = body;
+          render();
+        })
+        .catch(() => {
+          if (seq === loads) fail('Could not load archived boards.');
+        });
+    };
+
+    const reset = () => {
+      loads++;
+      panel.hidden = true;
+      mainParts.forEach((el) => { el.hidden = false; });
+    };
+
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      mainParts.forEach((el) => { el.hidden = true; });
+      panel.hidden = false;
+      search.value = '';
+      error.hidden = true;
+      boards = [];
+      list.textContent = '';
+      empty.hidden = true;
+      load();
+    });
+
+    back.addEventListener('click', reset);
+    search.addEventListener('input', render);
+    return reset;
+  };
+
   function initBoardsDropdown() {
     var dropdown = document.getElementById('boards-dropdown');
     if (!dropdown) return;
+    const resetArchivedPanel = initArchivedPanel(dropdown);
     // Boards dropdown toggle (light menu, KanbanFlow parity)
     var dropdownBtn = document.getElementById('boards-dropdown-btn');
     
@@ -20556,6 +20679,7 @@
     
     function closeDropdown() {
       dropdown.hidden = true;
+      resetArchivedPanel();
       // Set aria-expanded attribute for accessibility
       if (dropdownBtn) {
         dropdownBtn.setAttribute('aria-expanded', 'false');

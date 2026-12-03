@@ -19,6 +19,15 @@
           {% endfor %}
         </ul>
         <a href="/boards/archived" class="bs-archived">View archived boards</a>
+        <div class="bs-archived-panel" id="bs-archived-panel" hidden>
+          <div class="bs-archived-head">
+            <button type="button" class="bs-archived-back" id="bs-archived-back" aria-label="Back to boards">&larr;</button>
+            <input type="search" id="bs-archived-search" class="bs-search" placeholder="Search archived boards" aria-label="Search archived boards" autocomplete="off">
+          </div>
+          <ul id="bs-archived-list" class="bs-list" aria-label="Archived boards"></ul>
+          <p class="bs-archived-error" id="bs-archived-error" role="alert" hidden></p>
+          <p class="bs-archived-empty" id="bs-archived-empty" hidden>No archived boards.</p>
+        </div>
         <div class="bs-create"><a href="/boards/new" class="bs-create-btn">Create board</a></div>
       </div>
     </div>

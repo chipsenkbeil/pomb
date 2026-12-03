@@ -7339,6 +7339,34 @@ body:has(> .board-layout > main.board-wrap:not([hidden])) > .board-layout {
   font-size: 14px; line-height: 16px; font-style: italic; color: var(--kf-ink-muted); text-decoration: none;
 }
 .bs-archived:hover { text-decoration: underline; }
+.bs-archived-panel[hidden] { display: none; }
+.bs-archived-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; }
+.bs-archived-back {
+  flex: none; height: 30px; padding: 0 8px; border: 1px solid var(--bshell-edge); border-radius: 2px;
+  background: var(--surface-white); color: var(--kf-ink-muted); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.bs-archived-back:hover { background: var(--hover-faint); }
+.bs-archived-item {
+  display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--kf-divider); font-size: 12px;
+}
+.bs-archived-item:hover { background: var(--hover-faint); }
+.bs-archived-item a {
+  flex: 1; min-width: 0; padding: 10px 0; font-size: 16px; line-height: 19px; color: var(--kf-ink-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none;
+}
+.bs-unarchive {
+  flex: none; padding: 4px 8px; border: 1px solid var(--bshell-edge); border-radius: 3px;
+  background: var(--surface-white); color: var(--text-dark); font-size: 12px; cursor: pointer;
+}
+.bs-unarchive:disabled { opacity: 0.5; cursor: default; }
+.bs-archived-empty { margin: 0; padding: 10px 12px; font-size: 14px; font-style: italic; color: var(--kf-ink-muted); }
+.bs-archived-error { margin: 0; padding: 8px 12px; font-size: 13px; color: var(--kf-danger); }
+.bs-archived-error[hidden], .bs-archived-empty[hidden] { display: none; }
+body.dark .boards-dropdown .bs-archived-back,
+body.dark .boards-dropdown .bs-unarchive { background: #3a3a3a; border-color: #555555; color: #eeeeee; }
+body.dark .boards-dropdown .bs-archived-item a,
+body.dark .boards-dropdown .bs-archived-empty { color: #cccccc; }
 .bs-create { padding: 8px 10px; border-top: 3px solid var(--bshell-edge); border-radius: 0 0 2px 2px; }
 .bs-create-btn {
   display: block; box-sizing: border-box; padding: 7px 12px;
