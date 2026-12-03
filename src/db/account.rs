@@ -439,10 +439,10 @@ impl LinkReads {
     }
 
     /// Returns whether column `id` sits on a board of the account that lies outside the token's
-    /// set.
+    /// set. A column that no longer exists counts as outside it.
     fn column_outside_set(&mut self, id: &str) -> DbResult<bool> {
         let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, id)? else {
-            return Ok(false);
+            return Ok(true);
         };
         Ok(!self.access.allows(&column.board_id)
             && role_in(&self.txn, &self.account, &column.board_id)?.is_some())

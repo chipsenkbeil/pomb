@@ -13153,6 +13153,77 @@ async fn a_restricted_token_should_not_read_the_names_of_a_board_outside_its_set
 }
 
 #[tokio::test]
+async fn a_restricted_token_should_not_read_the_columns_of_a_deleted_board() {
+    // Build a second board whose column the task visits
+    let (_dir, fx) = fixture();
+    let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let hidden = board["id"].as_str().expect("board id").to_string();
+    let body = json!({"board_id": hidden, "name": "SecretColumn"});
+    let (_, column) = call(&fx, "POST", "/api/columns", Some(body)).await;
+    let secret = column["id"].as_str().expect("column id").to_string();
+    let task = create(&fx, json!({"column_id": secret, "name": "Traveller"})).await;
+
+    // Move the task through the hidden column and back, then delete that board
+    for target in [&fx.col_todo, &secret, &fx.col_todo] {
+        let moved = json!({"column_id": target, "position": 0});
+        let uri = format!("/api/tasks/{task}/move?force=true");
+        let (status, text) = call(&fx, "POST", &uri, Some(moved)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    let (status, text) = call(&fx, "DELETE", &format!("/api/boards/{hidden}"), None).await;
+    assert!(status.is_success(), "{text}");
+
+    // Read the history and the events as a token limited to the visible board
+    let (mut record, limited) = new_api_token_record(&fx.user_id, "limited", AuthScope::Read, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = |uri: String| {
+        let limited = limited.clone();
+        let fx = &fx;
+        async move {
+            let (status, text) = request(fx, As::Bearer(&limited), "GET", &uri, None, false).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            text
+        }
+    };
+    let view = bearer(format!("/api/tasks/{task}/history-view")).await;
+    let export = bearer(format!("/api/tasks/{task}/history-export?all=1")).await;
+    let events = bearer(format!(
+        "/api/boards/{}/events/wait?after=0&timeout=0",
+        fx.board_id
+    ))
+    .await;
+    assert!(events.contains(&task), "{events}");
+    for text in [&view, &export, &events] {
+        assert!(!text.contains("SecretColumn"), "{text}");
+        assert!(!text.contains(&secret), "{text}");
+    }
+    for text in [&view, &export] {
+        assert!(text.contains("Moved from another board"), "{text}");
+    }
+
+    // Read the board archive as the same limited token
+    let request = axum::http::Request::builder()
+        .uri(format!("/api/boards/{}/archive", fx.board_id))
+        .header("authorization", format!("Bearer {limited}"))
+        .body(axum::body::Body::empty())
+        .expect("request");
+    let response = fx.app.clone().oneshot(request).await.expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK);
+    let gzipped = axum::body::to_bytes(response.into_body(), 16 << 20)
+        .await
+        .expect("body");
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(&gzipped[..])
+        .read_to_end(&mut tar)
+        .expect("valid gzip");
+    let text = String::from_utf8_lossy(&tar);
+    assert!(text.contains("Moved from another board"), "{text}");
+    assert!(!text.contains("SecretColumn"), "{text}");
+    assert!(!text.contains(&secret), "{text}");
+}
+
+#[tokio::test]
 async fn a_restricted_token_archive_should_not_hold_the_names_of_a_board_outside_its_set() {
     let (_dir, fx) = fixture();
     let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;

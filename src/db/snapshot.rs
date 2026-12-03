@@ -207,13 +207,14 @@ impl BoardSnapshot {
         link_event_target(event).map_or(Ok(true), |target| self.shows_link(target))
     }
 
-    /// Returns whether column `id` sits on a board of the account outside the token's set.
+    /// Returns whether column `id` sits on a board of the account outside the token's set. A
+    /// column that no longer exists counts as outside it.
     fn column_outside_set(&self, id: &str) -> DbResult<bool> {
         if matches!(self.boards, BoardAccess::All) {
             return Ok(false);
         }
         let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, id)? else {
-            return Ok(false);
+            return Ok(true);
         };
         Ok(!self.boards.allows(&column.board_id)
             && owned_board_in(&self.txn, &self.account, &column.board_id)?.is_some())
