@@ -9619,9 +9619,10 @@
   }
 
   var SHORTCUT_DIALOGS = '.dlg-overlay:not([hidden]), .addTask-overlay:not([hidden])';
+  const BOARD_SHORTCUT_BLOCKERS = SHORTCUT_DIALOGS + ', .filter-panel:not([hidden])';
 
   function timerShortcut(shift) {
-    if (document.querySelector(SHORTCUT_DIALOGS)) return false;
+    if (document.querySelector(BOARD_SHORTCUT_BLOCKERS)) return false;
     if (shift) {
       if (!document.getElementById('timer-select-pill')) return false;
       TimerUI.beginSelect();
@@ -9641,7 +9642,7 @@
       }
       clearColumnHints();
     }
-    if (document.querySelector(SHORTCUT_DIALOGS + ', .menu-floating:not([hidden])')) {
+    if (document.querySelector(BOARD_SHORTCUT_BLOCKERS + ', .menu-floating:not([hidden])')) {
       return false;
     }
     if (!boardLetter(key)) return false;

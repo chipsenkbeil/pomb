@@ -13,6 +13,7 @@ var focused = [];
 var els = {};
 var addButtons = [];
 var floatingOpen = false;
+let panelOpen = false;
 var BoardChrome = {
   openFilter: function () { calls.push('filter'); return true; },
   openReports: function () { calls.push('reports'); return true; },
@@ -42,7 +43,10 @@ var document = {
     return { className: '', textContent: '', remove: function () { this.parent.children.splice(this.parent.children.indexOf(this), 1); } };
   },
   querySelectorAll: function (sel) { return /columnHeader-add/.test(sel) ? addButtons : []; },
-  querySelector: function (sel) { return /dlg-overlay/.test(sel) && floatingOpen ? {} : null; },
+  querySelector: function (sel) {
+    const open = (/dlg-overlay/.test(sel) && floatingOpen) || (/filter-panel/.test(sel) && panelOpen);
+    return open ? {} : null;
+  },
   getElementById: function (id) { return els[id] || null; },
   activeElement: null,
 };
@@ -109,6 +113,21 @@ calls.length = 0;
 floatingOpen = true;
 check('keys are ignored while a dialog is open', [press('f').handled, press('s').handled, calls], [false, false, []]);
 floatingOpen = false;
+
+calls.length = 0;
+clicks.length = 0;
+addButtons.length = 0;
+for (let p = 1; p <= 3; p++) addButtons.push(makeAdd('col' + p));
+els['timer-select-pill'] = {};
+panelOpen = true;
+const panelKeys = [timerShortcut(false), timerShortcut(true), press('a').handled, press('f').handled];
+check('panel_blocks_board_keys: T, Shift+T, A and F do nothing while the filter panel is open', [panelKeys, calls, hintTexts()], [[false, false, false, false], [], []]);
+panelOpen = false;
+check('panel_closed_keys_work: A, F and T work again once the filter panel closes', [press('a').handled, press('f').handled, timerShortcut(false), calls], [true, true, true, ['filter', 'toggle']]);
+press('x');
+delete els['timer-select-pill'];
+addButtons.length = 0;
+calls.length = 0;
 delete els['help-dialog'];
 check('h does nothing on a page without the help dialog', press('h').handled, false);
 els['boards-dropdown'] = { hidden: true };
