@@ -119,6 +119,7 @@ Lost every passkey:
 #[derive(Parser)]
 #[command(
     name = "pomb",
+    version,
     about = "Pomb: a self-hosted kanban board with pomodoro time tracking",
     after_long_help = AFTER_LONG_HELP
 )]
