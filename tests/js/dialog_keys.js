@@ -41,8 +41,11 @@ var TimerUI = {
 var ManualTime = { open: function () { calls.push('manual-time'); } };
 function reportsMenuKey() { return false; }
 function closeModal() { calls.push('close'); }
-function clearColumnHints() {}
-function pickColumnHint() {}
+const clearColumnHints = () => {
+  calls.push('clear-hints');
+  columnKeyHints = [];
+};
+const pickColumnHint = () => { calls.push('pick-hint'); };
 function handleEscape() { calls.push('escape'); }
 function openReportsMenu() { calls.push('reports'); }
 function modalTaskId() { return 't1'; }
@@ -81,5 +84,20 @@ check('v opens the move dialog once the dialog closes', press('v'), ['move']);
 check('Delete deletes the task once the dialog closes', press('Delete'), ['delete']);
 check('? opens the shortcuts once the dialog closes', press('?'), ['shortcuts']);
 check('t opens the timer menu once the dialog closes', press('t'), ['timer-menu']);
+
+const click = () => {
+  calls.length = 0;
+  listeners.click({ target: { closest: () => null } });
+  return calls.slice();
+};
+
+modalOpen = false;
+columnKeyHints = [{}];
+check('click_clears_hints: a click clears the column hints', click(), ['clear-hints']);
+check('click_clears_hints: the hints are gone after the click', columnKeyHints.length, 0);
+
+columnKeyHints = [{}];
+click();
+check('digit_after_dialog_adds_nothing: a digit after the click picks no column', press('3'), ['board-3']);
 
 finish();

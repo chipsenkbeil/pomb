@@ -9696,6 +9696,7 @@
   });
 
   document.addEventListener('click', function (e) {
+    clearColumnHints();
     if (e.target.closest && e.target.closest('#shortcuts-print')) window.print();
   });
 

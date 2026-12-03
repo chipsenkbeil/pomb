@@ -20,6 +20,7 @@ var dialog = { querySelectorAll: function () { return panels; } };
 var listeners = {};
 var printed = 0;
 var window = { print: function () { printed++; } };
+const clearColumnHints = () => {};
 var document = {
   addEventListener: function (type, fn) { listeners[type] = fn; },
   querySelector: function (sel) {
