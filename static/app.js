@@ -6586,7 +6586,7 @@
         var colorOptions = [['', 'Board default']].concat(colors.map(function (c) {
           return [c.id, c.label || c.standard_name];
         }));
-        var color = dialogSelect(dialog, 'Colour', colorOptions, '');
+        var color = dialogSelect(dialog, 'Color', colorOptions, '');
         var chosen = [];
         var members = document.createElement('div');
         members.className = 'dlg-field';
