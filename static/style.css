@@ -1926,6 +1926,7 @@ body.dark .task-list::-webkit-scrollbar-thumb { background-color: #777777; }
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
+  margin: 2px 8px 5px 0;
   white-space: nowrap;
   line-height: 1;
 }
