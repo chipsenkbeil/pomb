@@ -19185,13 +19185,16 @@
       this.openedFold = null;
       this.removeFolds();
       if (this.foldMode() !== this.FOLD_MODE.COLLAPSE || !this.isFiltering()) return;
+      const self = this;
       document.querySelectorAll('.task-list').forEach(function (list) {
         var run = [];
         var flush = function () {
           if (!run.length) return;
-          var row = document.createElement('div');
+          var row = document.createElement('button');
+          row.type = 'button';
           row.className = 'filter-fold';
           row.textContent = run.length + ' other card' + (run.length === 1 ? '' : 's');
+          row.addEventListener('click', () => self.openFold(row));
           row._run = run;
           row._list = list;
           list.insertBefore(row, run[0]);

@@ -80,8 +80,16 @@ function load() {
   const document = {
     getElementById: (id) => els[id] || null,
     querySelector: (sel) => (sel === 'input[name="f-fold"]:checked' ? { value: 'hide' } : null),
-    createElement: () => {
-      const row = { className: '', style: {}, textContent: '' };
+    createElement: (tag) => {
+      const handlers = {};
+      const row = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        style: {},
+        textContent: '',
+        handlers,
+        addEventListener: (type, fn) => { handlers[type] = fn; },
+      };
       row.remove = () => { list.children.splice(list.children.indexOf(row), 1); };
       row.getBoundingClientRect = () => rect(row);
       return row;
@@ -217,6 +225,20 @@ t.page.chrome.foldDragOver(t.away);
 t.page.chrome.openUnderPointer();
 t.page.tick(1000);
 check('fold_should_stay_closed_with_no_fold_under_the_pointer', isOpen(t.fold), false);
+
+t = folded();
+check('fold_row_should_be_a_button', [t.fold.tagName, t.fold.type], ['BUTTON', 'button']);
+
+t = folded();
+t.fold.handlers.click();
+check('fold_click_should_open_the_row', [isOpen(t.fold), t.page.chrome.openedFold === t.fold], [true, true]);
+check('fold_click_should_open_the_row shows the run', t.fold._run.map((el) => el.style.display), t.fold._run.map(() => ''));
+
+t = folded();
+t.fold.handlers.click();
+t.page.chrome.filterOnEpic('7');
+const refolded = t.page.list.children.find((el) => el.className === 'filter-fold');
+check('fold_click_should_refold_on_next_filter', [t.page.chrome.openedFold, t.page.list.children.includes(t.fold), refolded.style.display, refolded._run.map((el) => el.style.display)], [null, false, undefined, refolded._run.map(() => 'none')]);
 
 const withVisible = (...shown) => {
   const page = load();

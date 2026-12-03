@@ -82,7 +82,7 @@ function load(sessionStorage, localStorage) {
       return [];
     },
     createElement: function () {
-      var row = { className: '', style: {}, textContent: '', classList: classSet([]) };
+      var row = { className: '', style: {}, textContent: '', classList: classSet([]), addEventListener: () => {} };
       row.remove = function () { list.children.splice(list.children.indexOf(row), 1); };
       row.closest = function (sel) { return sel === '.filter-fold' ? row : null; };
       return row;

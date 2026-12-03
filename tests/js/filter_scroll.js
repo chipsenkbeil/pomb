@@ -82,7 +82,7 @@ function load() {
     getElementById: (id) => els[id] || null,
     querySelector: (sel) => (sel === 'input[name="f-fold"]:checked' ? { value: 'hide' } : null),
     createElement: () => {
-      const row = { className: '', style: {}, textContent: '' };
+      const row = { className: '', style: {}, textContent: '', addEventListener: () => {} };
       row.remove = () => { list.children.splice(list.children.indexOf(row), 1); };
       row.getBoundingClientRect = () => rect(row);
       return row;

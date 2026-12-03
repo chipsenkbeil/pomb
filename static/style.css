@@ -10260,14 +10260,17 @@ body.dark .tm-mention-pop button:hover, body.dark .tm-mention-pop button[aria-se
 
 .filter-fold {
   box-sizing: border-box;
+  width: 100%;
   margin: 0 0 6px;
   padding: 5px 8px;
   border: 1px dashed var(--btn-border);
   border-radius: 3px;
   background: var(--clear);
   color: var(--muted);
+  font: inherit;
   font-size: 12px;
   text-align: center;
+  cursor: pointer;
 }
 
 .filter-fold-switch {
