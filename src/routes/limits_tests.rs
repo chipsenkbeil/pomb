@@ -5331,6 +5331,67 @@ async fn stalled_send_should_free_its_slot() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn paced_out_body_should_report_its_error() {
+    // Take a download body and leave it unread
+    let fx = Fixture::multi();
+    let uri = Transfer::Download.uri(&fx, 1024 * 1024);
+    let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    assert!(!body.is_end_stream(), "a fresh body already ended");
+
+    // Let the limit pass with no poll
+    pass(Duration::from_secs(SEND_SECS)).await;
+
+    // Check the body ends only after its error goes out
+    assert!(!body.is_end_stream(), "ended before its error went out");
+    let late = next_chunk(&mut body).await;
+    assert!(matches!(late, Some(Err(_))), "{late:?}");
+    assert!(body.is_end_stream(), "still open after its error");
+}
+
+#[tokio::test(start_paused = true)]
+async fn complete_body_should_report_its_end() {
+    // Open a short download
+    let fx = Fixture::multi();
+    let uri = Transfer::Download.uri(&fx, 1024);
+    let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+    let mut body = response.into_body();
+
+    // Read the body to its end
+    while let Some(chunk) = next_chunk(&mut body).await {
+        chunk.expect("chunk");
+    }
+
+    // Check the sent body reports its end
+    assert!(body.is_end_stream(), "a sent body still open");
+}
+
+#[tokio::test(start_paused = true)]
+async fn finished_body_should_stay_ended_after_the_limit() {
+    // Send every byte of a short download
+    let fx = Fixture::multi();
+    let uri = Transfer::Download.uri(&fx, 1024);
+    let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+    let mut body = response.into_body();
+    let mut taken = 0;
+    while taken < 1024 {
+        let chunk = next_chunk(&mut body).await;
+        taken += chunk
+            .expect("ended early")
+            .unwrap_or_else(|error| panic!("failed: {error}"));
+    }
+
+    // Let the limit pass with no poll
+    pass(Duration::from_secs(SEND_SECS + 1)).await;
+
+    // Check the finished body still ends cleanly
+    assert!(body.is_end_stream(), "failed a finished send");
+    let end = next_chunk(&mut body).await;
+    assert!(end.is_none(), "{end:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn idle_send_after_a_fast_start_should_free_its_slot() {
     const LENGTH_BYTES: usize = 10 * 1024 * 1024;
     const FAST_START_BYTES: usize = 8 * 1024 * 1024;

@@ -178,6 +178,8 @@ struct Clock<T> {
     payload: Option<T>,
     /// Whether a limit passed, so the rest was dropped and the slot freed.
     failed: bool,
+    /// Whether the last byte went out, after which no limit applies.
+    finished: bool,
 }
 
 impl<T> Clock<T> {
@@ -190,6 +192,9 @@ impl<T> Clock<T> {
 
     /// Fails the send and frees its slot when a limit passed by `now`.
     fn expire(&mut self, now: Instant) {
+        if self.finished {
+            return;
+        }
         let stalled = now.saturating_duration_since(self.last) >= Duration::from_secs(SEND_SECS);
         let elapsed = now.saturating_duration_since(self.start);
         let slow = elapsed >= Duration::from_secs(SEND_SECS) && elapsed > self.pace_allowance();
@@ -236,6 +241,7 @@ where
             slot,
             payload: Some(payload),
             failed: false,
+            finished: false,
         }));
         let (ended, over) = oneshot::channel();
         tokio::spawn(Self::watch(Arc::downgrade(&clock), over));
@@ -254,7 +260,7 @@ where
             };
             let wake = {
                 let clock = lock(&shared);
-                if clock.failed {
+                if clock.failed || clock.finished {
                     return;
                 }
                 clock.next_check()
@@ -300,9 +306,11 @@ where
         clock.last = Instant::now();
     }
 
-    /// Frees the slot, once the last byte went out.
+    /// Frees the slot and ends the limits, once the last byte went out.
     pub(crate) fn finish(&self) {
-        lock(&self.clock).slot = None;
+        let mut clock = lock(&self.clock);
+        clock.slot = None;
+        clock.finished = true;
     }
 }
 
@@ -431,7 +439,7 @@ impl HttpBody for SlotBody {
             || self
                 .pace
                 .peek(|sending| matches!(sending, Sending::Done))
-                .unwrap_or(true)
+                .unwrap_or(false)
     }
 
     fn size_hint(&self) -> SizeHint {
