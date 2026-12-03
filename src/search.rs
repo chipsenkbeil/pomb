@@ -407,6 +407,16 @@ impl Query {
                 .any(|word| !word.negated && word.id_chars().is_some())
     }
 
+    /// Returns whether a bare hex word of the query starts the card `id`.
+    #[must_use]
+    pub fn names_card(&self, id: &str) -> bool {
+        !self.narrowed
+            && self
+                .words
+                .iter()
+                .any(|word| !word.negated && word.matches_id(id))
+    }
+
     /// Starts reading the account for the ids the bare hex words start, with every word
     /// unclaimed.
     pub fn begin_id_claims(&mut self) {

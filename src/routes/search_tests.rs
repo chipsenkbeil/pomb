@@ -817,6 +817,50 @@ async fn search_should_rank_a_bare_hex_word_that_matches_an_id_above_text() {
 }
 
 #[tokio::test]
+async fn bare_id_word_should_find_its_card_when_the_deadline_has_passed() {
+    let Seeded { fx, plans, .. } = seeded().await;
+    let columns = fx.db.list_columns(&plans).expect("columns");
+    let id = fx
+        .task(json!({"column_id": columns[2].id, "name": "Quiet card"}))
+        .await;
+    let account = fx.db.account(&fx.admin);
+    let terms = Query::parse(&id[..8]).expect("a query");
+    let page = run_search(&account, &terms, 25, 0, Duration::ZERO)
+        .ok()
+        .expect("a page");
+    assert!(page.truncated);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].task_id, id);
+}
+
+#[tokio::test]
+async fn bare_id_word_should_rank_its_card_first_among_text_matches() {
+    let Seeded { fx, plans, ops } = seeded().await;
+    let plan_columns = fx.db.list_columns(&plans).expect("columns");
+    let ops_columns = fx.db.list_columns(&ops).expect("columns");
+    let id = fx
+        .task(json!({"column_id": ops_columns[0].id, "name": "Quiet card"}))
+        .await;
+    let word = id[..8].to_string();
+    fx.task(json!({"column_id": plan_columns[0].id, "name": format!("Notes {word}")}))
+        .await;
+    let account = fx.db.account(&fx.admin);
+    let terms = Query::parse(&word).expect("a query");
+    let page = run_search(
+        &account,
+        &terms,
+        25,
+        0,
+        Duration::from_secs(SEARCH_BUDGET_SECS),
+    )
+    .ok()
+    .expect("a page");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].task_id, id);
+    assert!(!page.truncated);
+}
+
+#[tokio::test]
 async fn search_should_skip_the_id_match_under_in() {
     let Seeded { fx, plans, .. } = seeded().await;
     let columns = fx.db.list_columns(&plans).expect("columns");

@@ -9768,6 +9768,10 @@ fn run_search(
         None
     };
     let terms = claimed.as_ref().unwrap_or(terms);
+    let mut named = HashSet::new();
+    if claimed.is_some() {
+        truncated = collect_named_cards(account, &boards, terms, &mut hits, &mut named)?;
+    }
     'boards: for board in &boards {
         let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
             continue;
@@ -9779,6 +9783,9 @@ fn run_search(
             snapshot.swimlanes().map_err(AppError::from)?,
         );
         for id in snapshot.task_ids().map_err(AppError::from)? {
+            if named.contains(&id) {
+                continue;
+            }
             if std::time::Instant::now() >= deadline {
                 truncated = true;
                 break 'boards;
@@ -9808,6 +9815,50 @@ fn run_search(
         truncated,
         next_cursor,
     })
+}
+
+/// Adds to `hits` every card whose id a bare hex word of `terms` starts, and its id to `named`.
+/// The text scan of one such card gets a fresh budget, so the card is found however much of the
+/// search budget the id reads spent. Returns `true` when a card's text ran out of that budget.
+fn collect_named_cards(
+    account: &AccountDb,
+    boards: &[BoardRow],
+    terms: &search::Query,
+    hits: &mut Vec<search::Hit>,
+    named: &mut HashSet<String>,
+) -> Result<bool, AppError> {
+    let mut timed_out = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(SEARCH_BUDGET_SECS);
+    for board in boards {
+        let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
+            continue;
+        };
+        let mut view = None;
+        for id in snapshot.task_ids().map_err(AppError::from)? {
+            if !terms.names_card(&id) {
+                continue;
+            }
+            named.insert(id.clone());
+            let Some(task) = snapshot.task(&id).map_err(AppError::from)? else {
+                continue;
+            };
+            if view.is_none() {
+                view = Some(search::BoardView::new(
+                    board,
+                    snapshot.columns().map_err(AppError::from)?,
+                    snapshot.colors().map_err(AppError::from)?,
+                    snapshot.swimlanes().map_err(AppError::from)?,
+                ));
+            }
+            if let Some(view) = &view {
+                match terms.find(view, &task, deadline) {
+                    Ok(hit) => hits.extend(hit),
+                    Err(search::TimedOut) => timed_out = true,
+                }
+            }
+        }
+    }
+    Ok(timed_out)
 }
 
 /// Reads the ids of the cards the token reaches to learn what the bare hex words of `terms` start,
