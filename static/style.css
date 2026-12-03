@@ -1301,6 +1301,30 @@ body.dark .columnHeader--grouped:not(.columnHeader--groupedOver) { box-shadow: i
   color: var(--ink-print);
 }
 
+/* A watched strip stacks the count over the eye (both side by side outgrow
+   28px) and drops the strut, with a 12px count line and a 22.5px floor to
+   hold the header height. */
+.columnHeader--collapsed .columnHeader-titleRow:has(.columnHeader-watch) {
+  flex-direction: column;
+  align-items: center;
+  min-height: 22.5px;
+}
+
+.columnHeader--collapsed .columnHeader-titleRow:has(.columnHeader-watch) .columnHeader-countBadge {
+  top: 0;
+  line-height: 12px;
+}
+
+.columnHeader--collapsed .columnHeader-titleRow:has(.columnHeader-watch)::before {
+  content: none;
+}
+
+.columnHeader--collapsed .columnHeader-titleRow:has(.columnHeader-watch) .columnHeader-watch {
+  margin-left: 0;
+  width: 10px;
+  height: 10px;
+}
+
 .columnHeader--collapsed .columnHeader-countBadge--over {
   /* Violated strip count renders DARKRED. */
   color: var(--board-headerWarningTextColor);
