@@ -7,6 +7,9 @@ JSON API.
 
 Pure Rust, one static binary, one database file. No Docker needed.
 
+v0.5.17, tagged `kanbanflow-parity`, was the last pure KanbanFlow-parity
+release. Later releases go beyond KanbanFlow.
+
 ## Quickstart
 
 ```sh
