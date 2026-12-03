@@ -11,6 +11,8 @@ const clicks = [];
 const calls = [];
 const els = {};
 const addButtons = [];
+let panelOpen = false;
+let modalOpen = false;
 
 const makeAdd = (columnId) => {
   const header = { children: [], appendChild(c) { this.children.push(c); c.parent = this; } };
@@ -29,10 +31,14 @@ const document = {
     return { className: '', textContent: '', remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); } };
   },
   querySelectorAll: (sel) => /columnHeader-add/.test(sel) ? addButtons : [],
-  querySelector: () => null,
+  querySelector: (sel) => {
+    const open = (/filter-panel/.test(sel) && panelOpen) || (/task-modal|data-tm-menu/.test(sel) && modalOpen);
+    return open ? { click: () => { calls.push('modal-reports'); } } : null;
+  },
   getElementById: (id) => els[id] || null,
   activeElement: null,
 };
+const openReportsMenu = () => { calls.push('reports-menu'); };
 const BoardChrome = eval('({' + slice('    showAllMembers: function () {', '    openReports: function') + '})');
 const TimerUI = eval('({' + slice('    selecting: false,', '    // Point the timer at a task') + '})');
 TimerUI.closePopup = () => { calls.push('close'); };
@@ -106,5 +112,24 @@ els['f-user'] = select;
 select.value = 'u1';
 check('U prevents the default', press('u'), true);
 check('U sets the member select to all and dispatches change', [select.value, select.events], ['all', ['change']]);
+
+calls.length = 0;
+const shortcutsDialog = { hidden: true };
+els['shortcuts-dialog'] = shortcutsDialog;
+panelOpen = true;
+const panelReportsKeys = [press('p'), press('?')];
+check('panel_blocks_reports_key: P and ? do nothing while the filter panel is open', [panelReportsKeys, calls, shortcutsDialog.hidden], [[false, false], [], true]);
+panelOpen = false;
+press('p');
+press('?');
+check('panel_closed_reports_key_works: P and ? work again once the filter panel closes', [calls, shortcutsDialog.hidden], [['reports-menu'], false]);
+
+calls.length = 0;
+shortcutsDialog.hidden = true;
+panelOpen = true;
+modalOpen = true;
+press('p');
+press('?');
+check('a task modal keeps P and ? working beside the open filter panel', [calls, shortcutsDialog.hidden], [['modal-reports'], false]);
 
 finish();

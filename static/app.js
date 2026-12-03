@@ -9740,6 +9740,18 @@
     return true;
   }
 
+  const reportsHelpShortcut = (key, modal) => {
+    if (document.querySelector(modal ? SHORTCUT_DIALOGS : BOARD_SHORTCUT_BLOCKERS)) return false;
+    if (key === 'p') {
+      openReportsMenu();
+      return true;
+    }
+    const shortcuts = document.getElementById('shortcuts-dialog');
+    if (!shortcuts) return false;
+    shortcuts.hidden = false;
+    return true;
+  };
+
   function onBoardShortcut(e, key) {
     if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return false;
     if (columnKeyHints.length) {
@@ -9848,7 +9860,7 @@
         var reportsBtn = document.querySelector('[data-tm-menu="tm-reports-menu"]');
         if (reportsBtn) reportsBtn.click();
       } else {
-        openReportsMenu();
+        reportsHelpShortcut(key, false);
       }
     } else if (key === 'y') {
       if (document.getElementById('manual-time-overlay')) {
@@ -9868,8 +9880,7 @@
     } else if (key === 'delete') {
       if (modal) deleteModalTask();
     } else if (key === '?') {
-      var shortcuts = document.getElementById('shortcuts-dialog');
-      if (shortcuts) shortcuts.hidden = false;
+      reportsHelpShortcut(key, !!modal);
     } else if (modal) {
       if (modalLetter(modal, key)) e.preventDefault();
     } else {
