@@ -24124,7 +24124,8 @@ impl NumberingChange {
                     let highest = db
                         .highest_task_number(board, &prefix)
                         .map_err(AppError::from)?;
-                    Numbering::resume_at(current.next, highest).map_err(AppError::bad_request)?;
+                    Numbering::resume_after_prefix_change(current.next, highest)
+                        .map_err(AppError::bad_request)?;
                 }
                 Ok(Self::Update {
                     name: input.name,

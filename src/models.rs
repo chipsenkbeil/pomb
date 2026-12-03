@@ -202,6 +202,19 @@ impl Numbering {
         Ok(next)
     }
 
+    /// Returns the number a numbering takes after a prefix change: `next`, or a restart at 1 when
+    /// `next` is past [`MAX_NUMBERING_NUMBER`], resumed after `highest` as [`Self::resume_at`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the resume point is past [`MAX_NUMBERING_NUMBER`].
+    pub fn resume_after_prefix_change(next: u64, highest: u64) -> Result<u64, String> {
+        if next > MAX_NUMBERING_NUMBER {
+            return Self::resume_at(1, highest);
+        }
+        Self::resume_at(next, highest)
+    }
+
     /// Returns the number inside `label` when it was made under `prefix`.
     #[must_use]
     pub fn number_of(label: &str, prefix: &str) -> Option<u64> {

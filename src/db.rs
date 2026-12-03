@@ -8219,7 +8219,7 @@ impl Db {
         )?;
         if prefix != numbering.prefix {
             let highest = highest_number_in(&txn, board_id, &prefix)?;
-            numbering.next = Numbering::resume_at(numbering.next, highest)?;
+            numbering.next = Numbering::resume_after_prefix_change(numbering.next, highest)?;
         }
         numbering.name = name;
         numbering.prefix = prefix;

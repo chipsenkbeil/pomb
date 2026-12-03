@@ -967,6 +967,66 @@ async fn move_task_should_answer_a_conflict_when_the_target_numbering_has_no_num
 }
 
 #[tokio::test]
+async fn update_numbering_should_restart_an_exhausted_counter_on_an_unused_prefix() {
+    let (_dir, fx) = fixture();
+
+    // Exhaust the counter on the first prefix
+    let (status, config) = put_numbering(
+        &fx,
+        json!({"name": "Product", "prefix": "AA", "start": NUMBERING_TOP}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let id = new_task(&fx, "Last").await;
+    assert_eq!(number_of(&fx, &id).await, "AA-9007199254740991");
+
+    // Change to a prefix no task uses
+    let (status, config) = put_numbering(&fx, json!({"prefix": "NEW"})).await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    assert_eq!(config["numbering"]["next"], 1, "{config}");
+
+    // Take the first number under the new prefix
+    let id = new_task(&fx, "First").await;
+    assert_eq!(number_of(&fx, &id).await, "NEW-1");
+}
+
+#[tokio::test]
+async fn update_numbering_should_refuse_a_prefix_whose_tasks_hold_the_top_number() {
+    let (_dir, fx) = fixture();
+
+    // Hold the top number under the BB prefix
+    let (status, config) = put_numbering(
+        &fx,
+        json!({"name": "Product", "prefix": "BB", "start": NUMBERING_TOP}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let held = new_task(&fx, "Held").await;
+    assert_eq!(number_of(&fx, &held).await, "BB-9007199254740991");
+
+    // Exhaust the counter on the AA prefix
+    let (status, config) = put_numbering(&fx, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let (status, config) = put_numbering(
+        &fx,
+        json!({"name": "Product", "prefix": "AA", "start": NUMBERING_TOP}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let last = new_task(&fx, "Last").await;
+    assert_eq!(number_of(&fx, &last).await, "AA-9007199254740991");
+
+    // Refuse the switch to the prefix that holds the top number
+    let (status, body) = put_numbering(&fx, json!({"prefix": "BB"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Check the numbering is unchanged
+    let (_, config) = put_config(&fx, &fx.board_id, json!({})).await;
+    assert_eq!(config["numbering"]["prefix"], "AA", "{config}");
+    assert_eq!(config["numbering"]["next"], NUMBERING_TOP + 1, "{config}");
+}
+
+#[tokio::test]
 async fn update_board_config_should_store_nothing_when_the_numbering_resume_fails() {
     let (_dir, fx) = fixture();
     let (status, config) = put_numbering(
