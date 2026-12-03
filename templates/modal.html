@@ -53,6 +53,25 @@
           {% else %}
           <div id="modal-description-text" class="tm-description-text" tabindex="0" role="button" aria-label="Edit description" title="Click to edit description"><div class="tm-md tm-md-rendered">{{ description_html|safe }}</div><div class="tm-md-raw">{{ task.description }}</div></div>
           {% endif %}
+          <div id="desc-editor" class="tm-desc-editor" hidden>
+            <div class="tm-desc-tabs">
+              <button type="button" class="tm-desc-tab tm-desc-tab--on" data-desc-tab="write">WRITE</button>
+              <button type="button" class="tm-desc-tab" data-desc-tab="preview">PREVIEW</button>
+              <span class="tm-desc-tools" id="desc-editor-tools">
+                <button type="button" data-desc-tool="heading" title="Heading" aria-label="Heading">H</button>
+                <button type="button" data-desc-tool="bold" title="Bold" aria-label="Bold"><b>B</b></button>
+                <button type="button" data-desc-tool="italic" title="Italic" aria-label="Italic"><i>I</i></button>
+                <button type="button" data-desc-tool="link" title="Link" aria-label="Link">&#128279;</button>
+                <button type="button" data-desc-tool="list" title="List" aria-label="List">&#8226;</button>
+              </span>
+            </div>
+            <textarea id="desc-editor-input" class="tm-desc-input" rows="8" maxlength="10000" aria-label="Description"></textarea>
+            <div id="desc-editor-preview" class="tm-md tm-desc-preview" hidden></div>
+            <div class="tm-desc-actions">
+              <button type="button" class="btn" id="desc-editor-cancel">Cancel</button>
+              <button type="button" class="btn btn-primary" id="desc-editor-save">Save</button>
+            </div>
+          </div>
         </div>
       </section>
 

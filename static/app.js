@@ -3293,7 +3293,9 @@
     })
       .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
       .then(function (html) {
-        if (String(modalTaskId()) !== String(taskId)) modalTab = 'description';
+        const sameTask = String(modalTaskId()) === String(taskId);
+        if (!sameTask) modalTab = 'description';
+        const descDraft = sameTask ? descEditorDraft() : null;
         document.getElementById('modal-root').innerHTML = html;
         // A refresh must not clear unsaved-changes state (e.g. after a
         // labels/due-date save the board still needs a reload on close).
@@ -3303,6 +3305,7 @@
         document.body.classList.add('modal-open');
         showTaskHash(taskId);
         wireModal();
+        descEditorRestore(descDraft);
         revealComment(commentId);
         if (document.querySelector('.board-wrap[data-role="viewer"]')) {
           document.querySelectorAll('#modal-root textarea, #modal-root input:not([type="search"])').forEach(function (field) {
@@ -4997,18 +5000,153 @@
     syncMdToggle();
   });
 
-  // the description is a static text block (click-to-edit); edits
-  // go through the description editor dialog, never an inline textarea.
+  const MD_WRAPS = Object.freeze({
+    bold: ['**', '**'],
+    italic: ['_', '_'],
+    link: ['[', '](https://)'],
+  });
+  const MD_LINE_MARKERS = Object.freeze({ heading: '## ', list: '- ' });
+  const MD_LIST_LINE = /^(\s*)(?:([-*])|(\d+)\.) (.*)$/;
+  const DESC_TAB = Object.freeze({ WRITE: 'write', PREVIEW: 'preview' });
+
+  const mdLineStart = (value, pos) => (pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1);
+
+  function mdToolbarApply(state, action) {
+    const value = state.value;
+    const wrap = MD_WRAPS[action];
+    if (wrap) {
+      const chosen = value.slice(state.start, state.end);
+      const from = state.start + wrap[0].length;
+      return {
+        value: value.slice(0, state.start) + wrap[0] + chosen + wrap[1] + value.slice(state.end),
+        start: from,
+        end: from + chosen.length,
+      };
+    }
+    const marker = MD_LINE_MARKERS[action];
+    if (!marker) return state;
+    const first = mdLineStart(value, state.start);
+    const lines = value.slice(first, state.end).split('\n');
+    const marked = lines.map((line) => marker + line).join('\n');
+    return {
+      value: value.slice(0, first) + marked + value.slice(state.end),
+      start: state.start + marker.length,
+      end: state.end + marker.length * lines.length,
+    };
+  }
+
+  function mdContinueList(state) {
+    if (state.start !== state.end) return state;
+    const value = state.value;
+    const lineStart = mdLineStart(value, state.start);
+    let lineEnd = value.indexOf('\n', state.start);
+    if (lineEnd < 0) lineEnd = value.length;
+    const found = MD_LIST_LINE.exec(value.slice(lineStart, lineEnd));
+    if (!found) return state;
+    const marker = found[2] || found[3] + '.';
+    if (state.start - lineStart < found[1].length + marker.length + 1) return state;
+    if (found[4].trim() === '') {
+      return { value: value.slice(0, lineStart) + value.slice(lineEnd), start: lineStart, end: lineStart };
+    }
+    const next = found[2] || (Number(found[3]) + 1) + '.';
+    const added = '\n' + found[1] + next + ' ';
+    const caret = state.start + added.length;
+    return { value: value.slice(0, state.start) + added + value.slice(state.start), start: caret, end: caret };
+  }
+
+  function descEditorOpen() {
+    const editor = document.getElementById('desc-editor');
+    return !!editor && !editor.hidden;
+  }
+
+  function descEditorTab(tab) {
+    const preview = tab === DESC_TAB.PREVIEW;
+    document.querySelectorAll('#desc-editor [data-desc-tab]').forEach((t) => {
+      t.classList.toggle('tm-desc-tab--on', t.getAttribute('data-desc-tab') === tab);
+    });
+    const input = document.getElementById('desc-editor-input');
+    const shown = document.getElementById('desc-editor-preview');
+    input.hidden = preview;
+    document.getElementById('desc-editor-tools').hidden = preview;
+    shown.hidden = !preview;
+    if (preview) docRender(input.value, shown, modalTaskId());
+    else input.focus();
+  }
+
+  function descEditorTool(action) {
+    const input = document.getElementById('desc-editor-input');
+    const next = mdToolbarApply({ value: input.value, start: input.selectionStart, end: input.selectionEnd }, action);
+    input.value = next.value;
+    input.focus();
+    input.setSelectionRange(next.start, next.end);
+  }
+
+  function descEditorEnter(e) {
+    if (e.key !== 'Enter') return;
+    const input = e.target;
+    if (e.ctrlKey || e.metaKey) {
+      // stopPropagation keeps the document-level handler from closing the modal
+      e.preventDefault(); e.stopPropagation(); saveDescriptionEditor();
+      return;
+    }
+    if (e.shiftKey || e.altKey || e.isComposing) return;
+    const state = { value: input.value, start: input.selectionStart, end: input.selectionEnd };
+    const next = mdContinueList(state);
+    if (next === state) return;
+    e.preventDefault();
+    input.value = next.value;
+    input.setSelectionRange(next.start, next.end);
+  }
+
+  function bindDescriptionEditor() {
+    const editor = document.getElementById('desc-editor');
+    if (!editor) return;
+    editor.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-desc-tab]');
+      if (tab) { descEditorTab(tab.getAttribute('data-desc-tab')); return; }
+      const tool = e.target.closest('[data-desc-tool]');
+      if (tool) { descEditorTool(tool.getAttribute('data-desc-tool')); return; }
+      if (e.target.closest('#desc-editor-save')) saveDescriptionEditor();
+      else if (e.target.closest('#desc-editor-cancel')) closeDescriptionEditor();
+    });
+    const input = document.getElementById('desc-editor-input');
+    bindImagePaste(input);
+    input.addEventListener('keydown', descEditorEnter);
+  }
+
+  function closeDescriptionEditor() {
+    const editor = document.getElementById('desc-editor');
+    const block = document.getElementById('modal-description-text');
+    if (editor) editor.hidden = true;
+    if (block) block.hidden = false;
+  }
+
   function openDescriptionEditor() {
-    var id = modalTaskId();
+    const id = modalTaskId();
     if (!id) return;
-    var wrap = document.getElementById('modal-description-wrap');
-    var input = document.getElementById('desc-editor-input');
-    if (!wrap || !input) return;
+    const wrap = document.getElementById('modal-description-wrap');
+    const editor = document.getElementById('desc-editor');
+    const block = document.getElementById('modal-description-text');
+    const input = document.getElementById('desc-editor-input');
+    if (!wrap || !editor || !block || !input) return;
+    if (!editor.hidden) { input.focus(); return; }
     input.value = wrap.dataset.description || '';
     pastedImages = false;
-    document.getElementById('description-dialog').hidden = false;
-    input.focus();
+    block.hidden = true;
+    editor.hidden = false;
+    descEditorTab(DESC_TAB.WRITE);
+  }
+
+  function descEditorDraft() {
+    if (!descEditorOpen()) return null;
+    return { value: document.getElementById('desc-editor-input').value, pasted: pastedImages };
+  }
+
+  function descEditorRestore(draft) {
+    if (!draft) return;
+    openDescriptionEditor();
+    document.getElementById('desc-editor-input').value = draft.value;
+    pastedImages = draft.pasted;
   }
 
   var DESC_SKIP = 'a, button, input, select, textarea, label';
@@ -5077,6 +5215,7 @@
     wrap.dataset.description = freshWrap.dataset.description;
     wrap.dataset.descriptionHash = freshWrap.dataset.descriptionHash;
     var next = document.importNode(fresh, true);
+    next.hidden = descEditorOpen();
     block.replaceWith(next);
     bindDescriptionBlock(next);
     Array.prototype.forEach.call(doc.querySelectorAll('.tm-attachment[data-attachment-refs]'), function (fresh) {
@@ -5095,7 +5234,7 @@
       .then(function (res) { if (!res.ok) throw new Error('save failed'); })
       .then(function () {
         modalDirty = true;
-        document.getElementById('description-dialog').hidden = true;
+        closeDescriptionEditor();
         if (pastedImages) {
           pastedImages = false;
           var draft = document.getElementById('modal-comment-input');
@@ -5623,8 +5762,6 @@
     } else if (act === 'make-epic') {
       makeModalEpic(id);
     } else if (act === 'add-description') {
-      // opens the description editor dialog (the description is a
-      // static text block now, never an inline textarea).
       if (showModalTab('description')) return;
       openDescriptionEditor();
     } else if (act === 'add-member') {
@@ -6196,6 +6333,7 @@
     if (descBlock) {
       bindDescriptionBlock(descBlock);
     }
+    bindDescriptionEditor();
     syncMdToggle();
     // the composer submits on Enter (no Add button), Shift+Enter adds a line.
     var commentInput = document.getElementById('modal-comment-input');
@@ -10839,7 +10977,7 @@
         return uploadImage(id, file, at).then(function (attachment) {
           if (!attachment) return;
           modalDirty = true;
-          if (!el.isConnected || el.closest('[hidden]') || modalTaskId() !== id) {
+          if (!el.isConnected || (el.parentElement && el.parentElement.closest('[hidden]')) || modalTaskId() !== id) {
             toast(attachment.name + ' was attached, but the text it belonged to is gone.');
             return;
           }
@@ -10991,10 +11129,10 @@
 
   const docBase = (name) => name.slice(0, name.length - docSuffix(name, true).length);
 
-  function docRender(text, into) {
+  function docRender(text, into, taskId) {
     into.textContent = '';
     if (!text.trim()) { into.textContent = 'Nothing to preview'; return Promise.resolve(); }
-    return api('/api/markdown/preview', 'POST', { description: text, task_id: docState.taskId })
+    return api('/api/markdown/preview', 'POST', { description: text, task_id: taskId === undefined ? docState.taskId : taskId })
       .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
       .then(function (html) { into.innerHTML = html; })
       .catch(function () { into.textContent = 'The preview could not be loaded'; });
@@ -11671,21 +11809,6 @@
       input.addEventListener('change', function () { TimelineDialog.fieldChanged(which); });
     });
 
-    // description editor dialog.
-    var descSave = document.getElementById('desc-editor-save');
-    if (descSave) descSave.addEventListener('click', saveDescriptionEditor);
-    var descInput = document.getElementById('desc-editor-input');
-    if (descInput) bindImagePaste(descInput);
-    if (descInput) descInput.addEventListener('keydown', function (e) {
-      // Ctrl/Cmd+Enter saves from the editor. stopPropagation keeps the
-      // document-level keydown handler from also blurring + closing the
-      // task modal (Escape is left to the unified handleEscape, which
-      // closes the topmost .dlg-overlay).
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault(); e.stopPropagation(); saveDescriptionEditor();
-      }
-    });
-
     // Labels editors in the manual-time / edit-entry dialogs:
     // the toggles are "Add labels" checkbox expanders.
     var mtLabelsCheck = document.getElementById('mt-labels-check');
@@ -11761,13 +11884,13 @@
   }
 
   // returns true (and clears the drafts) when the open task modal
-  // holds unsent edits: the comment composer, the subtask input, or
-  // a changed but uncommitted title. The description edits through its own
-  // dialog, so it has no discardable draft here.
+  // holds unsent edits: the comment composer, the subtask input,
+  // a changed but uncommitted title, or the open description editor.
   function discardModalDrafts() {
     var modal = document.querySelector('#modal-root .task-modal');
     if (!modal) return false;
     var discarded = closeCommentEditors();
+    if (descEditorOpen()) { closeDescriptionEditor(); discarded = true; }
     // Restoring the saved title before it blurs keeps its change handler
     // from saving the draft.
     var nameInput = document.getElementById('modal-name');
