@@ -3768,7 +3768,11 @@
       console.error('Unknown data-page: ' + marker.dataset.page);
       return;
     }
-    page();
+    try {
+      page();
+    } catch (error) {
+      console.error('data-page ' + marker.dataset.page + ' failed: ', error);
+    }
   });
 
   document.addEventListener('DOMContentLoaded', function () {

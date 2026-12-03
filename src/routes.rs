@@ -36675,6 +36675,16 @@ mod tests {
         assert_eq!(html.matches("nb-copy-radio\"").count(), 1);
     }
 
+    /// `static/pages.js` reads `LocalTime` from `static/pure.js` while it loads, and both scripts
+    /// are deferred, so the base template lists `pure.js` first.
+    #[test]
+    fn base_template_should_load_pure_before_pages() {
+        let base = include_str!("../templates/base.html");
+        let pure = base.find("/static/pure.js").expect("pure.js script");
+        let pages = base.find("/static/pages.js").expect("pages.js script");
+        assert!(pure < pages, "pure.js must come before pages.js");
+    }
+
     /// Every script marker and `data-call` in a template names something `static/pages.js` or
     /// `static/app.js` defines.
     #[test]
