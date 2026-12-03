@@ -23694,7 +23694,8 @@ struct CreatedBoard {
 /// Creates a board, optionally from a template or as a copy of one of the account's boards, and
 /// returns the board id. A board made without either gets the columns To-do, Doing and Done, and
 /// the standard color palette with Brown and White disabled. A copy takes at most 200 tasks, and
-/// `tasks_left_out` counts the rest.
+/// `tasks_left_out` counts the rest. The snapshot of a copy is bounded by 64 MiB, and a copy past
+/// it is refused with `quota_exceeded`.
 #[utoipa::path(
     post,
     path = "/api/boards",

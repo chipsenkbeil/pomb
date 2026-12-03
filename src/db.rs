@@ -2567,16 +2567,6 @@ fn split_template_snapshots(txn: &WriteTransaction) -> DbResult<()> {
     txn_reindex_templates(txn)
 }
 
-/// Refuses, with [`QuotaExceeded`], a template `snapshot` past [`MAX_TEMPLATE_ROW_BYTES`].
-fn refuse_template_past(snapshot: &[u8]) -> DbResult<()> {
-    refuse_row_past(
-        Bound::TemplateRowBytes,
-        MAX_TEMPLATE_ROW_BYTES,
-        snapshot.len() as u64,
-        0,
-    )
-}
-
 /// Returns the key `template` sits under in [`TEMPLATES_BY_OWNER`].
 #[must_use]
 fn template_owner_key(template: &BoardTemplateRow) -> &str {
@@ -5665,6 +5655,8 @@ pub enum Bound {
     FieldDefRowBytes,
     /// The bytes one saved template's stored row may take, [`MAX_TEMPLATE_ROW_BYTES`].
     TemplateRowBytes,
+    /// The bytes one board copy's snapshot may take, [`MAX_BOARD_COPY_BYTES`].
+    BoardCopyBytes,
     /// The time entries one account's people may start on one UTC day,
     /// [`entries::MAX_ENTRIES_PER_DAY`].
     EntriesPerDay,
@@ -5704,6 +5696,7 @@ impl Bound {
             Self::TaskRowBytes => "bytes in one task",
             Self::FieldDefRowBytes => "bytes in one field definition",
             Self::TemplateRowBytes => "bytes in one saved template",
+            Self::BoardCopyBytes => "bytes in one board copy",
             Self::EntriesPerDay => "time entries started per day, apart from those of API tokens",
             Self::AgentEntriesPerDay => "time entries started per day by API tokens",
             Self::Passkeys => "passkeys per account",
@@ -5974,6 +5967,9 @@ pub const MAX_FIELD_DEF_ROW_BYTES: usize = 262_144;
 
 /// Most bytes one saved template's stored row may take, 8 MiB.
 pub const MAX_TEMPLATE_ROW_BYTES: usize = 8_388_608;
+
+/// Most bytes the snapshot of one board copy may take, 64 MiB.
+pub const MAX_BOARD_COPY_BYTES: usize = 67_108_864;
 
 /// Returns the refusal of a token for `account` while it holds [`MAX_API_TOKENS_PER_ACCOUNT`]
 /// tokens made by hand, read inside that write's transaction. A token another token issued does
@@ -9475,6 +9471,7 @@ impl Db {
             board_id,
             &self.board_task_ids(board_id)?,
             CopyTasks::ClearMembers,
+            (Bound::TemplateRowBytes, MAX_TEMPLATE_ROW_BYTES),
         )?;
         let mut row = BoardTemplateRow {
             id: Uuid::new_v4().to_string(),
@@ -9498,14 +9495,16 @@ impl Db {
 
     /// Returns the template snapshot of board `board_id` with the tasks `task_ids` names, in that
     /// order, skipping any that are gone, with their members and responsible actor when `tasks`
-    /// is [`CopyTasks::Keep`]. The snapshot is written one task at a time and refused with [`QuotaExceeded`] once
-    /// it passes [`MAX_TEMPLATE_ROW_BYTES`].
+    /// is [`CopyTasks::Keep`]. The snapshot is written one task at a time and refused with
+    /// [`QuotaExceeded`] once it passes the `limit` bytes of its bound.
     fn write_template_snapshot(
         &self,
         board_id: &str,
         task_ids: &[String],
         tasks: CopyTasks,
+        limit: (Bound, usize),
     ) -> DbResult<Vec<u8>> {
+        let (bound, max) = limit;
         let colors: Vec<serde_json::Value> = self
             .list_colors(board_id)?
             .iter()
@@ -9649,10 +9648,10 @@ impl Db {
             }
             serde_json::to_writer(&mut snapshot, &entry)?;
             wrote_task = true;
-            refuse_template_past(&snapshot)?;
+            refuse_row_past(bound, max, snapshot.len() as u64, 0)?;
         }
         snapshot.extend_from_slice(b"]}");
-        refuse_template_past(&snapshot)?;
+        refuse_row_past(bound, max, snapshot.len() as u64, 0)?;
         Ok(snapshot)
     }
 
@@ -9681,7 +9680,12 @@ impl Db {
         };
         let left_out = task_ids.len().saturating_sub(BOARD_COPY_TASK_CAP);
         task_ids.truncate(BOARD_COPY_TASK_CAP);
-        let snapshot = self.write_template_snapshot(source_id, &task_ids, tasks)?;
+        let snapshot = self.write_template_snapshot(
+            source_id,
+            &task_ids,
+            tasks,
+            (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
+        )?;
         let snapshot: serde_json::Value = serde_json::from_slice(&snapshot)?;
         let board_id = Self::build_from_template(
             &txn,
@@ -13902,12 +13906,46 @@ mod template_repeat_tests {
             .create_task(&column, None, "Kept", 1, None)
             .expect("task");
         let snapshot = db
-            .write_template_snapshot(&board, &["gone".to_string(), kept], CopyTasks::ClearMembers)
+            .write_template_snapshot(
+                &board,
+                &["gone".to_string(), kept],
+                CopyTasks::ClearMembers,
+                (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
+            )
             .expect("snapshot");
         let snapshot: serde_json::Value = serde_json::from_slice(&snapshot).expect("valid JSON");
         let tasks = snapshot["tasks"].as_array().expect("tasks");
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0]["name"], "Kept");
+    }
+
+    #[test]
+    fn board_copy_should_refuse_a_snapshot_past_its_own_bound() {
+        const TINY_LIMIT_BYTES: usize = 64;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("test.redb").to_str().expect("utf8 path"))
+            .expect("connect");
+        let board = db
+            .create_board(&AccountId::ownerless(), "Board")
+            .expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let task = db
+            .create_task(&column, None, "Kept", 1, None)
+            .expect("task");
+        let refused = db
+            .write_template_snapshot(
+                &board,
+                &[task],
+                CopyTasks::ClearMembers,
+                (Bound::BoardCopyBytes, TINY_LIMIT_BYTES),
+            )
+            .expect_err("past the bound");
+        let refusal = refused
+            .downcast_ref::<QuotaExceeded>()
+            .expect("a quota refusal");
+        assert_eq!(refusal.bound, Bound::BoardCopyBytes);
+        assert_eq!(refusal.limit, TINY_LIMIT_BYTES as u64);
+        assert_eq!(refusal.bound.describe(), "bytes in one board copy");
     }
 
     #[test]
@@ -13968,7 +14006,12 @@ mod template_repeat_tests {
         })
         .expect("epic");
         let snapshot = db
-            .write_template_snapshot(&board, &[epic], CopyTasks::ClearMembers)
+            .write_template_snapshot(
+                &board,
+                &[epic],
+                CopyTasks::ClearMembers,
+                (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
+            )
             .expect("snapshot");
         let mut snapshot: serde_json::Value =
             serde_json::from_slice(&snapshot).expect("valid JSON");

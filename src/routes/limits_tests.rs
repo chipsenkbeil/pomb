@@ -5050,6 +5050,35 @@ async fn saved_templates_should_stop_at_their_row_cap_with_a_409() {
 }
 
 #[tokio::test]
+async fn a_board_copy_should_pass_the_template_row_cap() {
+    const DESCRIPTION_BYTES: usize = 65_536;
+    const TASKS: usize = 200;
+    let fx = Fixture::multi();
+    let (source, column) = fx.board(&fx.member, "Source");
+    let description = "d".repeat(DESCRIPTION_BYTES);
+    for n in 0..TASKS {
+        let task = fx
+            .db
+            .create_task(&column, None, &format!("Task {n}"), 1, None)
+            .expect("task");
+        fx.db
+            .update_task(&task, None, Some(&description), None, None)
+            .expect("description");
+    }
+    const { assert!(TASKS * DESCRIPTION_BYTES > MAX_TEMPLATE_ROW_BYTES) };
+    let body = json!({"name": "Copy", "copy_board_id": source, "copy_tasks": true});
+    let copied = fx.member("POST", "/api/boards", Some(body)).await;
+    assert_eq!(copied.status, StatusCode::OK, "{}", copied.body);
+    let copy_id = copied.body["id"].as_str().expect("board id");
+    let ids = fx.db.board_task_ids(copy_id).expect("ids");
+    assert_eq!(ids.len(), TASKS);
+    for id in &ids {
+        let task = fx.db.task(id).expect("read").expect("task");
+        assert_eq!(task.description, description);
+    }
+}
+
+#[tokio::test]
 async fn timer_start_should_keep_the_running_session_once_a_mib_past_the_stored_limit() {
     const LIMIT_MIB: u32 = 1;
     let fx = Fixture::multi();
