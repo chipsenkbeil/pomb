@@ -10629,10 +10629,28 @@
     });
   }
 
+  const duplicateAttachmentText = (name, message) => {
+    const held = / named (.+)$/.exec(message);
+    if (!held) return name + ' is already attached to this task.';
+    if (held[1] === name) {
+      return name + ' is already attached to this task. To attach a different file with this name, rename it first.';
+    }
+    return name + ' is already attached to this task as ' + held[1] + '.';
+  };
+
   function attachmentRefusal(res, name, limitMiB) {
     return res.text().then(function (text) {
-      var message = text;
-      try { message = JSON.parse(text).message || text; } catch (ignore) {}
+      let message = text;
+      let code = res.headers.get('X-Pomb-Error-Code') || '';
+      try {
+        const body = JSON.parse(text);
+        message = body.message || text;
+        code = body.code || code;
+      } catch (ignore) {}
+      if (code === 'duplicate_attachment') {
+        toast(duplicateAttachmentText(name, message));
+        return;
+      }
       message = message.charAt(0).toUpperCase() + message.slice(1);
       if (res.status === 503) {
         toast('The server is busy with other uploads. Try ' + name + ' again in a moment.');
