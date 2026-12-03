@@ -32,6 +32,12 @@
         </table>
       </details>
       {% endif %}
+      {% if let Some(previous) = e.previous_description %}
+      <details class="tm-history-earlier">
+        <summary>View earlier description</summary>
+        <pre class="tm-history-earlier-text">{{ previous }}</pre>
+      </details>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>

@@ -5962,6 +5962,12 @@ button.tm-label-chip { cursor: pointer; }
 .tm-history-list:not(.tm-history-all) .tm-history-minor { display: none; }
 .tm-history-compare { font-size: 0.8rem; margin-top: 0.2rem; }
 .tm-history-compare summary { cursor: pointer; color: var(--muted); font-size: 0.75rem; }
+.tm-history-earlier { font-size: 0.8rem; margin-top: 0.2rem; }
+.tm-history-earlier summary { cursor: pointer; color: var(--muted); font-size: 0.75rem; }
+.tm-history-earlier-text {
+  margin: 0.25rem 0 0; padding: 0.25rem 0.4rem; border: 1px solid var(--tm-line, var(--black-10));
+  color: var(--ink); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .tm-history-table { border-collapse: collapse; width: 100%; margin-top: 0.25rem; table-layout: fixed; }
 .tm-history-table th, .tm-history-table td {
   border: 1px solid var(--tm-line, var(--black-10)); padding: 0.25rem 0.4rem; text-align: left;

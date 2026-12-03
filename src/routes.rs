@@ -6105,6 +6105,8 @@ struct HistoryEventView {
     from: Option<HistoryText>,
     /// The value the event set, when it had one.
     to: Option<HistoryText>,
+    /// The whole description a description update replaced, when the event kept it.
+    previous_description: Option<String>,
 }
 
 impl HistoryEventView {
@@ -6128,6 +6130,7 @@ impl HistoryEventView {
             changed: event.from.is_some() || event.to.is_some(),
             from: event.from.clone().map(HistoryText),
             to: event.to.clone().map(HistoryText),
+            previous_description: event.previous_description.clone(),
         }
     }
 }
@@ -39699,6 +39702,69 @@ mod tests {
             "{history}"
         );
         assert!(history.contains("<td>Wip</td><td>Done</td>"), "{history}");
+    }
+
+    #[tokio::test]
+    async fn history_view_should_show_the_full_earlier_description() {
+        let (_dir, fx) = kf221_fixture();
+        let long = format!("{} the-very-last-words", "word ".repeat(100));
+        let (_, task) = create_task_json(&fx, serde_json::json!({"description": long})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+
+        // Replace the long description
+        let patch = serde_json::json!({"description": "short"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+
+        // The block holds the whole earlier text, past the cut preview
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(history.contains("View earlier description"), "{history}");
+        assert!(
+            history.contains(&format!(
+                "<pre class=\"tm-history-earlier-text\">{long}</pre>"
+            )),
+            "{history}"
+        );
+    }
+
+    #[tokio::test]
+    async fn history_view_should_escape_the_earlier_description() {
+        let (_dir, fx) = kf221_fixture();
+        let markup = "<script>alert(1)</script> & <b>bold</b>";
+        let (_, task) = create_task_json(&fx, serde_json::json!({"description": markup})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+
+        // Replace the description that holds markup
+        let patch = serde_json::json!({"description": "plain"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+
+        // The block shows the markup as text
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(
+            history.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;b&gt;bold&lt;/b&gt;"),
+            "{history}"
+        );
+        assert!(!history.contains("<script>alert"), "{history}");
+        assert!(!history.contains("<b>bold"), "{history}");
+    }
+
+    #[tokio::test]
+    async fn history_view_should_hide_the_block_without_a_kept_description() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+
+        // Add a first description, which replaces no text
+        let patch = serde_json::json!({"description": "added"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+
+        // The edit shows its compare table and no earlier-description block
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(history.contains(">Description<"), "{history}");
+        assert!(!history.contains("View earlier description"), "{history}");
+        assert!(!history.contains("tm-history-earlier"), "{history}");
     }
 
     #[tokio::test]
