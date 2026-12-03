@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::slot::SEND_SECS;
+use super::slot::{MIN_SEND_BYTES_PER_SEC, SEND_SECS};
 use super::test_support::{
     Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, held_disk, task_snapshot, unique_token_name,
 };
@@ -5156,7 +5156,7 @@ async fn searches_should_answer_busy_while_every_board_slot_is_taken() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn board_exports_should_stop_sending_after_the_send_limit() {
+async fn board_exports_should_stop_sending_once_the_connection_takes_nothing_for_the_send_limit() {
     let fx = Fixture::multi();
     let (board, column) = fx.board(&fx.member, "Board");
     fx.db
@@ -5182,7 +5182,7 @@ async fn board_exports_should_stop_sending_after_the_send_limit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn board_archives_should_stop_sending_after_the_send_limit() {
+async fn board_archives_should_stop_sending_once_the_connection_takes_nothing_for_the_send_limit() {
     let fx = Fixture::multi();
     let (board, column) = fx.board(&fx.member, "Board");
     fx.db
@@ -5200,6 +5200,190 @@ async fn board_archives_should_stop_sending_after_the_send_limit() {
         matches!(late, Some(Err(_))),
         "the send fails once the limit passes"
     );
+}
+
+/// The slotted bodies that share the send limits.
+#[derive(Copy, Clone, Debug)]
+enum Transfer {
+    Download,
+    Archive,
+}
+
+impl Transfer {
+    const ALL: [Self; 2] = [Self::Download, Self::Archive];
+
+    /// Stores `len` bytes on a fresh task of the member and returns the URI that sends them.
+    fn uri(self, fx: &Fixture, len: usize) -> String {
+        let (board, column) = fx.board(&fx.member, "Board");
+        let task = fx
+            .db
+            .create_task(&column, None, "Task", 1, None)
+            .expect("task");
+        let file = fx
+            .db
+            .add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &patterned(len),
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+        match self {
+            Self::Download => format!("/api/tasks/{task}/attachments/{}/file", file.id),
+            Self::Archive => format!("/api/boards/{board}/archive"),
+        }
+    }
+
+    /// Returns how many of the account's slots of this kind a request can hold at once.
+    fn per_account(self) -> usize {
+        match self {
+            Self::Download => AppState::DOWNLOADS_PER_ACCOUNT_AT_ONCE,
+            Self::Archive => AppState::BOARDS_PER_ACCOUNT_AT_ONCE,
+        }
+    }
+
+    /// Returns how many of the server's slots of this kind are held.
+    fn in_use(self, fx: &Fixture) -> usize {
+        match self {
+            Self::Download => AppState::DOWNLOADS_AT_ONCE - fx.state.downloads.available_permits(),
+            Self::Archive => AppState::BOARDS_AT_ONCE - fx.state.boards.available_permits(),
+        }
+    }
+}
+
+/// Polls `body` for its next frame and returns the bytes of a data frame.
+async fn next_chunk(body: &mut Body) -> Option<Result<usize, axum::Error>> {
+    let frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await?;
+    Some(frame.map(|frame| frame.into_data().map_or(0, |data| data.len())))
+}
+
+/// Moves paused time forward by `by` and lets the tasks that woke run.
+async fn pass(by: Duration) {
+    tokio::time::advance(by).await;
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_above_the_rate_floor_should_complete() {
+    const LENGTH_BYTES: usize = 10 * 1024 * 1024;
+    const PER_MILLE_OF_THE_FLOOR: u64 = 900;
+    for transfer in Transfer::ALL {
+        let fx = Fixture::multi();
+        let uri = transfer.uri(&fx, LENGTH_BYTES);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        assert_eq!(response.status(), StatusCode::OK, "{transfer:?}");
+        let mut body = response.into_body();
+        let mut taken = 0;
+        let mut elapsed = Duration::ZERO;
+
+        // Take each chunk a little faster than the floor needs
+        while let Some(chunk) = next_chunk(&mut body).await {
+            let chunk = chunk.unwrap_or_else(|error| panic!("{transfer:?} failed: {error}"));
+            taken += chunk;
+            let wait = Duration::from_millis(
+                chunk as u64 * PER_MILLE_OF_THE_FLOOR / MIN_SEND_BYTES_PER_SEC,
+            );
+            elapsed += wait;
+            pass(wait).await;
+        }
+
+        assert!(taken >= LENGTH_BYTES, "{transfer:?} sent {taken} bytes");
+        assert!(
+            elapsed > Duration::from_secs(SEND_SECS),
+            "{transfer:?} took {elapsed:?}"
+        );
+        assert_eq!(transfer.in_use(&fx), 0, "{transfer:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_send_should_free_its_slot() {
+    for transfer in Transfer::ALL {
+        let fx = Fixture::multi();
+        let uri = transfer.uri(&fx, 1024 * 1024);
+        let mut stalled = Vec::new();
+
+        // Hold every slot of the account with a client that reads nothing
+        for _ in 0..transfer.per_account() {
+            let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+            assert_eq!(response.status(), StatusCode::OK, "{transfer:?}");
+            stalled.push(response);
+        }
+        let busy = get_unread(&fx, &uri, &fx.member_bearer).await;
+        assert_eq!(
+            busy.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{transfer:?}"
+        );
+
+        // Let the limit pass with no poll
+        pass(Duration::from_secs(SEND_SECS)).await;
+
+        assert_eq!(transfer.in_use(&fx), 0, "{transfer:?} still holds a slot");
+        let served = get_unread(&fx, &uri, &fx.member_bearer).await;
+        assert_eq!(served.status(), StatusCode::OK, "{transfer:?}");
+        let mut body = stalled.remove(0).into_body();
+        let late = next_chunk(&mut body).await;
+        assert!(matches!(late, Some(Err(_))), "{transfer:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_send_after_a_fast_start_should_free_its_slot() {
+    const LENGTH_BYTES: usize = 10 * 1024 * 1024;
+    const FAST_START_BYTES: usize = 8 * 1024 * 1024;
+    for transfer in Transfer::ALL {
+        let fx = Fixture::multi();
+        let uri = transfer.uri(&fx, LENGTH_BYTES);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        assert_eq!(response.status(), StatusCode::OK, "{transfer:?}");
+        let mut body = response.into_body();
+
+        // Take enough at once that the rate floor allows over SEND_SECS
+        let mut taken = 0;
+        while taken < FAST_START_BYTES {
+            let chunk = next_chunk(&mut body).await;
+            taken += chunk
+                .unwrap_or_else(|| panic!("{transfer:?} ended early"))
+                .unwrap_or_else(|error| panic!("{transfer:?} failed: {error}"));
+        }
+        assert_eq!(transfer.in_use(&fx), 1, "{transfer:?} freed its slot early");
+
+        // Read nothing until the stall limit passes
+        pass(Duration::from_secs(SEND_SECS)).await;
+
+        assert_eq!(transfer.in_use(&fx), 0, "{transfer:?} still holds a slot");
+        let late = next_chunk(&mut body).await;
+        assert!(matches!(late, Some(Err(_))), "{transfer:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn trickle_send_should_fail_on_the_rate_floor() {
+    for transfer in Transfer::ALL {
+        let fx = Fixture::multi();
+        let uri = transfer.uri(&fx, 1024 * 1024);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        assert_eq!(response.status(), StatusCode::OK, "{transfer:?}");
+        let mut body = response.into_body();
+
+        // Take one chunk each SEND_SECS - 1 seconds, so no stall ever passes
+        let first = next_chunk(&mut body).await;
+        assert!(matches!(first, Some(Ok(_))), "{transfer:?}");
+        pass(Duration::from_secs(SEND_SECS - 1)).await;
+        let second = next_chunk(&mut body).await;
+        assert!(matches!(second, Some(Ok(_))), "{transfer:?}");
+        assert_eq!(transfer.in_use(&fx), 1, "{transfer:?} freed its slot early");
+
+        // Pass the floor with under SEND_SECS since the last chunk
+        pass(Duration::from_secs(2)).await;
+
+        assert_eq!(transfer.in_use(&fx), 0, "{transfer:?} still holds a slot");
+        let late = next_chunk(&mut body).await;
+        assert!(matches!(late, Some(Err(_))), "{transfer:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -2,20 +2,18 @@ use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use axum::body::{Body, Bytes, HttpBody};
 use http_body::Frame;
 use serde::Serialize;
-use tokio::time::Instant;
 
-use super::slot::{SEND_SECS, SlotGuard};
+use super::slot::{Pace, SlotGuard};
 use crate::archive::Archive;
 use crate::db::AccountDb;
 use crate::taskjson::TaskArray;
 
 /// Refusal of an export whose head could not be built, whose next piece could not be read, or
-/// that took longer than [`SEND_SECS`] to send.
+/// that the connection stopped taking, by the limits of [`Pace`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportFailed(String);
 
@@ -34,33 +32,28 @@ trait Pieces: Send {
 }
 
 /// A body that sends the pieces of an export, holds its slot until the last goes out, and fails
-/// once [`SEND_SECS`] pass.
+/// by the limits of [`Pace`].
 struct Streamed {
-    /// Produces each piece as its turn comes.
-    pieces: Box<dyn Pieces>,
-    /// The slot the export holds, freed once the body ends.
-    _slot: Option<SlotGuard>,
+    /// Produces each piece as its turn comes, with the clock of the send and the slot the export
+    /// holds, shared with the task that frees them when the client stops reading.
+    pace: Pace<Box<dyn Pieces>>,
     /// Whether the last piece went out or a piece failed.
     closed: bool,
-    /// When the export gives up on a client that has not read it all.
-    deadline: Instant,
 }
 
 impl Streamed {
     /// Returns the body that sends `pieces` while it holds `slot`, if any.
     pub(crate) fn body(pieces: impl Pieces + 'static, slot: Option<SlotGuard>) -> Body {
         Body::new(Self {
-            pieces: Box::new(pieces),
-            _slot: slot,
+            pace: Pace::start(slot, Box::new(pieces)),
             closed: false,
-            deadline: Instant::now() + Duration::from_secs(SEND_SECS),
         })
     }
 
     /// Ends the body and frees its slot.
     fn close(&mut self) {
         self.closed = true;
-        self._slot = None;
+        self.pace.finish();
     }
 }
 
@@ -75,14 +68,18 @@ impl HttpBody for Streamed {
         if self.closed {
             return Poll::Ready(None);
         }
-        if Instant::now() >= self.deadline {
-            self.close();
-            return Poll::Ready(Some(Err(ExportFailed(format!(
-                "it took longer than {SEND_SECS} seconds to send"
-            )))));
-        }
-        let frame = match self.pieces.next_piece() {
-            Ok(Some(piece)) => Some(Ok(Frame::data(piece))),
+        let next = match self.pace.run(|pieces| pieces.next_piece()) {
+            Ok(next) => next,
+            Err(failed) => {
+                self.closed = true;
+                return Poll::Ready(Some(Err(ExportFailed(failed.to_string()))));
+            }
+        };
+        let frame = match next {
+            Ok(Some(piece)) => {
+                self.pace.took(piece.len());
+                Some(Ok(Frame::data(piece)))
+            }
             Ok(None) => {
                 self.close();
                 None
@@ -112,7 +109,7 @@ pub(crate) struct TaskStream {
 impl TaskStream {
     /// Returns the body that sends `head`, serialized with an empty `tasks` array as its last
     /// field, then the tasks `ids` names, read through `account` and skipped once gone. The send
-    /// fails once [`SEND_SECS`] pass.
+    /// fails by the limits of [`Pace`].
     ///
     /// # Errors
     ///
@@ -150,8 +147,8 @@ pub(crate) struct ArchiveStream {
 
 impl ArchiveStream {
     /// Returns the body that sends `archive` of the board `board` while it holds `slot`, and
-    /// prints one line naming the board when a chunk fails. The send fails once [`SEND_SECS`]
-    /// pass.
+    /// prints one line naming the board when a chunk fails. The send fails by the limits of
+    /// [`Pace`], which frees the slot with no further poll.
     pub(crate) fn wrap(archive: Archive, board: String, slot: SlotGuard) -> Body {
         let log = Box::new(|line: &str| eprintln!("{line}"));
         Streamed::body(

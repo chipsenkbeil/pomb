@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -20,9 +20,14 @@ use crate::db::AccountSlot;
 /// Seconds a request waits for a slot before it is refused.
 pub(crate) const QUEUE_WAIT_SECS: u64 = 10;
 
-/// Seconds a slotted response or a streamed export may take to reach the client before the server
-/// gives up on it.
+/// Seconds a slotted response or a streamed export may go without the connection taking a byte
+/// before the server gives up on it, and seconds into the send from which it must also average
+/// [`MIN_SEND_BYTES_PER_SEC`].
 pub(crate) const SEND_SECS: u64 = 120;
+
+/// Bytes a second, 64 KiB, that a send must average once [`SEND_SECS`] have passed since its
+/// start.
+pub(crate) const MIN_SEND_BYTES_PER_SEC: u64 = 65_536;
 
 /// Bytes of a slotted response the server hands the connection at once, 64 KiB.
 const CHUNK_BYTES: usize = 65_536;
@@ -132,38 +137,11 @@ impl WaitGuard {
     }
 }
 
-/// Where a slotted response's body stands.
-enum Sending {
-    /// Bytes still to send, and the slot they hold.
-    Data {
-        /// The bytes not yet handed to the connection.
-        rest: Bytes,
-        /// The slot, freed with the last chunk.
-        _slot: SlotGuard,
-        /// Dropped with the last chunk, which ends the task that times the send.
-        _sending: oneshot::Sender<()>,
-    },
-    /// A file still to send, and the slot it holds.
-    File {
-        /// The file, read from where the last chunk ended.
-        file: tokio::fs::File,
-        /// The bytes of the file not yet handed to the connection.
-        left: u64,
-        /// The slot, freed with the last chunk.
-        _slot: SlotGuard,
-        /// Dropped with the last chunk, which ends the task that times the send.
-        _sending: oneshot::Sender<()>,
-    },
-    /// Every byte went out.
-    Done,
-    /// When [`SEND_SECS`] passed first, so the rest was dropped and the slot freed.
-    TimedOut,
-}
-
 /// Why a slotted response stopped before its last byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SendFailed {
-    /// When the response took longer than [`SEND_SECS`].
+    /// When the connection took no bytes for [`SEND_SECS`], or averaged under
+    /// [`MIN_SEND_BYTES_PER_SEC`] once [`SEND_SECS`] had passed.
     TimedOut,
     /// When the file the response streams could not be read to its end.
     Unreadable,
@@ -174,7 +152,9 @@ impl fmt::Display for SendFailed {
         match self {
             Self::TimedOut => write!(
                 f,
-                "the response took longer than {SEND_SECS} seconds to send"
+                "the connection took no bytes for {SEND_SECS} seconds, or under {} KiB a second \
+                 on average",
+                MIN_SEND_BYTES_PER_SEC / 1024
             ),
             Self::Unreadable => write!(f, "the file could not be read to its end"),
         }
@@ -183,58 +163,244 @@ impl fmt::Display for SendFailed {
 
 impl Error for SendFailed {}
 
-/// A response body that holds its slot until the last byte goes out or [`SEND_SECS`] pass.
+/// What a send has handed the connection and when, and what it holds until it ends.
+struct Clock<T> {
+    /// When the send began.
+    start: Instant,
+    /// When the connection last took bytes, or `start` before it took any.
+    last: Instant,
+    /// The bytes handed to the connection so far.
+    bytes: u64,
+    /// The slot, freed when the send ends or fails.
+    slot: Option<SlotGuard>,
+    /// What is left to send, dropped when the send fails so a client that stopped reading holds
+    /// neither the bytes nor the open file.
+    payload: Option<T>,
+    /// Whether a limit passed, so the rest was dropped and the slot freed.
+    failed: bool,
+}
+
+impl<T> Clock<T> {
+    /// Returns how long the send may run at `bytes` before the average drops under
+    /// [`MIN_SEND_BYTES_PER_SEC`].
+    fn pace_allowance(&self) -> Duration {
+        let millis = u128::from(self.bytes) * 1000 / u128::from(MIN_SEND_BYTES_PER_SEC);
+        Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+
+    /// Fails the send and frees its slot when a limit passed by `now`.
+    fn expire(&mut self, now: Instant) {
+        let stalled = now.saturating_duration_since(self.last) >= Duration::from_secs(SEND_SECS);
+        let elapsed = now.saturating_duration_since(self.start);
+        let slow = elapsed >= Duration::from_secs(SEND_SECS) && elapsed > self.pace_allowance();
+        if stalled || slow {
+            self.failed = true;
+            self.slot = None;
+            self.payload = None;
+        }
+    }
+
+    /// Returns the next moment either limit could fail the send, given the bytes taken so far.
+    fn next_check(&self) -> Instant {
+        let stall = self.last + Duration::from_secs(SEND_SECS);
+        let slow = self.start
+            + Duration::from_secs(SEND_SECS).max(self.pace_allowance() + Duration::from_millis(1));
+        stall.min(slow)
+    }
+}
+
+/// The clock of one send and the task that fails it, which frees the slot without a poll when the
+/// client stops reading.
 ///
-/// It hands the connection copies of at most [`CHUNK_BYTES`], so once the time is up and the
+/// A send fails when the connection takes no bytes for [`SEND_SECS`], or when, once [`SEND_SECS`]
+/// have passed since its start, it has averaged under [`MIN_SEND_BYTES_PER_SEC`].
+pub(crate) struct Pace<T> {
+    /// The state shared with the watcher task.
+    clock: Arc<Mutex<Clock<T>>>,
+    /// Dropped when the send ends, which ends the watcher task.
+    _ended: oneshot::Sender<()>,
+}
+
+impl<T> Pace<T>
+where
+    T: Send + 'static,
+{
+    /// Starts the clock of a send of `payload` that holds `slot`, if any, and the task that
+    /// watches it.
+    pub(crate) fn start(slot: Option<SlotGuard>, payload: T) -> Self {
+        let now = Instant::now();
+        let clock = Arc::new(Mutex::new(Clock {
+            start: now,
+            last: now,
+            bytes: 0,
+            slot,
+            payload: Some(payload),
+            failed: false,
+        }));
+        let (ended, over) = oneshot::channel();
+        tokio::spawn(Self::watch(Arc::downgrade(&clock), over));
+        Self {
+            clock,
+            _ended: ended,
+        }
+    }
+
+    /// Wakes at each moment a limit could fail the send, and fails it when one has, until the send
+    /// ends or fails.
+    async fn watch(clock: Weak<Mutex<Clock<T>>>, mut over: oneshot::Receiver<()>) {
+        loop {
+            let Some(shared) = clock.upgrade() else {
+                return;
+            };
+            let wake = {
+                let clock = lock(&shared);
+                if clock.failed {
+                    return;
+                }
+                clock.next_check()
+            };
+            drop(shared);
+            tokio::select! {
+                _ = &mut over => return,
+                () = tokio::time::sleep_until(wake) => {}
+            }
+            let Some(shared) = clock.upgrade() else {
+                return;
+            };
+            lock(&shared).expire(Instant::now());
+        }
+    }
+
+    /// Runs `step` on the payload, outside the lock the watcher takes, and returns what it
+    /// returns. Returns the error once a limit passed, which has freed the slot and dropped the
+    /// payload.
+    pub(crate) fn run<R>(&self, step: impl FnOnce(&mut T) -> R) -> Result<R, SendFailed> {
+        let mut payload = {
+            let mut clock = lock(&self.clock);
+            clock.expire(Instant::now());
+            clock.payload.take().ok_or(SendFailed::TimedOut)?
+        };
+        let out = step(&mut payload);
+        let mut clock = lock(&self.clock);
+        if !clock.failed {
+            clock.payload = Some(payload);
+        }
+        Ok(out)
+    }
+
+    /// Returns what `read` makes of the payload, or [`None`] once a limit dropped it.
+    pub(crate) fn peek<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        lock(&self.clock).payload.as_ref().map(read)
+    }
+
+    /// Records that the connection took `bytes` now.
+    pub(crate) fn took(&self, bytes: usize) {
+        let mut clock = lock(&self.clock);
+        clock.bytes += bytes as u64;
+        clock.last = Instant::now();
+    }
+
+    /// Frees the slot, once the last byte went out.
+    pub(crate) fn finish(&self) {
+        lock(&self.clock).slot = None;
+    }
+}
+
+/// Where a slotted response's body stands.
+enum Sending {
+    /// The bytes not yet handed to the connection.
+    Data(Bytes),
+    /// A file still to send.
+    File {
+        /// The file, read from where the last chunk ended.
+        file: tokio::fs::File,
+        /// The bytes of the file not yet handed to the connection.
+        left: u64,
+    },
+    /// Every byte went out, or the send failed.
+    Done,
+}
+
+/// A response body that holds its slot until the last byte goes out or the send stalls or
+/// crawls, as [`SEND_SECS`] and [`MIN_SEND_BYTES_PER_SEC`] describe.
+///
+/// It hands the connection copies of at most [`CHUNK_BYTES`], so once the send fails and the
 /// body is dropped, a client that stopped reading holds no more than the connection's buffer.
 pub(crate) struct SlotBody {
-    /// The bytes left and the slot, shared with the task that ends a slow send.
-    state: Arc<Mutex<Sending>>,
+    /// The bytes left to send, the clock and the slot, shared with the task that ends a slow send.
+    pace: Pace<Sending>,
+    /// Whether the failure of the send went out.
+    failed: bool,
 }
 
 impl SlotBody {
     /// Returns the body that sends `data` while it holds `slot`, and starts the clock that ends
-    /// the send after [`SEND_SECS`].
+    /// a stalled or crawling send.
     pub(crate) fn wrap(data: Bytes, slot: SlotGuard) -> Body {
-        Self::start(|sending| Sending::Data {
-            rest: data,
-            _slot: slot,
-            _sending: sending,
+        Body::new(Self {
+            pace: Pace::start(Some(slot), Sending::Data(data)),
+            failed: false,
         })
     }
 
     /// Returns the body that sends the `len` bytes of `file` from where it stands while it holds
-    /// `slot`, and starts the clock that ends the send after [`SEND_SECS`]. The file is read a
+    /// `slot`, and starts the clock that ends a stalled or crawling send. The file is read a
     /// chunk at a time as the connection takes them.
     pub(crate) fn stream(file: tokio::fs::File, len: u64, slot: SlotGuard) -> Body {
-        Self::start(|sending| Sending::File {
-            file,
-            left: len,
-            _slot: slot,
-            _sending: sending,
+        Body::new(Self {
+            pace: Pace::start(Some(slot), Sending::File { file, left: len }),
+            failed: false,
         })
     }
 
-    /// Returns the body that sends `begin`'s state, and starts the clock that ends the send.
-    fn start(begin: impl FnOnce(oneshot::Sender<()>) -> Sending) -> Body {
-        let (sending, sent) = oneshot::channel();
-        let state = Arc::new(Mutex::new(begin(sending)));
-        let watched = Arc::downgrade(&state);
-        tokio::spawn(async move {
-            if tokio::time::timeout(Duration::from_secs(SEND_SECS), sent)
-                .await
-                .is_ok()
-            {
-                return;
+    /// Hands the connection the next chunk of `sending`, and tells `pace` what went out.
+    fn next_frame(
+        sending: &mut Sending,
+        pace: &Pace<Sending>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, SendFailed>>> {
+        let frame = match sending {
+            Sending::Data(rest) => {
+                let chunk = Bytes::copy_from_slice(&rest.split_to(rest.len().min(CHUNK_BYTES)));
+                pace.took(chunk.len());
+                if rest.is_empty() {
+                    *sending = Sending::Done;
+                    pace.finish();
+                }
+                Some(Ok(Frame::data(chunk)))
             }
-            if let Some(state) = watched.upgrade() {
-                let mut sending = lock(&state);
-                if matches!(*sending, Sending::Data { .. } | Sending::File { .. }) {
-                    *sending = Sending::TimedOut;
+            Sending::File { left: 0, .. } => {
+                *sending = Sending::Done;
+                pace.finish();
+                None
+            }
+            Sending::File { file, left } => {
+                let mut chunk =
+                    vec![0; CHUNK_BYTES.min(usize::try_from(*left).unwrap_or(CHUNK_BYTES))];
+                let mut buf = ReadBuf::new(&mut chunk);
+                match Pin::new(file).poll_read(cx, &mut buf) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Ok(())) if !buf.filled().is_empty() => {
+                        let read = buf.filled().len();
+                        *left -= read as u64;
+                        chunk.truncate(read);
+                        pace.took(read);
+                        if *left == 0 {
+                            *sending = Sending::Done;
+                            pace.finish();
+                        }
+                        Some(Ok(Frame::data(Bytes::from(chunk))))
+                    }
+                    Poll::Ready(_) => {
+                        *sending = Sending::Done;
+                        pace.finish();
+                        Some(Err(SendFailed::Unreadable))
+                    }
                 }
             }
-        });
-        Body::new(Self { state })
+            Sending::Done => None,
+        };
+        Poll::Ready(frame)
     }
 }
 
@@ -246,63 +412,39 @@ impl HttpBody for SlotBody {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, SendFailed>>> {
-        let mut sending = lock(&self.state);
-        let frame = match &mut *sending {
-            Sending::Data { rest, .. } => {
-                let chunk = Bytes::copy_from_slice(&rest.split_to(rest.len().min(CHUNK_BYTES)));
-                if rest.is_empty() {
-                    *sending = Sending::Done;
-                }
-                Some(Ok(Frame::data(chunk)))
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(None);
+        }
+        let pace = &this.pace;
+        match pace.run(|sending| Self::next_frame(sending, pace, cx)) {
+            Ok(frame) => frame,
+            Err(failed) => {
+                this.failed = true;
+                Poll::Ready(Some(Err(failed)))
             }
-            Sending::File { left: 0, .. } => {
-                *sending = Sending::Done;
-                None
-            }
-            Sending::File { file, left, .. } => {
-                let mut chunk =
-                    vec![0; CHUNK_BYTES.min(usize::try_from(*left).unwrap_or(CHUNK_BYTES))];
-                let mut buf = ReadBuf::new(&mut chunk);
-                match Pin::new(file).poll_read(cx, &mut buf) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Ok(())) if !buf.filled().is_empty() => {
-                        let read = buf.filled().len();
-                        *left -= read as u64;
-                        chunk.truncate(read);
-                        if *left == 0 {
-                            *sending = Sending::Done;
-                        }
-                        Some(Ok(Frame::data(Bytes::from(chunk))))
-                    }
-                    Poll::Ready(_) => {
-                        *sending = Sending::Done;
-                        Some(Err(SendFailed::Unreadable))
-                    }
-                }
-            }
-            Sending::Done => None,
-            Sending::TimedOut => {
-                *sending = Sending::Done;
-                Some(Err(SendFailed::TimedOut))
-            }
-        };
-        Poll::Ready(frame)
+        }
     }
 
     fn is_end_stream(&self) -> bool {
-        matches!(*lock(&self.state), Sending::Done)
+        self.failed
+            || self
+                .pace
+                .peek(|sending| matches!(sending, Sending::Done))
+                .unwrap_or(true)
     }
 
     fn size_hint(&self) -> SizeHint {
-        match &*lock(&self.state) {
-            Sending::Data { rest, .. } => SizeHint::with_exact(rest.len() as u64),
-            Sending::File { left, .. } => SizeHint::with_exact(*left),
-            Sending::Done | Sending::TimedOut => SizeHint::with_exact(0),
-        }
+        let left = self.pace.peek(|sending| match sending {
+            Sending::Data(rest) => rest.len() as u64,
+            Sending::File { left, .. } => *left,
+            Sending::Done => 0,
+        });
+        SizeHint::with_exact(left.unwrap_or(0))
     }
 }
 
 /// Locks `state`, taking it over from a holder that panicked.
-fn lock(state: &Mutex<Sending>) -> MutexGuard<'_, Sending> {
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }

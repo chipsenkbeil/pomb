@@ -17115,7 +17115,8 @@ fn is_raw_upload(headers: &HeaderMap) -> bool {
 ///
 /// The server sends 8 downloads at once, 2 from one account's tasks, and one that waits more than
 /// 10 seconds gets 503 `busy`.
-/// A client that takes longer than 120 seconds to read the file loses the connection.
+/// A client that reads no bytes of the file for 120 seconds loses the connection, as does one
+/// that averages under 64 KiB a second after the first 120 seconds.
 #[utoipa::path(
     get,
     path = "/api/tasks/{id}/attachments/{attachment_id}/file",
@@ -20739,7 +20740,8 @@ fn build_board_export_data(
 
 /// Returns the board export dataset: every task on the board plus the column/swimlane/color/user
 /// lookups, as JSON. The Export report page downloads this and renders the file client-side. The
-/// tasks are sent one at a time as the connection takes them. Once 120 seconds have passed, the
+/// tasks are sent one at a time as the connection takes them. Once the connection has taken no
+/// bytes for 120 seconds, or has averaged under 64 KiB a second after the first 120 seconds, the
 /// next chunk the server would send ends the export with an error instead. A client that stops
 /// reading altogether keeps its connection until it reads again or the connection drops, and the
 /// server holds only the list of task ids for it meanwhile.
@@ -20983,7 +20985,8 @@ async fn board_history_rows(
 /// Tasks and files are written one at a time as the connection takes them.
 /// The server sends 3 whole-board reads at once, 1 from one account, and one that waits more
 /// than 10 seconds gets 503 `busy`.
-/// A client that takes longer than 120 seconds to read the archive loses the connection.
+/// A client that reads no bytes of the archive for 120 seconds loses the connection, as does one
+/// that averages under 64 KiB a second after the first 120 seconds.
 ///
 /// `POST /api/boards/import` takes an archive of at most 256 MiB packed (a board whose
 /// attachments pack to more cannot be imported, unless the admin's attachment limit is larger,

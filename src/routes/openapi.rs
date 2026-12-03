@@ -5,7 +5,7 @@ use serde_json::Value;
 use utoipa::OpenApi;
 
 use super::docs::{one_line, operations as all_operations, render_api_reference};
-use super::slot::{QUEUE_WAIT_SECS, SEND_SECS};
+use super::slot::{MIN_SEND_BYTES_PER_SEC, QUEUE_WAIT_SECS, SEND_SECS};
 use super::test_support::{call, held_disk};
 use super::{ApiDoc, DEFAULT_WAIT_SECS, MAX_EVENTS_PER_REPLY, MAX_WAIT_SECS, router};
 use crate::archive::MAX_ARCHIVE_BYTES;
@@ -753,12 +753,16 @@ fn spec_should_name_the_upload_download_and_device_limits_the_server_enforces() 
         format!("{} uploads are running", AppState::UPLOADS_AT_ONCE),
         format!("sends {} downloads at once", AppState::DOWNLOADS_AT_ONCE),
         format!("{} downloads are running", AppState::DOWNLOADS_AT_ONCE),
-        format!("longer than {SEND_SECS} seconds to read the file"),
+        format!("reads no bytes of the file for {SEND_SECS} seconds"),
         format!(
             "sends {} whole-board reads at once",
             AppState::BOARDS_AT_ONCE
         ),
-        format!("longer than {SEND_SECS} seconds to read the archive"),
+        format!("reads no bytes of the archive for {SEND_SECS} seconds"),
+        format!(
+            "averages under {} KiB a second after the first {SEND_SECS} seconds",
+            MIN_SEND_BYTES_PER_SEC / 1024
+        ),
         format!(
             "{} device requests from this client network, or {} in all",
             Db::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK,
