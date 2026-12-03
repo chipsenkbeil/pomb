@@ -39768,6 +39768,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_view_should_offer_restore_only_with_a_kept_description() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let id = task["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{id}");
+
+        // Add a first description, which replaces no text
+        let patch = serde_json::json!({"description": "<b>added</b> & more"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert!(
+            !history.contains("data-tm-restore-description"),
+            "{history}"
+        );
+
+        // Replace it, so the second edit keeps the earlier text
+        let patch = serde_json::json!({"description": "changed"});
+        send(&fx, "PATCH", &uri, Some(patch)).await;
+        let (_, history) = send(&fx, "GET", &format!("{uri}/history-view"), None).await;
+        assert_eq!(
+            history.matches("data-tm-restore-description").count(),
+            1,
+            "{history}"
+        );
+        assert!(
+            history.contains(
+                "<pre class=\"tm-history-earlier-text\">&lt;b&gt;added&lt;/b&gt; &amp; more</pre>"
+            ),
+            "{history}"
+        );
+    }
+
+    #[tokio::test]
     async fn history_view_should_follow_the_clock_for_a_due_date() {
         let (_dir, fx) = kf221_fixture();
         let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Due"})).await;

@@ -4938,6 +4938,43 @@
     }
   });
 
+  function descriptionRestoreRequest(taskId, text) {
+    return {
+      url: '/api/tasks/' + encodeURIComponent(taskId),
+      init: {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: text }),
+      },
+    };
+  }
+
+  function restoreDescription(button) {
+    const id = modalTaskId();
+    const pre = button.parentNode ? button.parentNode.querySelector('.tm-history-earlier-text') : null;
+    if (!id || !pre) return;
+    const request = descriptionRestoreRequest(id, pre.textContent);
+    button.disabled = true;
+    fetch(request.url, request.init)
+      .then((res) => { if (!res.ok) throw new Error('restore failed'); })
+      .then(() => {
+        modalDirty = true;
+        return reloadDescription(id).catch(refreshModal);
+      })
+      .then(() => {
+        loadModalHistory();
+        toast('Description restored.');
+      }, () => {
+        button.disabled = false;
+        toast('Could not restore the description.');
+      });
+  }
+
+  document.addEventListener('click', (e) => {
+    const button = e.target.closest ? e.target.closest('[data-tm-restore-description]') : null;
+    if (button) restoreDescription(button);
+  });
+
   var MD_VIEW_KEY = 'pomb.markdownView';
   function mdViewStored() {
     try { return window.localStorage.getItem(MD_VIEW_KEY) === 'raw' ? 'raw' : 'rendered'; }

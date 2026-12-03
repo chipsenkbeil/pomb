@@ -9455,6 +9455,30 @@ async fn description_edit_should_keep_the_full_previous_text() {
 }
 
 #[tokio::test]
+async fn restore_should_record_its_own_description_event() {
+    let (_dir, fx) = fixture();
+
+    // Create a task, then replace its description
+    let id = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Job", "description": "first"}),
+    )
+    .await;
+    patch_description(&fx, &id, "second").await;
+
+    // Restore the earlier text through the same PATCH
+    patch_description(&fx, &id, "first").await;
+
+    // The restore is a new event that keeps the text it replaced
+    let row = fx.db.task(&id).expect("read").expect("task");
+    assert_eq!(row.description, "first");
+    assert_eq!(row.history.len(), 3);
+    let last = row.history.last().expect("history");
+    assert_eq!(last.kind, HistoryKind::DescriptionUpdated);
+    assert_eq!(last.previous_description.as_deref(), Some("second"));
+}
+
+#[tokio::test]
 async fn long_description_edit_should_not_cut_the_previous_text() {
     let (_dir, fx) = fixture();
 
