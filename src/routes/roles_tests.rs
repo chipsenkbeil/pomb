@@ -11,8 +11,8 @@ use crate::AppState;
 use crate::auth::{ROUTE_PERMISSIONS, new_api_token_record, required_role};
 use crate::db::{Db, LinkAddOutcome, NewTimeEntry};
 use crate::models::{
-    AccountId, ActiveTimer, Actor, AuthScope, BoardRole, EntryKind, HistoryKind, LinkKind,
-    TimerMode,
+    AccountId, ActiveTimer, Actor, AuthScope, BoardRole, CommentReaction, EntryKind, HistoryKind,
+    LinkKind, TimerMode,
 };
 
 /// A board of alice with a column and a task, a member bob, a viewer carol and a stranger dave.
@@ -885,6 +885,32 @@ async fn epic_modal_should_hide_the_epic_write_controls_from_a_viewer_alone() {
             assert_eq!(html.contains(control), who != VIEWER, "{control} for {who}");
         }
     }
+}
+
+#[tokio::test]
+async fn task_modal_should_list_every_reaction_emoji_for_the_picker() {
+    // Fetch the modal as the owner
+    let fx = Fixture::new();
+    let page = fx
+        .send(OWNER, "GET", &fx.fill("/api/tasks/{task}/modal"), None)
+        .await;
+    let html = page.body.as_str().expect("html");
+
+    // Cut the emoji list out of the page
+    let list = html
+        .split("id=\"tm-reaction-emoji\"")
+        .nth(1)
+        .expect("emoji list");
+    let list = list.split("</div>").next().expect("list end");
+
+    // Check every emoji is listed and nothing else
+    for emoji in CommentReaction::EMOJI {
+        assert!(list.contains(&format!("data-emoji=\"{emoji}\"")), "{emoji}");
+    }
+    assert_eq!(
+        list.matches("data-emoji=").count(),
+        CommentReaction::EMOJI.len()
+    );
 }
 
 #[tokio::test]

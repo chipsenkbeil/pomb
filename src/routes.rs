@@ -5994,6 +5994,8 @@ struct ModalTemplate {
     progress_percent: usize,
     /// The swimlane the task sits in, where a new child of an epic lands.
     swimlane_id: Option<String>,
+    /// The emoji a comment accepts as a reaction, which the picker lists.
+    reaction_emoji: &'static [&'static str],
 }
 
 impl ModalTemplate {
@@ -18246,6 +18248,7 @@ async fn task_modal(
         .checked_div(task.children_total)
         .unwrap_or(0);
     Ok(ModalTemplate {
+        reaction_emoji: &CommentReaction::EMOJI,
         is_epic,
         closed: row.row().closed,
         swimlane_id: row.row().swimlane_id.clone(),

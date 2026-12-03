@@ -92,6 +92,7 @@
           <span class="tm-comment-hidden-count" id="modal-comment-hidden" aria-live="polite" hidden></span>
         </div>
         {% endif %}
+        <div id="tm-reaction-emoji" hidden>{% for e in reaction_emoji %}<span data-emoji="{{ e }}"></span>{% endfor %}</div>
         <div id="modal-comments" class="tm-comments" data-task-id="{{ task.id }}">
           {% for c in task.comments %}
           <div class="tm-comment{% if c.via_token.is_some() %} tm-comment-agent{% endif %}" data-comment-id="{{ c.id }}" data-comment-kind="{% if let Some(kind) = c.kind %}{{ kind }}{% endif %}">

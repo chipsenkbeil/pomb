@@ -10381,7 +10381,6 @@
     });
   }
 
-  var EMOJI_SET = ['\u{1F44D}', '\u{1F44E}', '\u{1F601}', '\u{1F389}', '\u2764\uFE0F'];
   var emojiPop = null;
   var emojiAnchor = null;
   var emojiCommentId = null;
@@ -10401,7 +10400,8 @@
       emojiPop.hidden = true;
       emojiPop.setAttribute('role', 'menu');
       emojiPop.setAttribute('aria-label', 'Add reaction');
-      EMOJI_SET.forEach(function (ch) {
+      Array.prototype.forEach.call(document.querySelectorAll('#tm-reaction-emoji [data-emoji]'), (span) => {
+        const ch = span.getAttribute('data-emoji');
         var b = document.createElement('button');
         b.type = 'button';
         b.setAttribute('data-emoji', ch);
