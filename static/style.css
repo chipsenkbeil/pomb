@@ -6691,9 +6691,10 @@ body.dark .task-modal .tm-comment-agent .tm-comment-avatar { background: var(--t
 .bshell-list { list-style: disc; margin: 0.4rem 0 1rem 1.2rem; padding: 0; }
 .bshell-list li { overflow-wrap: anywhere; }
 
-.bshell-defs { display: grid; grid-template-columns: minmax(160px, max-content) 1fr; gap: 0.4rem 1rem; margin: 0.75rem 0; }
+.bshell-defs { display: grid; grid-template-columns: minmax(160px, max-content) 1fr; gap: 0.4rem 1rem; align-items: baseline; margin: 0.75rem 0; }
 .bshell-defs dt { font-weight: 600; }
 .bshell-defs dd { margin: 0; }
+.bshell-defs dd > .kf-table { margin: 0; }
 
 .settings-saved { color: var(--status-ontime); font-weight: 600; }
 
