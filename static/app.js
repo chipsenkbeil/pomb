@@ -10843,9 +10843,14 @@
     return when.toLocaleDateString() + ' ' + time;
   }
 
-  function docBase(name) {
-    return name.endsWith('.txt') ? name.slice(0, name.length - 4) : name;
-  }
+  const docSuffix = (name, existing) => {
+    if (!existing) return '.txt';
+    const dot = name.lastIndexOf('.');
+    if (dot <= 0 || /\s/.test(name.slice(dot))) return '';
+    return name.slice(dot);
+  };
+
+  const docBase = (name) => name.slice(0, name.length - docSuffix(name, true).length);
 
   function docRender(text, into) {
     into.textContent = '';
@@ -10891,10 +10896,11 @@
     document.getElementById('doc-versions').hidden = true;
     var text = document.getElementById('doc-text');
     text.hidden = false;
-    document.getElementById('doc-name').value = docBase(docState.name);
+    const existing = !!docState.attachmentId;
+    document.getElementById('doc-suffix').textContent = docSuffix(docState.name, existing);
+    document.getElementById('doc-name').value = existing ? docBase(docState.name) : docState.name;
     text.value = docState.text;
     var download = document.getElementById('doc-download');
-    var existing = !!docState.attachmentId;
     download.hidden = !existing;
     document.getElementById('doc-history').hidden = !existing;
     if (existing) {
