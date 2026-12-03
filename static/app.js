@@ -4087,7 +4087,7 @@
     search.value = '';
     document.getElementById('rel-kind').selectedIndex = 0;
     boardSel.textContent = '';
-    var current = relationNode('option', '', document.title.replace(/ — Pomb$/, ''));
+    var current = relationNode('option', '', boardNameFor(here));
     current.value = here;
     boardSel.appendChild(current);
     loadRelationTasks(here);
