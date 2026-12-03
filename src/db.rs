@@ -48,7 +48,7 @@ use std::fs::File;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::{cmp, fmt};
 
 use axum::http::StatusCode;
@@ -13647,6 +13647,11 @@ impl Db {
     /// Where the database file lives.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Returns a handle on the store that does not keep it open.
+    pub fn downgrade(&self) -> Weak<Store> {
+        Arc::downgrade(&self.db)
     }
 
     /// Writes a copy of the database file to `part` that holds exactly the last committed state,
