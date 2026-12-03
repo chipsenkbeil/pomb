@@ -42,6 +42,7 @@ const FLAG_ATTESTED_DATA: u8 = 0x40;
 pub(crate) const TEST_ATTACHMENT_3_MIB_BYTES: usize = 3 * 1024 * 1024;
 pub(crate) const TEST_BODY_4_MIB_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const TEST_BODY_16_MIB_BYTES: usize = 16 * 1024 * 1024;
+const SEEDED_LABEL: &str = "seeded-label";
 pub(crate) const TEST_TODO_COLUMN: &str = "Todo";
 pub(crate) const TEST_DOING_COLUMN: &str = "Doing";
 pub(crate) const TEST_DONE_COLUMN: &str = "Done";
@@ -1218,6 +1219,10 @@ pub(crate) fn seed(
     })
     .expect("seat")
     .expect("task");
+    assert!(
+        db.set_task_labels(&task, &[SEEDED_LABEL.to_string()])
+            .expect("labels")
+    );
     let task2 = db
         .create_task(&column, Some(&lane), "Task 2", 1, None)
         .expect("task");
@@ -1575,6 +1580,7 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
         "group_id" => &sub.limit_group,
         "webhook_id" => &sub.webhook,
         "index" => "0",
+        "label" => SEEDED_LABEL,
         "report" => "task-count",
         "id" => match class {
             RouteClass::Board => &main.board,
@@ -1636,6 +1642,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
             json!({"name": "Renamed"})
         }
         (&Method::PATCH, "/api/boards/:id/colors/:color_id") => json!({"label": "Renamed"}),
+        (&Method::PATCH, "/api/boards/:id/labels/:label") => json!({"name": "renamed-label"}),
         (&Method::POST, "/api/boards/:id/colors/copy-from") => {
             json!({"source_board_id": body_ids.board2})
         }

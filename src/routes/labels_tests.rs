@@ -19,10 +19,12 @@ struct Fixture {
     app: Router,
     board: String,
     column: String,
+    other_column: String,
     cookie: String,
     lead: String,
     work: String,
     read: String,
+    stranger: String,
 }
 
 #[derive(Copy, Clone)]
@@ -47,10 +49,18 @@ impl Fixture {
             "session={}",
             db.create_session(&owner, "").expect("session")
         );
+        let bob = db.create_user("bob").expect("bob");
+        let (record, stranger) = new_api_token_record(&bob, "bob-lead", AuthScope::Provision, None);
+        db.create_api_token(&record).expect("token");
         let board = db.create_board(&owner, "Labels").expect("board");
         db.create_swimlane(&board, "Lane").expect("swimlane");
         let column = db
             .create_column(&board, TEST_BLOCKED_COLUMN, None)
+            .expect("column");
+        let elsewhere = db.create_board(&owner, "Elsewhere").expect("board");
+        db.create_swimlane(&elsewhere, "Lane").expect("swimlane");
+        let other_column = db
+            .create_column(&elsewhere, TEST_BLOCKED_COLUMN, None)
             .expect("column");
         let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
         let [lead, work, read] = tokens.each_mut().map(std::mem::take);
@@ -59,10 +69,12 @@ impl Fixture {
             app,
             board,
             column,
+            other_column,
             cookie,
             lead,
             work,
             read,
+            stranger,
         }
     }
 
@@ -458,4 +470,203 @@ fn the_card_script_should_draw_its_script_built_icons_as_svg() {
     let script = include_str!("../../static/app.js");
     assert!(script.contains("class=\"ico-kebab\""));
     assert!(script.contains("class=\"ico-grip\""));
+}
+
+impl Fixture {
+    async fn rename(&self, who: Who<'_>, label: &str, name: &str) -> (StatusCode, String) {
+        let uri = format!("/api/boards/{}/labels/{label}", self.board);
+        self.call(who, "PATCH", &uri, Some(json!({"name": name})))
+            .await
+    }
+
+    async fn json_ok(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
+        let (status, text) = self.call(Who::Session, method, uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        parse(&text)
+    }
+
+    async fn labels_of(&self, task: &str) -> Value {
+        self.json_ok("GET", &format!("/api/tasks/{task}"), None)
+            .await["labels"]
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn board_label_rename_should_update_tasks_settings_and_locks() {
+    let fx = Fixture::new();
+
+    // Seed the label on tasks, a time entry, the bin, the settings and the rules
+    let first = fx.task_with(&["area:api", "keep"]).await;
+    let second = fx.task_with(&["keep"]).await;
+    let binned = fx.task_with(&["area:api"]).await;
+    let time = json!({"minutes": 5, "labels": ["area:api"]});
+    fx.json_ok("POST", &format!("/api/tasks/{first}/time"), Some(time))
+        .await;
+    fx.json_ok("DELETE", &format!("/api/tasks/{binned}"), None)
+        .await;
+    let settings = json!({
+        "highlights": [{"label": "area:api", "color": "#b8461f"}],
+        "added": ["idea"],
+    });
+    assert_eq!(fx.put(Who::Session, settings).await.0, StatusCode::OK);
+    let rules = json!({
+        "locked_labels": ["area:api"],
+        "label_moves": [{"into_done": true, "strip": ["area:api", "needs:*"]}],
+    });
+    let rules_uri = format!("/api/boards/{}/rules", fx.board);
+    fx.json_ok("PUT", &rules_uri, Some(rules)).await;
+
+    // Rename a used label and an added one
+    let (status, text) = fx.rename(Who::Session, "area%3Aapi", " area-web ").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(parse(&text), json!({"name": "area-web"}));
+    let (status, text) = fx.rename(Who::Session, "idea", "thought").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Read every place the label lived and find the new name there
+    assert_eq!(fx.labels_of(&first).await, json!(["area-web", "keep"]));
+    assert_eq!(fx.labels_of(&second).await, json!(["keep"]));
+    let entries = fx
+        .json_ok("GET", &format!("/api/tasks/{first}/time"), None)
+        .await;
+    assert_eq!(entries[0]["labels"], json!(["area-web"]), "{entries}");
+    let stored = fx.json_ok("GET", &fx.settings_uri(), None).await;
+    assert_eq!(
+        stored["highlights"],
+        json!([{"label": "area-web", "color": "#b8461f"}])
+    );
+    assert_eq!(stored["added"], json!(["thought"]));
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["area-web"]), "{rules}");
+    assert_eq!(
+        rules["label_moves"][0]["strip"],
+        json!(["area-web", "needs:*"]),
+        "{rules}"
+    );
+    fx.json_ok("POST", &format!("/api/bin/{binned}/restore"), None)
+        .await;
+    assert_eq!(fx.labels_of(&binned).await, json!(["area-web"]));
+}
+
+#[tokio::test]
+async fn board_label_rename_should_refuse_an_existing_name() {
+    let fx = Fixture::new();
+    let first = fx.task_with(&["old"]).await;
+    fx.task_with(&["taken"]).await;
+    let body = json!({"highlights": [{"label": "shown", "color": "#b8461f"}]});
+    assert_eq!(fx.put(Who::Session, body).await.0, StatusCode::OK);
+    for name in ["taken", "shown", "old"] {
+        let (status, text) = fx.rename(Who::Session, "old", name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+    }
+    assert_eq!(fx.labels_of(&first).await, json!(["old"]));
+}
+
+#[tokio::test]
+async fn board_label_rename_should_answer_404_for_an_unknown_label_and_400_for_a_bad_name() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["old"]).await;
+    let (status, text) = fx.rename(Who::Session, "nothing", "fresh").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    for name in ["  ".to_string(), "x".repeat(51)] {
+        let (status, text) = fx.rename(Who::Session, "old", &name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+    }
+    assert_eq!(fx.labels_of(&task).await, json!(["old"]));
+}
+
+#[tokio::test]
+async fn board_label_rename_should_hide_another_accounts_board() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["old"]).await;
+    for token in [&fx.work, &fx.read] {
+        let (status, text) = fx.rename(Who::Token(token), "old", "fresh").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(text.contains("labels.manage"), "{text}");
+    }
+    let (status, text) = fx.rename(Who::Token(&fx.stranger), "old", "fresh").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!(["old"]));
+    let (status, text) = fx.rename(Who::Token(&fx.lead), "old", "fresh").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!(["fresh"]));
+}
+
+#[tokio::test]
+async fn board_label_rename_should_leave_another_board_of_the_account_alone() {
+    let fx = Fixture::new();
+    fx.task_with(&["old"]).await;
+    let body = json!({"column_id": fx.other_column, "name": "Elsewhere", "labels": ["old"]});
+    let (status, text) = fx
+        .call(Who::Session, "POST", "/api/tasks", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let other = parse(&text)["id"].as_str().expect("task id").to_string();
+    let time = json!({"minutes": 5, "labels": ["old"]});
+    fx.json_ok("POST", &format!("/api/tasks/{other}/time"), Some(time))
+        .await;
+    let (status, text) = fx.rename(Who::Session, "old", "fresh").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&other).await, json!(["old"]));
+    let entries = fx
+        .json_ok("GET", &format!("/api/tasks/{other}/time"), None)
+        .await;
+    assert_eq!(entries[0]["labels"], json!(["old"]), "{entries}");
+}
+
+#[tokio::test]
+async fn board_label_rename_should_refuse_a_name_only_the_bin_a_time_entry_or_the_added_labels_hold()
+ {
+    let fx = Fixture::new();
+    fx.task_with(&["old"]).await;
+    let binned = fx.task_with(&["in-bin"]).await;
+    fx.json_ok("DELETE", &format!("/api/tasks/{binned}"), None)
+        .await;
+    let timed = fx.task_with(&[]).await;
+    let time = json!({"minutes": 5, "labels": ["on-entry"]});
+    fx.json_ok("POST", &format!("/api/tasks/{timed}/time"), Some(time))
+        .await;
+    let settings = json!({"added": ["kept"]});
+    assert_eq!(fx.put(Who::Session, settings).await.0, StatusCode::OK);
+    for name in ["in-bin", "on-entry", "kept"] {
+        let (status, text) = fx.rename(Who::Session, "old", name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn board_label_rename_should_keep_a_lock_while_another_spelling_of_the_label_remains() {
+    let fx = Fixture::new();
+    let upper = fx.task_with(&["Hold"]).await;
+    let lower = fx.task_with(&["hold"]).await;
+    let rules_uri = format!("/api/boards/{}/rules", fx.board);
+    fx.json_ok("PUT", &rules_uri, Some(json!({"locked_labels": ["hold"]})))
+        .await;
+    let (status, text) = fx.rename(Who::Session, "Hold", "frozen").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&upper).await, json!(["frozen"]));
+    assert_eq!(fx.labels_of(&lower).await, json!(["hold"]));
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["hold"]), "{rules}");
+    let (status, text) = fx.rename(Who::Session, "hold", "thawed").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["thawed"]), "{rules}");
+}
+
+#[tokio::test]
+async fn board_label_rename_should_refuse_a_system_label() {
+    let fx = Fixture::new();
+    fx.task_with(&["old"]).await;
+    for (label, name) in [
+        ("needs:human", "fresh"),
+        ("needs%3Alead", "fresh"),
+        ("old", "Needs:Planner"),
+        ("old", " needs:human "),
+    ] {
+        let (status, text) = fx.rename(Who::Session, label, name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label} {name}: {text}");
+        assert!(text.contains("cannot be renamed"), "{text}");
+    }
 }

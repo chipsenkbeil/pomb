@@ -1193,6 +1193,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::BoardsRead,
     ),
     (
+        Method::PATCH,
+        "/api/boards/:id/labels/:label",
+        Permission::LabelsManage,
+    ),
+    (
         Method::GET,
         "/api/boards/:id/events/wait",
         Permission::BoardsRead,
@@ -2377,6 +2382,11 @@ mod tests {
         (
             Method::PUT,
             "/api/boards/:id/label-settings",
+            AuthScope::Provision,
+        ),
+        (
+            Method::PATCH,
+            "/api/boards/:id/labels/:label",
             AuthScope::Provision,
         ),
         (Method::POST, "/api/bin/:id/restore", AuthScope::Work),

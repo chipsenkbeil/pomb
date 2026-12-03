@@ -75,9 +75,9 @@ use crate::db::{
     CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DevicePoll,
     DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, FeedAdd, FencedWrite,
     FieldCreateOutcome, FirstPasskeyOutcome, GrabRequest, InboundColumnMissing, Incoming,
-    InstanceDb, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
-    MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT, MemberSet,
-    MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
+    InstanceDb, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads,
+    LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
+    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
     NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard,
     OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
     PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
@@ -221,6 +221,7 @@ pub fn router(state: AppState) -> Router {
     // Task extras: labels, comments, attachments, history
     let router = router
         .route("/api/boards/:id/labels", get(list_board_labels))
+        .route("/api/boards/:id/labels/:label", patch(rename_board_label))
         .route("/api/boards/:id/events/wait", get(wait_for_board_events))
         .route(
             "/api/tasks/:id/comments",
@@ -1138,6 +1139,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::Grows,
         ),
         (Method::GET, "/api/boards/:id/labels", Rc::Board, Wr::No),
+        (
+            Method::PATCH,
+            "/api/boards/:id/labels/:label",
+            Rc::Board,
+            Wr::Grows,
+        ),
         (
             Method::GET,
             "/api/boards/:id/events/wait",
@@ -25237,6 +25244,73 @@ async fn update_label_settings(
     Ok(Json(stored))
 }
 
+/// The body of `PATCH /api/boards/{id}/labels/{label}` and its reply.
+#[derive(Deserialize, serde::Serialize, ToSchema)]
+struct RenameLabelInput {
+    /// The new name of the label, trimmed, at most 50 characters.
+    name: String,
+}
+
+/// Renames a label on the board everywhere it is stored: on every task, in the recycle bin, on
+/// the time entries of both, in the highlights and the added labels, and in the locked labels
+/// and label move rules of the column rules. The label in the path is URL-encoded. A task that
+/// carries both names keeps one. A name the board already uses is refused rather than merged, and
+/// so are `needs:human`, `needs:lead` and `needs:planner`, which Pomb itself reads. Needs `labels.manage`, which the lead and admin presets hold.
+#[utoipa::path(
+    patch,
+    path = "/api/boards/{id}/labels/{label}",
+    operation_id = "rename_board_label",
+    tag = "Boards",
+    params(
+        ("id" = String, Path, description = "Board id"),
+        ("label" = String, Path, description = "The label to rename, URL-encoded"),
+    ),
+    request_body = RenameLabelInput,
+    responses(
+        (status = 200, description = "The new name", body = RenameLabelInput),
+        (status = 400, description = "An empty name, a name over 50 characters, a name the board already uses, or `needs:human`, `needs:lead` or `needs:planner` as the label or the name"),
+        (status = 404, description = "Board not found, or no label of that name on it"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn rename_board_label(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path((id, label)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<RenameLabelInput>, AppError> {
+    let board = found(account.board(&id), "board not found")?;
+    let input: RenameLabelInput = parse_body(&headers, body).await?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name must not be empty"));
+    }
+    TextCap::LABEL.check(name)?;
+    let reserved = |label: &str| {
+        let label = label.trim().to_lowercase();
+        label == NEEDS_HUMAN_LABEL
+            || [EscalationTier::Lead, EscalationTier::Planner]
+                .iter()
+                .any(|tier| tier.label() == label)
+    };
+    if reserved(&label) || reserved(name) {
+        return Err(AppError::bad_request(
+            "the needs:human, needs:lead and needs:planner labels cannot be renamed or taken as a new name",
+        ));
+    }
+    match account
+        .rename_board_label(&board, label.trim(), name, user.actor())
+        .map_err(AppError::from)?
+    {
+        LabelRename::Renamed => Ok(Json(RenameLabelInput {
+            name: name.to_string(),
+        })),
+        LabelRename::Missing => Err(AppError::not_found("label not found")),
+        LabelRename::Taken => Err(AppError::bad_request("the board already has that label")),
+    }
+}
+
 /// Returns the column rules of board `board_id`.
 fn board_rules(db: &AccountDb, board_id: &str) -> Result<ColumnRules, AppError> {
     let board = found(db.board(board_id), "board not found")?;
@@ -32734,6 +32808,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         delete_subtask,
         convert_subtask,
         list_board_labels,
+        rename_board_label,
         wait_for_board_events,
         create_comment,
         list_comments,
@@ -33135,6 +33210,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             ColumnRules,
             EntryRule,
             LabelSettings,
+            RenameLabelInput,
             labels::Highlight,
             BoardConfigView,
             UpdateColorInput,

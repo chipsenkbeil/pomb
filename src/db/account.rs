@@ -22,9 +22,9 @@ use super::{
     ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
     DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd, FencedWrite,
     FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound,
-    LINKS_BY_TARGET, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, MemberSet,
-    MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook,
-    NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
+    LINKS_BY_TARGET, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
+    MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry,
+    NewWebhook, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
     PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
     Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
     SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
@@ -1347,6 +1347,22 @@ impl AccountDb {
     /// for another account's board.
     pub fn board_label_counts(&self, board_id: &str) -> DbResult<BTreeMap<String, usize>> {
         self.on_own_board(board_id, || self.db.board_label_counts(board_id))
+    }
+
+    /// Renames a label of `board` everywhere the board stores it, as [`Db::rename_board_label`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn rename_board_label(
+        &self,
+        board: &OwnedBoard,
+        old: &str,
+        new: &str,
+        actor: Actor<'_>,
+    ) -> DbResult<LabelRename> {
+        self.db.rename_board_label(&board.row().id, old, new, actor)
     }
 
     /// Returns the events of `board` after cursor `after` whose kind is in `kinds`, at most

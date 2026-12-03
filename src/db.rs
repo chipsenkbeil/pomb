@@ -77,8 +77,8 @@ pub use self::account::{
 use self::activity::Activity;
 pub use self::agents::{AgentRoleNameTaken, StandardRoles};
 use self::agents::{txn_remove_grants_of_board, txn_seed_standard_roles};
-use self::bin::txn_remove_board_bin;
 pub use self::bin::{PurgeOutcome, RestoreOutcome};
+use self::bin::{txn_bin_labels, txn_remove_board_bin, txn_rename_bin_labels};
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;
@@ -4417,6 +4417,98 @@ pub fn clean_labels(labels: &[String]) -> Vec<String> {
         }
     }
     clean
+}
+
+/// Replaces the label `old` by `new` in `labels`, keeping the order and dropping a repeat of
+/// `new`, and returns whether `labels` held `old`.
+fn rename_label(labels: &mut Vec<String>, old: &str, new: &str) -> bool {
+    if !labels.iter().any(|label| label == old) {
+        return false;
+    }
+    let mut renamed: Vec<String> = Vec::with_capacity(labels.len());
+    for label in labels.drain(..) {
+        let label = if label == old { new.to_string() } else { label };
+        if !renamed.contains(&label) {
+            renamed.push(label);
+        }
+    }
+    *labels = renamed;
+    true
+}
+
+/// The rows of one board that store a label name, read for a rename.
+struct LabelHolders {
+    /// Every task of the board.
+    tasks: Vec<TaskRow>,
+    /// The time entries of those tasks.
+    entries: Vec<TimeEntryRow>,
+    /// The labels on the board's binned tasks and their time entries.
+    bin: Vec<String>,
+}
+
+impl LabelHolders {
+    /// Returns every label the rows hold.
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        let tasks = self.tasks.iter().flat_map(|task| &task.labels);
+        let entries = self.entries.iter().flat_map(|entry| &entry.labels);
+        tasks.chain(entries).chain(&self.bin).map(String::as_str)
+    }
+
+    /// Reports whether a row or the board's label settings hold `label`.
+    fn carries(&self, settings: &LabelSettings, label: &str) -> bool {
+        settings.holds(label) || self.labels().any(|held| held == label)
+    }
+
+    /// Reports whether a row holds a spelling of `label` that differs only in case or space.
+    fn spells_otherwise(&self, label: &str) -> bool {
+        let key = label.trim().to_lowercase();
+        self.labels()
+            .any(|held| held != label && held.trim().to_lowercase() == key)
+    }
+}
+
+/// Reads the rows of board `board_id` that store a label name inside an open write transaction.
+fn txn_label_holders(txn: &WriteTransaction, board_id: &str) -> DbResult<LabelHolders> {
+    let mut task_ids = Vec::new();
+    let column_ids =
+        txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id).context("Failed to list the columns")?;
+    for column_id in column_ids {
+        task_ids.extend(
+            txn_mmap_get(txn, TASKS_BY_COLUMN, &column_id).context("Failed to list the tasks")?,
+        );
+    }
+    let mut tasks = Vec::new();
+    {
+        let table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+        for task_id in &task_ids {
+            tasks.extend(task_in(&table, task_id).context("Failed to read a task")?);
+        }
+    }
+    let mut entries = Vec::new();
+    for task_id in &task_ids {
+        let ids = txn_mmap_get(txn, ENTRIES_BY_TASK, task_id)
+            .context("Failed to list the time entries")?;
+        for entry_id in ids {
+            entries.extend(
+                txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, &entry_id)
+                    .context("Failed to read a time entry")?,
+            );
+        }
+    }
+    let bin = txn_bin_labels(txn, board_id)?;
+    Ok(LabelHolders {
+        tasks,
+        entries,
+        bin,
+    })
+}
+
+/// What renaming a board label did.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LabelRename {
+    Renamed,
+    Missing,
+    Taken,
 }
 
 /// An hour estimate rounded to two decimals to avoid float noise.
@@ -12925,6 +13017,85 @@ impl Db {
         Ok(counts)
     }
 
+    /// Renames the label `old` to `new` on board `board_id` in one write transaction: on every
+    /// task of the board, in the recycle bin and on the time entries of both, in the board's
+    /// highlights and added labels, and in the locked labels and label move rules of its column
+    /// rules. A task that holds both labels keeps one.
+    ///
+    /// Nothing is written when the board does not carry `old` ([`LabelRename::Missing`]) or
+    /// already carries `new` ([`LabelRename::Taken`]). The recycle bin counts as carrying a label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn rename_board_label(
+        &self,
+        board_id: &str,
+        old: &str,
+        new: &str,
+        actor: Actor<'_>,
+    ) -> DbResult<LabelRename> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the label rename")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
+            return Ok(LabelRename::Missing);
+        };
+
+        // Refuse a label the board lacks and a name it already has
+        let mut holders = txn_label_holders(&txn, board_id)?;
+        let mut settings = LabelSettings::from_config(&board.config_json);
+        if !holders.carries(&settings, old) {
+            return Ok(LabelRename::Missing);
+        }
+        if holders.carries(&settings, new) {
+            return Ok(LabelRename::Taken);
+        }
+
+        // Rename the label on the board's tasks and time entries
+        let fold_case = !holders.spells_otherwise(old);
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+            for task in &mut holders.tasks {
+                if rename_label(&mut task.labels, old, new) {
+                    task.updated_at = Some(now.clone());
+                    txn_store_task(&txn, &mut table, task, OverQuota::Allow, actor)
+                        .context("Failed to store a renamed task")?;
+                }
+            }
+        }
+        for entry in &mut holders.entries {
+            if rename_label(&mut entry.labels, old, new) {
+                txn_store_entry(&txn, entry, OverQuota::Allow)
+                    .context("Failed to store a renamed time entry")?;
+            }
+        }
+        txn_rename_bin_labels(&txn, board_id, old, new)?;
+
+        // Rename it in the board's label settings and column rules
+        let mut bag: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&board.config_json).unwrap_or_default();
+        if settings.rename(old, new) {
+            bag.insert(CONFIG_KEY.to_string(), settings.to_config_value());
+        }
+        let mut column_rules = rules::ColumnRules::from_config(&board.config_json);
+        if column_rules.rename_label(old, new, fold_case) {
+            bag.insert(
+                rules::CONFIG_KEY.to_string(),
+                column_rules.to_config_value(),
+            );
+        }
+        board.config_json =
+            serde_json::to_string(&bag).context("Failed to write the board config")?;
+        txn_store_board(&txn, &board, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit().context("Failed to commit the label rename")?;
+        Ok(LabelRename::Renamed)
+    }
+
     /// Deletes a time entry and writes a `time_deleted` event on its task, if the task exists, in
     /// one write, past the stored-bytes quota so a full account can still free space. Returns false when the entry does not exist.
     pub fn delete_entry(&self, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
@@ -21352,6 +21523,29 @@ mod responsible_fill_tests {
         db.fill_responsible().expect("fill");
 
         assert_eq!(responsible_of(&db, &id), None);
+    }
+}
+
+#[cfg(test)]
+mod rename_label_tests {
+    use super::rename_label;
+
+    fn labels(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    #[test]
+    fn rename_label_should_keep_the_order_and_drop_a_repeat() {
+        let mut held = labels(&["a", "old", "b", "new"]);
+        assert!(rename_label(&mut held, "old", "new"));
+        assert_eq!(held, labels(&["a", "new", "b"]));
+    }
+
+    #[test]
+    fn rename_label_should_change_nothing_when_the_label_is_absent() {
+        let mut held = labels(&["a", "b"]);
+        assert!(!rename_label(&mut held, "old", "new"));
+        assert_eq!(held, labels(&["a", "b"]));
     }
 }
 

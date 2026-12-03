@@ -5,13 +5,14 @@ use redb::{ReadableTable, WriteTransaction};
 use super::outbox::{txn_queue_task_deleted, txn_queue_task_restored};
 use super::usage::{OverQuota, txn_count_usage, txn_remove_entry, txn_store_entry, txn_write_task};
 use super::{
-    BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbResult,
-    ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS,
-    TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before, blocked_by_reaches,
-    bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove, parent_chain_reaches,
-    push_column_event, push_event, read_in, read_one, task_in, task_owner_in, txn_board_accounts,
-    txn_board_task_count, txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one,
-    txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
+    BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbContext,
+    DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
+    TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before,
+    blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove,
+    parent_chain_reaches, push_column_event, push_event, read_in, read_one, rename_label, task_in,
+    task_owner_in, txn_board_accounts, txn_board_task_count, txn_clear_timer_if, txn_limit_mode,
+    txn_mmap_get, txn_read_one, txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal,
+    unlink_deleted_tasks, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
@@ -95,6 +96,50 @@ pub(crate) fn txn_remove_board_bin(
     txn.open_multimap_table(BIN_BY_BOARD)?
         .remove_all(board_id)?;
     Ok((attachment_ids, freed))
+}
+
+/// Returns every label on the tasks in the recycle bin of `board_id` and on their time entries.
+pub(crate) fn txn_bin_labels(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
+    let mut labels = Vec::new();
+    let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
+    for task_id in ids {
+        let held = txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?;
+        if let Some(row) = held {
+            labels.extend(row.task.labels);
+            labels.extend(row.entries.into_iter().flat_map(|entry| entry.labels));
+        }
+    }
+    Ok(labels)
+}
+
+/// Renames the label `old` to `new` on the tasks in the recycle bin of `board_id` and on their
+/// time entries, and counts the change in size against the owner of each.
+pub(crate) fn txn_rename_bin_labels(
+    txn: &WriteTransaction,
+    board_id: &str,
+    old: &str,
+    new: &str,
+) -> DbResult<()> {
+    let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
+    for task_id in ids {
+        let Some(mut row) =
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?
+        else {
+            continue;
+        };
+        let held = bin_bytes(&row).context("Failed to size a binned task")?;
+        let mut changed = rename_label(&mut row.task.labels, old, new);
+        for entry in &mut row.entries {
+            changed |= rename_label(&mut entry.labels, old, new);
+        }
+        if changed {
+            let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
+            txn_count_usage(txn, &row.account_id, bytes, held)
+                .context("Failed to count the bin usage")?;
+            write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds the bytes of every task in the recycle bins to `usage`, by owning account.

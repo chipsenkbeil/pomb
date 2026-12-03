@@ -1692,6 +1692,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 200, 200],
     ),
     (
+        Method::PATCH,
+        "/api/boards/:id/labels/:label",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
         Method::GET,
         "/api/boards/:id/events/wait",
         BoardRole::Viewer,

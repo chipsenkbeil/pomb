@@ -67,6 +67,31 @@ impl LabelSettings {
             .map(|highlight| highlight.color.as_str())
     }
 
+    /// Reports whether the settings highlight or keep `label`.
+    #[must_use]
+    pub fn holds(&self, label: &str) -> bool {
+        self.color_of(label).is_some() || self.added.iter().any(|added| added == label)
+    }
+
+    /// Renames the label `old` to `new` in the highlights and the added labels, keeping their
+    /// order, and returns whether either changed.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        let mut changed = false;
+        for highlight in &mut self.highlights {
+            if highlight.label == old {
+                highlight.label = new.to_string();
+                changed = true;
+            }
+        }
+        for added in &mut self.added {
+            if added == old {
+                *added = new.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Returns the settings cleaned up: every label trimmed and deduplicated, every color
     /// lowercase, and a highlighted label dropped from the added ones.
     ///
@@ -177,6 +202,24 @@ mod tests {
             ..LabelSettings::default()
         };
         assert!(long.validated().is_err());
+    }
+
+    #[test]
+    fn rename_should_change_a_highlight_and_an_added_label_in_place() {
+        let mut settings = LabelSettings {
+            highlights: vec![highlight("a", "#000000"), highlight("b", "#111111")],
+            show_all: false,
+            added: vec!["x".to_string(), "b".to_string()],
+        };
+        assert!(settings.rename("b", "c"));
+        assert_eq!(
+            settings.highlights,
+            vec![highlight("a", "#000000"), highlight("c", "#111111")]
+        );
+        assert_eq!(settings.added, vec!["x", "c"]);
+        assert!(!settings.rename("b", "d"));
+        assert!(settings.holds("c"));
+        assert!(!settings.holds("b"));
     }
 
     #[test]

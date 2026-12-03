@@ -166,6 +166,18 @@ impl ColumnRules {
         })
     }
 
+    /// Renames the label `old` to `new` in the locked labels and in the labels each label move
+    /// strips, and returns whether any list changed. Entries match ignoring surrounding space,
+    /// and also ignoring case when `fold_case` is set, which the caller sets once no task keeps
+    /// another spelling of `old`. A prefix pattern ending in `*` stays as written.
+    pub fn rename_label(&mut self, old: &str, new: &str, fold_case: bool) -> bool {
+        let mut changed = rename_in(&mut self.locked_labels, old, new, fold_case);
+        for rule in &mut self.label_moves {
+            changed |= rename_in(&mut rule.strip, old, new, fold_case);
+        }
+        changed
+    }
+
     /// Returns the labels of `labels` that a move from column `from` to column `to` strips, in
     /// their order. `to_is_done` says whether the board marks `to` as a Done column. A rule that
     /// lists no `from` applies to any column the task leaves, and a rule applies to the column it
@@ -516,6 +528,38 @@ fn clean_list(name: &str, items: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("{name} holds at most {MAX_ITEMS} entries"));
     }
     Ok(clean)
+}
+
+/// Replaces each entry of `list` that names `old` with `new`, dropping a replacement that
+/// `list` already holds, and returns whether the list changed.
+fn rename_in(list: &mut Vec<String>, old: &str, new: &str, fold_case: bool) -> bool {
+    let key = |label: &str| label.trim().to_lowercase();
+    let same = |a: &str, b: &str| {
+        if fold_case {
+            key(a) == key(b)
+        } else {
+            a.trim() == b.trim()
+        }
+    };
+    let new_key = key(new);
+    let names_old = |entry: &String| !entry.trim().ends_with('*') && same(entry, old);
+    if !list.iter().any(names_old) {
+        return false;
+    }
+    let mut renamed: Vec<String> = Vec::with_capacity(list.len());
+    for entry in list.drain(..) {
+        let entry = if names_old(&entry) {
+            new.to_string()
+        } else {
+            entry
+        };
+        let repeats = key(&entry) == new_key && renamed.iter().any(|kept| key(kept) == new_key);
+        if !repeats {
+            renamed.push(entry);
+        }
+    }
+    *list = renamed;
+    true
 }
 
 /// Returns `config_json` with `field_key` removed from every entry rule, or [`None`] when no rule
@@ -875,6 +919,62 @@ mod tests {
                 long.validated(&known(&[]), &known(&[]), &known(&[]))
                     .is_err()
             );
+        }
+    }
+
+    mod rename_label {
+        use super::*;
+
+        fn labels(items: &[&str]) -> Vec<String> {
+            items.iter().map(|item| (*item).to_string()).collect()
+        }
+
+        #[test]
+        fn should_follow_a_lock_and_a_strip_ignoring_case_and_leave_a_prefix_pattern() {
+            let mut rules = ColumnRules {
+                locked_labels: labels(&[" Hold ", "other"]),
+                label_moves: vec![LabelMove {
+                    into_done: true,
+                    strip: labels(&["hold", "hold*", "keep"]),
+                    ..LabelMove::default()
+                }],
+                ..ColumnRules::default()
+            };
+            assert!(rules.rename_label("hold", "frozen", true));
+            assert_eq!(rules.locked_labels, labels(&["frozen", "other"]));
+            assert_eq!(
+                rules.label_moves[0].strip,
+                labels(&["frozen", "hold*", "keep"])
+            );
+        }
+
+        #[test]
+        fn should_report_no_change_for_a_label_no_list_names() {
+            let mut rules = ColumnRules::default();
+            assert!(!rules.rename_label("absent", "x", true));
+            assert_eq!(rules, ColumnRules::default());
+        }
+
+        #[test]
+        fn should_not_repeat_a_name_a_list_already_holds() {
+            let mut rules = ColumnRules {
+                locked_labels: labels(&["old", "new"]),
+                ..ColumnRules::default()
+            };
+            assert!(rules.rename_label("old", "new", false));
+            assert_eq!(rules.locked_labels, labels(&["new"]));
+        }
+
+        #[test]
+        fn should_leave_another_spelling_alone_unless_it_folds_case() {
+            let mut rules = ColumnRules {
+                locked_labels: labels(&["Hold"]),
+                ..ColumnRules::default()
+            };
+            assert!(!rules.rename_label("hold", "frozen", false));
+            assert_eq!(rules.locked_labels, labels(&["Hold"]));
+            assert!(rules.rename_label("hold", "frozen", true));
+            assert_eq!(rules.locked_labels, labels(&["frozen"]));
         }
     }
 
