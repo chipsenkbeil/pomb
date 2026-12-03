@@ -62,8 +62,8 @@ use self::slot::{Slot, SlotBody, SlotGuard, WaitGuard};
 use self::{RouteClass as Rc, Writes as Wr};
 use crate::api_error::{self, ErrorBody, ErrorCode, coded_response};
 use crate::archive::{
-    Archive, ArchiveError, ImportCounts, ImportError, Importer, Spool, download_name, import_caps,
-    read_board,
+    AccountDocument, AccountParts, Archive, ArchiveError, ImportCounts, ImportError, Importer,
+    Spool, account_download_name, download_name, import_caps, read_board,
 };
 use crate::auth::{self, AuthMode, AuthUser, CredentialKind, SignIn, TokenGrant};
 use crate::backup::{BackupFile, RunError};
@@ -306,6 +306,7 @@ pub fn router(state: AppState) -> Router {
             "/api/settings/spent-bookmarks/:name",
             delete(remove_spent_bookmark),
         )
+        .route("/api/account/archive", get(account_archive))
         .route("/api/avatar", get(get_avatar).put(upload_avatar))
         .route("/api/columns", post(create_column))
         .route(
@@ -1295,6 +1296,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Rc::Account,
             Wr::Exempt,
         ),
+        (Method::GET, "/api/account/archive", Rc::Account, Wr::No),
         (Method::GET, "/api/avatar", Rc::Account, Wr::No),
         (Method::PUT, "/api/avatar", Rc::Account, Wr::Grows),
         (Method::POST, "/api/columns", Rc::Account, Wr::Grows),
@@ -27540,6 +27542,53 @@ async fn api_settings(
     Ok(Json(without_hidden_favorites(&account, settings)?))
 }
 
+/// Serves the signed-in account's `account.json`: its handle and role, its settings, its saved
+/// templates and the time entries it logged on no task. The file holds no token, passkey, session
+/// or recovery code. A token held to a set of boards gets no saved templates.
+#[utoipa::path(
+    get,
+    path = "/api/account/archive",
+    operation_id = "get_account_archive",
+    tag = "Accounts",
+    responses(
+        (status = 200, description = "The account's `account.json`", content_type = "application/json"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn account_archive(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+) -> Result<Response, AppError> {
+    let built = tokio::task::spawn_blocking(move || {
+        let Some(user) = account.user().map_err(AppError::from)? else {
+            return Err(AppError::not_found("account not found"));
+        };
+        let parts = AccountParts {
+            settings: account.settings().map_err(AppError::from)?,
+            templates: account.saved_templates().map_err(AppError::from)?,
+            entries: account.untied_entries().map_err(AppError::from)?,
+            user,
+        };
+        let name = account_download_name(&parts.user.username);
+        let bytes = AccountDocument::new(parts, Utc::now())
+            .and_then(|document| document.to_bytes())
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        Ok((name, bytes))
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))?;
+    let (name, bytes) = built?;
+    Ok((
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "application/json".to_string()),
+            (CONTENT_DISPOSITION, attachment_disposition(&name)),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// Returns `settings` without the favourite boards outside the token's set.
 fn without_hidden_favorites(account: &AccountDb, settings: Settings) -> Result<Settings, AppError> {
     let hidden = hidden_favorites(account, &settings)?;
@@ -32613,6 +32662,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         api_update_settings,
         add_spent_bookmark,
         remove_spent_bookmark,
+        account_archive,
         get_avatar,
         upload_avatar,
         delete_board_api,

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
+use super::entries::started_instant;
 use super::{
     AccountDeleteOutcome, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER, BoardCopy,
     BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved,
@@ -25,12 +26,12 @@ use super::{
     MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook,
     NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
     PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
-    Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SessionEndOutcome, SessionListing,
-    SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
-    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
-    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
-    read_in, redacted_history, role_in, task_role_in,
+    Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
+    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
+    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
+    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
+    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -844,6 +845,30 @@ impl AccountDb {
     /// Returns the account's settings; defaults when never saved.
     pub fn settings(&self) -> DbResult<Settings> {
         self.db.settings(&self.account)
+    }
+
+    /// Returns the templates the account saved with their snapshots, ordered by name. A token
+    /// held to a set of boards gets none, as in [`Self::list_templates`].
+    pub fn saved_templates(&self) -> DbResult<Vec<SavedTemplate>> {
+        if self.restricted() {
+            return Ok(Vec::new());
+        }
+        self.db.owned_templates(&self.account)
+    }
+
+    /// Returns the time entries the account logged on no task, oldest first.
+    pub fn untied_entries(&self) -> DbResult<Vec<TimeEntryRow>> {
+        let mut entries = self
+            .db
+            .account_entries(&self.account)
+            .context("Failed to read the account's time entries")?;
+        entries.retain(|entry| entry.task_id.is_empty());
+        entries.sort_by(|a, b| {
+            started_instant(a)
+                .cmp(&started_instant(b))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(entries)
     }
 
     /// Returns the bytes of the account's uploaded avatar image, absent without one.

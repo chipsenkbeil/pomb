@@ -9411,6 +9411,28 @@ impl Db {
         Ok(out)
     }
 
+    /// Returns the templates `owner` saved with their snapshots, ordered by name.
+    pub fn owned_templates(&self, owner: &AccountId) -> DbResult<Vec<SavedTemplate>> {
+        let txn = self
+            .read()
+            .context("Failed to open a read for the templates")?;
+        let mut templates = Vec::new();
+        let rows = txn_templates_of(&txn, owner.as_str())
+            .context("Failed to list the account's templates")?;
+        for row in rows {
+            let snapshot = txn_template_snapshot(&txn, &row.id)
+                .context("Failed to read a template's snapshot")?;
+            templates.push(SavedTemplate { row, snapshot });
+        }
+        templates.sort_by(|a, b| {
+            a.row
+                .name
+                .cmp(&b.row.name)
+                .then_with(|| a.row.id.cmp(&b.row.id))
+        });
+        Ok(templates)
+    }
+
     pub fn template(&self, id: &str) -> DbResult<Option<BoardTemplateRow>> {
         read_one(&self.db, TEMPLATES, id)
     }

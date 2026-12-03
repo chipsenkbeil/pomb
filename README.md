@@ -155,6 +155,12 @@ time entries. It names people by handle, and every id in it points at a row
 inside the file. It holds no token, passkey, session or calendar-feed link.
 `GET /api/boards/{id}/archive` serves the same file to API clients.
 
+**Settings > Profile > Download account archive** downloads your
+`account.json`: your handle and role, your settings, your saved templates
+with their snapshots, and the time you logged on no task. It holds no token,
+passkey, session or recovery code. `GET /api/account/archive` serves the
+same file to a token that holds `settings.read`.
+
 **Boards > Import board** creates a new board from such a file, and
 `POST /api/boards/import` takes the `.tar.gz` as the request body. Every id is
 fresh: importing never overwrites or merges into a board you have, and

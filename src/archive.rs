@@ -1315,6 +1315,15 @@ pub fn download_name(board_name: &str) -> String {
     format!("{}.tar.gz", safe_component(board_name, "board", NAME_BYTES))
 }
 
+/// Returns the file name a browser saves the `account.json` of the account `handle` as.
+#[must_use]
+pub fn account_download_name(handle: &str) -> String {
+    format!(
+        "pomb-account-{}.json",
+        safe_component(handle, "account", NAME_BYTES)
+    )
+}
+
 /// Returns the file name of `board`'s archive inside its owner's directory.
 #[must_use]
 fn board_file(board: &BoardRow) -> String {

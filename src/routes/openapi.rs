@@ -81,6 +81,15 @@ fn is_bearer_secured(spec: &Value, operation: &Value) -> bool {
 }
 
 #[test]
+fn openapi_should_list_the_account_archive_path() {
+    let spec = spec();
+    let operation = &spec["paths"]["/api/account/archive"]["get"];
+    assert_eq!(operation["operationId"], "get_account_archive");
+    assert!(operation["responses"]["200"]["content"]["application/json"].is_object());
+    assert!(operation["responses"]["401"].is_object());
+}
+
+#[test]
 fn spec_should_give_every_operation_a_unique_snake_case_operation_id() {
     let spec = spec();
     let mut seen = HashSet::new();

@@ -1443,6 +1443,7 @@ async fn lists_should_hold_only_own_rows_of(fx: &Accounts, seeded: &Seeded) {
         "/api/timer/today",
         "/api/timer/time-spent",
         "/api/settings",
+        "/api/account/archive",
         "/",
         "/boards/new",
         "/boards/archived",

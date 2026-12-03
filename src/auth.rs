@@ -1422,6 +1422,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         "/api/settings/spent-bookmarks/:name",
         Permission::SettingsWrite,
     ),
+    (
+        Method::GET,
+        "/api/account/archive",
+        Permission::SettingsRead,
+    ),
     (Method::GET, "/api/avatar", Permission::SettingsRead),
     (Method::PUT, "/api/avatar", Permission::SettingsWrite),
     (Method::POST, "/api/columns", Permission::ColumnsCreate),

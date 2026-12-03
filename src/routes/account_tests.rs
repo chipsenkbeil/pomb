@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Barrier};
 
 use axum::Router;
@@ -11,8 +12,11 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, held_disk};
 use super::{MAX_AVATAR_BYTES, router};
 use crate::auth::new_api_token_record;
-use crate::db::Db;
-use crate::models::{AccountId, Actor, AuthScope, AvatarKind, InstanceMode, TimeFormat};
+use crate::db::{Db, NewTimeEntry};
+use crate::models::{
+    AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, TimeFormat,
+};
+use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES};
 
 /// An instance with an `admin` account that owns a board and an `agent-1` token.
@@ -1093,4 +1097,215 @@ async fn delete_subtask_template_should_answer_404_for_an_unknown_id() {
         .call("DELETE", "/api/subtasks/templates/nope", None)
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+}
+
+/// Logs `note` as time on no task for `account`, started at `started_at`.
+fn log_untied(fx: &Fixture, account: &AccountId, note: &str, started_at: &str) {
+    let entry = NewTimeEntry {
+        task_id: None,
+        started_at,
+        minutes: 10,
+        seconds: 600,
+        note,
+        kind: EntryKind::Manual,
+        interrupted: false,
+        interrupt_reason: None,
+        labels: &[],
+        created_by: "test",
+        activity_id: None,
+        role: None,
+        token_name: None,
+        parent_token: None,
+        role_id: None,
+        role_name: None,
+        cost_micros: None,
+        input_tokens: None,
+        output_tokens: None,
+    };
+    fx.db
+        .account(account)
+        .create_entry_full(entry)
+        .expect("entry")
+        .expect("logged");
+}
+
+#[tokio::test]
+async fn account_archive_route_should_serve_only_the_callers_data() {
+    // Give the admin and a second account each a template, an untied entry and a full name
+    let fx = Fixture::new();
+    let ann = fx.db.create_user("ann").expect("ann");
+    let ann_board = fx.db.create_board(&ann, "Home").expect("board");
+    let (record, ann_token) = new_api_token_record(&ann, "ann-bot", AuthScope::Admin, None);
+    fx.db.create_api_token(&record).expect("token");
+    fx.db
+        .save_board_as_template(&fx.admin, &fx.board, "Admin recipe", "")
+        .expect("template")
+        .expect("board");
+    fx.db
+        .save_board_as_template(&ann, &ann_board, "Ann recipe", "")
+        .expect("template")
+        .expect("board");
+    log_untied(&fx, &fx.admin, "admin later", "2026-12-01T09:00:00+00:00");
+    log_untied(&fx, &fx.admin, "admin hours", "2026-12-01T06:00:00+00:00");
+    log_untied(&fx, &ann, "ann hours", "2026-12-01T06:00:00+00:00");
+    let task = fx.assigned_task();
+    fx.db.create_entry(&task, 5, "on a task").expect("entry");
+    fx.send(
+        "PUT",
+        "/api/settings",
+        Some(json!({ "full_name": "Admin Person" })),
+    )
+    .await;
+
+    // Each token reads its own file
+    let admin_file = fx.send("GET", "/api/account/archive", None).await;
+    let ann_auth = format!("Bearer {ann_token}");
+    let ann_file = call(
+        &fx.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", &ann_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(ann_file.status, StatusCode::OK, "{}", ann_file.body);
+    assert_eq!(admin_file.body["format"], "pomb-account-archive");
+    assert_eq!(admin_file.body["handle"], "admin");
+    assert_eq!(admin_file.body["settings"]["full_name"], "Admin Person");
+    assert_eq!(admin_file.body["templates"][0]["name"], "Admin recipe");
+    assert_eq!(
+        admin_file.body["templates"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(admin_file.body["time_entries"][0]["note"], "admin hours");
+    assert_eq!(admin_file.body["time_entries"][1]["note"], "admin later");
+    assert_eq!(
+        admin_file.body["time_entries"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(ann_file.body["handle"], "ann");
+    assert_eq!(ann_file.body["settings"]["full_name"], "");
+    assert_eq!(ann_file.body["templates"][0]["name"], "Ann recipe");
+    assert_eq!(ann_file.body["time_entries"][0]["note"], "ann hours");
+
+    // Neither file names a row of the other account
+    let admin_text = admin_file.body.to_string();
+    let ann_text = ann_file.body.to_string();
+    for other in ["Ann recipe", "ann hours", "ann-bot"] {
+        assert!(!admin_text.contains(other), "{other} in the admin's file");
+    }
+    for other in ["Admin recipe", "admin hours", "Admin Person", "on a task"] {
+        assert!(!ann_text.contains(other), "{other} in ann's file");
+    }
+}
+
+#[tokio::test]
+async fn account_archive_route_should_name_the_download_after_the_handle() {
+    let fx = Fixture::new();
+
+    // Download the file with the admin's token
+    let request = axum::http::Request::builder()
+        .uri("/api/account/archive")
+        .header("authorization", format!("Bearer {}", fx.token))
+        .body(Body::empty())
+        .expect("request");
+    let response = fx.app.clone().oneshot(request).await.expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The headers name a JSON attachment after the handle
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().expect("ascii").to_string())
+    };
+    assert_eq!(header("content-type").as_deref(), Some("application/json"));
+    assert_eq!(
+        header("content-disposition").as_deref(),
+        Some("attachment; filename=\"pomb-account-admin.json\"")
+    );
+}
+
+#[tokio::test]
+async fn account_archive_route_should_need_settings_read() {
+    let fx = Fixture::new();
+
+    // Issue a token without settings.read and one with only it
+    let token = |name: &str, held: &[Permission]| {
+        let (mut record, raw) = new_api_token_record(&fx.admin, name, AuthScope::Admin, None);
+        record.permissions = Permission::with_required(&held.iter().copied().collect());
+        fx.db.create_api_token(&record).expect("token");
+        format!("Bearer {raw}")
+    };
+    let denied = token("boards-only", &[Permission::BoardsRead]);
+    let allowed = token("settings-only", &[Permission::SettingsRead]);
+
+    // The first is refused naming the permission
+    let refused = call(
+        &fx.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", &denied)],
+        None,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["code"], "permission_denied");
+    assert_eq!(refused.body["permission"], "settings.read");
+
+    // The second is served
+    let served = call(
+        &fx.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", &allowed)],
+        None,
+    )
+    .await;
+    assert_eq!(served.status, StatusCode::OK, "{}", served.body);
+    assert_eq!(served.body["handle"], "admin");
+}
+
+#[tokio::test]
+async fn account_archive_route_should_leave_templates_out_for_a_board_restricted_token() {
+    // Save a template and issue a token held to the account's one board
+    let fx = Fixture::new();
+    fx.db
+        .save_board_as_template(&fx.admin, &fx.board, "Recipe", "")
+        .expect("template")
+        .expect("board");
+    let (mut record, raw) = new_api_token_record(&fx.admin, "narrow", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let narrow = format!("Bearer {raw}");
+
+    // The unrestricted token sees the template and the restricted one does not
+    let full = fx.send("GET", "/api/account/archive", None).await;
+    let held = call(
+        &fx.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", &narrow)],
+        None,
+    )
+    .await;
+    assert_eq!(full.body["templates"][0]["name"], "Recipe");
+    assert_eq!(held.status, StatusCode::OK, "{}", held.body);
+    assert_eq!(held.body["templates"], json!([]));
+}
+
+#[tokio::test]
+async fn account_archive_settings_should_link_the_download() {
+    let fx = Fixture::new();
+    let page = fx.page("/settings").await;
+    let profile = page
+        .split_once(r#"id="profile" class="settings-pane""#)
+        .and_then(|(_, rest)| rest.split_once(r#"id="date-time""#))
+        .map(|(pane, _)| pane)
+        .expect("profile pane");
+    assert!(
+        profile.contains(r#"href="/api/account/archive""#),
+        "{profile}"
+    );
+    assert!(profile.contains("Download account archive"));
 }

@@ -49,6 +49,7 @@
         <span class="user-avatar avatar-preview" id="avatar-preview" style="{{ chrome.avatar.style }}">{% if let Some(url) = chrome.avatar.image %}<img src="{{ url }}" alt="">{% else %}{{ chrome.avatar.text }}{% endif %}</span>
         <button type="button" class="kf-btn" id="avatar-change">Change avatar</button>
       </div>
+      <p class="settings-hint"><a href="/api/account/archive" id="account-archive-download" download>Download account archive</a> holds your settings, saved templates and time logged on no task as JSON.</p>
     </section>
     <section class="settings-section">
       <h2>Tips</h2>

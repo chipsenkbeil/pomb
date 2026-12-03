@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 
 use axum::http::StatusCode;
@@ -15,6 +16,7 @@ use crate::auth::{SESSION_MAX_AGE_SECONDS, hash_session_token, new_api_token_rec
 use crate::csrf::REFUSED_BODY;
 use crate::db::{Db, MAX_PASSKEYS_PER_ACCOUNT, OfflineDb};
 use crate::models::{AccountId, AuthScope, PasskeyRow, RecoveryCodeRow};
+use crate::permissions::Permission;
 
 const USERS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("users");
 const USERNAMES: TableDefinition<'_, &str, &str> = TableDefinition::new("usernames");
@@ -1043,9 +1045,17 @@ async fn login_page_should_render_dark_from_the_dark_cookie() {
     assert!(!html(&off).contains("<body class"));
 }
 
-#[tokio::test]
-async fn account_document_should_hold_no_secret() {
-    // Seed a token, a session, a recovery code and a passkey for the account
+/// An account with a token, a session, a recovery code and a passkey, and every secret they hold.
+struct SeededSecrets {
+    dir: tempfile::TempDir,
+    db: Db,
+    app: axum::Router,
+    cookie: String,
+    secrets: Vec<String>,
+}
+
+/// Seeds a token, a session, a recovery code and a passkey for the account `chip`.
+async fn seed_secrets() -> SeededSecrets {
     let (dir, db) = open_db();
     let (app, code) = passkey_app(db.clone());
     let mut laptop = SoftAuthenticator::new(7);
@@ -1088,7 +1098,25 @@ async fn account_document_should_hold_no_secret() {
             .iter()
             .all(|secret| secret.len() >= MIN_SECRET_BYTES)
     );
-    let compact_credential = passkey.credential["cred"]["cred_id"].to_string();
+    secrets.push(passkey.credential["cred"]["cred_id"].to_string());
+    SeededSecrets {
+        dir,
+        db,
+        app,
+        cookie: session,
+        secrets,
+    }
+}
+
+#[tokio::test]
+async fn account_document_should_hold_no_secret() {
+    let SeededSecrets {
+        dir,
+        db,
+        app,
+        secrets,
+        ..
+    } = seed_secrets().await;
     drop(app);
     drop(db);
 
@@ -1102,19 +1130,64 @@ async fn account_document_should_hold_no_secret() {
         .expect("compact");
 
     // Scan both forms for every secret, and prove the scan finds one that is planted
-    let leaks = |haystack: &str| -> Vec<String> {
-        secrets
-            .iter()
-            .chain([&compact_credential])
-            .filter(|secret| haystack.contains(secret.as_str()))
-            .cloned()
-            .collect()
-    };
     assert!(text.contains("\"handle\": \"chip\""));
-    assert!(leaks(&text).is_empty(), "{:?}", leaks(&text));
-    assert!(leaks(&compact).is_empty(), "{:?}", leaks(&compact));
+    assert!(
+        leaks(&secrets, &text).is_empty(),
+        "{:?}",
+        leaks(&secrets, &text)
+    );
+    assert!(leaks(&secrets, &compact).is_empty());
     let planted = format!("{compact}{}", secrets[0]);
-    assert_eq!(leaks(&planted), vec![secrets[0].clone()]);
+    assert_eq!(leaks(&secrets, &planted), vec![secrets[0].clone()]);
+}
+
+#[tokio::test]
+async fn account_archive_route_should_hold_no_secret() {
+    let seeded = seed_secrets().await;
+
+    // Download the file with the session cookie, then with a token that holds settings.read
+    let headers = [("cookie", seeded.cookie.as_str())];
+    let served = call(&seeded.app, "GET", "/api/account/archive", &headers, None).await;
+    assert_eq!(served.status, StatusCode::OK, "{}", served.body);
+    assert_eq!(served.body["handle"], "chip");
+    let owner = seeded.db.owner().expect("read").expect("owner");
+    let (mut reader, raw) =
+        new_api_token_record(&owner.account_id(), "reader", AuthScope::Read, None);
+    reader.permissions = Permission::with_required(&BTreeSet::from([Permission::SettingsRead]));
+    seeded.db.create_api_token(&reader).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let by_token = call(
+        &seeded.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(by_token.status, StatusCode::OK, "{}", by_token.body);
+
+    // Scan the served text for every secret, and the new token's own secrets
+    let mut secrets = seeded.secrets.clone();
+    secrets.extend([raw, reader.token_hash]);
+    for reply in [&served, &by_token] {
+        let text = reply.body.to_string();
+        assert!(
+            leaks(&secrets, &text).is_empty(),
+            "{:?}",
+            leaks(&secrets, &text)
+        );
+    }
+    let planted = format!("{}{}", served.body, secrets[0]);
+    assert_eq!(leaks(&secrets, &planted), vec![secrets[0].clone()]);
+}
+
+/// Returns the secrets that `haystack` contains.
+fn leaks(secrets: &[String], haystack: &str) -> Vec<String> {
+    secrets
+        .iter()
+        .filter(|secret| haystack.contains(secret.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// Pushes every string inside `value` onto `out`.
