@@ -1437,6 +1437,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         "/api/account/archive",
         Permission::SettingsRead,
     ),
+    (
+        Method::POST,
+        "/api/account/import",
+        Permission::SettingsWrite,
+    ),
     (Method::GET, "/api/avatar", Permission::SettingsRead),
     (Method::PUT, "/api/avatar", Permission::SettingsWrite),
     (Method::POST, "/api/columns", Permission::ColumnsCreate),
@@ -2579,6 +2584,7 @@ mod tests {
         (Method::POST, "/api/timer/stop", AuthScope::Work),
         (Method::POST, "/api/timer/retarget", AuthScope::Work),
         (Method::PUT, "/api/settings", AuthScope::Admin),
+        (Method::POST, "/api/account/import", AuthScope::Admin),
         (
             Method::POST,
             "/api/settings/spent-bookmarks",

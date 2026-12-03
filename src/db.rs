@@ -86,7 +86,7 @@ use self::entries::txn_reindex_entries;
 use self::events::txn_remove_events;
 pub use self::events::{EventRead, MAX_EVENTS_PER_BOARD};
 pub use self::files::{AttachmentFiles, Incoming};
-pub use self::import::{BoardImport, FileImport, TaskImport};
+pub use self::import::{AccountImport, BoardImport, FileImport, TaskImport, TemplateImport};
 pub use self::inbound::{InboundColumnMissing, IssuedInbound, MAX_PREFIX_CHARS, NewInbound};
 use self::inbound::{txn_drop_inbound, txn_remove_inbound};
 pub use self::instance::{InstanceDb, RootAdminDb, SettingsDb};
@@ -6386,6 +6386,9 @@ fn txn_insert_color(
     over: OverQuota,
 ) -> DbResult<String> {
     txn_refuse_stranded_board(txn, board_id)?;
+    AccountDb::validate_color_label(color.label)
+        .map_err(|message| -> Box<dyn Error> { message.into() })?;
+    TextCap::COLOR_DESCRIPTION.check(color.description)?;
     let (background_hex, border_hex, light_hex) = match color.hex {
         Some(hex) if is_custom_color(color.value) => {
             custom_color_hexes(hex).ok_or_else(|| format!("not a hex color: {hex}"))?

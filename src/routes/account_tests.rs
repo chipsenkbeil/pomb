@@ -3,14 +3,14 @@ use std::sync::{Arc, Barrier};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tower::ServiceExt as _;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, held_disk};
-use super::{MAX_AVATAR_BYTES, router};
+use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::auth::new_api_token_record;
 use crate::db::{Db, NewTimeEntry};
 use crate::models::{
@@ -1101,6 +1101,18 @@ async fn delete_subtask_template_should_answer_404_for_an_unknown_id() {
 
 /// Logs `note` as time on no task for `account`, started at `started_at`.
 fn log_untied(fx: &Fixture, account: &AccountId, note: &str, started_at: &str) {
+    log_untied_on(fx, account, note, started_at, None);
+}
+
+/// Logs `note` as time on no task for `account`, started at `started_at`, on the break activity
+/// `activity` when there is one.
+fn log_untied_on(
+    fx: &Fixture,
+    account: &AccountId,
+    note: &str,
+    started_at: &str,
+    activity: Option<&str>,
+) {
     let entry = NewTimeEntry {
         task_id: None,
         started_at,
@@ -1112,7 +1124,7 @@ fn log_untied(fx: &Fixture, account: &AccountId, note: &str, started_at: &str) {
         interrupt_reason: None,
         labels: &[],
         created_by: "test",
-        activity_id: None,
+        activity_id: activity,
         role: None,
         token_name: None,
         parent_token: None,
@@ -1308,4 +1320,519 @@ async fn account_archive_settings_should_link_the_download() {
         "{profile}"
     );
     assert!(profile.contains("Download account archive"));
+}
+
+#[tokio::test]
+async fn account_archive_settings_should_offer_the_import() {
+    let fx = Fixture::new();
+    let page = fx.page("/settings").await;
+    let profile = page
+        .split_once(r#"id="profile" class="settings-pane""#)
+        .and_then(|(_, rest)| rest.split_once(r#"id="date-time""#))
+        .map(|(pane, _)| pane)
+        .expect("profile pane");
+    for needle in [
+        r#"id="account-import-file""#,
+        r#"id="account-import""#,
+        "Import account archive",
+    ] {
+        assert!(profile.contains(needle), "{needle}");
+    }
+}
+
+/// An account `ann` with its own board and an admin-scope token, whose `Authorization` header
+/// value it returns.
+fn ann_with_token(fx: &Fixture) -> (AccountId, String, String) {
+    let ann = fx.db.create_user("ann").expect("ann");
+    let board = fx.db.create_board(&ann, "Home").expect("board");
+    let (record, raw) = new_api_token_record(&ann, "ann-bot", AuthScope::Admin, None);
+    fx.db.create_api_token(&record).expect("token");
+    (ann, board, format!("Bearer {raw}"))
+}
+
+/// Seeds the admin's settings, one template and one untied entry on a break activity, and
+/// returns the `account.json` the admin downloads.
+async fn seeded_export(fx: &Fixture) -> Value {
+    fx.send(
+        "PUT",
+        "/api/settings",
+        Some(json!({
+            "full_name": "Admin Person",
+            "dark": true,
+            "break_activities": [
+                {"id": "walk", "name": "Walk", "description": "", "daily_goal": 2}
+            ],
+        })),
+    )
+    .await;
+    fx.db
+        .save_board_as_template(&fx.admin, &fx.board, "Recipe", "A recipe")
+        .expect("template")
+        .expect("board");
+    log_untied_on(
+        fx,
+        &fx.admin,
+        "stretch",
+        "2026-12-01T09:00:00+00:00",
+        Some("walk"),
+    );
+    fx.send("GET", "/api/account/archive", None).await.body
+}
+
+/// Posts `file` to `/api/account/import` with the `Authorization` header value `auth`.
+async fn import_as(fx: &Fixture, auth: &str, file: Value) -> Reply {
+    call(
+        &fx.app,
+        "POST",
+        "/api/account/import",
+        &[("authorization", auth)],
+        Some(file),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn account_import_should_restore_settings_templates_and_time() {
+    // Give ann favorites and an avatar of her own, then export the admin's data
+    let fx = Fixture::new();
+    let (ann, ann_board, ann_auth) = ann_with_token(&fx);
+    fx.db
+        .update_settings_with(&ann, |settings| {
+            settings.favorite_boards = vec![ann_board.clone()];
+        })
+        .expect("favorites");
+    let avatar = call(
+        &fx.app,
+        "PUT",
+        "/api/settings",
+        &[("authorization", &ann_auth)],
+        Some(json!({"avatar": {"text": "AN"}})),
+    )
+    .await;
+    assert_eq!(avatar.status, StatusCode::OK, "{}", avatar.body);
+    let mut file = seeded_export(&fx).await;
+
+    // Make the file name boards, members and a responsible actor of another account
+    let admin_id = fx.admin.as_str();
+    file["settings"]["spent_bookmarks"] = json!([
+        {"name": "Weekly", "filters": {"spent-board": "x", "spent-color": "c", "spent-period": "week"}}
+    ]);
+    file["templates"][0]["snapshot"] = json!({
+        "columns": [{"name": "Todo", "position": 0}],
+        "tasks": [{
+            "name": "Plan",
+            "column": "Todo",
+            "member_ids": [admin_id],
+            "responsible": {"kind": "member", "id": admin_id},
+            "subtasks": [{"id": "s1", "name": "Step", "done": false, "member_ids": [admin_id]}],
+        }],
+    });
+    let settings_keys = file["settings"].as_object().expect("settings").len();
+
+    // Import it as ann
+    let reply = import_as(&fx, &ann_auth, file).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.body,
+        json!({
+            "settings": settings_keys,
+            "templates": 1,
+            "time_entries": 1,
+            "dropped_break_activities": 0,
+        })
+    );
+
+    // Her settings take the file's, except her favorites and her avatar
+    let settings = fx.db.settings(&ann).expect("settings");
+    assert_eq!(settings.full_name, "Admin Person");
+    assert!(settings.dark);
+    assert_eq!(settings.break_activities[0].id, "walk");
+    assert_eq!(settings.favorite_boards, vec![ann_board]);
+    assert_eq!(settings.avatar.text, "AN");
+    assert_eq!(settings.spent_bookmarks.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&settings.spent_bookmarks[0].filters).expect("filters"),
+        json!({"spent-period": "week"})
+    );
+
+    // Her template is a new row of hers with no member in its snapshot
+    let templates = fx.db.account(&ann).saved_templates().expect("templates");
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].row.name, "Recipe");
+    assert_eq!(templates[0].row.description, "A recipe");
+    assert_eq!(templates[0].row.owner_id.as_deref(), Some(ann.as_str()));
+    let task = &templates[0].snapshot.as_ref().expect("snapshot")["tasks"][0];
+    assert_eq!(task["name"], "Plan");
+    assert!(task.get("member_ids").is_none(), "{task}");
+    assert!(task.get("responsible").is_none(), "{task}");
+    assert!(task["subtasks"][0].get("member_ids").is_none(), "{task}");
+
+    // Her entry is a new untied one of hers on her copy of the activity
+    let entries = fx.db.account(&ann).untied_entries().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].note, "stretch");
+    assert!(entries[0].task_id.is_empty());
+    assert_eq!(entries[0].account_id, ann.as_str());
+    assert_eq!(entries[0].created_by, "ann");
+    assert_eq!(entries[0].activity_id.as_deref(), Some("walk"));
+
+    // The admin's own data is as it was
+    let admin_templates = fx
+        .db
+        .account(&fx.admin)
+        .saved_templates()
+        .expect("templates");
+    assert_eq!(admin_templates.len(), 1);
+    assert_ne!(admin_templates[0].row.id, templates[0].row.id);
+    let admin_entries = fx.db.account(&fx.admin).untied_entries().expect("entries");
+    assert_eq!(admin_entries.len(), 1);
+    assert_ne!(admin_entries[0].id, entries[0].id);
+    assert_eq!(admin_entries[0].created_by, "test");
+    assert_eq!(
+        fx.db.settings(&fx.admin).expect("settings").full_name,
+        "Admin Person"
+    );
+}
+
+#[tokio::test]
+async fn account_import_should_count_the_break_activities_the_settings_do_not_hold() {
+    // Export an entry on the activity Walk, then leave Walk out of the file's settings
+    let fx = Fixture::new();
+    let (ann, _, ann_auth) = ann_with_token(&fx);
+    let mut file = seeded_export(&fx).await;
+    file["settings"]["break_activities"] = json!([]);
+
+    // The entry is restored without its activity, and the reply counts the drop
+    let reply = import_as(&fx, &ann_auth, file).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["dropped_break_activities"], 1);
+    let entries = fx.db.account(&ann).untied_entries().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].activity_id, None);
+}
+
+#[tokio::test]
+async fn account_import_should_round_trip_an_export() {
+    // Export the admin's data and import it as ann
+    let fx = Fixture::new();
+    let (ann, _, ann_auth) = ann_with_token(&fx);
+    let first = seeded_export(&fx).await;
+    let reply = import_as(&fx, &ann_auth, first.clone()).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // Export ann's data
+    let second = call(
+        &fx.app,
+        "GET",
+        "/api/account/archive",
+        &[("authorization", &ann_auth)],
+        None,
+    )
+    .await
+    .body;
+
+    // Everything but the ids, the author and the dates is the same
+    assert_eq!(second["format"], first["format"]);
+    assert_eq!(second["handle"], "ann");
+    assert_eq!(second["settings"], first["settings"]);
+    assert_eq!(second["templates"], first["templates"]);
+    let (old, new) = (&first["time_entries"][0], &second["time_entries"][0]);
+    assert_eq!(second["time_entries"].as_array().map(Vec::len), Some(1));
+    for key in [
+        "started_at",
+        "minutes",
+        "seconds",
+        "kind",
+        "note",
+        "break_activity",
+    ] {
+        assert_eq!(new[key], old[key], "{key}");
+    }
+    assert_eq!(new["break_activity"], "Walk");
+
+    // The ids are new
+    assert_ne!(new["id"], old["id"]);
+    let admin_template = fx
+        .db
+        .account(&fx.admin)
+        .saved_templates()
+        .expect("templates");
+    let ann_template = fx.db.account(&ann).saved_templates().expect("templates");
+    assert_ne!(admin_template[0].row.id, ann_template[0].row.id);
+
+    // Importing the export of the import adds the template and the entry again
+    let again = import_as(&fx, &ann_auth, second).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(fx.db.account(&ann).saved_templates().expect("t").len(), 2);
+    assert_eq!(fx.db.account(&ann).untied_entries().expect("e").len(), 2);
+}
+
+#[tokio::test]
+async fn account_import_should_refuse_a_foreign_document() {
+    // Keep a settings value that a refused import must not change
+    let fx = Fixture::new();
+    let (ann, _, ann_auth) = ann_with_token(&fx);
+    let file = seeded_export(&fx).await;
+    let before = fx.db.settings(&ann).expect("settings");
+    type Spoil = fn(&mut Value);
+    let cases: [(&str, Spoil); 13] = [
+        ("a board archive", |file| {
+            file["format"] = json!("pomb-board-archive")
+        }),
+        ("an empty version", |file| file["pomb_version"] = json!(" ")),
+        ("a key of the file", |file| {
+            file["token"] = json!("pomb_secret")
+        }),
+        ("a key of a setting", |file| {
+            file["settings"]["api_token"] = json!("x")
+        }),
+        ("a key of a template", |file| {
+            file["templates"][0]["owner"] = json!("x")
+        }),
+        ("a key of an entry", |file| {
+            file["time_entries"][0]["account_id"] = json!("x")
+        }),
+        ("a role of neither kind", |file| {
+            file["role"] = json!("owner")
+        }),
+        ("a time that is no time", |file| {
+            file["exported_at"] = json!("yesterday")
+        }),
+        ("pinned favorite boards", |file| {
+            file["settings"]["favorite_boards"] = json!(["somebody-elses-board"]);
+        }),
+        ("a ticking mode no one has", |file| {
+            file["settings"]["ticking_mode"] = json!("loud")
+        }),
+        ("a snapshot that is a number", |file| {
+            file["templates"][0]["snapshot"] = json!(7)
+        }),
+        ("an entry of no kind", |file| {
+            file["time_entries"][0]["kind"] = json!("nap")
+        }),
+        ("a document that is a string", |file| {
+            *file = json!("account.json")
+        }),
+    ];
+
+    let settings_cases: [(&str, Value); 14] = [
+        ("pomodoro_minutes", json!(0)),
+        ("short_break_minutes", json!(181)),
+        ("long_break_minutes", json!(0)),
+        ("long_break_every", json!(13)),
+        ("alarm_volume", json!(101)),
+        ("points_volume", json!(101)),
+        ("alarm_sound", json!("kazoo")),
+        ("dismissed_hints", json!(["no-such-hint"])),
+        (
+            "break_activities",
+            json!([{"id": "", "name": "Walk", "daily_goal": 1}]),
+        ),
+        (
+            "break_activities",
+            json!([{"id": "walk", "name": "Walk", "daily_goal": 0}]),
+        ),
+        (
+            "break_activities",
+            json!([
+                {"id": "walk", "name": "Walk", "daily_goal": 1},
+                {"id": "walk", "name": "Run", "daily_goal": 1}
+            ]),
+        ),
+        (
+            "subtask_templates",
+            json!([
+                {"id": "a", "name": "One", "subtasks": ["x"]},
+                {"id": "a", "name": "Two", "subtasks": ["x"]}
+            ]),
+        ),
+        (
+            "subtask_templates",
+            json!([{"id": "a/b", "name": "One", "subtasks": ["x"]}]),
+        ),
+        (
+            "spent_bookmarks",
+            json!([
+                {"name": "Weekly", "filters": {}},
+                {"name": "Weekly", "filters": {}}
+            ]),
+        ),
+    ];
+    let mut spoiled_files = Vec::new();
+    for (label, spoil) in cases {
+        let mut spoiled = file.clone();
+        spoil(&mut spoiled);
+        spoiled_files.push((label.to_string(), spoiled));
+    }
+    for (key, value) in settings_cases {
+        let mut spoiled = file.clone();
+        spoiled["settings"][key] = value;
+        spoiled_files.push((format!("a bad {key}"), spoiled));
+    }
+
+    // Each is refused with a 400 and ann's settings, templates and entries stay as they were
+    for (label, spoiled) in spoiled_files {
+        let refused = import_as(&fx, &ann_auth, spoiled).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{label}: {}",
+            refused.body
+        );
+        let settings = fx.db.settings(&ann).expect("settings");
+        assert_eq!(settings.full_name, before.full_name, "{label}");
+        assert!(
+            fx.db.account(&ann).saved_templates().expect("t").is_empty(),
+            "{label}"
+        );
+        assert!(
+            fx.db.account(&ann).untied_entries().expect("e").is_empty(),
+            "{label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn account_import_should_need_settings_write_at_the_admin_scope() {
+    // Issue a token with only settings.read, one with settings.write at the work scope, and
+    // one with settings.write at the admin scope
+    let fx = Fixture::new();
+    let file = seeded_export(&fx).await;
+    let token = |name: &str, scope: AuthScope, held: &[Permission]| {
+        let (mut record, raw) = new_api_token_record(&fx.admin, name, scope, None);
+        record.permissions = Permission::with_required(&held.iter().copied().collect());
+        fx.db.create_api_token(&record).expect("token");
+        format!("Bearer {raw}")
+    };
+    let read_only = token("reader", AuthScope::Admin, &[Permission::SettingsRead]);
+    let (record, raw) = new_api_token_record(&fx.admin, "worker", AuthScope::Work, None);
+    fx.db.create_api_token(&record).expect("token");
+    let working = format!("Bearer {raw}");
+    let settings_only = token(
+        "settings-only",
+        AuthScope::Admin,
+        &[Permission::SettingsWrite],
+    );
+    let no_templates = token(
+        "no-templates",
+        AuthScope::Admin,
+        &[Permission::SettingsWrite, Permission::TimeWrite],
+    );
+    let writer = token(
+        "writer",
+        AuthScope::Admin,
+        &[
+            Permission::SettingsWrite,
+            Permission::TimeWrite,
+            Permission::TemplatesSave,
+        ],
+    );
+
+    // No credentials are refused
+    let anonymous = call(
+        &fx.app,
+        "POST",
+        "/api/account/import",
+        &[],
+        Some(file.clone()),
+    )
+    .await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        anonymous.body
+    );
+
+    // The reader is refused naming the permission
+    let refused = import_as(&fx, &read_only, file.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["code"], "permission_denied");
+    assert_eq!(refused.body["permission"], Permission::SettingsWrite.name());
+
+    // The work scope is refused
+    let narrow = import_as(&fx, &working, file.clone()).await;
+    assert_eq!(narrow.status, StatusCode::FORBIDDEN, "{}", narrow.body);
+    assert_eq!(narrow.body["permission"], Permission::SettingsWrite.name());
+
+    // A token without time.write may not bring entries, and one without templates.save no template
+    let no_time = import_as(&fx, &settings_only, file.clone()).await;
+    assert_eq!(no_time.status, StatusCode::FORBIDDEN, "{}", no_time.body);
+    assert_eq!(no_time.body["permission"], Permission::TimeWrite.name());
+    let no_save = import_as(&fx, &no_templates, file.clone()).await;
+    assert_eq!(no_save.status, StatusCode::FORBIDDEN, "{}", no_save.body);
+    assert_eq!(no_save.body["permission"], Permission::TemplatesSave.name());
+
+    // The same token imports a file that holds only settings
+    let mut bare = file.clone();
+    bare["templates"] = json!([]);
+    bare["time_entries"] = json!([]);
+    let bare_import = import_as(&fx, &settings_only, bare).await;
+    assert_eq!(bare_import.status, StatusCode::OK, "{}", bare_import.body);
+
+    // Nothing else was written, and the writer's import goes through
+    assert_eq!(
+        fx.db.account(&fx.admin).saved_templates().expect("t").len(),
+        1
+    );
+    let served = import_as(&fx, &writer, file).await;
+    assert_eq!(served.status, StatusCode::OK, "{}", served.body);
+    assert_eq!(
+        fx.db.account(&fx.admin).saved_templates().expect("t").len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn account_import_should_leave_templates_out_of_a_board_restricted_token() {
+    // Issue a token held to the admin's one board
+    let fx = Fixture::new();
+    let file = seeded_export(&fx).await;
+    let (mut record, raw) = new_api_token_record(&fx.admin, "narrow", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let narrow = format!("Bearer {raw}");
+
+    // A file with a template is refused and writes nothing
+    let mut changed = file.clone();
+    changed["settings"]["full_name"] = json!("Changed");
+    let refused = import_as(&fx, &narrow, changed.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(
+        fx.db.settings(&fx.admin).expect("settings").full_name,
+        "Admin Person"
+    );
+    assert_eq!(
+        fx.db.account(&fx.admin).saved_templates().expect("t").len(),
+        1
+    );
+
+    // The same file without templates is restored
+    changed["templates"] = json!([]);
+    let served = import_as(&fx, &narrow, changed).await;
+    assert_eq!(served.status, StatusCode::OK, "{}", served.body);
+    assert_eq!(
+        fx.db.settings(&fx.admin).expect("settings").full_name,
+        "Changed"
+    );
+    assert_eq!(
+        fx.db.account(&fx.admin).saved_templates().expect("t").len(),
+        1
+    );
+}
+
+#[test]
+fn account_import_should_get_the_slow_request_timeout() {
+    assert!(super::is_slow(&Method::POST, "/api/account/import"));
+    assert!(!super::is_slow(&Method::GET, "/api/account/import"));
+}
+
+#[test]
+fn account_import_route_should_be_classified_as_a_write_that_grows_the_database() {
+    let entry = ROUTE_ACCESS
+        .iter()
+        .find(|(method, path, _, _)| *method == Method::POST && *path == "/api/account/import")
+        .expect("a ROUTE_ACCESS entry");
+    assert_eq!(entry.2, RouteClass::Account);
+    assert_eq!(entry.3, Writes::Grows);
 }

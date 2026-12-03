@@ -1725,6 +1725,35 @@
         profileError.hidden = false;
       });
     });
+    const accountImport = document.getElementById('account-import');
+    const accountImportResult = document.getElementById('account-import-result');
+    accountImport.addEventListener('click', () => {
+      const file = document.getElementById('account-import-file').files[0];
+      accountImportResult.hidden = true;
+      if (!file) {
+        accountImportResult.textContent = 'Choose an account archive first.';
+        accountImportResult.hidden = false;
+        return;
+      }
+      accountImport.disabled = true;
+      fetch('/api/account/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: file,
+      }).then((r) => {
+        if (r.ok) return location.reload();
+        return r.text().then((text) => {
+          let message = text;
+          try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
+          throw new Error(message || ('HTTP ' + r.status));
+        });
+      }).catch((ex) => {
+        accountImport.disabled = false;
+        accountImportResult.textContent = 'Could not import the account archive: ' + ex.message;
+        accountImportResult.hidden = false;
+      });
+    });
     document.getElementById('time-zone-value').textContent =
       Intl.DateTimeFormat().resolvedOptions().timeZone;
     var dateTimeError = document.getElementById('date-time-error');

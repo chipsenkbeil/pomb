@@ -1,5 +1,5 @@
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{ArchiveError, TimeInfo, time_entry_info};
@@ -7,11 +7,11 @@ use crate::db::SavedTemplate;
 use crate::models::{AccountRole, Settings, TimeEntryRow, UserRow};
 
 /// Value of the `format` key of every account's `account.json`.
-const ACCOUNT_FORMAT: &str = "pomb-account-archive";
+pub(crate) const ACCOUNT_FORMAT: &str = "pomb-account-archive";
 
 /// Filter ids of a saved time spent report that name a row of a board, which mean nothing in
 /// another instance.
-const BOARD_FILTERS: [&str; 2] = ["spent-board", "spent-color"];
+pub(crate) const BOARD_FILTERS: [&str; 2] = ["spent-board", "spent-color"];
 
 /// The parts `account.json` is made from.
 #[derive(Clone, Debug)]
@@ -27,14 +27,15 @@ pub struct AccountParts {
 }
 
 /// A saved template as `account.json` describes it.
-#[derive(Serialize)]
-struct TemplateInfo {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TemplateInfo {
     /// The template's name.
-    name: String,
+    pub(crate) name: String,
     /// The template's description.
-    description: String,
+    pub(crate) description: String,
     /// The snapshot of the board, as stored, or null.
-    snapshot: Option<Value>,
+    pub(crate) snapshot: Option<Value>,
 }
 
 /// An account's `account.json`: its handle and role, its settings, its saved templates and the

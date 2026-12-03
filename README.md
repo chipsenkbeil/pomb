@@ -161,6 +161,16 @@ with their snapshots, and the time you logged on no task. It holds no token,
 passkey, session or recovery code. `GET /api/account/archive` serves the
 same file to a token that holds `settings.read`.
 
+**Settings > Profile > Import account archive** restores such a file into
+your account, and `POST /api/account/import` takes the JSON as the request
+body for a token that holds `settings.write`. The settings in the file replace
+yours, except your favorite boards and avatar, and each saved report drops its
+board and color filters. Templates and time entries are added as new ones, so
+importing a file twice adds them twice, and a template loses the members of its
+tasks. The file never changes who you are or what you can reach: its handle
+and role are ignored, and one that pins favorite boards is refused. A file that
+breaks a cap or a quota is refused whole and writes nothing.
+
 **Boards > Import board** creates a new board from such a file, and
 `POST /api/boards/import` takes the `.tar.gz` as the request body. Every id is
 fresh: importing never overwrites or merges into a board you have, and

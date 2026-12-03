@@ -16,7 +16,10 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 #[cfg(test)]
 pub use import::MAX_ARCHIVE_BYTES;
-pub use import::{ImportCounts, ImportError, Importer, import_caps, read_board};
+pub use import::{
+    AccountImportCounts, ImportCounts, ImportError, Importer, MAX_ACCOUNT_JSON_BYTES, import_caps,
+    read_account, read_board,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 #[cfg(test)]

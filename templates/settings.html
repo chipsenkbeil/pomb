@@ -50,6 +50,14 @@
         <button type="button" class="kf-btn" id="avatar-change">Change avatar</button>
       </div>
       <p class="settings-hint"><a href="/api/account/archive" id="account-archive-download" download>Download account archive</a> holds your settings, saved templates and time logged on no task as JSON.</p>
+      <div class="settings-form">
+        <label>Account archive file
+          <input type="file" id="account-import-file" accept=".json,application/json">
+        </label>
+        <button type="button" class="kf-btn" id="account-import">Import account archive</button>
+      </div>
+      <p class="settings-hint">Importing replaces your settings and adds the file's templates and time entries as new ones. It keeps your favorite boards and avatar.</p>
+      <p id="account-import-result" class="settings-hint" hidden></p>
     </section>
     <section class="settings-section">
       <h2>Tips</h2>

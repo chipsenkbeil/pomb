@@ -15,23 +15,24 @@ use tokio::sync::watch;
 
 use super::entries::started_instant;
 use super::{
-    AccountDeleteOutcome, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER, BoardCopy,
-    BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove, BulkMoved,
-    BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks, ChildTokenRefusal,
-    ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
-    ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
-    DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd, FencedWrite,
-    FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound,
-    LINKS_BY_TARGET, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
-    MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry,
-    NewWebhook, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
-    PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
-    Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
-    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
-    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    AccountDeleteOutcome, AccountImport, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER,
+    BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove,
+    BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
+    ChildTokenRefusal, ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome,
+    ColumnKind, ColumnMove, ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db,
+    DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd,
+    FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming,
+    IssuedInbound, LINKS_BY_TARGET, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
+    LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement,
+    NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome,
+    PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove,
+    QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
+    SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
+    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
+    TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
+    TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WipCheck, first_board, index_in,
+    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
+    task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -669,7 +670,7 @@ impl AccountDb {
     }
 
     /// Returns whether the handle holds its boards to an assigned set.
-    fn restricted(&self) -> bool {
+    pub fn restricted(&self) -> bool {
         matches!(self.boards, BoardAccess::Only(_))
     }
 
@@ -1103,6 +1104,13 @@ impl AccountDb {
     pub fn import_board(&self, import: BoardImport, actor: Actor<'_>) -> DbResult<String> {
         self.db
             .import_board(&self.account, import, self.joining_token(), actor)
+    }
+
+    /// Restores `import` into the account: its settings replace the stored ones, which keep their
+    /// favorite boards and avatar, and its templates and time entries are added as new rows. A
+    /// quota or text cap the import breaks refuses all of it and writes nothing.
+    pub fn import_account(&self, import: AccountImport) -> DbResult<()> {
+        self.db.import_account(&self.account, import)
     }
 
     /// Renames a board.

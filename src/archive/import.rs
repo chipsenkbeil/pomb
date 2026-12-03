@@ -6,11 +6,12 @@ use std::{fmt, fs};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use flate2::read::GzDecoder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::account::{ACCOUNT_FORMAT, BOARD_FILTERS, TemplateInfo};
 use super::spool::Spool;
 use super::tar::{self, Cap, Data, ReadLimits};
 use super::{
@@ -18,14 +19,18 @@ use super::{
     FORMAT, FieldInfo, LaneInfo, LimitGroupInfo, LinkInfo, OwnerHolderInfo, OwnerInfo,
     ResponsibleInfo, SubtaskInfo, TaskInfo, TimeInfo, VersionInfo, attachment_path, version_path,
 };
-use crate::db::{AccountDb, BoardImport, Db, FileImport, MAX_HISTORY_TEXT_CHARS, TaskImport};
+use crate::db::{
+    AccountDb, AccountImport, BoardImport, Db, FileImport, MAX_HISTORY_TEXT_CHARS, TaskImport,
+    TemplateImport,
+};
 use crate::models::{
-    AccountId, AttachmentVersion, BreakActivity, ColorRow, ColumnRow, ColumnStage, EntryKind,
-    FieldDefRow, FieldKind, LaneLimit, LimitGroup, LinkKind, MAIN_SWIMLANE_KEY, MAX_LIMIT_GROUPS,
-    NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, Responsible, Subtask, SwimlaneRow,
-    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap,
-    TimeEntryRow, custom_color_hexes, is_custom_color, parse_due_time, standard_color,
-    valid_field_key,
+    ALARM_SOUNDS, AccountId, AccountRole, AttachmentVersion, BreakActivity, ColorRow, ColumnRow,
+    ColumnStage, EntryKind, FieldDefRow, FieldKind, HINT_IDS, LaneLimit, LimitGroup, LinkKind,
+    MAIN_SWIMLANE_KEY, MAX_DAILY_GOAL, MAX_LIMIT_GROUPS, MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES,
+    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, Responsible,
+    Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment, TaskClaim, TaskComment,
+    TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, custom_color_hexes,
+    is_custom_color, parse_due_time, standard_color, valid_field_key,
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
@@ -42,6 +47,9 @@ const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Largest `board.json`, in bytes: 32 MiB.
 const MAX_BOARD_JSON_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Largest `account.json` an import takes, in bytes: 32 MiB, as for a `board.json`.
+pub const MAX_ACCOUNT_JSON_BYTES: usize = 32 * 1024 * 1024;
 
 /// Room an archive gets beyond its largest file and `board.json`, in bytes: 1 MiB.
 const ARCHIVE_SLACK_BYTES: u64 = 1024 * 1024;
@@ -247,6 +255,332 @@ fn read_within(
         related: HashSet::new(),
     }
     .build(document)
+}
+
+/// An `account.json` as an import reads it, which holds the keys [`AccountDocument`] writes and
+/// no others.
+///
+/// [`AccountDocument`]: super::AccountDocument
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountFile {
+    /// The format of the document.
+    format: String,
+    /// The version of pomb that wrote the file.
+    pomb_version: String,
+    /// When the file was written, as RFC 3339.
+    exported_at: String,
+    /// The handle the file was written for.
+    handle: String,
+    /// The role the file was written for, which serde checks and the import never applies.
+    #[serde(rename = "role")]
+    _role: AccountRole,
+    /// The settings, as the settings page stores them.
+    settings: Map<String, Value>,
+    /// The templates the account saved.
+    templates: Vec<TemplateInfo>,
+    /// The time entries the account logged on no task.
+    time_entries: Vec<TimeInfo>,
+}
+
+/// What an account import restored and left out, as the API reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AccountImportCounts {
+    /// The settings keys the file held, which now apply.
+    pub settings: usize,
+    /// Saved templates created.
+    pub templates: usize,
+    /// Time entries logged on no task created.
+    pub time_entries: usize,
+    /// Break activities that time entries named and the settings of the file do not hold, which
+    /// the import dropped from those entries.
+    pub dropped_break_activities: usize,
+}
+
+/// Reads the `account.json` in `json` into what the account `account`, whose handle is `handle`,
+/// restores, every id fresh, and counts what it holds and what it dropped.
+///
+/// The file never gives an access, a name or a secret: the favorite boards must be absent or
+/// empty, the saved reports lose their board and color filters, a template loses the members and
+/// the responsible actors of its tasks, and an entry is logged by `handle` with no agent role id.
+///
+/// # Errors
+///
+/// Returns [`ImportError`] when the file is over [`MAX_ACCOUNT_JSON_BYTES`], is not an account
+/// archive document, holds a key or a value no setting, template or entry has, breaks a text cap
+/// or a limit the API enforces, or holds more templates or entries than the most the admin could
+/// allow.
+pub fn read_account(
+    json: &[u8],
+    handle: &str,
+    account: &AccountId,
+) -> Result<(AccountImport, AccountImportCounts), ImportError> {
+    if json.len() > MAX_ACCOUNT_JSON_BYTES {
+        return Err(ImportError::TooLarge(format!(
+            "account.json is over {MAX_ACCOUNT_JSON_BYTES} bytes"
+        )));
+    }
+    let file: AccountFile = serde_json::from_slice(json).map_err(|error| {
+        ImportError::invalid(format!(
+            "the file is not an account archive document: {error}"
+        ))
+    })?;
+
+    // The file must be an account archive of this format
+    if file.format != ACCOUNT_FORMAT {
+        return Err(ImportError::invalid(format!(
+            "the file has the format {:?}, not {ACCOUNT_FORMAT:?}",
+            file.format
+        )));
+    }
+    if file.pomb_version.trim().is_empty() {
+        return Err(ImportError::invalid("pomb_version is empty"));
+    }
+    instant(&file.exported_at, "exported_at")?;
+    at_most_chars(&file.handle, MAX_HISTORY_TEXT_CHARS, "handle")?;
+
+    // The settings and templates must hold what the API accepts
+    ceiling(
+        file.templates.len(),
+        Quotas::MAX_TEMPLATES_PER_ACCOUNT,
+        "templates",
+    )?;
+    let settings_keys = file.settings.len();
+    let settings = read_settings(file.settings)?;
+    let templates = file
+        .templates
+        .into_iter()
+        .map(read_template)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Entries name their break activity by the name the file's settings give it
+    let importer = Importer {
+        handle,
+        account,
+        activities: &settings.break_activities,
+        max_attachment_bytes: 0,
+    };
+    let mut builder = Builder {
+        importer: &importer,
+        files: HashMap::new(),
+        counts: ImportCounts::default(),
+        columns: IdMap::new(),
+        lanes: IdMap::new(),
+        colors: IdMap::new(),
+        tasks: IdMap::new(),
+        attachments: HashSet::new(),
+        related: HashSet::new(),
+    };
+    let mut entries = builder.entries("the account", "", file.time_entries)?;
+
+    // The entries belong to the caller whatever the file says
+    for entry in &mut entries {
+        entry.created_by = handle.to_string();
+        entry.role_id = None;
+    }
+    let counts = AccountImportCounts {
+        settings: settings_keys,
+        templates: templates.len(),
+        time_entries: entries.len(),
+        dropped_break_activities: builder.counts.dropped_break_activities,
+    };
+    let import = AccountImport {
+        settings,
+        templates,
+        entries,
+    };
+    Ok((import, counts))
+}
+
+/// Returns the settings the keys of `map` give, refusing a key no setting has and a value out of
+/// the range the settings page keeps it in, and dropping the board and color filters of each
+/// saved report.
+fn read_settings(map: Map<String, Value>) -> Result<Settings, ImportError> {
+    let known = serde_json::to_value(Settings::default())
+        .map_err(|error| ImportError::invalid(format!("settings: {error}")))?;
+    if let Some(key) = map.keys().find(|key| known.get(key.as_str()).is_none()) {
+        return Err(ImportError::invalid(format!(
+            "the settings hold the key {key:?}, which no setting has"
+        )));
+    }
+    let mut settings: Settings = serde_json::from_value(Value::Object(map))
+        .map_err(|error| ImportError::invalid(format!("the settings do not parse: {error}")))?;
+    if !settings.favorite_boards.is_empty() {
+        return Err(ImportError::invalid(
+            "the settings pin favorite boards, which are boards of another instance",
+        ));
+    }
+
+    // The timer, the sounds and the hints must hold what the settings page offers
+    for (minutes, what) in [
+        (settings.pomodoro_minutes, "pomodoro_minutes"),
+        (settings.short_break_minutes, "short_break_minutes"),
+        (settings.long_break_minutes, "long_break_minutes"),
+    ] {
+        if !(1..=MAX_TIMER_MINUTES).contains(&minutes) {
+            return Err(ImportError::invalid(format!(
+                "{what} must be between 1 and {MAX_TIMER_MINUTES}"
+            )));
+        }
+    }
+    if !(1..=MAX_LONG_BREAK_EVERY).contains(&settings.long_break_every) {
+        return Err(ImportError::invalid(format!(
+            "long_break_every must be between 1 and {MAX_LONG_BREAK_EVERY}"
+        )));
+    }
+    for (volume, what) in [
+        (settings.alarm_volume, "alarm_volume"),
+        (settings.points_volume, "points_volume"),
+    ] {
+        if volume > MAX_VOLUME_PERCENT {
+            return Err(ImportError::invalid(format!(
+                "{what} must be at most {MAX_VOLUME_PERCENT}"
+            )));
+        }
+    }
+    if !TICKING_MODES.contains(&settings.ticking_mode.as_str()) {
+        return Err(ImportError::invalid("ticking_mode is not a ticking mode"));
+    }
+    if !ALARM_SOUNDS.contains(&settings.alarm_sound.as_str()) {
+        return Err(ImportError::invalid("alarm_sound is not an alarm sound"));
+    }
+    if let Some(hint) = settings
+        .dismissed_hints
+        .iter()
+        .find(|hint| !HINT_IDS.contains(&hint.as_str()))
+    {
+        return Err(ImportError::invalid(format!(
+            "dismissed_hints names the hint {hint:?}, which no hint has"
+        )));
+    }
+
+    // The break activities, subtask templates and bookmarks must be ones the PUT would keep
+    let mut activity_ids = HashSet::new();
+    for activity in &settings.break_activities {
+        if activity.id.trim().is_empty() || activity.name.trim().is_empty() {
+            return Err(ImportError::invalid(
+                "a break activity needs an id and a name",
+            ));
+        }
+        if !(1..=MAX_DAILY_GOAL).contains(&activity.daily_goal) {
+            return Err(ImportError::invalid(format!(
+                "a break activity's daily_goal must be between 1 and {MAX_DAILY_GOAL}"
+            )));
+        }
+        if !activity_ids.insert(activity.id.as_str()) {
+            return Err(ImportError::invalid(format!(
+                "two break activities share the id {:?}",
+                activity.id
+            )));
+        }
+    }
+    let mut template_ids = HashSet::new();
+    let mut template_names = HashSet::new();
+    for template in &settings.subtask_templates {
+        if template.id.trim().is_empty() || template.id.contains('/') {
+            return Err(ImportError::invalid(format!(
+                "the subtask template id {:?} is blank or holds a slash",
+                template.id
+            )));
+        }
+        if template.name.trim().is_empty()
+            || template.subtasks.iter().any(|name| name.trim().is_empty())
+        {
+            return Err(ImportError::invalid(
+                "a subtask template needs a name and a name for each subtask",
+            ));
+        }
+        if !template_ids.insert(template.id.as_str()) {
+            return Err(ImportError::invalid(format!(
+                "two subtask templates share the id {:?}",
+                template.id
+            )));
+        }
+        if !template_names.insert(template.name.trim()) {
+            return Err(ImportError::invalid(format!(
+                "two subtask templates share the name {:?}",
+                template.name
+            )));
+        }
+    }
+    let mut bookmark_names = HashSet::new();
+    for bookmark in &settings.spent_bookmarks {
+        if bookmark.name.trim().is_empty() || !bookmark_names.insert(bookmark.name.trim()) {
+            return Err(ImportError::invalid(format!(
+                "the bookmark name {:?} is blank or shared by two bookmarks",
+                bookmark.name
+            )));
+        }
+    }
+
+    // The saved reports cannot filter on boards or colors of another instance
+    for bookmark in &mut settings.spent_bookmarks {
+        bookmark
+            .filters
+            .retain(|id, _| !BOARD_FILTERS.contains(&id.as_str()));
+    }
+    settings.full_name = settings.full_name.trim().to_string();
+    Ok(settings)
+}
+
+/// Returns the template `info` describes, refusing a name or description past its cap, a color
+/// label or description its snapshot holds past the cap the color API enforces, and a snapshot
+/// that is neither a JSON object nor null, and leaving out the members and the
+/// responsible actors of its tasks, which a template saved from a board never holds.
+fn read_template(info: TemplateInfo) -> Result<TemplateImport, ImportError> {
+    let name = info.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ImportError::invalid("a template needs a name"));
+    }
+    capped(&name, TextCap::TEMPLATE_NAME, "a template name")?;
+    capped(
+        &info.description,
+        TextCap::DESCRIPTION,
+        "a template description",
+    )?;
+    let mut snapshot = info.snapshot.unwrap_or(Value::Null);
+    match &mut snapshot {
+        Value::Null => {}
+        Value::Object(map) => {
+            let colors = map.get("colors").and_then(Value::as_array);
+            for color in colors.into_iter().flatten() {
+                let text = |key: &str| color.get(key).and_then(Value::as_str);
+                if let Some(label) = text("label") {
+                    AccountDb::validate_color_label(label).map_err(|why| {
+                        ImportError::invalid(format!("the template {name:?} has a color: {why}"))
+                    })?;
+                }
+                capped(
+                    text("description").unwrap_or_default(),
+                    TextCap::COLOR_DESCRIPTION,
+                    "a template color description",
+                )?;
+            }
+            let tasks = map.get_mut("tasks").and_then(Value::as_array_mut);
+            for task in tasks.into_iter().flatten().filter_map(Value::as_object_mut) {
+                task.remove("member_ids");
+                task.remove("responsible");
+                let subtasks = task.get_mut("subtasks").and_then(Value::as_array_mut);
+                for subtask in subtasks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object_mut)
+                {
+                    subtask.remove("member_ids");
+                }
+            }
+        }
+        _ => {
+            return Err(ImportError::invalid(format!(
+                "the snapshot of the template {name:?} is neither an object nor null"
+            )));
+        }
+    }
+    Ok(TemplateImport {
+        name,
+        description: info.description,
+        snapshot,
+    })
 }
 
 /// The fresh id of each row of the archive, by the id the archive gave it.

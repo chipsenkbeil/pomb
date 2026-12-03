@@ -30,6 +30,7 @@ use super::{
 };
 use crate::AppState;
 use crate::api_error::ErrorCode;
+use crate::archive::MAX_ACCOUNT_JSON_BYTES;
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{PatternCursor, patterned};
 use crate::db::{
@@ -40,9 +41,10 @@ use crate::db::{
 use crate::disk::{Clock as GuardClock, DiskGuard, DiskProbe, MIB};
 use crate::limit::Limits;
 use crate::models::{
-    AccountId, ActiveTimer, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS, BoardAccess, Cap,
-    DiskLimits, HistoryKind, InstanceMode, InstanceSettings, LinkKind, PruneSettings, Quota,
-    Quotas, RateLimits, SECONDS_PER_DAY, SubtaskTemplate, TaskCard, TaskClaim, TextCap, TimerMode,
+    AccountId, AccountRole, ActiveTimer, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS,
+    BoardAccess, Cap, DiskLimits, HistoryKind, InstanceMode, InstanceSettings, LinkKind,
+    PruneSettings, Quota, Quotas, RateLimits, SECONDS_PER_DAY, Settings, SubtaskTemplate, TaskCard,
+    TaskClaim, TextCap, TimerMode,
 };
 use crate::passkey::CeremoniesFull;
 use crate::permissions::Permission;
@@ -2504,6 +2506,218 @@ async fn quota_should_refuse_templates_over_limit() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let refused = fx.member("POST", &uri, Some(json!({"name": "Two"}))).await;
     assert_quota(&refused, Quota::TemplatesPerAccount, LIMIT);
+}
+
+/// Returns an `account.json` for the member that sets the full name `Imported`, saves one template
+/// per entry of `templates` and logs `entries` untied entries.
+fn account_file(templates: &[Value], entries: usize) -> Value {
+    let mut settings = serde_json::to_value(Settings::default()).expect("settings");
+    settings["full_name"] = json!("Imported");
+    let entry = |n: usize| {
+        json!({
+            "id": format!("e{n}"),
+            "started_at": "2026-12-01T09:00:00Z",
+            "minutes": 5,
+            "seconds": 300,
+            "kind": "manual",
+            "note": format!("entry {n}"),
+            "interrupted": false,
+            "interrupt_reason": null,
+            "labels": [],
+            "created_by": "bob",
+            "role": null,
+            "token_name": null,
+            "break_activity": null,
+        })
+    };
+    json!({
+        "format": "pomb-account-archive",
+        "pomb_version": "1.0.0",
+        "exported_at": "2026-12-03T09:30:00Z",
+        "handle": "bob",
+        "role": AccountRole::Member,
+        "settings": settings,
+        "templates": templates,
+        "time_entries": (0..entries).map(entry).collect::<Vec<_>>(),
+    })
+}
+
+/// Asserts that the member's settings, saved templates, time entries and stored bytes are those of
+/// a new account.
+fn assert_member_untouched(fx: &Fixture, label: &str) {
+    let account = fx.db.account(&fx.member);
+    let settings = fx.db.settings(&fx.member).expect("settings");
+    assert_eq!(settings.full_name, "", "{label}");
+    assert!(
+        account.saved_templates().expect("templates").is_empty(),
+        "{label}"
+    );
+    assert!(
+        account.untied_entries().expect("entries").is_empty(),
+        "{label}"
+    );
+    let bytes = fx.db.stored_bytes_by_account().expect("usage");
+    assert_eq!(
+        bytes.get(fx.member.as_str()).copied().unwrap_or(0),
+        0,
+        "{label}"
+    );
+}
+
+#[tokio::test]
+async fn account_import_should_refuse_whole_on_a_cap() {
+    let fx = Fixture::multi();
+    let recipe = |name: &str| json!({"name": name, "description": "", "snapshot": {"columns": []}});
+    let uri = "/api/account/import";
+
+    // Two templates past a quota of one
+    fx.set_quotas(Quotas {
+        templates_per_account: 1,
+        time_entries_per_account: 1,
+        ..Quotas::default()
+    })
+    .await;
+    let file = account_file(&[recipe("One"), recipe("Two")], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_quota(&refused, Quota::TemplatesPerAccount, 1);
+    assert_member_untouched(&fx, "templates quota");
+
+    // Two entries past a quota of one, after a template that fits
+    let file = account_file(&[recipe("One")], 2);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_quota(&refused, Quota::TimeEntriesPerAccount, 1);
+    assert_member_untouched(&fx, "entries quota");
+    fx.set_quotas(Quotas::default()).await;
+
+    // A second template past the size of one template, after a first that fits
+    let big = json!({
+        "name": "Big",
+        "description": "",
+        "snapshot": {"filler": "x".repeat(MAX_TEMPLATE_ROW_BYTES)},
+    });
+    let file = account_file(&[recipe("One"), big], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code.as_deref(), Some("quota_exceeded"));
+    assert_member_untouched(&fx, "template size");
+
+    // A template name past its text cap, after a first that fits
+    let file = account_file(&[recipe("One"), recipe(&"n".repeat(201))], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_member_untouched(&fx, "text cap");
+
+    // An entry past the longest the import takes, after one that fits
+    let mut file = account_file(&[recipe("One")], 2);
+    file["time_entries"][1]["seconds"] = json!(8 * SECONDS_PER_DAY);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_member_untouched(&fx, "entry length");
+
+    // A full name past its text cap, after a template that fits
+    let mut file = account_file(&[recipe("One")], 1);
+    file["settings"]["full_name"] = json!("n".repeat(81));
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_member_untouched(&fx, "settings text cap");
+
+    // A template with no name, after a first that fits
+    let file = account_file(&[recipe("One"), recipe(" ")], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_member_untouched(&fx, "template name");
+
+    // A template whose color label is past the cap of the color API
+    let colored = json!({
+        "name": "Colored",
+        "description": "",
+        "snapshot": {"colors": [{"value": "red", "label": "l".repeat(51), "description": ""}]},
+    });
+    let file = account_file(&[recipe("One"), colored], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_member_untouched(&fx, "color label");
+
+    // Two templates that fit one by one but not together in 1 MiB of storage
+    const STORED_MIB: u32 = 1;
+    fx.set_quotas(Quotas {
+        stored_mib_per_account: STORED_MIB,
+        ..Quotas::default()
+    })
+    .await;
+    let heavy = |name: &str| {
+        json!({
+            "name": name,
+            "description": "",
+            "snapshot": {"filler": "x".repeat(700 * 1024)},
+        })
+    };
+    let file = account_file(&[heavy("A"), heavy("B")], 1);
+    let refused = fx.member("POST", uri, Some(file)).await;
+    assert_quota(&refused, Quota::StoredMibPerAccount, STORED_MIB);
+    assert_member_untouched(&fx, "stored bytes");
+    fx.set_quotas(Quotas::default()).await;
+
+    // More templates than the admin could ever allow
+    let many: Vec<Value> = (0..=Quotas::MAX_TEMPLATES_PER_ACCOUNT)
+        .map(|n| recipe(&format!("T{n}")))
+        .collect();
+    let refused = fx.member("POST", uri, Some(account_file(&many, 1))).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{}",
+        refused.body
+    );
+    assert_member_untouched(&fx, "template ceiling");
+
+    // A body past 32 MiB
+    let filler = "x".repeat(MAX_ACCOUNT_JSON_BYTES + 1);
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", &fx.member_bearer)
+        .body(Body::from(format!(r#"{{"filler":"{filler}"}}"#)))
+        .expect("request");
+    let refused = fx.app.clone().oneshot(request).await.expect("oneshot");
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_member_untouched(&fx, "body size");
+
+    // The same file within every cap is restored
+    let file = account_file(&[recipe("One")], 1);
+    let restored = fx.member("POST", uri, Some(file)).await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    assert_eq!(
+        fx.db.settings(&fx.member).expect("settings").full_name,
+        "Imported"
+    );
+    let stored = fx
+        .db
+        .stored_bytes_by_account()
+        .expect("usage")
+        .get(fx.member.as_str())
+        .copied()
+        .unwrap_or(0);
+    assert!(stored > 0, "the import left the stored bytes at {stored}");
+
+    // A second import counts the template the first saved against the quota
+    fx.set_quotas(Quotas {
+        templates_per_account: 1,
+        ..Quotas::default()
+    })
+    .await;
+    let again = fx
+        .member("POST", uri, Some(account_file(&[recipe("One")], 1)))
+        .await;
+    assert_quota(&again, Quota::TemplatesPerAccount, 1);
+    assert_eq!(
+        fx.db
+            .account(&fx.member)
+            .saved_templates()
+            .expect("t")
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]

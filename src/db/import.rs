@@ -2,22 +2,47 @@ use std::path::PathBuf;
 
 use redb::WriteTransaction;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use super::usage::{
-    OverQuota, txn_count_usage, txn_refuse_over_bytes, txn_store_entry, txn_store_owned,
-    txn_store_task,
+    OverQuota, refuse_row_past, txn_count_usage, txn_refuse_over_bytes, txn_store_entry,
+    txn_store_owned, txn_store_task,
 };
 use super::{
-    BOARDS, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD, Db, DbResult, ENTRIES_BY_TASK, FIELD_DEFS,
-    FIELDS_BY_BOARD, LINKS_BY_TARGET, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS,
-    TASKS_BY_COLUMN, mmap_insert, txn_ensure_board_colors, txn_ensure_single_default,
-    txn_insert_board, txn_merge_board_config, txn_read_one, txn_refuse_board_over_bytes,
-    txn_refuse_over_quota, txn_store_board,
+    ACCOUNT_SETTINGS, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD, Db, DbContext,
+    DbResult, ENTRIES_BY_TASK, FIELD_DEFS, FIELDS_BY_BOARD, LINKS_BY_TARGET,
+    MAX_TEMPLATE_ROW_BYTES, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS, TASKS_BY_COLUMN,
+    TEMPLATES_BY_OWNER, index_in, mmap_insert, settings_or_default, txn_ensure_board_colors,
+    txn_ensure_single_default, txn_insert_board, txn_merge_board_config, txn_read_one,
+    txn_refuse_board_over_bytes, txn_refuse_over_quota, txn_refuse_stranded, txn_store_board,
+    txn_store_template, write_one,
 };
 use crate::models::{
-    AccountId, Actor, BoardRow, ColorRow, ColumnRow, FieldDefRow, LimitGroup, Quota, SwimlaneRow,
-    TaskRow, TextCap, TimeEntryRow,
+    AccountId, Actor, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, FieldDefRow, LimitGroup,
+    Quota, Settings, SwimlaneRow, TaskRow, TextCap, TimeEntryRow,
 };
+
+/// One saved template of an account import.
+#[derive(Clone, Debug)]
+pub struct TemplateImport {
+    /// The template's name, already validated.
+    pub name: String,
+    /// The template's description, already validated.
+    pub description: String,
+    /// The snapshot of the board, which names no account, or null.
+    pub snapshot: Value,
+}
+
+/// Everything an account import restores, every id already fresh.
+#[derive(Clone, Debug)]
+pub struct AccountImport {
+    /// The settings that replace the stored ones, except for the favorite boards and the avatar.
+    pub settings: Settings,
+    /// The templates to save as new ones.
+    pub templates: Vec<TemplateImport>,
+    /// The time entries to log on no task, which the account owns.
+    pub entries: Vec<TimeEntryRow>,
+}
 
 /// The spooled bytes of one attachment's file.
 #[derive(Clone, Debug)]
@@ -87,6 +112,87 @@ impl Db {
             self.files.remove(&file_ids);
         }
         stored
+    }
+
+    /// Restores `import` into `account` in one transaction.
+    ///
+    /// The settings replace the stored ones, which keep their favorite boards and their avatar.
+    /// Each template is saved as a new one and each entry is logged as a new one. A quota or a
+    /// text cap that the import breaks refuses all of it and writes nothing.
+    pub(crate) fn import_account(
+        &self,
+        account: &AccountId,
+        import: AccountImport,
+    ) -> DbResult<()> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the account import")?;
+        txn_refuse_stranded(&txn, account)
+            .context("Failed to check that the account is not stranded")?;
+        let owner = account.as_str();
+
+        // Settings never take a favorite board or an avatar from the file
+        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, owner)
+            .context("Failed to read the stored settings")?;
+        let held = settings_or_default(stored.clone());
+        let mut settings = import.settings;
+        settings.favorite_boards = held.favorite_boards;
+        settings.avatar = held.avatar;
+        settings
+            .check_caps(stored.as_ref())
+            .context("Failed to check the imported settings against their caps")?;
+        write_one(&txn, ACCOUNT_SETTINGS, owner, &settings)
+            .context("Failed to write the imported settings")?;
+
+        // Templates are new rows of the account, held to its quotas
+        let saved = index_in(&txn, TEMPLATES_BY_OWNER, owner)
+            .context("Failed to count the saved templates")?
+            .len();
+        txn_refuse_over_quota(
+            &txn,
+            owner,
+            Quota::TemplatesPerAccount,
+            saved + import.templates.len(),
+        )
+        .context("Failed to check the template quota")?;
+        for template in import.templates {
+            let snapshot = serde_json::to_vec(&template.snapshot)
+                .context("Failed to encode the template snapshot")?;
+            refuse_row_past(
+                Bound::TemplateRowBytes,
+                MAX_TEMPLATE_ROW_BYTES,
+                snapshot.len() as u64,
+                0,
+            )
+            .context("Failed to check the template size")?;
+            let mut row = BoardTemplateRow {
+                id: Uuid::new_v4().to_string(),
+                name: template.name,
+                description: template.description,
+                built_in: false,
+                owner_id: Some(owner.to_string()),
+                snapshot_bytes: snapshot.len() as u64,
+            };
+            let bytes = serde_json::to_vec(&row)
+                .context("Failed to encode the template row")?
+                .len() as u64
+                + row.snapshot_bytes;
+            txn_refuse_over_bytes(&txn, owner, bytes, 0)
+                .context("Failed to check the stored bytes quota")?;
+            txn_count_usage(&txn, owner, bytes, 0).context("Failed to count the stored bytes")?;
+            txn_store_template(&txn, &mut row, &snapshot)
+                .context("Failed to store the template")?;
+        }
+
+        // Entries belong to no task, so they sit in no task index
+        for entry in &import.entries {
+            txn_store_entry(&txn, entry, OverQuota::Refuse)
+                .context("Failed to store the time entry")?;
+        }
+        txn.commit()
+            .context("Failed to commit the account import")?;
+        Ok(())
     }
 
     /// Writes the board and its tasks in one transaction.

@@ -5160,6 +5160,34 @@ pub struct Avatar {
 /// Ids of the first-visit hints, in the order the app shows them.
 pub const HINT_IDS: [&str; 2] = ["members", "timer"];
 
+/// The most minutes a pomodoro or a break lasts.
+pub const MAX_TIMER_MINUTES: u32 = 180;
+
+/// The most pomodoros between two long breaks.
+pub const MAX_LONG_BREAK_EVERY: u32 = 12;
+
+/// The loudest an alarm or a points sound plays, as a percentage.
+pub const MAX_VOLUME_PERCENT: u32 = 100;
+
+/// The most a break activity's daily goal holds.
+pub const MAX_DAILY_GOAL: u32 = 100;
+
+/// The values of [`Settings::ticking_mode`].
+pub const TICKING_MODES: [&str; 3] = ["always", "timer_start", "never"];
+
+/// The values of [`Settings::alarm_sound`].
+pub const ALARM_SOUNDS: [&str; 9] = [
+    "bell",
+    "chime",
+    "beeps",
+    "blip",
+    "glass",
+    "microwave",
+    "egg_timer",
+    "grandpa_clock",
+    "melodic",
+];
+
 fn default_ticking_mode() -> String {
     "never".to_string()
 }

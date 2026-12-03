@@ -62,8 +62,9 @@ use self::slot::{Slot, SlotBody, SlotGuard, WaitGuard};
 use self::{RouteClass as Rc, Writes as Wr};
 use crate::api_error::{self, ErrorBody, ErrorCode, coded_response};
 use crate::archive::{
-    AccountDocument, AccountParts, Archive, ArchiveError, ImportCounts, ImportError, Importer,
-    Spool, account_download_name, download_name, import_caps, read_board,
+    AccountDocument, AccountImportCounts, AccountParts, Archive, ArchiveError, ImportCounts,
+    ImportError, Importer, MAX_ACCOUNT_JSON_BYTES, Spool, account_download_name, download_name,
+    import_caps, read_account, read_board,
 };
 use crate::auth::{self, AuthMode, AuthUser, CredentialKind, SignIn, TokenGrant};
 use crate::backup::{BackupFile, RunError};
@@ -311,6 +312,10 @@ pub fn router(state: AppState) -> Router {
             delete(remove_spent_bookmark),
         )
         .route("/api/account/archive", get(account_archive))
+        .route(
+            "/api/account/import",
+            post(import_account).layer(DefaultBodyLimit::max(MAX_ACCOUNT_JSON_BYTES)),
+        )
         .route("/api/avatar", get(get_avatar).put(upload_avatar))
         .route("/api/columns", post(create_column))
         .route(
@@ -789,8 +794,8 @@ const IMAGE_POLICY: &str = "sandbox; default-src 'none'";
 /// HTTPS for a year.
 const TRANSPORT_POLICY: &str = "max-age=31536000";
 
-/// Returns whether a request is an attachment upload, a board import or a backup started by hand,
-/// which get [`SLOW_REQUEST_TIMEOUT_SECS`].
+/// Returns whether a request is an attachment upload, a board or account import or a backup
+/// started by hand, which get [`SLOW_REQUEST_TIMEOUT_SECS`].
 fn is_slow(method: &Method, path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
     let upload = matches!(segments.as_slice(), ["", "api", "tasks", _, "attachments"]);
@@ -798,7 +803,10 @@ fn is_slow(method: &Method, path: &str) -> bool {
         segments.as_slice(),
         ["", "api", "tasks", _, "attachments", _, "file"]
     );
-    let post = upload || path == "/api/v1/backups" || path == "/api/boards/import";
+    let post = upload
+        || path == "/api/v1/backups"
+        || path == "/api/boards/import"
+        || path == "/api/account/import";
     (*method == Method::PUT && replace) || (*method == Method::POST && post)
 }
 
@@ -1308,6 +1316,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::Exempt,
         ),
         (Method::GET, "/api/account/archive", Rc::Account, Wr::No),
+        (Method::POST, "/api/account/import", Rc::Account, Wr::Grows),
         (Method::GET, "/api/avatar", Rc::Account, Wr::No),
         (Method::PUT, "/api/avatar", Rc::Account, Wr::Grows),
         (Method::POST, "/api/columns", Rc::Account, Wr::Grows),
@@ -27664,7 +27673,7 @@ async fn settings_submit(
     Form(form): Form<SettingsForm>,
 ) -> Result<Response, AppError> {
     let clamp_minutes = |value: u32, fallback: u32| {
-        if (1..=180).contains(&value) {
+        if (1..=MAX_TIMER_MINUTES).contains(&value) {
             value
         } else {
             fallback
@@ -27692,7 +27701,7 @@ async fn settings_submit(
                 settings.long_break_minutes = clamp_minutes(v, defaults.long_break_minutes);
             }
             if let Some(v) = form.long_break_every {
-                settings.long_break_every = v.clamp(1, 12);
+                settings.long_break_every = v.clamp(1, MAX_LONG_BREAK_EVERY);
             }
             if let Some(v) = form.notifications_enabled.as_deref() {
                 settings.notifications_enabled = v == "on";
@@ -27769,6 +27778,69 @@ async fn account_archive(
         bytes,
     )
         .into_response())
+}
+
+/// Restores an `account.json`, the file `GET /api/account/archive` serves, into your account and
+/// answers how many settings keys, saved templates and time entries it restored. The body is the
+/// JSON file itself, at most 32 MiB.
+///
+/// The settings in the file replace yours, and the favorite boards and the avatar stay as they
+/// are. A file that pins favorite boards is refused. Each saved time spent report loses its
+/// `spent-board` and `spent-color` filters. Each template is saved as a new one, so importing a
+/// file twice saves its templates twice, and the members and the responsible actors of a
+/// template's tasks are left out. Each time entry is logged on no task, as new, by your handle.
+/// The handle, the role and the time the file names are not applied, and the file never creates
+/// an account or a token.
+///
+/// The file is read and checked whole, then stored in one transaction. A file that breaks a limit
+/// is refused and nothing is written: another format, a key no setting, template or entry has, a
+/// text cap or any limit of the API (400), your quotas for saved templates, time entries and
+/// stored bytes (409 `quota_exceeded`) and the size of a template (409). A token held to a set of
+/// boards may not import saved templates. It cannot list them, and gets 403 for a file that
+/// holds one. A file with time entries needs `time.write` too, and one with templates needs
+/// `templates.save`, and the API answers 403 `permission_denied` without it.
+#[utoipa::path(
+    post,
+    path = "/api/account/import",
+    operation_id = "import_account",
+    tag = "Accounts",
+    request_body(
+        description = "The account's `account.json`, at most 32 MiB",
+        content(([u8] = "application/json")),
+    ),
+    responses(
+        (status = 200, description = "What the import restored and left out", body = AccountImportCounts),
+        (status = 400, description = "The file is not an account archive, or a value in it breaks a text cap or a limit of the API"),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 403, description = "The token is held to a set of boards and the file holds saved templates, or it lacks `time.write` or `templates.save` for what the file holds"),
+        (status = 409, description = "`quota_exceeded`: the import takes the account past one of its quotas"),
+        (status = 413, description = "`payload_too_large`: the body is over 32 MiB"),
+    ),
+)]
+async fn import_account(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    body: Bytes,
+) -> Result<Json<AccountImportCounts>, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let (import, counts) =
+            read_account(&body, &user.handle, account.account_id()).map_err(import_refusal)?;
+        if account.restricted() && !import.templates.is_empty() {
+            return Err(AppError::forbidden(
+                "a token held to a set of boards cannot import saved templates",
+            ));
+        }
+        if !import.entries.is_empty() && !user.has(Permission::TimeWrite) {
+            return Err(AppError::permission_denied(Permission::TimeWrite));
+        }
+        if !import.templates.is_empty() && !user.has(Permission::TemplatesSave) {
+            return Err(AppError::permission_denied(Permission::TemplatesSave));
+        }
+        account.import_account(import).map_err(AppError::from)?;
+        Ok(Json(counts))
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))?
 }
 
 /// Returns `settings` without the favourite boards outside the token's set.
@@ -27911,23 +27983,12 @@ async fn api_update_settings(
 ) -> Result<Json<Settings>, AppError> {
     let bad = |msg: &str| AppError::bad_request(msg);
     if let Some(ref v) = patch.ticking_mode
-        && !matches!(v.as_str(), "always" | "timer_start" | "never")
+        && !TICKING_MODES.contains(&v.as_str())
     {
         return Err(bad("invalid ticking_mode"));
     }
     if let Some(ref v) = patch.alarm_sound
-        && !matches!(
-            v.as_str(),
-            "bell"
-                | "chime"
-                | "beeps"
-                | "blip"
-                | "glass"
-                | "microwave"
-                | "egg_timer"
-                | "grandpa_clock"
-                | "melodic"
-        )
+        && !ALARM_SOUNDS.contains(&v.as_str())
     {
         return Err(bad("invalid alarm_sound"));
     }
@@ -27976,7 +28037,7 @@ fn apply_settings_patch(
     patch: SettingsUpdate,
     settings: &mut Settings,
 ) -> Result<(), AppError> {
-    let clamp_minutes = |v: u32| v.clamp(1, 180);
+    let clamp_minutes = |v: u32| v.clamp(1, MAX_TIMER_MINUTES);
     if let Some(v) = patch.pomodoro_minutes {
         settings.pomodoro_minutes = clamp_minutes(v);
     }
@@ -27987,7 +28048,7 @@ fn apply_settings_patch(
         settings.long_break_minutes = clamp_minutes(v);
     }
     if let Some(v) = patch.long_break_every {
-        settings.long_break_every = v.clamp(1, 12);
+        settings.long_break_every = v.clamp(1, MAX_LONG_BREAK_EVERY);
     }
     if let Some(v) = patch.ticking_mode {
         settings.ticking_mode = v;
@@ -27996,10 +28057,10 @@ fn apply_settings_patch(
         settings.alarm_sound = v;
     }
     if let Some(v) = patch.alarm_volume {
-        settings.alarm_volume = v.min(100);
+        settings.alarm_volume = v.min(MAX_VOLUME_PERCENT);
     }
     if let Some(v) = patch.points_volume {
-        settings.points_volume = v.min(100);
+        settings.points_volume = v.min(MAX_VOLUME_PERCENT);
     }
     if let Some(v) = patch.sounds_enabled {
         settings.sounds_enabled = v;
@@ -28030,7 +28091,7 @@ fn apply_settings_patch(
                 }
                 activity.name = activity.name.trim().to_string();
                 activity.description = activity.description.trim().to_string();
-                activity.daily_goal = activity.daily_goal.clamp(1, 100);
+                activity.daily_goal = activity.daily_goal.clamp(1, MAX_DAILY_GOAL);
                 activity
             })
             .filter(|activity| !activity.name.is_empty())
@@ -32850,6 +32911,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         add_spent_bookmark,
         remove_spent_bookmark,
         account_archive,
+        import_account,
         get_avatar,
         upload_avatar,
         delete_board_api,
@@ -33217,6 +33279,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             ImportedBoard,
             CreatedBoard,
             ImportCounts,
+            AccountImportCounts,
         )
     ),
     modifiers(&SecurityAddon, &ErrorBodyAddon, &RateLimitAddon, &CeremonyAddon, &ClaimDeprecationAddon),
