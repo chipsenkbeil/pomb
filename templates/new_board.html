@@ -28,13 +28,13 @@
     <div class="nb-chips" role="group" aria-label="Layout categories">
       <button type="button" class="nb-chip nb-chip-on" data-nb-chip="">All</button>
       {% for panel in panels %}
-      <button type="button" class="nb-chip" data-nb-chip="{{ panel.label }}">{{ panel.label }}</button>
+      <button type="button" class="nb-chip" data-nb-chip="{{ panel.label() }}">{{ panel.label() }}</button>
       {% endfor %}
     </div>
     <div class="settings-form">
       {% for panel in panels %}
-      <div class="nb-panel" data-nb-panel="{{ panel.label }}">
-        <h4 class="nb-panel-title">{{ panel.label }}</h4>
+      <div class="nb-panel" data-nb-panel="{{ panel.label() }}">
+        <h4 class="nb-panel-title">{{ panel.label() }}</h4>
         <div class="nb-cards">
           {% if panel.is_general %}
           <label class="nb-card">

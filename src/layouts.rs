@@ -48,14 +48,6 @@ impl Category {
     }
 }
 
-/// Returns the labels of the filter chips after `"All"`, in page order.
-#[must_use]
-pub fn chip_labels() -> Vec<&'static str> {
-    std::iter::once(YOUR_BOARDS)
-        .chain(Category::ALL.map(Category::label))
-        .collect()
-}
-
 /// One built-in board layout.
 #[derive(Debug)]
 pub struct Layout {
@@ -213,17 +205,15 @@ pub const LAYOUTS: [Layout; 20] = [
     },
 ];
 
-/// Returns the category label of the built-in template called `name`, or [`YOUR_BOARDS`] when it is
-/// not one.
+/// Returns the category of the built-in template called `name`, or `None` when it is not one.
 #[must_use]
-pub fn category_of(name: &str) -> &'static str {
-    let category = match name {
-        Db::BUILTIN_TEMPLATE_NAME => Category::PersonalProductivity,
-        Db::KANBAN_BASICS_TEMPLATE_NAME => Category::General,
-        _ => match LAYOUTS.iter().find(|layout| layout.name == name) {
-            Some(layout) => layout.category,
-            None => return YOUR_BOARDS,
-        },
-    };
-    category.label()
+pub fn category_of(name: &str) -> Option<Category> {
+    match name {
+        Db::BUILTIN_TEMPLATE_NAME => Some(Category::PersonalProductivity),
+        Db::KANBAN_BASICS_TEMPLATE_NAME => Some(Category::General),
+        _ => LAYOUTS
+            .iter()
+            .find(|layout| layout.name == name)
+            .map(|layout| layout.category),
+    }
 }

@@ -92,7 +92,7 @@ use crate::db::{
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
-use crate::layouts::{Category, YOUR_BOARDS, category_of, chip_labels};
+use crate::layouts::{Category, YOUR_BOARDS, category_of};
 use crate::limit::{ClientIp, Refusal, rate_limited_response};
 use crate::models::*;
 use crate::passkey::{
@@ -5474,6 +5474,16 @@ struct TemplateListItem {
 
 /// Lists the templates `account` sees, with their category and columns.
 fn template_items(account: &AccountDb) -> Result<Vec<TemplateListItem>, AppError> {
+    Ok(categorized_templates(account)?
+        .into_iter()
+        .map(|(_, item)| item)
+        .collect())
+}
+
+/// Lists the templates `account` sees beside the category of each, `None` for a saved one.
+fn categorized_templates(
+    account: &AccountDb,
+) -> Result<Vec<(Option<Category>, TemplateListItem)>, AppError> {
     account
         .list_templates()
         .map_err(AppError::from)?
@@ -5485,16 +5495,17 @@ fn template_items(account: &AccountDb) -> Result<Vec<TemplateListItem>, AppError
                     .map_err(AppError::from)?;
                 (category_of(&template.name), columns)
             } else {
-                (YOUR_BOARDS, Vec::new())
+                (None, Vec::new())
             };
-            Ok(TemplateListItem {
+            let item = TemplateListItem {
                 id: template.id,
                 name: template.name,
                 description: template.description,
                 built_in: template.built_in,
-                category: category.to_owned(),
+                category: category.map_or(YOUR_BOARDS, Category::label).to_owned(),
                 columns,
-            })
+            };
+            Ok((category, item))
         })
         .collect()
 }
@@ -5703,14 +5714,21 @@ struct NewBoardTemplate {
 
 /// One category of the Create board page and the templates under it.
 struct LayoutPanel {
-    /// The chip label and the panel heading.
-    label: &'static str,
+    /// The category of the templates listed, `None` for the ones the account saved.
+    category: Option<Category>,
     /// The templates listed under the heading.
     templates: Vec<TemplateListItem>,
     /// Whether the panel holds the board made without a template.
     is_general: bool,
     /// Whether the panel holds the templates the account saved.
     is_yours: bool,
+}
+
+impl LayoutPanel {
+    /// Returns the chip label and the panel heading.
+    fn label(&self) -> &'static str {
+        self.category.map_or(YOUR_BOARDS, Category::label)
+    }
 }
 
 /// Archived boards list page.
@@ -25475,18 +25493,18 @@ async fn new_board_page(
     Extension(user): Extension<AuthUser>,
 ) -> Result<NewBoardTemplate, AppError> {
     let chrome = shell_chrome(&state, &account, &user.username)?;
-    let templates = template_items(&account)?;
-    let panels = chip_labels()
-        .into_iter()
-        .map(|label| LayoutPanel {
-            label,
+    let templates = categorized_templates(&account)?;
+    let panels = std::iter::once(None)
+        .chain(Category::ALL.map(Some))
+        .map(|category| LayoutPanel {
+            category,
             templates: templates
                 .iter()
-                .filter(|template| template.category == label)
-                .cloned()
+                .filter(|(template_category, _)| *template_category == category)
+                .map(|(_, item)| item.clone())
                 .collect(),
-            is_general: label == Category::General.label(),
-            is_yours: label == YOUR_BOARDS,
+            is_general: category == Some(Category::General),
+            is_yours: category.is_none(),
         })
         .collect();
     Ok(NewBoardTemplate {
@@ -33195,7 +33213,7 @@ mod tests {
     };
     use crate::auth::is_event_wait;
     use crate::db::{BootstrapToken, Db, NewTimeEntry, SwimlanePatch};
-    use crate::layouts::{LAYOUTS, chip_labels};
+    use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS};
     use crate::models::{
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
         AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnRow, EntryKind, FeedTask,
@@ -36582,9 +36600,13 @@ mod tests {
     #[tokio::test]
     async fn new_board_page_should_group_the_layouts_by_category_with_column_previews() {
         let (_dir, fx) = kf221_fixture();
+        fx.db
+            .save_board_as_template(&fx.user_id, &fx.board_id, "Saved starter", "")
+            .expect("save")
+            .expect("board");
         let (status, html) = send(&fx, "GET", "/boards/new", None).await;
         assert_eq!(status, StatusCode::OK);
-        for category in chip_labels() {
+        for category in std::iter::once(YOUR_BOARDS).chain(Category::ALL.map(Category::label)) {
             assert!(
                 html.contains(&format!("data-nb-chip=\"{category}\"")),
                 "{category}"
@@ -36618,7 +36640,10 @@ mod tests {
             .split("data-nb-panel=\"")
             .find(|part| part.starts_with("Your boards\""))
             .expect("your boards panel");
+        let yours = yours.split("data-nb-panel=\"").next().expect("panel");
         assert!(yours.contains("nb-copy-radio"));
+        assert!(yours.contains("<strong>Saved starter</strong>"));
+        assert_eq!(html.matches("<strong>Saved starter</strong>").count(), 1);
         assert_eq!(html.matches("nb-copy-radio\"").count(), 1);
     }
 

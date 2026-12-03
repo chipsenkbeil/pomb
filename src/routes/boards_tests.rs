@@ -6,7 +6,7 @@ use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_DOING_COLUMN, TEST_TODO_COLUMN, held_disk};
 use crate::db::{BOARD_COPY_TASK_CAP, ColumnPatch, ColumnWatch, Db};
-use crate::layouts::{Category, YOUR_BOARDS};
+use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS, category_of};
 use crate::models::{AccountId, Actor, BoardRole, Responsible, TaskRow};
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -610,4 +610,29 @@ async fn list_templates_should_report_category_and_columns() {
         .expect("saved template");
     assert_eq!(entry["category"], YOUR_BOARDS);
     assert_eq!(entry["columns"], json!([]));
+}
+
+#[test]
+fn category_of_should_return_none_for_a_template_the_account_saved() {
+    assert_eq!(category_of("Starter"), None);
+}
+
+#[test]
+fn category_of_should_return_the_category_of_a_built_in_template() {
+    assert_eq!(
+        category_of(Db::KANBAN_BASICS_TEMPLATE_NAME),
+        Some(Category::General)
+    );
+    assert_eq!(
+        category_of(Db::BUILTIN_TEMPLATE_NAME),
+        Some(Category::PersonalProductivity)
+    );
+    for layout in &LAYOUTS {
+        assert_eq!(
+            category_of(layout.name),
+            Some(layout.category),
+            "{}",
+            layout.name
+        );
+    }
 }
