@@ -15109,6 +15109,29 @@ async fn child_token_should_refuse_a_child_lifetime_from_every_issuer() {
 }
 
 #[tokio::test]
+async fn token_create_should_accept_the_settings_form_body() {
+    let (_dir, fx) = fixture();
+    for days in [0, 30, 90, 365] {
+        let body = json!({
+            "name": format!("from-form-{days}"),
+            "permissions": ["tasks.read", "comments.write"],
+            "boards": "all",
+            "expires_in_days": days,
+            "child_lifetime_hours": 1,
+        });
+        let (status, token) = mint(&fx, body).await;
+        assert_eq!(status, StatusCode::OK, "{days}: {token}");
+        assert_eq!(
+            token["permissions"],
+            json!(["tasks.read", "comments.write"]),
+            "{days}"
+        );
+        assert_eq!(token["boards"], "all", "{days}");
+        assert_eq!(token["child_lifetime_hours"], 1, "{days}: {token}");
+    }
+}
+
+#[tokio::test]
 async fn token_edit_should_refuse_the_child_lifetime_and_keep_it() {
     let (_dir, fx) = fixture();
     let (lead_id, lead) = token_record(&fx, "lead", AuthScope::Provision);

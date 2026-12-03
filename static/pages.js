@@ -646,6 +646,20 @@
     roleNote: function (role) {
       return role.description || role.permissions.length + ' permissions';
     },
+    loadFailure: (what, ex) => 'Could not load ' + what + ': ' + ex.message + '.',
+    showLoadFailure: (doc, box, what, ex, retry) => {
+      const message = doc.createElement('p');
+      message.className = 'settings-hint';
+      message.textContent = TokenForm.loadFailure(what, ex);
+      const button = doc.createElement('button');
+      button.className = 'kf-btn kf-btn-link';
+      button.type = 'button';
+      button.textContent = 'Retry';
+      button.addEventListener('click', retry);
+      box.textContent = '';
+      box.appendChild(message);
+      box.appendChild(button);
+    },
     loadRoles: function (load) {
       return load().then(
         function (roles) { return { roles: roles, error: '' }; },
@@ -1851,23 +1865,31 @@
       picker = mountPermissionPicker(pickerBox, catalog, roles);
       picker.reset();
     }
-    TokenForm.loadRoles(function () { return loadJson('/api/v1/agent-roles'); })
-      .then(function (found) {
+    const loadCatalog = () => {
+      pickerBox.textContent = '';
+      pickerBox.appendChild(pickerEl('p', 'settings-hint', 'Loading permissions…'));
+      return loadJson('/api/v1/auth/permissions')
+        .then(renderCatalog)
+        .catch((ex) => TokenForm.showLoadFailure(document, pickerBox, 'permissions', ex, loadCatalog));
+    };
+    const boardsStatus = document.getElementById('token-boards-status');
+    const loadBoards = () => {
+      boardsStatus.textContent = '';
+      return fetch('/api/boards', { headers: { 'Accept': 'application/json' } })
+        .then((r) => {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then((boards) => boardPicker.setBoards(boards))
+        .catch((ex) => TokenForm.showLoadFailure(document, boardsStatus, 'boards', ex, loadBoards));
+    };
+    TokenForm.loadRoles(() => loadJson('/api/v1/agent-roles'))
+      .then((found) => {
         roles = found.roles;
         if (found.error) showError(found.error);
-        return loadJson('/api/v1/auth/permissions');
-      })
-      .then(renderCatalog)
-      .catch(function (ex) { pickerBox.textContent = 'Could not load permissions: ' + ex.message; });
-    fetch('/api/boards', { headers: { 'Accept': 'application/json' } })
-      .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      })
-      .then(function (boards) {
-        boardPicker.setBoards(boards);
-      })
-      .catch(function (ex) { showError('Could not load boards: ' + ex.message); });
+        return loadCatalog();
+      });
+    loadBoards();
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       err.hidden = true;
