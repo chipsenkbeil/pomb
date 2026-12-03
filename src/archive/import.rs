@@ -1470,6 +1470,13 @@ impl Builder<'_> {
                         at_most_chars(text, MAX_HISTORY_TEXT_CHARS, what)?;
                     }
                 }
+                if let Some(previous) = &event.previous_description {
+                    capped(
+                        previous,
+                        TextCap::DESCRIPTION,
+                        "the previous description of an event",
+                    )?;
+                }
                 instant(
                     &event.created_at,
                     &format!("created_at of an event of {label}"),
@@ -1493,7 +1500,7 @@ impl Builder<'_> {
                     role_name: event.role_name,
                     label: event.label,
                     paid_by: None,
-                    previous_description: None,
+                    previous_description: event.previous_description,
                 })
             })
             .collect()
@@ -1785,7 +1792,7 @@ mod tests {
     use super::*;
     use crate::archive::Archive;
     use crate::db::{ColumnKind, GroupWrite, NewComment};
-    use crate::models::{API_TOKEN_ACTOR, Actor, ActorKind, FieldOwner, InstanceMode};
+    use crate::models::{API_TOKEN_ACTOR, Actor, ActorKind, FieldOwner, HistoryKind, InstanceMode};
 
     #[must_use]
     fn now() -> DateTime<Utc> {
@@ -2989,6 +2996,64 @@ mod tests {
         );
         let entry = &task.entries[0];
         assert_eq!((&entry.role_id, &entry.role_name), (&None, &None));
+    }
+
+    #[must_use]
+    fn description_event(previous: Option<&str>) -> Value {
+        let mut event = json!({
+            "id": "h1", "kind": "description_updated", "detail": "Description updated",
+            "actor": "chip", "created_at": "2026-10-01T10:00:00Z", "column_id": null,
+            "token_name": null, "from": "new", "to": "old"
+        });
+        if let Some(previous) = previous {
+            event["previous_description"] = json!(previous);
+        }
+        event
+    }
+
+    #[test]
+    fn import_should_restore_the_previous_description() {
+        let mut document = base();
+        document["tasks"][0]["history"] = json!([description_event(Some("the whole old text"))]);
+        let (import, _) = read(&document).expect("a board");
+        let event = &import.tasks[0].row.history[0];
+        assert_eq!(event.kind, HistoryKind::DescriptionUpdated);
+        assert_eq!(
+            event.previous_description.as_deref(),
+            Some("the whole old text")
+        );
+    }
+
+    #[test]
+    fn import_should_accept_an_event_without_a_previous_description() {
+        let mut document = base();
+        document["tasks"][0]["history"] = json!([description_event(None)]);
+        let (import, _) = read(&document).expect("a board");
+        assert_eq!(import.tasks[0].row.history[0].previous_description, None);
+    }
+
+    #[test]
+    fn import_should_refuse_an_overlong_previous_description() {
+        // A text at the description cap is kept
+        let mut document = base();
+        let at_cap = "d".repeat(64 * 1024);
+        document["tasks"][0]["history"] = json!([description_event(Some(&at_cap))]);
+        let (import, _) = read(&document).expect("a board");
+        assert_eq!(
+            import.tasks[0].row.history[0]
+                .previous_description
+                .as_deref(),
+            Some(at_cap.as_str())
+        );
+
+        // One byte more is refused
+        let past_cap = "d".repeat(64 * 1024 + 1);
+        document["tasks"][0]["history"] = json!([description_event(Some(&past_cap))]);
+        let error = read(&document).expect_err("too long");
+        assert!(
+            error.to_string().contains("previous description"),
+            "{error}"
+        );
     }
 
     #[test]

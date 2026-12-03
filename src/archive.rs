@@ -568,6 +568,9 @@ struct EventInfo {
     from: Option<String>,
     /// The value the event set, or null.
     to: Option<String>,
+    /// The whole description a description update replaced, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_description: Option<String>,
 }
 
 /// A time entry as `board.json` describes it.
@@ -955,6 +958,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             label: event.label,
             from: event.from,
             to: event.to,
+            previous_description: event.previous_description,
         });
     }
     Ok(TaskInfo {
@@ -1381,9 +1385,9 @@ mod tests {
     use super::*;
     use crate::db::{
         AccountDb, ColumnKind, ColumnPatch, Db, NewComment, NewTimeEntry, SCHEMA_VERSION,
-        SchemaTooNew, SwimlanePatch,
+        SchemaTooNew, SwimlanePatch, push_change_event,
     };
-    use crate::models::{API_TOKEN_ACTOR, AccountId, Actor, EntryKind, Owner};
+    use crate::models::{API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner};
 
     fn untar(gzipped: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut tar = Vec::new();
@@ -2248,6 +2252,93 @@ mod tests {
                 assert!(field_keys.contains(key.as_str()), "{key}");
             }
         }
+    }
+
+    fn replace_description(seeded: &Seeded, from: &str, to: &str) {
+        seeded
+            .db
+            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
+                row.description = to.to_string();
+                push_change_event(
+                    row,
+                    HistoryKind::DescriptionUpdated,
+                    "Description updated".to_string(),
+                    Actor::SYSTEM,
+                    EventChange {
+                        from: Some(from.to_string()),
+                        to: Some(to.to_string()),
+                    },
+                );
+                ((), true)
+            })
+            .expect("change")
+            .expect("task");
+    }
+
+    #[test]
+    fn archive_should_export_the_previous_description() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let long = "w".repeat(500);
+        replace_description(&seeded, &long, "short");
+        let exported = document(&archive_of(&seeded));
+        let task = exported["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|task| task["id"] == seeded.task)
+            .expect("task");
+        let events = task["history"].as_array().expect("history");
+        let event = events
+            .iter()
+            .find(|event| event["kind"] == "description_updated")
+            .expect("description event");
+        assert_eq!(event["previous_description"], long);
+        for other in events
+            .iter()
+            .filter(|event| event["kind"] != "description_updated")
+        {
+            assert!(other.get("previous_description").is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn archive_should_round_trip_the_previous_description() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let long = "w".repeat(500);
+        replace_description(&seeded, &long, "short");
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            activities: &[],
+        };
+        let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
+            .expect("import")
+            .0
+            .tasks
+            .into_iter()
+            .find(|task| task.row.name == "Write archive")
+            .expect("task");
+        let event = imported
+            .row
+            .history
+            .iter()
+            .find(|event| event.kind == HistoryKind::DescriptionUpdated)
+            .expect("description event");
+        assert_eq!(event.previous_description.as_deref(), Some(long.as_str()));
+        assert!(
+            imported
+                .row
+                .history
+                .iter()
+                .filter(|event| event.kind != HistoryKind::DescriptionUpdated)
+                .all(|event| event.previous_description.is_none())
+        );
     }
 
     #[test]
