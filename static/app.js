@@ -6321,6 +6321,17 @@
       return { body: body, actions: actions, cancel: cancel, close: close };
     }
 
+    function editedTemplates(templates, id, name, namesText) {
+      const trimmed = name.trim();
+      const names = namesText.split('\n').map((line) => line.trim()).filter((line) => line);
+      if (!trimmed || !names.length) return null;
+      const taken = templates.some((other) => other.id !== id && other.name === trimmed);
+      if (taken) return null;
+      return templates.map((template) => (
+        template.id === id ? { id: id, name: trimmed, subtasks: names } : template
+      ));
+    }
+
     function saveSubtaskTemplate() {
       var dialog = openSubtaskDialog('Save as template', 'Save subtasks as template');
       var field = document.createElement('label');
@@ -6397,6 +6408,59 @@
           .catch(() => { toast('Could not delete the template.'); });
       }
 
+      function edit(template) {
+        list.textContent = '';
+        const nameField = document.createElement('label');
+        nameField.className = 'dlg-field';
+        const nameCaption = document.createElement('span');
+        nameCaption.textContent = 'Name';
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.maxLength = 200;
+        nameInput.autocomplete = 'off';
+        nameInput.value = template.name;
+        nameField.appendChild(nameCaption);
+        nameField.appendChild(nameInput);
+        const namesField = document.createElement('label');
+        namesField.className = 'dlg-field';
+        const namesCaption = document.createElement('span');
+        namesCaption.textContent = 'Subtasks, one per line';
+        const namesInput = document.createElement('textarea');
+        namesInput.rows = 6;
+        namesInput.value = template.subtasks.join('\n');
+        namesField.appendChild(namesCaption);
+        namesField.appendChild(namesInput);
+        const actions = document.createElement('div');
+        actions.className = 'dlg-actions';
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'btn btn-primary';
+        save.textContent = 'Save';
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'btn';
+        back.textContent = 'Back';
+        actions.appendChild(save);
+        actions.appendChild(back);
+        list.appendChild(nameField);
+        list.appendChild(namesField);
+        list.appendChild(actions);
+        save.addEventListener('click', () => {
+          const next = editedTemplates(templates, template.id, nameInput.value, namesInput.value);
+          if (!next) { toast('Give the template a name nobody else uses and at least one subtask.'); return; }
+          api('/api/settings', 'PUT', { subtask_templates: next })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((settings) => {
+              if (!settings) { toast('Could not save the template.'); return; }
+              templates = settings.subtask_templates || [];
+              render();
+            })
+            .catch(() => { toast('Could not save the template.'); });
+        });
+        back.addEventListener('click', render);
+        nameInput.focus();
+      }
+
       function render() {
         if (!templates.length) { showMessage('No saved templates yet.'); return; }
         list.textContent = '';
@@ -6415,7 +6479,14 @@
           del.textContent = 'Delete';
           del.setAttribute('aria-label', 'Delete template ' + template.name);
           del.addEventListener('click', function () { remove(template); });
+          const editButton = document.createElement('button');
+          editButton.type = 'button';
+          editButton.className = 'btn tm-template-edit';
+          editButton.textContent = 'Edit';
+          editButton.setAttribute('aria-label', 'Edit template ' + template.name);
+          editButton.addEventListener('click', () => { edit(template); });
           row.appendChild(pick);
+          row.appendChild(editButton);
           row.appendChild(del);
           list.appendChild(row);
         });

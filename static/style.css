@@ -4176,6 +4176,7 @@ body.dark #timer-pill.timer-pill--idle { color: var(--on-color); }
 
 .tm-template-pick:hover { background: var(--divider-soft); }
 
+.tm-template-edit,
 .tm-template-delete {
   padding: 0.25rem 0.5rem;
   font-size: 0.8rem;
