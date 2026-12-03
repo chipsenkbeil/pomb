@@ -447,6 +447,53 @@ async fn a_points_change_should_log_a_points_estimate_event_and_leave_the_hours(
 }
 
 #[tokio::test]
+async fn create_task_should_read_back_an_estimate_of_one_and_a_half_hours() {
+    let (_dir, fx) = fixture();
+
+    // Create a task with an estimate of one and a half hours
+    let (status, created) = call(
+        &fx,
+        "POST",
+        "/api/tasks",
+        Some(json!({
+            "column_id": fx.col_todo,
+            "name": "Half",
+            "estimate_hours": 1.5,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().expect("id").to_string();
+    assert_eq!(created["estimate_hours"], 1.5, "{created}");
+
+    // Read the task back through the task route
+    let (status, task) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["estimate_hours"], 1.5, "{task}");
+
+    // Find the task in the board export
+    let (status, data) = call(
+        &fx,
+        "GET",
+        &format!("/api/boards/{}/export-data", fx.board_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    let exported = data["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .find(|task| task["id"] == id.as_str())
+        .expect("the task");
+    assert_eq!(exported["estimate_hours"], 1.5, "{exported}");
+
+    // Check the stored row
+    let row = fx.db.task(&id).expect("read").expect("task");
+    assert_eq!(row.estimate_hours, Some(1.5));
+}
+
+#[tokio::test]
 async fn points_should_not_count_in_the_hour_based_figures() {
     let (_dir, fx) = fixture();
     let (status, task) = call(

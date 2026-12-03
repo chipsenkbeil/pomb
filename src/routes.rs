@@ -13096,6 +13096,8 @@ struct TaskDetail {
     due_done: bool,
     /// The column the task should reach by its due date, where null means "Any archived column".
     due_target_column_id: Option<String>,
+    /// The hour-based time estimate in hours, or null when none is set.
+    estimate_hours: Option<f64>,
     /// The points estimate, or null when none is set.
     points: Option<f64>,
     /// The task's number such as `PS-1`, or null when it was created without numbering.
@@ -13317,6 +13319,7 @@ impl TaskDetail {
             due_repeat: task.due_repeat,
             due_done: task.due_done,
             due_target_column_id: task.due_target_column_id,
+            estimate_hours: task.estimate_hours,
             points: task.points,
             number: task.number,
             metadata: task.metadata,
