@@ -58,8 +58,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Weak;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use auth::{AuthChoice, AuthMode, SignIn};
 use board_cli::BoardArgs;
@@ -76,9 +75,6 @@ use tokio::sync::watch;
 /// How long in-flight requests get to finish after SIGTERM or SIGINT before
 /// the server drops them; systemd's 90 s stop timeout must stay above it.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
-
-/// How often shutdown checks whether the last database handle has dropped, in milliseconds.
-const SHUTDOWN_POLL_MILLIS: u64 = 10;
 
 /// Longest DNS name, in characters.
 const MAX_DNS_NAME_LEN: usize = 253;
@@ -514,7 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bootstrap_token,
         trust_proxy: args.trust_proxy,
     };
-    let store = db.downgrade();
+    let store = db.close_watch();
     runtime.block_on(serve(listener, &database_path, db, config, signals))?;
 
     // Blocking tasks keep their `Db` clones until they finish, so give them the drain bound, then
@@ -528,17 +524,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Waits up to `bound` for every handle on the database to drop, then opens the file read-only.
-/// Returns true only when the file opens without needing redb's crash repair.
-fn database_closed_cleanly(store: &Weak<db::Store>, path: &Path, bound: Duration) -> bool {
-    let deadline = Instant::now() + bound;
-    while store.strong_count() > 0 {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(SHUTDOWN_POLL_MILLIS));
-    }
-    redb::ReadOnlyDatabase::open(path).is_ok()
+/// Waits up to `bound` for the store to finish closing, then opens the file read-only. Returns
+/// true only when the file opens without needing redb's crash repair.
+fn database_closed_cleanly(store: &db::CloseWatch, path: &Path, bound: Duration) -> bool {
+    store.wait_closed(bound) && redb::ReadOnlyDatabase::open(path).is_ok()
 }
 
 /// What the server runs with beyond its listener and database.
@@ -751,30 +740,34 @@ mod tests {
 
     #[test]
     fn database_closed_cleanly_should_report_clean_after_a_late_release() {
-        let (dir, db) = temp_db();
-        let path = dir.path().join("pomb.redb");
-        let store = db.downgrade();
-        let held = db.clone();
-        drop(db);
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            drop(held);
-        });
-        assert!(store.strong_count() > 0, "the holder released too early");
-        assert!(database_closed_cleanly(
-            &store,
-            &path,
-            Duration::from_secs(5)
-        ));
-        holder.join().expect("holder thread");
-        assert!(redb::ReadOnlyDatabase::open(&path).is_ok());
+        for round in 0..20 {
+            let (dir, db) = temp_db();
+            let path = dir.path().join("pomb.redb");
+            let store = db.close_watch();
+            let held = db.clone();
+            drop(db);
+            let holder = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            assert!(
+                !store.wait_closed(Duration::ZERO),
+                "round {round} released too early"
+            );
+            assert!(
+                database_closed_cleanly(&store, &path, Duration::from_secs(5)),
+                "round {round} reported an unclean close"
+            );
+            holder.join().expect("holder thread");
+            assert!(redb::ReadOnlyDatabase::open(&path).is_ok());
+        }
     }
 
     #[test]
     fn database_closed_cleanly_should_report_a_database_still_in_use() {
         let (dir, db) = temp_db();
         let path = dir.path().join("pomb.redb");
-        let store = db.downgrade();
+        let store = db.close_watch();
         assert!(!database_closed_cleanly(
             &store,
             &path,
@@ -786,14 +779,12 @@ mod tests {
 
     #[test]
     fn database_closed_cleanly_should_report_a_file_that_does_not_open_once_every_handle_dropped() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let (dir, db) = temp_db();
         let path = dir.path().join("pomb.redb");
+        let store = db.close_watch();
+        drop(db);
         std::fs::write(&path, b"not a database").expect("write file");
-        assert!(!database_closed_cleanly(
-            &std::sync::Weak::new(),
-            &path,
-            Duration::ZERO
-        ));
+        assert!(!database_closed_cleanly(&store, &path, Duration::ZERO));
     }
 
     #[test]

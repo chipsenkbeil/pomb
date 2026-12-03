@@ -48,7 +48,7 @@ use std::fs::File;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::{cmp, fmt};
 
 use axum::http::StatusCode;
@@ -107,7 +107,7 @@ use self::sharing::{
     txn_remove_members_of_board, txn_remove_memberships_of,
 };
 pub use self::snapshot::{BoardSnapshot, OfflineDb};
-pub use self::store::{Store, WriteTxn};
+pub use self::store::{CloseWatch, Store, WriteTxn};
 pub use self::usage::LargestUse;
 use self::usage::{
     OverQuota, mutate_owned, read_refuse_over_bytes, refuse_row_past, txn_column_owner,
@@ -13649,9 +13649,9 @@ impl Db {
         &self.path
     }
 
-    /// Returns a handle on the store that does not keep it open.
-    pub fn downgrade(&self) -> Weak<Store> {
-        Arc::downgrade(&self.db)
+    /// Returns a watch that reports when the store has finished closing, and does not keep it open.
+    pub fn close_watch(&self) -> CloseWatch {
+        self.db.close_watch()
     }
 
     /// Writes a copy of the database file to `part` that holds exactly the last committed state,

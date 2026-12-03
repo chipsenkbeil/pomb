@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use redb::{
     Database, ReadTransaction, ReadableDatabase, StorageError, TransactionError, WriteTransaction,
@@ -18,6 +19,46 @@ pub struct Store {
     database: Database,
     /// The waiters on each board's events, by board id.
     feeds: Mutex<HashMap<String, watch::Sender<()>>>,
+    /// The close flag, declared last so it drops after the database finished closing.
+    closed: CloseSignal,
+}
+
+/// The flag a [`Store`] sets once it has dropped every field before this one.
+#[derive(Debug, Default)]
+struct CloseSignal(Arc<CloseState>);
+
+/// The flag and the condition variable that wakes those waiting for it.
+#[derive(Debug, Default)]
+struct CloseState {
+    /// True once the store is gone.
+    closed: Mutex<bool>,
+    /// The condition variable that wakes every waiter when the flag is set.
+    changed: Condvar,
+}
+
+impl Drop for CloseSignal {
+    fn drop(&mut self) {
+        *self.0.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// A view of a [`Store`]'s close signal that does not keep the store open.
+#[derive(Clone, Debug)]
+pub struct CloseWatch(Arc<CloseState>);
+
+impl CloseWatch {
+    /// Waits up to `bound` for the store to finish dropping and returns whether it did.
+    #[must_use]
+    pub fn wait_closed(&self, bound: Duration) -> bool {
+        let closed = self.0.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let (closed, _) = self
+            .0
+            .changed
+            .wait_timeout_while(closed, bound, |closed| !*closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        *closed
+    }
 }
 
 impl Store {
@@ -27,7 +68,14 @@ impl Store {
         Self {
             database,
             feeds: Mutex::default(),
+            closed: CloseSignal::default(),
         }
+    }
+
+    /// Returns a watch on the store's close signal.
+    #[must_use]
+    pub fn close_watch(&self) -> CloseWatch {
+        CloseWatch(Arc::clone(&self.closed.0))
     }
 
     /// Returns the database itself, for a test to read its stamp.
@@ -107,5 +155,23 @@ impl Deref for WriteTxn<'_> {
 
     fn deref(&self) -> &WriteTransaction {
         &self.txn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_watch_should_report_closed_after_the_file_is_released() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pomb.redb");
+        let store = Store::new(Database::create(&path).expect("create"));
+        let watch = store.close_watch();
+        assert!(!watch.wait_closed(Duration::ZERO));
+        let dropper = std::thread::spawn(move || drop(store));
+        assert!(watch.wait_closed(Duration::from_secs(5)));
+        assert!(redb::ReadOnlyDatabase::open(&path).is_ok());
+        dropper.join().expect("dropper thread");
     }
 }
