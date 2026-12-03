@@ -779,6 +779,15 @@ pub struct BoardCopy {
     pub wip: WipCheck,
 }
 
+/// A board a copy made.
+#[derive(Clone, Debug)]
+pub struct CopiedBoard {
+    /// The new board's id.
+    pub id: String,
+    /// How many tasks of the source the copy left out past [`BOARD_COPY_TASK_CAP`].
+    pub left_out: usize,
+}
+
 /// How a bulk move runs.
 #[derive(Copy, Clone, Debug)]
 pub struct BulkMove {
@@ -9660,8 +9669,9 @@ impl Db {
         copy: BoardCopy,
         joining_token: &str,
         actor: Actor<'_>,
-    ) -> DbResult<Option<String>> {
+    ) -> DbResult<Option<CopiedBoard>> {
         let BoardCopy { tasks, wip } = copy;
+        let txn = self.db.begin_write()?;
         if !self.board_exists(source_id)? {
             return Ok(None);
         }
@@ -9669,10 +9679,10 @@ impl Db {
             CopyTasks::None => Vec::new(),
             CopyTasks::Keep | CopyTasks::ClearMembers => self.board_task_ids(source_id)?,
         };
+        let left_out = task_ids.len().saturating_sub(BOARD_COPY_TASK_CAP);
         task_ids.truncate(BOARD_COPY_TASK_CAP);
         let snapshot = self.write_template_snapshot(source_id, &task_ids, tasks)?;
         let snapshot: serde_json::Value = serde_json::from_slice(&snapshot)?;
-        let txn = self.db.begin_write()?;
         let board_id = Self::build_from_template(
             &txn,
             owner,
@@ -9690,7 +9700,10 @@ impl Db {
             return Err(refusal.into());
         }
         txn.commit()?;
-        Ok(Some(board_id))
+        Ok(Some(CopiedBoard {
+            id: board_id,
+            left_out,
+        }))
     }
 
     /// Builds a new board for `owner` from a template snapshot: board row, its colors,

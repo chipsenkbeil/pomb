@@ -23681,9 +23681,20 @@ struct CreateBoardInput {
     force: bool,
 }
 
+/// What creating a board made: the new board and how many tasks a copy left out.
+#[derive(Clone, Debug, serde::Serialize, ToSchema)]
+struct CreatedBoard {
+    /// The new board's id.
+    id: String,
+    /// How many tasks of the copied board the copy left out past the first 200. 0 for a template,
+    /// a simple board and a copy that took every task.
+    tasks_left_out: usize,
+}
+
 /// Creates a board, optionally from a template or as a copy of one of the account's boards, and
 /// returns the board id. A board made without either gets the columns To-do, Doing and Done, and
-/// the standard color palette with Brown and White disabled.
+/// the standard color palette with Brown and White disabled. A copy takes at most 200 tasks, and
+/// `tasks_left_out` counts the rest.
 #[utoipa::path(
     post,
     path = "/api/boards",
@@ -23691,7 +23702,7 @@ struct CreateBoardInput {
     tag = "Boards",
     request_body = CreateBoardInput,
     responses(
-        (status = 200, description = "Created board id", body = IdResult),
+        (status = 200, description = "Created board id and the count of copied tasks left out", body = CreatedBoard),
         (status = 400, description = "Invalid input: name blank or over 100 characters, a template together with a board to copy, or `copy_tasks` or `clear_members` without a board to copy"),
         (status = 403, description = "`permission_denied`: `copy_board_id` needs `boards.read` and `copy_tasks` needs `tasks.read`"),
         (status = 404, description = "Template or board to copy not found"),
@@ -23704,7 +23715,7 @@ async fn create_board(
     Extension(user): Extension<AuthUser>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<IdResult>, AppError> {
+) -> Result<Json<CreatedBoard>, AppError> {
     let input: CreateBoardInput = parse_body(&headers, body).await?;
     let db = &account;
 
@@ -23736,7 +23747,7 @@ async fn create_board(
         return Err(AppError::permission_denied(Permission::BoardsRead));
     }
 
-    let id = match (template_id, copy_board_id) {
+    let (id, tasks_left_out) = match (template_id, copy_board_id) {
         (_, Some(source_id)) => {
             let source = found(db.board(&source_id), "board not found")?;
             let tasks = match (input.copy_tasks, input.clear_members) {
@@ -23744,7 +23755,7 @@ async fn create_board(
                 (true, false) => CopyTasks::Keep,
                 (true, true) => CopyTasks::ClearMembers,
             };
-            found(
+            let copied = found(
                 db.copy_board(
                     &source,
                     &name,
@@ -23753,11 +23764,12 @@ async fn create_board(
                     user.actor(),
                 ),
                 "board not found",
-            )?
+            )?;
+            (copied.id, copied.left_out)
         }
         (Some(template_id), None) => {
             let template = found(db.template(&template_id), "template not found")?;
-            found(
+            let id = found(
                 db.apply_template(
                     &template,
                     &name,
@@ -23765,13 +23777,17 @@ async fn create_board(
                     user.actor(),
                 ),
                 "template not found",
-            )?
+            )?;
+            (id, 0)
         }
-        (None, None) => db
-            .create_simple_board(&name, user.actor())
-            .map_err(AppError::from)?,
+        (None, None) => {
+            let id = db
+                .create_simple_board(&name, user.actor())
+                .map_err(AppError::from)?;
+            (id, 0)
+        }
     };
-    Ok(Json(IdResult { id }))
+    Ok(Json(CreatedBoard { id, tasks_left_out }))
 }
 
 /// What an import created: the new board and the counts of what the archive held and what the
@@ -32954,6 +32970,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             BoardConfigView,
             UpdateColorInput,
             ImportedBoard,
+            CreatedBoard,
             ImportCounts,
         )
     ),

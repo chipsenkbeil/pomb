@@ -155,6 +155,63 @@ async fn copying_tasks_should_stop_at_the_cap() {
 }
 
 #[tokio::test]
+async fn copying_tasks_should_report_the_tasks_left_out() {
+    let (_dir, fx) = fixture();
+
+    // Fill the source past the cap
+    for n in 0..BOARD_COPY_TASK_CAP + 5 {
+        fx.db
+            .create_task(&fx.todo, None, &format!("Task {n}"), 1, None)
+            .expect("task");
+    }
+    let body = json!({"name": "Copy", "copy_board_id": fx.board_id, "copy_tasks": true});
+    let (status, made) = create(&fx, body).await;
+
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["tasks_left_out"], 5);
+}
+
+#[tokio::test]
+async fn copying_under_the_cap_should_report_no_tasks_left_out() {
+    let (_dir, fx) = fixture();
+
+    // Put one task in the source
+    fx.db
+        .create_task(&fx.todo, None, "Only one", 1, None)
+        .expect("task");
+    let body = json!({"name": "Copy", "copy_board_id": fx.board_id, "copy_tasks": true});
+    let (status, made) = create(&fx, body).await;
+
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["tasks_left_out"], 0);
+}
+
+#[tokio::test]
+async fn copying_without_tasks_should_report_no_tasks_left_out() {
+    let (_dir, fx) = fixture();
+
+    // Fill the source past the cap
+    for n in 0..BOARD_COPY_TASK_CAP + 5 {
+        fx.db
+            .create_task(&fx.todo, None, &format!("Task {n}"), 1, None)
+            .expect("task");
+    }
+    let (status, made) = create(&fx, json!({"name": "Copy", "copy_board_id": fx.board_id})).await;
+
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["tasks_left_out"], 0);
+}
+
+#[tokio::test]
+async fn creating_a_simple_board_should_report_no_tasks_left_out() {
+    let (_dir, fx) = fixture();
+    let (status, made) = create(&fx, json!({"name": "Plain"})).await;
+
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["tasks_left_out"], 0);
+}
+
+#[tokio::test]
 async fn copying_tasks_should_place_each_in_its_column() {
     let (_dir, fx) = fixture();
     fx.db

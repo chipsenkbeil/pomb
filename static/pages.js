@@ -361,6 +361,11 @@
     });
   };
 
+  const copyLeftOutText = (count) => {
+    if (!count) return '';
+    return `${count} ${count === 1 ? 'task was' : 'tasks were'} left out of the copy`;
+  };
+
   pages['new-board'] = function () {
     'use strict';
     var CREATE_FAILED = 'Could not create the board.';
@@ -447,7 +452,15 @@
           return null;
         });
       }).then(function (data) {
-        if (data && data.id) window.location.href = '/b/' + encodeURIComponent(data.id);
+        if (!data || !data.id) return;
+        const href = `/b/${encodeURIComponent(data.id)}`;
+        const leftOut = copyLeftOutText(data.tasks_left_out);
+        if (!leftOut) { window.location.href = href; return; }
+        document.getElementById('nb-error').hidden = true;
+        document.getElementById('nb-create').disabled = true;
+        document.getElementById('nb-notice-text').textContent = `${leftOut}. `;
+        document.getElementById('nb-notice-link').href = href;
+        document.getElementById('nb-notice').hidden = false;
       }).catch(function () { showError(CREATE_FAILED); });
     });
     document.getElementById('nb-name').addEventListener('keydown', function (e) {
