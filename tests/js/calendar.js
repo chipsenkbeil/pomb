@@ -15,7 +15,7 @@ function element(id) {
   return elements[id];
 }
 const document = { getElementById: element, createElement: () => ({}) };
-const window = { setTimeout: () => 0, clearTimeout() {}, location: { origin: 'https://x.test' } };
+const window = { setTimeout: () => 0, clearTimeout() {}, location: { origin: 'https://x.test' }, confirm: () => true };
 const settingsSaves = [];
 let saveStatus = 200;
 let boardData = { board: { name: 'One' }, tasks: [], columns: [], swimlanes: [], colors: [], users: [] };
@@ -24,6 +24,15 @@ function fetch(url, opts) {
     settingsSaves.push(JSON.parse(opts.body));
     return Promise.resolve({ ok: saveStatus === 200, status: saveStatus });
   }
+  if (opts && opts.method === 'DELETE') {
+    return Promise.resolve({ ok: false, status: 403, json: () => Promise.resolve({ message: 'Not yours.' }) });
+  }
+  if (url.indexOf('/calendar-feeds') > -1) {
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ feeds: [{ id: 'f1', label: 'Phone', path: '/api/calendar-feed/t.ics' }] }),
+    });
+  }
   return Promise.resolve({
     ok: true,
     json: () => Promise.resolve(boardData),
@@ -31,6 +40,7 @@ function fetch(url, opts) {
 }
 const fetchJson = (url) => fetch(url, {}).then((res) => res.json());
 const api = (path, method, data) => fetch(path, { method, body: data === undefined ? undefined : JSON.stringify(data) });
+const apiJson = api;
 const toast = (message) => {
   const el = element('toast');
   el.textContent = message;
@@ -258,8 +268,24 @@ const chipChecks = async () => {
     [html.indexOf('data-task-id="t9"') > -1, html.indexOf('role="button"') > -1], [true, true]);
 };
 
+const refusalChecks = async () => {
+  const message = (res) => CalendarPage.feedRefusal(res).then(() => 'resolved', (err) => err.message);
+  check('a refused feed request shows the body message',
+    await message({ status: 403, json: () => Promise.resolve({ message: 'Not yours.' }) }), 'Not yours.');
+  check('a refusal with no readable body shows the HTTP status',
+    await message({ status: 500, json: () => Promise.reject(new Error('bad json')) }), 'HTTP 500');
+  await openCalendar([]);
+  element('calendar-feed-toggle').listeners.click.forEach((fn) => fn({ stopPropagation() {} }));
+  await flush();
+  const target = { closest: (sel) => (sel === '[data-feed-id]' ? { getAttribute: () => 'f1' } : sel === '[data-feed-delete]' ? {} : null) };
+  element('calendar-feed-list').listeners.click.forEach((fn) => fn({ target }));
+  await flush();
+  check('a refused feed delete shows the server message in the dialog',
+    element('calendar-feed-status').textContent, 'Could not delete the feed: Not yours.');
+};
+
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(weekdayChecks).then(chipChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

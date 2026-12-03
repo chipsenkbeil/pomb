@@ -16535,6 +16535,10 @@
       if (el) el.textContent = msg;
     }
 
+    function feedRefusal(r) {
+      return r.json().catch(() => ({})).then((b) => { throw new Error(b.message || 'HTTP ' + r.status); });
+    }
+
     function feedsBase() {
       return '/api/boards/' + encodeURIComponent(currentBoard) + '/calendar-feeds';
     }
@@ -16568,7 +16572,7 @@
         var board = currentBoard;
         apiJson(feedsBase(), 'POST', { label: text }).then(function (r) {
           if (r.ok) return r.json();
-          return r.json().catch(function () { return {}; }).then(function (b) { throw new Error(b.message || 'HTTP ' + r.status); });
+          return feedRefusal(r);
         }).then(function (feed) {
           if (board !== currentBoard) return;
           feeds.push(feed);
@@ -16599,7 +16603,7 @@
           if (!window.confirm('Delete the feed "' + feed.label + '"? Its URL will stop working.')) return;
           var board = currentBoard;
           apiJson(feedsBase() + '/' + encodeURIComponent(id), 'DELETE').then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
+            if (!r.ok) return feedRefusal(r);
             if (board !== currentBoard) return;
             feeds = feeds.filter(function (f) { return f.id !== id; });
             renderFeeds();
@@ -16801,6 +16805,7 @@
       dayCellHtml: dayCellHtml,
       mergeBoards: mergeBoards,
       exportUrl: exportUrl,
+      feedRefusal: feedRefusal,
       feedRowHtml: feedRowHtml,
     };
   })();
