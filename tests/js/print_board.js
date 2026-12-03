@@ -83,4 +83,65 @@ const noColumns = PrintBoard.sheetHtml(board, {
 check('choose_a_column_when_none_is_selected', noColumns.indexOf('Choose at least one column to print.') >= 0, true);
 check('choose_a_column_when_none_is_selected also drops the filter message', noColumns.indexOf('No tasks match the filters.') < 0, true);
 
-finish();
+check('print_starts_from_board_filter user', PrintBoard.startFilters(board, {
+  user: 'user:u2', color: 'all', labels: [],
+}).user, 'u2');
+check('print_starts_from_board_filter unassigned', PrintBoard.startFilters(board, {
+  user: 'unassigned', color: 'all', labels: [],
+}).user, '__unassigned__');
+check('print_starts_from_board_filter unknown user', PrintBoard.startFilters(board, {
+  user: 'user:u9', color: 'all', labels: [],
+}).user, '');
+check('print_starts_from_board_filter color value maps to the id', PrintBoard.startFilters(board, {
+  user: 'all', color: 'blue', labels: [],
+}).color, 'k2');
+check('print_starts_from_board_filter one label', PrintBoard.startFilters(board, {
+  user: 'all', color: 'all', labels: ['api'],
+}).label, 'api');
+check('print_starts_from_board_filter several labels stay at All', PrintBoard.startFilters(board, {
+  user: 'all', color: 'all', labels: ['api', 'web'],
+}).label, '');
+check('print_starts_from_board_filter a label no task holds stays at All', PrintBoard.startFilters(board, {
+  user: 'all', color: 'all', labels: ['web'],
+}).label, '');
+check('print_starts_from_board_filter timer user stays at All', PrintBoard.startFilters(board, {
+  user: 'timer', color: 'all', labels: [],
+}).user, '');
+check('print_starts_from_board_filter unknown color stays at All', PrintBoard.startFilters(board, {
+  user: 'all', color: 'green', labels: [],
+}).color, '');
+check('print_starts_unfiltered', PrintBoard.startFilters(board, {
+  user: 'all', color: 'all', labels: [],
+}), { user: '', color: '', label: '' });
+check('print_starts_unfiltered without a filter object', PrintBoard.startFilters(board), {
+  user: '', color: '', label: '',
+});
+
+const stubs = {};
+const stub = (id) => {
+  if (stubs[id]) return stubs[id];
+  const el = {
+    id, value: '', hidden: true, options: [], children: [],
+    classList: { add: () => {}, remove: () => {} },
+    addEventListener: () => {}, setAttribute: () => {},
+    appendChild(child) { this.options.push(child); },
+  };
+  Object.defineProperty(el, 'innerHTML', {
+    get: () => '', set: () => { el.options = []; },
+  });
+  stubs[id] = el;
+  return el;
+};
+document.getElementById = stub;
+document.createElement = () => ({ value: '', textContent: '', selected: false });
+document.addEventListener = () => {};
+document.body = { appendChild: () => {}, classList: { add: () => {}, remove: () => {} } };
+const apiJson = () => Promise.resolve({ ok: true, json: () => Promise.resolve(board) });
+const toast = (message) => { throw new Error(message); };
+PrintBoard.open('b1', { user: 'user:u2', color: 'blue', labels: ['api'] });
+setTimeout(() => {
+  check('print_starts_from_board_filter open sets the selects', [
+    stub('print-board-user').value, stub('print-board-color').value, stub('print-board-label').value,
+  ], ['u2', 'k2', 'api']);
+  finish();
+}, 20);

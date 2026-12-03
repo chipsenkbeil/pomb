@@ -16084,6 +16084,8 @@
       ['this-month', 'This month'], ['last-month', 'Last month'],
     ];
     var UNASSIGNED = '__unassigned__';
+    const BOARD_UNASSIGNED = 'unassigned';
+    const BOARD_USER_PREFIX = 'user:';
 
     var data = null;
     var wired = false;
@@ -16283,7 +16285,25 @@
       });
     }
 
-    function open(boardId) {
+    function startFilters(board, active) {
+      const filter = active || {};
+      const start = { user: '', color: '', label: '' };
+      if (filter.user === BOARD_UNASSIGNED) {
+        start.user = UNASSIGNED;
+      } else if (typeof filter.user === 'string' && filter.user.indexOf(BOARD_USER_PREFIX) === 0) {
+        const id = filter.user.slice(BOARD_USER_PREFIX.length);
+        if ((board.users || []).some((u) => u.id === id)) start.user = id;
+      }
+      const color = (board.colors || []).find((c) => filter.color && c.value === filter.color);
+      if (color) start.color = color.id;
+      const labels = filter.labels || [];
+      if (labels.length === 1 && (board.tasks || []).some((t) => (t.labels || []).indexOf(labels[0]) !== -1)) {
+        start.label = labels[0];
+      }
+      return start;
+    }
+
+    function open(boardId, active) {
       wire();
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -16291,6 +16311,10 @@
       }).then(function (board) {
         data = board;
         populate(board);
+        const start = startFilters(board, active);
+        qs('print-board-user').value = start.user;
+        qs('print-board-color').value = start.color;
+        qs('print-board-label').value = start.label;
         qs('print-board-filters').hidden = false;
         qs('print-board-dialog').hidden = false;
         document.body.classList.add('print-board-open');
@@ -16298,7 +16322,7 @@
       }).catch(function () { toast('Could not load the board to print.'); });
     }
 
-    return { open: open, selectTasks: selectTasks, sheetHtml: sheetHtml };
+    return { open: open, selectTasks: selectTasks, sheetHtml: sheetHtml, startFilters: startFilters };
   })();
 
   // Calendar report: tasks laid out by due date on a month grid, filterable by
@@ -18067,7 +18091,11 @@
           window.location.href = '/timer/log';
           break;
         case 'print':
-          PrintBoard.open(boardId());
+          PrintBoard.open(boardId(), {
+            user: this.filterValue('f-user'),
+            color: this.filterValue('f-color'),
+            labels: this.filterLabels(),
+          });
           break;
         case 'export':
           // Export report page — download the board's tasks.
