@@ -1,3 +1,4 @@
+mod account;
 mod import;
 mod spool;
 mod tar;
@@ -9,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::{fmt, vec};
 
+pub use account::{AccountDocument, AccountParts};
 use chrono::{DateTime, SecondsFormat, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -35,6 +37,9 @@ const FORMAT: &str = "pomb-board-archive";
 
 /// Name of the JSON document inside an archive.
 const BOARD_JSON: &str = "board.json";
+
+/// Name of the account's JSON document beside its board archives.
+const ACCOUNT_JSON: &str = "account.json";
 
 /// Bytes of an attachment's file written to the archive at a time, 64 KiB.
 const CHUNK_BYTES: usize = 65_536;
@@ -774,10 +779,19 @@ fn field_info(field: FieldDefRow) -> FieldInfo {
 
 /// Returns the document's description of `entry`.
 fn time_info(lookup: &Lookup, entry: TimeEntryRow) -> TimeInfo {
+    let activity = entry
+        .activity_id
+        .as_ref()
+        .and_then(|id| lookup.activities.get(id).cloned());
+    time_entry_info(entry, activity, lookup.owner.as_deref().unwrap_or_default())
+}
+
+/// Returns the document's description of `entry`, which names break activity `activity` and
+/// counts an entry with no author as `owner`'s.
+#[must_use]
+fn time_entry_info(entry: TimeEntryRow, activity: Option<String>, owner: &str) -> TimeInfo {
     TimeInfo {
-        break_activity: entry
-            .activity_id
-            .and_then(|id| lookup.activities.get(&id).cloned()),
+        break_activity: activity,
         id: entry.id,
         started_at: entry.started_at,
         minutes: entry.minutes,
@@ -788,7 +802,7 @@ fn time_info(lookup: &Lookup, entry: TimeEntryRow) -> TimeInfo {
         interrupt_reason: entry.interrupt_reason,
         labels: entry.labels,
         created_by: if entry.created_by.is_empty() {
-            lookup.owner.clone().unwrap_or_default()
+            owner.to_string()
         } else {
             entry.created_by
         },
@@ -1312,13 +1326,14 @@ fn board_file(board: &BoardRow) -> String {
 }
 
 /// Writes every board of every account in `db` to `out`, as
-/// `<account handle>/<board name>-<board id>.tar.gz`, and returns how many it wrote.
+/// `<account handle>/<board name>-<board id>.tar.gz`, beside an `account.json` per account that
+/// has boards or not, and returns how many board archives it wrote.
 ///
 /// # Errors
 ///
-/// Returns [`ArchiveError`] when a board cannot be read or a file cannot be written. An archive
-/// is written beside its final name and renamed, so a failure leaves no half-written archive
-/// behind under a final name.
+/// Returns [`ArchiveError`] when an account or a board cannot be read or a file cannot be
+/// written. A file is written beside its final name and renamed, so a failure leaves no
+/// half-written file behind under a final name.
 pub fn archive_database(
     db: &OfflineDb,
     out: &Path,
@@ -1329,9 +1344,6 @@ pub fn archive_database(
     for user in db.accounts()? {
         let account = user.account_id();
         let boards = db.boards(&account)?;
-        if boards.is_empty() {
-            continue;
-        }
         let mut name = safe_component(&user.username, "account", NAME_BYTES);
         if used.contains(&name) {
             name = format!("{name}-{}", safe_component(&user.id, "account", NAME_BYTES));
@@ -1340,6 +1352,14 @@ pub fn archive_database(
         let dir = out.join(&name);
         fs::create_dir_all(&dir)
             .map_err(|error| ArchiveError::new(format!("{}: {error}", dir.display())))?;
+        let parts = AccountParts {
+            settings: db.account_settings(&account)?,
+            templates: db.account_templates(&account)?,
+            entries: db.untied_entries(&account)?,
+            user,
+        };
+        let document = AccountDocument::new(parts, now)?;
+        write_file(&document.to_bytes()?, &dir.join(ACCOUNT_JSON))?;
         for board in boards {
             let Some(snapshot) = db.snapshot(&account, &board.id)? else {
                 continue;
@@ -1351,25 +1371,40 @@ pub fn archive_database(
     Ok(written)
 }
 
-/// Writes `archive` to `path` through a `.part` file beside it.
-fn write_archive(mut archive: Archive, path: &Path) -> Result<(), ArchiveError> {
+/// Has `write` fill a `.part` file beside `path`, then renames it to `path`, and removes it when
+/// either step fails.
+fn write_part(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<(), ArchiveError>,
+) -> Result<(), ArchiveError> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
-    copy_chunks(&mut archive, &part, path).map_err(|error| {
-        let _ = fs::remove_file(&part);
-        ArchiveError::new(format!("{}: {error}", path.display()))
-    })
+    write(&part)
+        .and_then(|()| fs::rename(&part, path).map_err(ArchiveError::from))
+        .map_err(|error| {
+            let _ = fs::remove_file(&part);
+            ArchiveError::new(format!("{}: {error}", path.display()))
+        })
 }
 
-/// Writes every chunk of `archive` to the file `part`, then renames it to `path`.
-fn copy_chunks(archive: &mut Archive, part: &Path, path: &Path) -> Result<(), ArchiveError> {
+/// Writes `bytes` to `path` through a `.part` file beside it.
+fn write_file(bytes: &[u8], path: &Path) -> Result<(), ArchiveError> {
+    write_part(path, |part| Ok(fs::write(part, bytes)?))
+}
+
+/// Writes `archive` to `path` through a `.part` file beside it.
+fn write_archive(mut archive: Archive, path: &Path) -> Result<(), ArchiveError> {
+    write_part(path, |part| copy_chunks(&mut archive, part))
+}
+
+/// Writes every chunk of `archive` to the file `part`.
+fn copy_chunks(archive: &mut Archive, part: &Path) -> Result<(), ArchiveError> {
     let mut file = File::create(part)?;
     while let Some(chunk) = archive.next_chunk()? {
         file.write_all(&chunk)?;
     }
     file.flush()?;
-    fs::rename(part, path)?;
     Ok(())
 }
 
@@ -2634,7 +2669,15 @@ mod tests {
         let offline = OfflineDb::open(path.to_str().expect("utf8 path")).expect("open");
         let written = archive_database(&offline, &out, now()).expect("archive");
 
-        let in_dir = |name: &str| fs::read_dir(out.join(name)).expect("dir").count();
+        let in_dir = |name: &str| {
+            fs::read_dir(out.join(name))
+                .expect("dir")
+                .filter(|entry| {
+                    let name = entry.as_ref().expect("entry").file_name();
+                    name.to_string_lossy().ends_with(".tar.gz")
+                })
+                .count()
+        };
         assert_eq!(written, in_dir("chip") + in_dir("Ann_Lee"));
         let first = out
             .join("chip")
@@ -2647,6 +2690,98 @@ mod tests {
             let name = entry.expect("entry").file_name();
             !name.to_string_lossy().ends_with(".part")
         }));
+    }
+
+    #[test]
+    fn archive_database_should_write_account_json_beside_each_accounts_archives() {
+        // Seed a template for chip and two untied entries for an account with no boards
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let boardless = seeded.db.create_user("ann").expect("user");
+        seeded
+            .db
+            .save_board_as_template(&seeded.account, &seeded.board, "Recipe", "")
+            .expect("template")
+            .expect("board");
+        for (note, started_at) in [
+            ("six utc", "2026-12-01T06:00:00+00:00"),
+            ("five utc", "2026-12-01T10:00:00+05:00"),
+        ] {
+            let entry = NewTimeEntry {
+                task_id: None,
+                started_at,
+                minutes: 10,
+                seconds: 600,
+                note,
+                kind: EntryKind::Manual,
+                interrupted: false,
+                interrupt_reason: None,
+                labels: &[],
+                created_by: "ann",
+                activity_id: None,
+                role: None,
+                token_name: None,
+                parent_token: None,
+                role_id: None,
+                role_name: None,
+                cost_micros: None,
+                input_tokens: None,
+                output_tokens: None,
+            };
+            seeded
+                .db
+                .account(&boardless)
+                .create_entry_full(entry)
+                .expect("entry");
+        }
+        let path = dir.path().join("pomb.redb");
+        drop(seeded);
+        let out = dir.path().join("out");
+
+        // Archive the file offline
+        let offline = OfflineDb::open(path.to_str().expect("utf8 path")).expect("open");
+        archive_database(&offline, &out, now()).expect("archive");
+
+        // Read each account.json back
+        let read = |name: &str| -> Value {
+            let bytes = fs::read(out.join(name).join("account.json")).expect("account.json");
+            serde_json::from_slice(&bytes).expect("parses")
+        };
+        let chip = read("chip");
+        assert_eq!(chip["format"], "pomb-account-archive");
+        assert_eq!(chip["handle"], "chip");
+        assert_eq!(chip["templates"][0]["name"], "Recipe");
+        assert!(chip["templates"][0]["snapshot"].is_object());
+        assert!(chip["time_entries"].as_array().expect("entries").is_empty());
+        let ann = read("ann");
+        assert_eq!(ann["handle"], "ann");
+        assert_eq!(ann["time_entries"][0]["note"], "five utc");
+        assert_eq!(ann["time_entries"][1]["note"], "six utc");
+        assert!(ann["settings"]["pomodoro_minutes"].is_number());
+        assert_eq!(fs::read_dir(out.join("ann")).expect("dir").count(), 1);
+        assert!(fs::read_dir(out.join("chip")).expect("dir").all(|entry| {
+            !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".part")
+        }));
+    }
+
+    #[test]
+    fn write_file_should_leave_no_part_file_when_the_write_fails() {
+        // Put a directory where the file would go
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blocked = dir.path().join("blocked");
+        fs::create_dir(&blocked).expect("dir");
+
+        // Write over it
+        let error = write_file(b"{}", &blocked).expect_err("a directory is not replaced");
+
+        // Check the error and that nothing is left behind
+        assert!(error.to_string().contains("blocked"), "{error}");
+        assert!(!dir.path().join("blocked.part").exists());
+        assert!(blocked.is_dir());
     }
 
     #[test]

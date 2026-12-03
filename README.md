@@ -170,11 +170,17 @@ To archive every board of every account without a server:
 pomb archive --database-path pomb.redb --out archives
 ```
 
-This writes `archives/<account handle>/<board name>-<board id>.tar.gz`. It
-opens the file read-only, so it refuses a file that a running Pomb holds, one
-that was not closed cleanly, and one from a newer or older schema than this
-binary reads. Start Pomb on an older file once to upgrade it, then stop Pomb
-and archive.
+This writes `archives/<account handle>/<board name>-<board id>.tar.gz`, and
+beside them an `account.json` for each account, also one with no boards. The
+file holds the account's handle and role, its settings, its saved templates
+with their snapshots and the time entries it logged on no task. It leaves out
+the favorite boards and, from each saved time spent report, the `spent-board`
+and `spent-color` filters, which name boards and colors that mean nothing in
+another instance. It holds no token, passkey, session or recovery code, and no
+hash of one. The command opens the file read-only, so it refuses a file that a
+running Pomb holds, one that was not closed cleanly, and one from a newer or
+older schema than this binary reads. Start Pomb on an older file once to
+upgrade it, then stop Pomb and archive.
 
 ## Using it
 

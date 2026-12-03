@@ -141,7 +141,7 @@ pub(crate) fn txn_reindex_entries(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Returns the instant `entry` started at in Unix seconds, zero when it does not parse.
 #[must_use]
-fn started_instant(entry: &TimeEntryRow) -> i64 {
+pub(crate) fn started_instant(entry: &TimeEntryRow) -> i64 {
     DateTime::parse_from_rfc3339(&entry.started_at).map_or(0, |dt| dt.timestamp())
 }
 

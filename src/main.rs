@@ -21,8 +21,9 @@
 //!
 //! `pomb archive --database-path FILE --out DIR` writes every board of every account in the
 //! database file to `DIR/<account handle>/<board name>-<board id>.tar.gz`, each a `board.json`
-//! plus the board's attachment files. It opens the file read-only and needs no server, and it
-//! stops with an error while a server holds the file.
+//! plus the board's attachment files, and an `account.json` of settings, saved templates and
+//! untied time beside them for each account. It opens the file read-only and needs no server,
+//! and it stops with an error while a server holds the file.
 //!
 //! Without `--auth`, a public URL whose host is not loopback stops the start, since a proxy in
 //! front would open the board to everyone it serves, and `--auth none` with a `--trust-proxy` other
@@ -188,7 +189,8 @@ struct ArchiveArgs {
     #[arg(long)]
     database_path: Option<PathBuf>,
 
-    /// Directory the archives go to, as `<account handle>/<board name>-<board id>.tar.gz`.
+    /// Directory the archives go to, as `<account handle>/<board name>-<board id>.tar.gz` and
+    /// `<account handle>/account.json`.
     #[arg(long)]
     out: PathBuf,
 }

@@ -106,7 +106,7 @@ use self::sharing::{
     role_in, task_role_in, txn_board_accounts, txn_refuse_timer_below_member,
     txn_remove_members_of_board, txn_remove_memberships_of,
 };
-pub use self::snapshot::{BoardSnapshot, OfflineDb};
+pub use self::snapshot::{BoardSnapshot, OfflineDb, SavedTemplate};
 pub use self::store::{CloseWatch, Store, WriteTxn};
 pub use self::usage::LargestUse;
 use self::usage::{

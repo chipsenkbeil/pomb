@@ -1,3 +1,5 @@
+use std::fs;
+
 use axum::http::StatusCode;
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde_json::{Value, json};
@@ -8,16 +10,19 @@ use super::test_support::{
     Reply, SoftAuthenticator, add_passkey, call, held_disk, none_mode, session_of, sign_in,
 };
 use crate::AppState;
-use crate::auth::{SESSION_MAX_AGE_SECONDS, new_api_token_record};
+use crate::archive::archive_database;
+use crate::auth::{SESSION_MAX_AGE_SECONDS, hash_session_token, new_api_token_record};
 use crate::csrf::REFUSED_BODY;
-use crate::db::{Db, MAX_PASSKEYS_PER_ACCOUNT};
-use crate::models::{AccountId, AuthScope, PasskeyRow};
+use crate::db::{Db, MAX_PASSKEYS_PER_ACCOUNT, OfflineDb};
+use crate::models::{AccountId, AuthScope, PasskeyRow, RecoveryCodeRow};
 
 const USERS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("users");
 const USERNAMES: TableDefinition<'_, &str, &str> = TableDefinition::new("usernames");
 const META: TableDefinition<'_, &str, u64> = TableDefinition::new("meta");
 const SESSIONS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("sessions");
 const STALE_SESSION: &str = "5e5510a1-0000-4000-8000-000000000007";
+/// Shortest secret in bytes the account document scan looks for, long enough to hit no plain word.
+const MIN_SECRET_BYTES: usize = 16;
 
 /// Returns the passkeys of the instance's owner, oldest first.
 fn owner_passkeys(db: &Db) -> Vec<PasskeyRow> {
@@ -1036,4 +1041,88 @@ async fn login_page_should_render_dark_from_the_dark_cookie() {
     // A cookie holding 0 stays light
     let off = call(&app, "GET", "/login", &[("cookie", "pomb-dark=0")], None).await;
     assert!(!html(&off).contains("<body class"));
+}
+
+#[tokio::test]
+async fn account_document_should_hold_no_secret() {
+    // Seed a token, a session, a recovery code and a passkey for the account
+    let (dir, db) = open_db();
+    let (app, code) = passkey_app(db.clone());
+    let mut laptop = SoftAuthenticator::new(7);
+    let reply = set_up(&app, &code, &mut laptop, json!({ "username": "chip" })).await;
+    let session = session_of(&reply);
+    let session_id = session.split_once('=').expect("cookie pair").1.to_string();
+    let owner = db.owner().expect("read").expect("owner");
+    let account = owner.account_id();
+    let (token, raw) = new_api_token_record(&account, "bot", AuthScope::Read, None);
+    db.create_api_token(&token).expect("token");
+    let recovery = RecoveryCodeRow {
+        hash: "recovery-hash-secret".to_string(),
+        salt: "recovery-salt-secret".to_string(),
+        created_at: 0,
+    };
+    db.set_recovery_code(&account, &recovery).expect("recovery");
+    let passkey = owner_passkeys(&db).remove(0);
+    let mut secrets = vec![
+        raw,
+        token.token_hash,
+        session_id.clone(),
+        hash_session_token(&session_id),
+        recovery.hash,
+        recovery.salt,
+    ];
+    let fixed = secrets.len();
+    let mut credential_strings = Vec::new();
+    strings_of(&passkey.credential, &mut credential_strings);
+    secrets.extend(
+        credential_strings
+            .into_iter()
+            .filter(|text| text.len() >= MIN_SECRET_BYTES),
+    );
+    assert!(
+        secrets.len() > fixed,
+        "the passkey holds no long value to look for"
+    );
+    assert!(
+        secrets
+            .iter()
+            .all(|secret| secret.len() >= MIN_SECRET_BYTES)
+    );
+    let compact_credential = passkey.credential["cred"]["cred_id"].to_string();
+    drop(app);
+    drop(db);
+
+    // Archive the file offline and read account.json
+    let path = dir.path().join("passkeys.redb");
+    let offline = OfflineDb::open(path.to_str().expect("utf8 path")).expect("open");
+    let out = dir.path().join("out");
+    archive_database(&offline, &out, chrono::Utc::now()).expect("archive");
+    let text = fs::read_to_string(out.join("chip").join("account.json")).expect("account.json");
+    let compact = serde_json::to_string(&serde_json::from_str::<Value>(&text).expect("parses"))
+        .expect("compact");
+
+    // Scan both forms for every secret, and prove the scan finds one that is planted
+    let leaks = |haystack: &str| -> Vec<String> {
+        secrets
+            .iter()
+            .chain([&compact_credential])
+            .filter(|secret| haystack.contains(secret.as_str()))
+            .cloned()
+            .collect()
+    };
+    assert!(text.contains("\"handle\": \"chip\""));
+    assert!(leaks(&text).is_empty(), "{:?}", leaks(&text));
+    assert!(leaks(&compact).is_empty(), "{:?}", leaks(&compact));
+    let planted = format!("{compact}{}", secrets[0]);
+    assert_eq!(leaks(&planted), vec![secrets[0].clone()]);
+}
+
+/// Pushes every string inside `value` onto `out`.
+fn strings_of(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| strings_of(item, out)),
+        Value::Object(map) => map.values().for_each(|item| strings_of(item, out)),
+        _ => {}
+    }
 }
