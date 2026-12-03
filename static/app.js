@@ -18078,6 +18078,9 @@
           self.setLabelMode(b.labelMode);
           self.setFilterFields(b.fields);
           self.setHideEpics(b.hideEpics);
+          self.setEpicFilter(typeof b.epic === 'string' ? b.epic : '');
+          self.fillEpicSelect();
+          self.setRadio('f-fold', b.fold === self.FOLD_MODE.COLLAPSE ? self.FOLD_MODE.COLLAPSE : self.FOLD_MODE.HIDE);
           document.querySelectorAll('input[name="f-label"]').forEach(function (box) {
             box.checked = (b.labels || []).indexOf(box.value) !== -1;
           });
@@ -18123,6 +18126,8 @@
           labelMode: self.filterLabelMode(),
           fields: self.filterFields(),
           hideEpics: self.hideEpics(),
+          epic: self.epicFilter,
+          fold: self.panelFoldMode(),
         });
         name.value = '';
         self.storeFilterBookmarks(list);
