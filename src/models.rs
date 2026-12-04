@@ -2539,6 +2539,34 @@ pub struct AgentRoleGrantRow {
     pub board_id: String,
 }
 
+/// A dashboard of one account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardRow {
+    /// The dashboard's id, generated once.
+    pub id: String,
+    /// The account the dashboard belongs to.
+    pub account_id: String,
+    /// The trimmed name, 1 to [`DashboardRow::MAX_NAME_CHARS`] characters.
+    pub name: String,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+impl DashboardRow {
+    /// Most characters a dashboard's name holds.
+    pub const MAX_NAME_CHARS: usize = 100;
+
+    /// Returns `name` trimmed when it holds 1 to [`Self::MAX_NAME_CHARS`] characters, otherwise
+    /// [`None`].
+    #[must_use]
+    pub fn clean_name(name: &str) -> Option<&str> {
+        let name = name.trim();
+        (1..=Self::MAX_NAME_CHARS)
+            .contains(&name.chars().count())
+            .then_some(name)
+    }
+}
+
 /// One event waiting to be delivered to one webhook.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutboxRow {

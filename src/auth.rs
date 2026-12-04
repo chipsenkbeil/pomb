@@ -1506,6 +1506,19 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::TemplatesSave,
     ),
     (Method::GET, "/api/templates", Permission::BoardsRead),
+    (Method::POST, "/api/dashboards", Permission::BoardsCreate),
+    (Method::GET, "/api/dashboards", Permission::BoardsRead),
+    (Method::GET, "/api/dashboards/:id", Permission::BoardsRead),
+    (
+        Method::PATCH,
+        "/api/dashboards/:id",
+        Permission::BoardsCreate,
+    ),
+    (
+        Method::DELETE,
+        "/api/dashboards/:id",
+        Permission::BoardsCreate,
+    ),
     (
         Method::DELETE,
         "/api/templates/:id",
@@ -2646,6 +2659,9 @@ mod tests {
         ),
         (Method::POST, "/api/boards/import", AuthScope::Provision),
         (Method::POST, "/api/boards", AuthScope::Provision),
+        (Method::POST, "/api/dashboards", AuthScope::Provision),
+        (Method::PATCH, "/api/dashboards/:id", AuthScope::Provision),
+        (Method::DELETE, "/api/dashboards/:id", AuthScope::Provision),
         (Method::DELETE, "/api/boards/:id", AuthScope::Admin),
         (Method::PUT, "/api/boards/:id/config", AuthScope::Admin),
         (

@@ -20,6 +20,7 @@ mod activity;
 mod agents;
 mod avatar;
 mod bin;
+mod dashboards;
 mod dispatch;
 mod entries;
 mod events;
@@ -82,6 +83,7 @@ pub use self::bin::{PurgeOutcome, RestoreOutcome};
 use self::bin::{
     txn_bin_labels, txn_remove_bin_label, txn_remove_board_bin, txn_rename_bin_labels,
 };
+pub use self::dashboards::MAX_DASHBOARDS;
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;
@@ -1329,7 +1331,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 116;
+pub const SCHEMA_VERSION: u64 = 117;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1452,6 +1454,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "e1bc759831a89cbf4724808ecab3a3fa29fb658e76a1ce2c94b0b14e36c03a11",
     "931d7a2fd92f1f57751c8696e24d02b9c554e497131e002f51913f1a21996a27",
     "f8ae44e8c54675967339107525f96aca76dae471ca1bb0a352376f36fc188a21",
+    "37b980d5a737679a3561da268a2a3353011b08f8e902440170b87e9dfcb57c14",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -2997,6 +3000,11 @@ const AGENT_ROLES: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("agen
 /// account id -> id of each agent role it holds.
 const AGENT_ROLES_BY_ACCOUNT: MultimapTableDefinition<'_, &str, &str> =
     MultimapTableDefinition::new("agent_roles_by_account");
+/// Dashboards by id.
+const DASHBOARDS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("dashboards");
+/// account id -> id of each dashboard it holds.
+const DASHBOARDS_BY_ACCOUNT: MultimapTableDefinition<'_, &str, &str> =
+    MultimapTableDefinition::new("dashboards_by_account");
 /// `role id/board id` -> the grant of that role on that board.
 const AGENT_ROLE_GRANTS: TableDefinition<'_, &str, &[u8]> =
     TableDefinition::new("agent_role_grants");
@@ -5814,6 +5822,8 @@ pub enum Bound {
     AgentRoles,
     /// The MiB one board may store when its recycle bin holds some of them.
     BoardBytesWithBin,
+    /// The dashboards one account may hold, [`MAX_DASHBOARDS`].
+    Dashboards,
 }
 
 impl Bound {
@@ -5844,6 +5854,7 @@ impl Bound {
             Self::WebhooksPerBoard => "webhooks per board",
             Self::InboundPerBoard => "inbound addresses per board",
             Self::AgentRoles => "agent roles per account",
+            Self::Dashboards => "dashboards per account",
             Self::BoardBytesWithBin => {
                 "MiB stored per board, and the deleted tasks in its recycle bin keep their files until it is emptied"
             }
@@ -7194,6 +7205,8 @@ impl Db {
             txn.open_multimap_table(INBOUND_BY_BOARD)?;
             txn.open_table(AGENT_ROLES)?;
             txn.open_multimap_table(AGENT_ROLES_BY_ACCOUNT)?;
+            txn.open_table(DASHBOARDS)?;
+            txn.open_multimap_table(DASHBOARDS_BY_ACCOUNT)?;
             txn.open_table(AGENT_ROLE_GRANTS)?;
             txn.open_multimap_table(GRANTS_BY_BOARD)?;
             txn.open_multimap_table(GRANTS_BY_ROLE)?;
@@ -19337,11 +19350,11 @@ mod schema_fingerprint_tests {
     use super::*;
     use crate::models::{
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
-        BoardMemberRow, BoardRole, BreakActivity, DiskLimits, FieldColumn, InviteRow, LimitGroup,
-        NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings, PruneStatus,
-        QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind, RepeatWeekday,
-        Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode,
-        WebhookEvent, WeekStart,
+        BoardMemberRow, BoardRole, BreakActivity, DashboardRow, DiskLimits, FieldColumn, InviteRow,
+        LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings,
+        PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind,
+        RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat,
+        TimerMode, WebhookEvent, WeekStart,
     };
     use crate::permissions::StandardKey;
 
@@ -19658,6 +19671,7 @@ mod schema_fingerprint_tests {
             shape::<ColorRow>("ColorRow"),
             shape::<ColumnRow>("ColumnRow"),
             shape::<ColumnStage>("ColumnStage"),
+            shape::<DashboardRow>("DashboardRow"),
             shape::<StandardKey>("StandardKey"),
             shape::<DeviceAuthRow>("DeviceAuthRow"),
             shape::<DiskLimits>("DiskLimits"),
@@ -19737,6 +19751,7 @@ mod schema_fingerprint_tests {
             table(INBOUND_ADDRESSES),
             table(INBOUND_BY_HASH),
             table(AGENT_ROLES),
+            table(DASHBOARDS),
             table(AGENT_ROLE_GRANTS),
             table(WEBHOOK_OUTBOX),
             table(DEVICE_AUTHS),
@@ -19778,6 +19793,7 @@ mod schema_fingerprint_tests {
             multimap(WEBHOOKS_BY_BOARD),
             multimap(INBOUND_BY_BOARD),
             multimap(AGENT_ROLES_BY_ACCOUNT),
+            multimap(DASHBOARDS_BY_ACCOUNT),
             multimap(GRANTS_BY_BOARD),
             multimap(GRANTS_BY_ROLE),
             multimap(WEBHOOK_OUTBOX_BY_HOOK),

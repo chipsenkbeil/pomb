@@ -921,6 +921,8 @@ pub(crate) struct Ids {
     pub(crate) template: String,
     /// A subtask template in the account's settings.
     pub(crate) subtask_template: String,
+    /// A dashboard of the account.
+    pub(crate) dashboard: String,
     /// The account's API token.
     pub(crate) token: String,
     /// The account's passkey.
@@ -929,7 +931,7 @@ pub(crate) struct Ids {
 
 impl Ids {
     /// Returns every id, for blanking them out of an answer.
-    pub(crate) fn all(&self) -> [&str; 25] {
+    pub(crate) fn all(&self) -> [&str; 26] {
         [
             &self.account,
             &self.board,
@@ -954,6 +956,7 @@ impl Ids {
             &self.entry,
             &self.template,
             &self.subtask_template,
+            &self.dashboard,
             &self.token,
             &self.passkey,
         ]
@@ -1270,6 +1273,10 @@ pub(crate) fn seed(
         webhook: seed_webhook(db, &board),
         inbound: seed_inbound(db, &board, &column),
         entry: db.create_entry(&task, 5, "secret note").expect("entry"),
+        dashboard: owned
+            .create_dashboard(&format!("{name} dashboard"))
+            .expect("dashboard")
+            .id,
         board,
         board2,
         column,
@@ -1593,6 +1600,7 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
             RouteClass::Entity if path.starts_with("/api/inbound-addresses/") => &main.inbound,
             RouteClass::Entity if path.starts_with("/api/time/entries/") => &main.entry,
             RouteClass::Entity if path.starts_with("/api/templates/") => &main.template,
+            RouteClass::Entity if path.starts_with("/api/dashboards/") => &main.dashboard,
             _ => panic!("{path}: no id for :id on a {class:?} route"),
         },
         _ => panic!("{path}: no id for :{name}"),
@@ -1728,6 +1736,8 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
             json!({"position": 0})
         }
         (&Method::PATCH, "/api/fields/:id") => json!({"label": "Renamed"}),
+        (&Method::POST, "/api/dashboards") => json!({"name": "New"}),
+        (&Method::PATCH, "/api/dashboards/:id") => json!({"name": "Renamed"}),
         (&Method::GET | &Method::DELETE, _) => return None,
         _ => json!({}),
     };

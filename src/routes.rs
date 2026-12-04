@@ -77,7 +77,7 @@ use crate::db::{
     DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, FeedAdd, FencedWrite,
     FieldCreateOutcome, FirstPasskeyOutcome, GrabRequest, InboundColumnMissing, Incoming,
     InstanceDb, LabelAdd, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
-    LinkReads, LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD,
+    LinkReads, LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
     MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
     NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted,
     OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome,
@@ -461,6 +461,16 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/templates", get(list_templates))
         .route("/api/templates/:id", delete(delete_template))
+        .route(
+            "/api/dashboards",
+            post(create_dashboard).get(list_dashboards),
+        )
+        .route(
+            "/api/dashboards/:id",
+            get(get_dashboard)
+                .patch(rename_dashboard)
+                .delete(delete_dashboard),
+        )
         .route("/b/:board_id/settings/colors", get(board_colors_page));
 
     // Board settings shell: General, Layout, Colors, Task settings, Advanced, API & Webhooks, Add
@@ -1552,6 +1562,16 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         ),
         (Method::GET, "/api/templates", Rc::Account, Wr::No),
         (Method::DELETE, "/api/templates/:id", Rc::Entity, Wr::Exempt),
+        (Method::POST, "/api/dashboards", Rc::Account, Wr::Grows),
+        (Method::GET, "/api/dashboards", Rc::Account, Wr::No),
+        (Method::GET, "/api/dashboards/:id", Rc::Entity, Wr::No),
+        (Method::PATCH, "/api/dashboards/:id", Rc::Entity, Wr::Grows),
+        (
+            Method::DELETE,
+            "/api/dashboards/:id",
+            Rc::Entity,
+            Wr::Exempt,
+        ),
         (
             Method::GET,
             "/b/:board_id/settings/colors",
@@ -26167,6 +26187,171 @@ async fn delete_template(
     }
 }
 
+// ---- Dashboards ----
+
+/// A dashboard of the account.
+#[derive(serde::Serialize, ToSchema)]
+struct DashboardView {
+    /// The dashboard's id, which never changes.
+    id: String,
+    /// The dashboard's name, 1 to 100 characters.
+    name: String,
+    /// Unix seconds.
+    created_at: i64,
+}
+
+impl From<DashboardRow> for DashboardView {
+    fn from(row: DashboardRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            created_at: row.created_at,
+        }
+    }
+}
+
+/// The body of `POST /api/dashboards` and `PATCH /api/dashboards/{id}`.
+#[derive(serde::Deserialize, ToSchema)]
+struct DashboardInput {
+    /// The name, trimmed, 1 to 100 characters.
+    name: String,
+}
+
+/// Reads a dashboard name, refusing a blank one or one over 100 characters.
+fn submitted_dashboard_name(name: &str) -> Result<&str, AppError> {
+    DashboardRow::clean_name(name).ok_or_else(|| {
+        AppError::bad_request(format!(
+            "name must be 1 to {} characters",
+            DashboardRow::MAX_NAME_CHARS
+        ))
+    })
+}
+
+/// Lists the account's dashboards, oldest first. Needs `boards.read`.
+#[utoipa::path(
+    get,
+    path = "/api/dashboards",
+    operation_id = "list_dashboards",
+    tag = "Dashboards",
+    responses(
+        (status = 200, description = "The account's dashboards", body = Vec<DashboardView>),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn list_dashboards(account: AccountDb) -> Result<Json<Vec<DashboardView>>, AppError> {
+    let rows = account.list_dashboards().map_err(AppError::from)?;
+    Ok(Json(rows.into_iter().map(DashboardView::from).collect()))
+}
+
+/// Creates a dashboard. Needs `boards.create`.
+#[utoipa::path(
+    post,
+    path = "/api/dashboards",
+    operation_id = "create_dashboard",
+    tag = "Dashboards",
+    request_body = DashboardInput,
+    responses(
+        (status = 200, description = "The new dashboard", body = DashboardView),
+        (status = 400, description = "A blank name or one over 100 characters"),
+        (status = 403, description = "`permission_denied`: a token limited to a set of boards creates no dashboard"),
+        (status = 409, description = format!("`quota_exceeded`: the account holds {} dashboards already", MAX_DASHBOARDS)),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn create_dashboard(
+    account: AccountDb,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<DashboardView>, AppError> {
+    if account.restricted() {
+        return Err(AppError::permission_denied(Permission::BoardsCreate));
+    }
+    let input: DashboardInput = parse_body(&headers, body).await?;
+    let name = submitted_dashboard_name(&input.name)?;
+    let row = account.create_dashboard(name).map_err(AppError::from)?;
+    Ok(Json(row.into()))
+}
+
+/// Shows one dashboard of the account. Needs `boards.read`.
+#[utoipa::path(
+    get,
+    path = "/api/dashboards/{id}",
+    operation_id = "get_dashboard",
+    tag = "Dashboards",
+    params(("id" = String, Path, description = "Dashboard id")),
+    responses(
+        (status = 200, description = "The dashboard", body = DashboardView),
+        (status = 404, description = "The account has no such dashboard"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn get_dashboard(
+    account: AccountDb,
+    Path(id): Path<String>,
+) -> Result<Json<DashboardView>, AppError> {
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    Ok(Json(dashboard.into_row().into()))
+}
+
+/// Renames a dashboard. Needs `boards.create`.
+#[utoipa::path(
+    patch,
+    path = "/api/dashboards/{id}",
+    operation_id = "rename_dashboard",
+    tag = "Dashboards",
+    params(("id" = String, Path, description = "Dashboard id")),
+    request_body = DashboardInput,
+    responses(
+        (status = 200, description = "The dashboard as stored", body = DashboardView),
+        (status = 400, description = "A blank name or one over 100 characters"),
+        (status = 404, description = "The account has no such dashboard"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn rename_dashboard(
+    account: AccountDb,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<DashboardView>, AppError> {
+    let input: DashboardInput = parse_body(&headers, body).await?;
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    let name = submitted_dashboard_name(&input.name)?;
+    let row = found(
+        account.rename_dashboard(&dashboard, name),
+        "dashboard not found",
+    )?;
+    Ok(Json(row.into()))
+}
+
+/// Deletes a dashboard. Needs `boards.create`.
+#[utoipa::path(
+    delete,
+    path = "/api/dashboards/{id}",
+    operation_id = "delete_dashboard",
+    tag = "Dashboards",
+    params(("id" = String, Path, description = "Dashboard id")),
+    responses(
+        (status = 200, description = "Dashboard deleted"),
+        (status = 404, description = "The account has no such dashboard"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn delete_dashboard(
+    account: AccountDb,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    if account
+        .delete_dashboard(&dashboard)
+        .map_err(AppError::from)?
+    {
+        Ok(StatusCode::OK)
+    } else {
+        Err(AppError::not_found("dashboard not found"))
+    }
+}
+
 // ---- Board settings shell ----
 
 /// One board-settings tab rendered inside the shared shell template.
@@ -33246,6 +33431,11 @@ them, which the Backups section of the settings page calls after a confirmation.
         save_board_as_template,
         list_templates,
         delete_template,
+        list_dashboards,
+        create_dashboard,
+        get_dashboard,
+        rename_dashboard,
+        delete_dashboard,
         list_board_colors,
         create_board_color,
         update_board_color,
@@ -33556,6 +33746,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         (name = "Boards", description = "Boards"),
         (name = "Events", description = EVENTS_DOC),
         (name = "Templates", description = "Board templates"),
+        (name = "Dashboards", description = "Dashboards of the signed-in account"),
         (name = "Colors", description = "Per-board task colors"),
         (name = "Columns", description = "Board columns"),
         (name = "Swimlanes", description = "Board swimlanes"),
@@ -33603,6 +33794,9 @@ mod boards_tests;
 
 #[cfg(test)]
 mod bulk_tests;
+
+#[cfg(test)]
+mod dashboards_tests;
 
 #[cfg(test)]
 mod move_tests;

@@ -40,11 +40,11 @@ use crate::auth::{
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, Actor, AgentRoleRow, ApiTokenRecord, Avatar, BinRow,
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
-    CoverChange, DeviceAuthRow, EntryKind, EscalationTier, EventKind, FieldDefRow, Hours,
-    InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken,
-    PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings,
-    SwimlaneRow, TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink,
-    TaskRow, TimeEntryRow, UserRow, WebhookRow,
+    CoverChange, DashboardRow, DeviceAuthRow, EntryKind, EscalationTier, EventKind, FieldDefRow,
+    Hours, InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder,
+    ParentToken, PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark,
+    SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent,
+    TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow, WebhookRow,
 };
 use crate::permissions::Permission;
 
@@ -148,6 +148,9 @@ pub type OwnedInbound = Owned<InboundAddressRow>;
 
 /// A time entry the bound account logged.
 pub type OwnedEntry = Owned<TimeEntryRow>;
+
+/// A dashboard the bound account holds.
+pub type OwnedDashboard = Owned<DashboardRow>;
 
 /// A template the bound account may use: a built-in one, or one it saved.
 pub type OwnedTemplate = Owned<BoardTemplateRow>;
@@ -2812,6 +2815,43 @@ impl AccountDb {
     /// Deletes a field and its value on every task of its board.
     pub fn delete_field(&self, field: &OwnedField) -> DbResult<bool> {
         self.db.delete_field(&field.row().id)
+    }
+
+    /// Returns dashboard `id` when the account holds it. A token with a set of boards sees none,
+    /// since a dashboard may come to show any board.
+    pub fn dashboard(&self, id: &str) -> DbResult<Option<OwnedDashboard>> {
+        if self.restricted() {
+            return Ok(None);
+        }
+        Ok(self.db.dashboard(self.account.as_str(), id)?.map(Owned))
+    }
+
+    /// Returns the account's dashboards, oldest first, and none to a token with a set of boards.
+    pub fn list_dashboards(&self) -> DbResult<Vec<DashboardRow>> {
+        if self.restricted() {
+            return Ok(Vec::new());
+        }
+        self.db.list_dashboards(self.account.as_str())
+    }
+
+    /// Stores a new dashboard named `name`, and refuses it while the account holds the most it
+    /// may.
+    pub fn create_dashboard(&self, name: &str) -> DbResult<DashboardRow> {
+        self.db.create_dashboard(self.account.as_str(), name)
+    }
+
+    /// Renames `dashboard`. Returns [`None`] when it was deleted meanwhile.
+    pub fn rename_dashboard(
+        &self,
+        dashboard: &OwnedDashboard,
+        name: &str,
+    ) -> DbResult<Option<DashboardRow>> {
+        self.db.rename_dashboard(&dashboard.row().id, name)
+    }
+
+    /// Deletes `dashboard` and returns whether it still existed.
+    pub fn delete_dashboard(&self, dashboard: &OwnedDashboard) -> DbResult<bool> {
+        self.db.delete_dashboard(&dashboard.row().id)
     }
 
     /// Returns agent role `id` of the account.

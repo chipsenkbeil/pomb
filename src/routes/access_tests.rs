@@ -79,6 +79,7 @@ fn missing() -> Ids {
         entry: fresh(),
         template: fresh(),
         subtask_template: fresh(),
+        dashboard: fresh(),
         token: fresh(),
         passkey: fresh(),
     }
@@ -1229,7 +1230,9 @@ async fn board_matrix_should_refuse_every_owned_route_outside_the_token_set() {
         let before = std::fs::read(&fx.path).expect("read db file");
         let (status, text) = send(&fx.app, who, method, &refused, attack.as_ref()).await;
         let what = format!("{method} {path}");
-        if path.starts_with("/api/templates/") {
+        let account_level =
+            path.starts_with("/api/templates/") || path.starts_with("/api/dashboards/");
+        if account_level {
             assert_eq!(status, StatusCode::NOT_FOUND, "{what}: {text}");
         } else {
             let permission = required_permission(method, path).expect("listed route");
@@ -1244,7 +1247,7 @@ async fn board_matrix_should_refuse_every_owned_route_outside_the_token_set() {
         if *method == Method::PUT && *path == "/api/boards/:id/rules" {
             assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {text}");
             assert!(text.contains("session_required"), "{what}: {text}");
-        } else if !path.starts_with("/api/templates/") {
+        } else if !account_level {
             assert!(
                 (status != StatusCode::FORBIDDEN || text.contains("session_required"))
                     && status != StatusCode::NOT_FOUND
@@ -1258,6 +1261,36 @@ async fn board_matrix_should_refuse_every_owned_route_outside_the_token_set() {
         covered > MIN_MATRIX_ROUTES,
         "the matrix covered only {covered} routes"
     );
+}
+
+/// A token assigned to a set of boards lists no dashboards and cannot create one, so it never
+/// holds a dashboard it cannot see.
+#[tokio::test]
+async fn a_token_with_a_board_set_should_list_no_dashboards_and_create_none() {
+    let assigned = assigned().await;
+    let fx = open(&assigned.seeded);
+    let who = Who::Token(&assigned.token);
+    let held = fx.db.account(&fx.a).list_dashboards().expect("list").len();
+
+    // Create one, which is refused with the 403 of a token that lacks the permission
+    let body = Payload::Json(json!({"name": "Sneak"}));
+    let (status, text) = send(&fx.app, who, &Method::POST, "/api/dashboards", Some(&body)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    let error: Value = serde_json::from_str(&text).expect("json error");
+    assert_eq!(error["code"], "permission_denied", "{text}");
+    assert_eq!(
+        error["permission"],
+        Permission::BoardsCreate.name(),
+        "{text}"
+    );
+
+    // List them, which holds none though the account has some
+    let (status, text) = send(&fx.app, who, &Method::GET, "/api/dashboards", None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(text, "[]");
+    assert!(held > 0, "the account holds a dashboard to hide");
+    let now = fx.db.account(&fx.a).list_dashboards().expect("list").len();
+    assert_eq!(now, held, "the refused create stored a dashboard");
 }
 
 /// A body or query id on a board outside the set gets the 403 that names the board and changes
