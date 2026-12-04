@@ -10,7 +10,7 @@ use super::test_support::{TEST_BLOCKED_COLUMN, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::AuthScope;
+use crate::models::{AuthScope, EscalationTier, NEEDS_HUMAN_LABEL};
 
 const MAX_BODY_BYTES: usize = 1 << 22;
 
@@ -658,15 +658,24 @@ async fn board_label_rename_should_keep_a_lock_while_another_spelling_of_the_lab
 #[tokio::test]
 async fn board_label_rename_should_refuse_a_system_label() {
     let fx = Fixture::new();
-    fx.task_with(&["old"]).await;
-    for (label, name) in [
-        ("needs:human", "fresh"),
-        ("needs%3Alead", "fresh"),
-        ("old", "Needs:Planner"),
-        ("old", " needs:human "),
-    ] {
-        let (status, text) = fx.rename(Who::Session, label, name).await;
+    let task = fx.task_with(&["old", NEEDS_HUMAN_LABEL]).await;
+    let before = fx.labels_of(&task).await;
+    let human = NEEDS_HUMAN_LABEL;
+    let lead = EscalationTier::Lead.label();
+    let planner = EscalationTier::Planner.label();
+    let cases = [
+        (human.to_string(), "fresh".to_string()),
+        (lead.replace(':', "%3A"), "fresh".to_string()),
+        (planner.to_string(), "fresh".to_string()),
+        ("old".to_string(), human.to_string()),
+        ("old".to_string(), lead.to_uppercase()),
+        ("old".to_string(), planner.to_string()),
+        ("old".to_string(), format!(" {human} ")),
+    ];
+    for (label, name) in cases {
+        let (status, text) = fx.rename(Who::Session, &label, &name).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{label} {name}: {text}");
         assert!(text.contains("cannot be renamed"), "{text}");
+        assert_eq!(fx.labels_of(&task).await, before, "{label} {name}");
     }
 }
