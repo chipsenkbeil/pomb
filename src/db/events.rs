@@ -118,6 +118,19 @@ pub(crate) fn txn_record_events(
     Ok(())
 }
 
+/// Writes the `task_deleted` event of `task`, which sat on `board`, inside the open write
+/// transaction that bins it.
+pub(crate) fn txn_record_task_deleted(
+    txn: &WriteTransaction,
+    board: &str,
+    task: &TaskRow,
+    actor: Actor<'_>,
+) -> DbResult<()> {
+    let at = Utc::now().to_rfc3339();
+    let event = actor_event(EventKind::TaskDeleted, task, actor, &at);
+    txn_append_events(txn, board, &[event], MAX_EVENTS_PER_BOARD)
+}
+
 /// Appends `events` to `board`, inside an open write transaction, and drops its oldest events
 /// past `keep`.
 fn txn_append_events(
@@ -161,16 +174,8 @@ pub(crate) fn txn_remove_events(txn: &WriteTransaction, board: &str) -> DbResult
 /// Returns the events the change of task `before` into `after` makes. A task with no `before` is
 /// new.
 fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec<BoardEventRow> {
-    let actor_kind = actor.kind;
-    let token_name = actor.token_name.map(str::to_string);
     let at = Utc::now().to_rfc3339();
-    let event = |kind| BoardEventRow {
-        parent_token: actor.parent_token.cloned(),
-        role_id: actor.role_id.map(str::to_string),
-        role_name: actor.role_name.map(str::to_string),
-        label: actor.label.map(str::to_string),
-        ..BoardEventRow::new(kind, after, actor_kind, token_name.clone(), &at)
-    };
+    let event = |kind| actor_event(kind, after, actor, &at);
     let Some(before) = before else {
         return vec![event(EventKind::TaskAdded)];
     };
@@ -209,14 +214,41 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
         });
     }
     let known: HashSet<&str> = before.comments.iter().map(|c| c.id.as_str()).collect();
-    for comment in after
-        .comments
-        .iter()
-        .filter(|c| !known.contains(c.id.as_str()))
-    {
-        events.push(comment_event(after, comment, &at));
+    for comment in &after.comments {
+        if !known.contains(comment.id.as_str()) {
+            events.push(comment_event(after, comment, &at));
+            continue;
+        }
+        let edited = before
+            .comments
+            .iter()
+            .find(|earlier| earlier.id == comment.id)
+            .is_some_and(|earlier| earlier.edited_at != comment.edited_at);
+        if edited {
+            events.push(BoardEventRow {
+                comment_id: Some(comment.id.clone()),
+                ..event(EventKind::CommentEdited)
+            });
+        }
     }
     events
+}
+
+/// Returns an event of `kind` on `task` that names `actor` as its author.
+fn actor_event(kind: EventKind, task: &TaskRow, actor: Actor<'_>, at: &str) -> BoardEventRow {
+    BoardEventRow {
+        parent_token: actor.parent_token.cloned(),
+        role_id: actor.role_id.map(str::to_string),
+        role_name: actor.role_name.map(str::to_string),
+        label: actor.label.map(str::to_string),
+        ..BoardEventRow::new(
+            kind,
+            task,
+            actor.kind,
+            actor.token_name.map(str::to_string),
+            at,
+        )
+    }
 }
 
 /// Returns the event for `comment`, added to `task`, which names the comment's own author.
@@ -313,8 +345,9 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        BOARD_EVENTS, EVENT_WAKEUPS, META, MoveGuards, NewComment, NewTaskPlacement,
-        SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event, read_schema_version,
+        BOARD_EVENTS, BulkWrite, ChangeOutcome, Commit, EVENT_WAKEUPS, META, MoveGuards,
+        NewComment, NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event,
+        read_schema_version,
     };
     use crate::models::{
         API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule,
@@ -359,6 +392,25 @@ mod tests {
                 .expect("task")
                 .expect("fields")
                 .id
+        }
+
+        fn task_with_token_comment(&self) -> (String, String) {
+            let task = self.task("Talk");
+            let new = NewComment {
+                author: "agent",
+                body: "hello",
+                actor_kind: ActorKind::ApiToken,
+                token_name: Some("ci"),
+                token_id: None,
+                kind: None,
+            };
+            self.db
+                .add_comment(&task, new, TOKEN, None)
+                .expect("comment");
+            let comment = self.db.task(&task).expect("read").expect("task").comments[0]
+                .id
+                .clone();
+            (task, comment)
         }
 
         fn events(&self) -> Vec<(u64, BoardEventRow)> {
@@ -732,6 +784,100 @@ mod tests {
         assert_eq!(event.comment_id.as_deref(), Some(comment.as_str()));
         assert_eq!(event.actor_kind, ActorKind::ApiToken);
         assert_eq!(event.token_name.as_deref(), Some("ci"));
+    }
+
+    #[test]
+    fn task_delete_should_write_task_deleted() {
+        let fx = fixture();
+        let task = fx.task("Gone");
+        assert!(fx.db.delete_task(&task, TOKEN).expect("delete"));
+        let events = fx.events_after(1, &EventKind::ALL);
+        assert_eq!(events.len(), 1);
+        let event = &events[0].1;
+        assert_eq!(event.kind, EventKind::TaskDeleted);
+        assert_eq!(event.task_id, task);
+        assert_eq!(event.column_id.as_deref(), Some(fx.todo.as_str()));
+        assert_eq!(event.actor_kind, ActorKind::ApiToken);
+        assert_eq!(event.token_name.as_deref(), Some("ci"));
+    }
+
+    #[test]
+    fn discarding_a_created_task_should_write_no_event() {
+        let fx = fixture();
+        let task = fx.task("Oops");
+        assert!(fx.db.discard_task(&task, USER).expect("discard"));
+        assert_eq!(fx.events().len(), 1);
+    }
+
+    #[test]
+    fn comment_edit_should_write_comment_edited() {
+        let fx = fixture();
+        let (task, comment) = fx.task_with_token_comment();
+
+        // A person edits the comment a token wrote
+        fx.db
+            .edit_comment(&task, &comment, "hello again", None, USER)
+            .expect("edit");
+
+        let events = fx.events_after(2, &EventKind::ALL);
+        assert_eq!(events.len(), 1);
+        let event = &events[0].1;
+        assert_eq!(event.kind, EventKind::CommentEdited);
+        assert_eq!(event.comment_id.as_deref(), Some(comment.as_str()));
+        assert_eq!(event.actor_kind, ActorKind::User);
+        assert_eq!(event.token_name, None);
+    }
+
+    #[test]
+    fn a_reaction_should_write_no_comment_edited_event() {
+        let fx = fixture();
+        let (task, comment) = fx.task_with_token_comment();
+
+        fx.db
+            .toggle_comment_reaction(&task, &comment, "+1", "owner", USER)
+            .expect("react");
+
+        assert_eq!(fx.events_after(2, &EventKind::ALL).len(), 0);
+    }
+
+    #[test]
+    fn bulk_delete_should_write_task_deleted_for_each_task() {
+        let fx = fixture();
+        let first = fx.task("One");
+        let second = fx.task("Two");
+        let write = BulkWrite {
+            commit: Commit::Write,
+            fence: None,
+        };
+
+        // Delete both tasks in one write
+        let outcome = fx
+            .db
+            .delete_tasks_logged(&[first.clone(), second.clone()], write, TOKEN)
+            .expect("delete");
+
+        assert_eq!(outcome, ChangeOutcome::Changed);
+        let events = fx.events_after(2, &[EventKind::TaskDeleted]);
+        let ids: Vec<&str> = events.iter().map(|(_, e)| e.task_id.as_str()).collect();
+        assert_eq!(ids, [first.as_str(), second.as_str()]);
+    }
+
+    #[test]
+    fn bulk_delete_with_a_missing_task_should_write_no_event() {
+        let fx = fixture();
+        let task = fx.task("One");
+        let write = BulkWrite {
+            commit: Commit::Write,
+            fence: None,
+        };
+
+        let outcome = fx
+            .db
+            .delete_tasks_logged(&[task, "missing".to_string()], write, TOKEN)
+            .expect("delete");
+
+        assert_eq!(outcome, ChangeOutcome::NotFound);
+        assert_eq!(fx.events_after(1, &EventKind::ALL).len(), 0);
     }
 
     #[test]

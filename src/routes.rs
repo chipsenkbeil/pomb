@@ -15348,8 +15348,8 @@ struct EventsQuery {
     /// The `cursor` of the last event you handled. Omit it to start from now: the reply comes at
     /// once with no events and the board's current `cursor`.
     after: Option<String>,
-    /// Comma-separated kinds to wait for: `task_added`, `task_moved`, `task_updated` and
-    /// `comment_added`. Default: all four.
+    /// Comma-separated kinds to wait for: `task_added`, `task_moved`, `task_updated`,
+    /// `comment_added`, `task_deleted` and `comment_edited`. Default: all six.
     kinds: Option<String>,
     /// Seconds to wait for an event, 0 to 300, default 60. A larger value is read as 300.
     #[param(value_type = Option<i64>)]
@@ -15373,7 +15373,7 @@ struct BoardEvent {
     /// to some boards when that column sits on a board outside them.
     #[serde(skip_serializing_if = "Option::is_none")]
     from_column_id: Option<String>,
-    /// On `comment_added`, the id of the comment. Absent on other kinds.
+    /// On `comment_added` and `comment_edited`, the id of the comment. Absent on other kinds.
     #[serde(skip_serializing_if = "Option::is_none")]
     comment_id: Option<String>,
     /// On `task_updated`, the new name when it changed. Absent otherwise.
@@ -15462,7 +15462,7 @@ fn parse_event_kinds(text: Option<&str>) -> Result<Vec<EventKind>, AppError> {
         .map(|name| {
             EventKind::parse(name.trim()).ok_or_else(|| {
                 AppError::bad_request(format!(
-                    "unknown kind \"{}\": use task_added, task_moved, task_updated or comment_added",
+                    "unknown kind \"{}\": use task_added, task_moved, task_updated, comment_added, task_deleted or comment_edited",
                     name.trim()
                 ))
             })
@@ -32543,9 +32543,9 @@ events. It holds no database transaction and no server thread while it waits.
    `timeout` seconds pass with no event the reply is 200 with an empty `events` list and the
    cursor to send again. `timeout` is 0 to 300 seconds, default 60, and a larger value is read
    as 300.
-3. `kinds` is a comma-separated list of `task_added`, `task_moved`, `task_updated` and
-   `comment_added`, and defaults to all four. An event of another kind is skipped and the wait
-   goes on.
+3. `kinds` is a comma-separated list of `task_added`, `task_moved`, `task_updated`,
+   `comment_added`, `task_deleted` and `comment_edited`, and defaults to all six. An event of
+   another kind is skipped and the wait goes on.
 
 The events:
 
@@ -32561,6 +32561,10 @@ The events:
   those changed too. A change of anything else, such as a due repeat alone, is not an event, so
   find those with `?since=` on `GET /api/boards/{id}/tasks`.
 - `comment_added`: a comment was added. `comment_id` names it.
+- `task_deleted`: a task was deleted into the recycle bin. `column_id` is the column it sat in.
+  Taking back a task's own creation is no event.
+- `comment_edited`: the text of a comment was edited. `comment_id` names it, and `actor_kind` and
+  `token_name` name who edited it, not who wrote the comment.
 
 Every event has `task_id`, `column_id`, `at`, `actor_kind` and `token_name`. `actor_kind` is `user`
 for a change a person made in the browser, `api_token` for a change any API token made (label and

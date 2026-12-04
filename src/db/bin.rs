@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use redb::{ReadableTable, WriteTransaction};
 
+use super::events::txn_record_task_deleted;
 use super::outbox::{txn_queue_task_deleted, txn_queue_task_restored};
 use super::usage::{OverQuota, txn_count_usage, txn_remove_entry, txn_store_entry, txn_write_task};
 use super::{
@@ -223,9 +224,20 @@ fn restore_lane(
     Ok(first.map(|lane| lane.id))
 }
 
-/// Moves the task `id` into the recycle bin in `txn` and returns its row, or [`None`] when the
-/// task is unknown.
+/// Moves the task `id` into the recycle bin in `txn`, writes its `task_deleted` event to the board
+/// and returns its row, or [`None`] when the task is unknown.
 fn bin_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
+    let row = take_task_in(txn, id, actor).context("Failed to bin the task")?;
+    if let Some(row) = &row {
+        txn_record_task_deleted(txn, &row.board_id, &row.task, actor)
+            .context("Failed to record the task deletion")?;
+    }
+    Ok(row)
+}
+
+/// Moves the task `id` into the recycle bin in `txn` and returns its row, or [`None`] when the
+/// task is unknown. It writes no board event.
+fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
     let Some(mut task) = txn_read_one::<TaskRow>(txn, TASKS, id)? else {
         return Ok(None);
     };
@@ -424,7 +436,7 @@ impl Db {
     /// nothing in the recycle bin. Returns `false` when the task is unknown.
     pub fn discard_task(&self, id: &str, actor: Actor<'_>) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
-        let Some(row) = bin_task_in(&txn, id, actor)? else {
+        let Some(row) = take_task_in(&txn, id, actor)? else {
             return Ok(false);
         };
         unbin_in(&txn, &row)?;

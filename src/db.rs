@@ -1328,7 +1328,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 114;
+pub const SCHEMA_VERSION: u64 = 115;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1449,6 +1449,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "a27c836130bc236252cf51bcf2a475edb0b335c82925ee04392af8b6c81d0fd4",
     "fd6a6029708218793f7c60a32867ed911f31316b30237df3384db51fa9d929af",
     "e1bc759831a89cbf4724808ecab3a3fa29fb658e76a1ce2c94b0b14e36c03a11",
+    "931d7a2fd92f1f57751c8696e24d02b9c554e497131e002f51913f1a21996a27",
 ];
 
 /// Refusal to open a file stamped by a newer binary.

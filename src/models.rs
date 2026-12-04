@@ -3748,15 +3748,21 @@ pub enum EventKind {
     TaskUpdated,
     /// A comment was added to a task.
     CommentAdded,
+    /// A task was deleted into the recycle bin.
+    TaskDeleted,
+    /// The text of a comment was edited.
+    CommentEdited,
 }
 
 impl EventKind {
     /// Every kind, in the order the API lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::TaskAdded,
         Self::TaskMoved,
         Self::TaskUpdated,
         Self::CommentAdded,
+        Self::TaskDeleted,
+        Self::CommentEdited,
     ];
 
     /// Returns the kind the API calls `name`.
@@ -3779,7 +3785,7 @@ pub struct BoardEventRow {
     /// The column a [`EventKind::TaskMoved`] event took the task from.
     #[serde(default)]
     pub from_column_id: Option<String>,
-    /// The comment a [`EventKind::CommentAdded`] event reports.
+    /// The comment a [`EventKind::CommentAdded`] or [`EventKind::CommentEdited`] event reports.
     #[serde(default)]
     pub comment_id: Option<String>,
     /// The new name, when a [`EventKind::TaskUpdated`] event changed it.

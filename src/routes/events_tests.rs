@@ -244,6 +244,63 @@ async fn a_wait_should_report_a_move_with_the_column_it_left() {
 }
 
 #[tokio::test]
+async fn a_wait_should_report_a_deleted_task_and_an_edited_comment() {
+    let fx = Fixture::new();
+    let task = fx.add_task("Talk");
+    let auth = format!("Bearer {}", fx.work);
+    let posted = call(
+        &fx.app,
+        "POST",
+        &format!("/api/tasks/{task}/comments"),
+        &[("authorization", &auth)],
+        Some(json!({"body": "hello"})),
+    )
+    .await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+
+    // Edit the comment, then delete the task
+    let comment = posted.body["id"].as_str().expect("comment id");
+    let edited = call(
+        &fx.app,
+        "PATCH",
+        &format!("/api/tasks/{task}/comments/{comment}"),
+        &[("authorization", &auth)],
+        Some(json!({"body": "hello again"})),
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    let person = Actor {
+        name: "admin",
+        token_name: None,
+        kind: ActorKind::User,
+        parent_token: None,
+        role_id: None,
+        role_name: None,
+        label: None,
+    };
+    assert!(fx.db.delete_task(&task, person).expect("delete"));
+
+    let got = fx
+        .get(&fx.work, "after=2&kinds=comment_edited,task_deleted")
+        .await;
+    assert_eq!(kinds(&got), ["comment_edited", "task_deleted"]);
+    assert_eq!(got.body["events"][0]["comment_id"], comment);
+    assert_eq!(got.body["events"][1]["task_id"], task.as_str());
+}
+
+#[tokio::test]
+async fn a_wait_should_refuse_an_unknown_kind_and_name_the_new_ones() {
+    let fx = Fixture::new();
+    let got = fx.get(&fx.work, "kinds=nonsense").await;
+    assert_eq!(got.status, StatusCode::BAD_REQUEST, "{}", got.body);
+    let text = got.body.to_string();
+    assert!(
+        text.contains("task_deleted") && text.contains("comment_edited"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_wait_should_report_who_commented_and_skip_kinds_it_was_not_asked_for() {
     let fx = Fixture::new();
     let task = fx.add_task("Talk");
