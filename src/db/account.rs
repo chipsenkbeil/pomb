@@ -1407,7 +1407,29 @@ impl AccountDb {
         kinds: &[EventKind],
         limit: usize,
     ) -> DbResult<EventRead> {
-        let mut read = self.db.board_events(&board.row().id, after, kinds, limit)?;
+        let read = self.db.board_events(&board.row().id, after, kinds, limit)?;
+        self.hide_outside_columns(read)
+    }
+
+    /// Returns the events of `task` after cursor `after` whose kind is in `kinds`, at most
+    /// `limit` of them, on the board the task sits on, with the cursors of
+    /// [`AccountDb::board_events`].
+    pub fn task_events(
+        &self,
+        task: &OwnedTask,
+        after: u64,
+        kinds: &[EventKind],
+        limit: usize,
+    ) -> DbResult<EventRead> {
+        let read = self
+            .db
+            .task_events(task.board_id(), &task.row().id, after, kinds, limit)?;
+        self.hide_outside_columns(read)
+    }
+
+    /// Returns `read` with the column a move left blanked when it sits on a board outside the
+    /// token's set.
+    fn hide_outside_columns(&self, mut read: EventRead) -> DbResult<EventRead> {
         if let (EventRead::Page(page), true) = (&mut read, self.restricted()) {
             let mut reads = self.link_reads()?;
             for (_, event) in &mut page.events {

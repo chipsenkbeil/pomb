@@ -1182,6 +1182,7 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::TasksRead,
     ),
     (Method::GET, "/api/tasks/:id/history", Permission::TasksRead),
+    (Method::GET, "/api/tasks/:id/events", Permission::TasksRead),
     (
         Method::GET,
         "/api/tasks/:id/link-picker",

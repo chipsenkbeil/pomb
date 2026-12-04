@@ -1867,6 +1867,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
     (
         Method::GET,
+        "/api/tasks/:id/events",
+        BoardRole::Viewer,
+        [200, 200, 200],
+    ),
+    (
+        Method::GET,
         "/api/tasks/:id/link-picker",
         BoardRole::Viewer,
         [200, 200, 200],

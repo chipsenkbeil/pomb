@@ -291,6 +291,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tasks/:id/history-view", get(history_view))
         .route("/api/tasks/:id/history-export", get(history_export))
         .route("/api/tasks/:id/history", get(task_history_rows))
+        .route("/api/tasks/:id/events", get(task_events))
         .route("/api/tasks/:id/link-picker", get(link_picker))
         .route(
             "/api/time/entries/:id",
@@ -1286,6 +1287,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         ),
         (Method::GET, "/api/tasks/:id/history-view", Rc::Task, Wr::No),
         (Method::GET, "/api/tasks/:id/history", Rc::Task, Wr::No),
+        (Method::GET, "/api/tasks/:id/events", Rc::Task, Wr::No),
         (
             Method::GET,
             "/api/tasks/:id/history-export",
@@ -15559,22 +15561,7 @@ async fn wait_for_board_events(
             .board_events(&board, from, &kinds, MAX_EVENTS_PER_REPLY)
             .map_err(AppError::from)?
         {
-            EventRead::Expired { oldest } => {
-                let body = ErrorBody {
-                    code: ErrorCode::CursorExpired,
-                    message: format!(
-                        "the board keeps its newest {MAX_EVENTS_PER_BOARD} events, and {from} is \
-                         not a cursor they can resume from"
-                    ),
-                    help: None,
-                    oldest_cursor: Some(oldest.to_string()),
-                    permission: None,
-                    board_id: None,
-                };
-                let mut gone = (StatusCode::GONE, Json(body)).into_response();
-                gone.extensions_mut().insert(ErrorCode::CursorExpired);
-                return Ok(gone);
-            }
+            EventRead::Expired { oldest } => return Ok(cursor_expired(from, oldest)),
             EventRead::Page(page) if !page.events.is_empty() => {
                 return Ok(events_reply(page.events, page.cursor));
             }
@@ -15584,6 +15571,65 @@ async fn wait_for_board_events(
         if !matches!(woken, Ok(Ok(()))) {
             return Ok(events_reply(Vec::new(), from));
         }
+    }
+}
+
+/// Returns the 410 a read of events gets when `from` is not a cursor the board's events can
+/// resume from. `oldest` is the oldest cursor that still resumes.
+fn cursor_expired(from: u64, oldest: u64) -> Response {
+    let body = ErrorBody {
+        code: ErrorCode::CursorExpired,
+        message: format!(
+            "the board keeps its newest {MAX_EVENTS_PER_BOARD} events, and {from} is not a cursor \
+             they can resume from"
+        ),
+        help: None,
+        oldest_cursor: Some(oldest.to_string()),
+        permission: None,
+        board_id: None,
+    };
+    let mut gone = (StatusCode::GONE, Json(body)).into_response();
+    gone.extensions_mut().insert(ErrorCode::CursorExpired);
+    gone
+}
+
+/// Lists one task's events, oldest first, from the board's log. It takes the `after` and `kinds`
+/// of the board wait but never waits: with no `after` it answers at once with no events and the
+/// board's current `cursor`, and the cursors are the board's, so a cursor from either route
+/// resumes the other.
+#[utoipa::path(
+    get,
+    path = "/api/tasks/{id}/events",
+    operation_id = "get_task_events",
+    tag = "Events",
+    params(("id" = String, Path, description = "Task id"), EventsQuery),
+    responses(
+        (status = 200, description = "The task's events after `after`, at most 100, with the cursor to resume from", body = BoardEvents),
+        (status = 400, description = "`invalid_request`: an `after` that is not a cursor or a kind that does not exist"),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "Task not found"),
+        (status = 410, description = "`cursor_expired`: `after` is older than the events the board kept, or newer than any it wrote. `oldest_cursor` is the oldest cursor that still resumes"),
+    )
+)]
+async fn task_events(
+    account: AccountDb,
+    Path(id): Path<String>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Response, AppError> {
+    let task = found(account.task(&id), "task not found")?;
+    let after = query.after.as_deref().map(parse_cursor).transpose()?;
+    let kinds = parse_event_kinds(query.kinds.as_deref())?;
+    let Some(from) = after else {
+        let board = found(account.board(task.board_id()), "board not found")?;
+        let cursor = account.board_event_cursor(&board).map_err(AppError::from)?;
+        return Ok(events_reply(Vec::new(), cursor));
+    };
+    match account
+        .task_events(&task, from, &kinds, MAX_EVENTS_PER_REPLY)
+        .map_err(AppError::from)?
+    {
+        EventRead::Expired { oldest } => Ok(cursor_expired(from, oldest)),
+        EventRead::Page(page) => Ok(events_reply(page.events, page.cursor)),
     }
 }
 
@@ -33041,6 +33087,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         rename_board_label,
         delete_board_label,
         wait_for_board_events,
+        task_events,
         create_comment,
         list_comments,
         edit_comment,

@@ -289,6 +289,33 @@ impl Db {
         kinds: &[EventKind],
         limit: usize,
     ) -> DbResult<EventRead> {
+        self.read_events(board, after, limit, |row| kinds.contains(&row.kind))
+    }
+
+    /// Returns the events of task `task_id` on `board` after sequence number `after` whose kind is
+    /// in `kinds`, at most `limit` of them, with the cursors and the expiry of
+    /// [`Db::board_events`].
+    pub fn task_events(
+        &self,
+        board: &str,
+        task_id: &str,
+        after: u64,
+        kinds: &[EventKind],
+        limit: usize,
+    ) -> DbResult<EventRead> {
+        self.read_events(board, after, limit, |row| {
+            row.task_id == task_id && kinds.contains(&row.kind)
+        })
+    }
+
+    /// Returns the events of `board` after `after` that `keep` accepts, at most `limit` of them.
+    fn read_events(
+        &self,
+        board: &str,
+        after: u64,
+        limit: usize,
+        keep: impl Fn(&BoardEventRow) -> bool,
+    ) -> DbResult<EventRead> {
         let txn = self.read()?;
         let table = txn.open_table(BOARD_EVENTS)?;
         let (first, last) = board_keys(board);
@@ -312,7 +339,7 @@ impl Db {
             };
             cursor = seq;
             let row: BoardEventRow = serde_json::from_slice(value.value())?;
-            if kinds.contains(&row.kind) {
+            if keep(&row) {
                 events.push((seq, row));
                 if events.len() >= limit {
                     break;

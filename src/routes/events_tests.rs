@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -10,13 +11,15 @@ use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk};
-use super::{REQUEST_TIMEOUT_SECS, router};
+use super::{MAX_EVENTS_PER_REPLY, REQUEST_TIMEOUT_SECS, router};
 use crate::auth::new_api_token_record;
 use crate::db::{Db, NewTaskPlacement, WipCheck};
 use crate::limit::Limits;
 use crate::models::{
-    API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, InstanceMode, ParentToken, RateLimits,
+    API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, BoardAccess, InstanceMode,
+    ParentToken, RateLimits,
 };
+use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
 
 /// Seconds a test waits for a reply that should come at once.
@@ -792,4 +795,193 @@ async fn a_board_event_wait_should_hold_no_read_transaction() {
         "the file grew from {settled} to {grown} bytes while a wait was parked"
     );
     waiting.abort();
+}
+
+/// Renames `task` through the API as the admin's work token.
+async fn rename(fx: &Fixture, task: &str, name: &str) {
+    let auth = format!("Bearer {}", fx.work);
+    let patched = call(
+        &fx.app,
+        "PATCH",
+        &format!("/api/tasks/{task}"),
+        &[("authorization", &auth)],
+        Some(json!({"name": name})),
+    )
+    .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+}
+
+/// Writes board events 1 to 5, where task One owns 1, 3 and 5 and task Two owns 2 and 4, and
+/// returns the id of One.
+async fn interleaved_tasks(fx: &Fixture) -> String {
+    let one = fx.add_task("One");
+    let two = fx.add_task("Two");
+    rename(fx, &one, "One renamed").await;
+    rename(fx, &two, "Two renamed").await;
+    rename(fx, &one, "One again").await;
+    one
+}
+
+#[tokio::test]
+async fn task_events_should_list_only_its_task() {
+    let fx = Fixture::new();
+    let one = interleaved_tasks(&fx).await;
+    let uri = |query: &str| format!("/api/tasks/{one}/events{query}");
+    let all = send(fx.app.clone(), fx.work.clone(), uri("?after=0")).await;
+    assert_eq!(all.status, StatusCode::OK, "{}", all.body);
+    assert_eq!(kinds(&all), ["task_added", "task_updated", "task_updated"]);
+    let cursors: Vec<&str> = all.body["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|event| event["cursor"].as_str().expect("cursor"))
+        .collect();
+    assert_eq!(cursors, ["1", "3", "5"]);
+    assert_eq!(all.body["cursor"], "5");
+    assert!(
+        all.body["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .all(|event| event["task_id"] == one.as_str())
+    );
+}
+
+#[tokio::test]
+async fn task_events_should_resume_from_a_cursor_and_keep_the_board_cursors() {
+    let fx = Fixture::new();
+    let one = interleaved_tasks(&fx).await;
+    let uri = |query: &str| format!("/api/tasks/{one}/events{query}");
+
+    // A cursor resumes after it, and the board route resumes from the same cursor
+    let rest = send(fx.app.clone(), fx.work.clone(), uri("?after=3")).await;
+    assert_eq!(kinds(&rest), ["task_updated"]);
+    assert_eq!(rest.body["cursor"], "5");
+    let none = send(fx.app.clone(), fx.work.clone(), uri("?after=5")).await;
+    assert_eq!(none.body, json!({"events": [], "cursor": "5"}));
+    let board = fx.get(&fx.work, "after=3&timeout=0").await;
+    assert_eq!(kinds(&board), ["task_updated", "task_updated"]);
+
+    // A kind filter keeps the cursor of the last event read
+    let added = send(
+        fx.app.clone(),
+        fx.work.clone(),
+        uri("?after=0&kinds=task_added"),
+    )
+    .await;
+    assert_eq!(kinds(&added), ["task_added"]);
+    assert_eq!(added.body["cursor"], "5");
+
+    // No cursor answers at once with the board's current one
+    let fresh = send(fx.app.clone(), fx.work.clone(), uri("")).await;
+    assert_eq!(fresh.body, json!({"events": [], "cursor": "5"}));
+}
+
+#[tokio::test]
+async fn task_events_should_refuse_an_expired_cursor_and_bad_queries() {
+    let fx = Fixture::new();
+    let one = interleaved_tasks(&fx).await;
+    let uri = |query: &str| format!("/api/tasks/{one}/events{query}");
+
+    // A cursor past the log expires, and a bad one is refused
+    let gone = send(fx.app.clone(), fx.work.clone(), uri("?after=99")).await;
+    assert_eq!(gone.status, StatusCode::GONE, "{}", gone.body);
+    assert_eq!(gone.body["code"], "cursor_expired");
+    let bad = send(fx.app.clone(), fx.work.clone(), uri("?after=x")).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+    let kind = send(fx.app.clone(), fx.work.clone(), uri("?kinds=nonsense")).await;
+    assert_eq!(kind.status, StatusCode::BAD_REQUEST, "{}", kind.body);
+}
+
+#[tokio::test]
+async fn task_events_should_hide_another_accounts_task() {
+    let fx = Fixture::new();
+    let task = fx.add_task("Private");
+    let uri = format!("/api/tasks/{task}/events?after=0");
+
+    // Another account sees the task as missing
+    let theirs = send(fx.app.clone(), fx.member.clone(), uri.clone()).await;
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND, "{}", theirs.body);
+
+    // An unknown task id is missing too
+    let missing = send(
+        fx.app.clone(),
+        fx.work.clone(),
+        "/api/tasks/nope/events?after=0".to_string(),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    // The owner reads the task's events
+    let own = send(fx.app.clone(), fx.work.clone(), uri).await;
+    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+    assert_eq!(kinds(&own), ["task_added"]);
+}
+
+#[tokio::test]
+async fn task_events_should_refuse_a_token_without_tasks_read() {
+    let fx = Fixture::new();
+    let task = fx.add_task("Guarded");
+    let (mut record, raw) = new_api_token_record(&fx.admin, "boards-only", AuthScope::Read, None);
+    record.permissions = BTreeSet::from([Permission::BoardsRead]);
+    fx.db.create_api_token(&record).expect("token");
+    let uri = format!("/api/tasks/{task}/events?after=0");
+    let refused = send(fx.app.clone(), raw, uri.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let allowed = send(fx.app.clone(), fx.read.clone(), uri).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+}
+
+#[tokio::test]
+async fn task_events_should_blank_the_column_a_move_left_outside_the_token_set() {
+    let fx = Fixture::new();
+    let other = fx.db.create_board(&fx.admin, "Other").expect("board");
+    let target = fx
+        .db
+        .create_column(&other, TEST_TODO_COLUMN, None)
+        .expect("column");
+    let task = fx.add_task("Travel");
+    let auth = format!("Bearer {}", fx.work);
+    let moved = call(
+        &fx.app,
+        "POST",
+        &format!("/api/tasks/{task}/move"),
+        &[("authorization", &auth)],
+        Some(json!({"column_id": target, "position": 0})),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    let (mut record, narrow) = new_api_token_record(&fx.admin, "narrow", AuthScope::Work, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([other.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let uri = format!("/api/tasks/{task}/events?after=0");
+
+    // The unrestricted token sees the column the task left
+    let full = send(fx.app.clone(), fx.work.clone(), uri.clone()).await;
+    assert_eq!(kinds(&full), ["task_moved"]);
+    assert_eq!(full.body["events"][0]["from_column_id"], fx.todo.as_str());
+
+    // A token limited to the new board does not
+    let limited = send(fx.app.clone(), narrow, uri).await;
+    assert_eq!(limited.status, StatusCode::OK, "{}", limited.body);
+    assert_eq!(kinds(&limited), ["task_moved"]);
+    assert!(limited.body["events"][0].get("from_column_id").is_none());
+}
+
+#[tokio::test]
+async fn task_events_should_cap_a_page_and_resume_from_the_last_event_read() {
+    let fx = Fixture::new();
+    let one = fx.add_task("One");
+    for round in 0..MAX_EVENTS_PER_REPLY {
+        rename(&fx, &one, &format!("Round {round}")).await;
+    }
+    fx.add_task("Two");
+    let uri = |after: usize| format!("/api/tasks/{one}/events?after={after}");
+    let first = send(fx.app.clone(), fx.work.clone(), uri(0)).await;
+    let count = first.body["events"].as_array().expect("events").len();
+    assert_eq!(count, MAX_EVENTS_PER_REPLY);
+    assert_eq!(first.body["cursor"], MAX_EVENTS_PER_REPLY.to_string());
+    let rest = send(fx.app.clone(), fx.work.clone(), uri(MAX_EVENTS_PER_REPLY)).await;
+    assert_eq!(kinds(&rest), ["task_updated"]);
+    assert_eq!(rest.body["cursor"], (MAX_EVENTS_PER_REPLY + 2).to_string());
 }
