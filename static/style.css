@@ -8283,7 +8283,7 @@ body.dark .boards-dropdown .bs-archived-empty { color: #cccccc; }
   padding: 3px;
 }
 #duedate-dialog.dlg-overlay--popover .dd-cal-inline + .dlg-field { margin-top: 4px; }
-#duedate-dialog.dlg-overlay--popover .dlg-actions { position: absolute; left: 10px; top: 391px; margin: 0; width: 260px; }
+#duedate-dialog.dlg-overlay--popover .dlg-actions { position: absolute; left: 10px; top: 391px; bottom: auto; margin: 0; width: 260px; }
 
 /* Take break is two 16 px lines (golden timer/26). */
 #tp-take-break { padding: 0 20px; font-size: 16px; line-height: 18px; }
