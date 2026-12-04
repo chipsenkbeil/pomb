@@ -200,11 +200,10 @@ namespace and `clippy::module_name_repetitions` stays off.
 
 A type that never reaches the crate root (private, or `pub(crate)` used only
 inside its module) is named for its role in its own file, with no module
-prefix: `wire.rs` holds `WireTask` and `WireComment`
-(`src/board/api/wire.rs:115`). The prefix keeps a name unambiguous at the root,
-and a type that stays in its file never meets another there. Once a type is
-re-exported at the root, the module-path prefix applies and it takes the full
-path (`BoardRemote`).
+prefix: `wire.rs` holds `WireTask` and `WireComment`.
+The prefix keeps a name unambiguous at the root, and a type that stays in its
+file never meets another there. Once a type is re-exported at the root, the
+module-path prefix applies and it takes the full path (`BoardRemote`).
 
 A `pub(crate)` type that a sibling module names by path is not re-exported
 at the root. It keeps its module-path prefix, and the sibling module

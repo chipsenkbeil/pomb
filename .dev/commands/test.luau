@@ -1,6 +1,6 @@
 --!strict
-local dev_command = require("@dev/command")
-local dev_os = require("@dev/os")
+local command = require("@dev/command")
+local os = require("@dev/os")
 local fs = require("@dev/fs")
 local lintset = require("@dev/lintset")
 
@@ -39,6 +39,8 @@ for _, flag in ipairs({
     "--partition",
     "-E",
     "--filterset",
+    "--filter-expr",
+    "--run-id",
     "-j",
     "--test-threads",
     "--jobs",
@@ -90,7 +92,7 @@ local function has_filter(words: { string }): boolean
 end
 
 local function find_pending_snapshots(root: string): { string }
-    local found = dev_os.capture({
+    local found = os.capture({
         "find",
         ".",
         "-path",
@@ -120,11 +122,11 @@ end
 local function print_pending_snapshots(root: string)
     for _, path in ipairs(find_pending_snapshots(root)) do
         local text = fs.read(fs.join(root, path)) or ""
-        dev_command.say(`pending snapshot {path}\n{text}`)
+        command.say(`pending snapshot {path}\n{text}`)
     end
 end
 
-return dev_command({
+return command({
     summary = "Run the Rust tests with nextest and the doctests",
     long = LONG,
     group = "Check your work",
@@ -142,14 +144,14 @@ return dev_command({
         end
 
         clear_pending_snapshots(root)
-        local code = dev_os.run(argv, { cwd = root, env = { INSTA_UPDATE = "new" } }) or 1
+        local code = os.run(argv, { cwd = root, env = { INSTA_UPDATE = "new" } }) or 1
         if code ~= 0 then
             print_pending_snapshots(root)
             return code
         end
 
         if #words == 0 then
-            local doc = dev_os.run({ "cargo", "test", "--doc", "--all-features" }, { cwd = root })
+            local doc = os.run({ "cargo", "test", "--doc", "--all-features" }, { cwd = root })
             if doc ~= 0 then
                 return doc or 1
             end

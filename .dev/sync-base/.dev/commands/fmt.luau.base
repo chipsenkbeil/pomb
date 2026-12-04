@@ -1,9 +1,9 @@
 --!strict
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 local lintset = require("@dev/lintset")
-local dev_os = require("@dev/os")
+local os = require("@dev/os")
 
-return dev_command({
+return command({
     summary = "Format the Rust workspace and the Lua under .dev and .ci",
     long = [[
 Nightly rustfmt formats the Rust workspace, stylua formats the Lua under `.dev` and `.ci`, and each
@@ -17,7 +17,7 @@ options.]],
         local root = ctx.root
 
         -- Format the Rust sources with nightly rustfmt
-        local code = dev_os.run({ "cargo", "+nightly", "fmt" }, { cwd = root })
+        local code = os.run({ "cargo", "+nightly", "fmt" }, { cwd = root })
         if code ~= 0 then
             return code or 1
         end
@@ -27,7 +27,7 @@ options.]],
         local dev_lua = run:dev_lua()
         if #dev_lua > 0 then
             local argv = lintset.with_files({ "stylua", "--config-path", "stylua.toml" }, dev_lua)
-            code = dev_os.run(argv, { cwd = root })
+            code = os.run(argv, { cwd = root })
             if code ~= 0 then
                 return code or 1
             end
@@ -37,7 +37,7 @@ options.]],
         for _, file in ipairs(run:files({ "*.rs" })) do
             local ok, err = lintset.fix_comment_periods(root, file)
             if not ok then
-                dev_command.die(tostring(err))
+                command.die(tostring(err))
             end
         end
 

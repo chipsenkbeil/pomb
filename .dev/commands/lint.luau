@@ -1,6 +1,6 @@
 --!strict
-local dev_command = require("@dev/command")
-local dev_os = require("@dev/os")
+local command = require("@dev/command")
+local os = require("@dev/os")
 local fs = require("@dev/fs")
 local lintset = require("@dev/lintset")
 
@@ -90,7 +90,7 @@ local function pattern(name: string, regex: string, message: string)
 end
 
 local function yq(...: string): string
-    local out = dev_os.capture({ "yq", ... }, { cwd = root })
+    local out = os.capture({ "yq", ... }, { cwd = root })
     return (out:gsub("\n+$", ""))
 end
 
@@ -303,7 +303,7 @@ end
 
 local function check_rust_tools()
     -- Check formatting with nightly rustfmt, or note that it is missing
-    local nightly = dev_os.run(
+    local nightly = os.run(
         { "cargo", "+nightly", "fmt", "--version" },
         { cwd = root, stdout = "null", stderr = "null" }
     )
@@ -366,7 +366,7 @@ local function check_rust_tools()
     -- Check the dependencies with cargo deny, offline when the environment says so
     if lint:have("cargo-deny", "cargo install cargo-deny --locked", "cargo deny") then
         local argv = { "cargo", "deny" }
-        if dev_os.getenv("CARGO_NET_OFFLINE") == "true" then
+        if os.getenv("CARGO_NET_OFFLINE") == "true" then
             argv[#argv + 1] = "--offline"
         end
         for _, word in ipairs({ "check", "-W", "unmaintained" }) do
@@ -447,7 +447,7 @@ local function check_sources()
     end
 end
 
-return dev_command({
+return command({
     summary = "Lint the Rust workspace",
     long = LONG,
     group = "Check your work",

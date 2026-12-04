@@ -62,7 +62,8 @@ fn test_join_checked() {
 ### T-X3. Take names another system owns from shared constants
 
 Test code takes names another system owns, such as roles, routes or board column
-names, from shared constants, never literals.
+names, from shared constants, never literals. This is `coding` C-X18 applied to
+tests.
 
 Review
 

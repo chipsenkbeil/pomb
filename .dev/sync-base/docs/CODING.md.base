@@ -370,13 +370,36 @@ return Err(BoardError::Disabled);
 return Err("is not enabled".into());
 ```
 
+### C-X18. Take a name another system owns from a shared constant in any code
+
+A literal copy of a role, route or board column name drifts from the system that
+owns it and keeps compiling against a stale value. The rule is `testing` T-X3
+widened from test code to all code. A name the program registers itself is C-X5.
+
+Review
+
+```rust
+// Good
+if user.role == Role::ADMIN {
+
+// Bad
+if user.role == "admin" {
+```
+
 ## Rust
 
-### C-R1. Give a library its own error type, and a binary `anyhow`
+### C-R1. Give a library its own error type, and binary code `anyhow`
 
 A library returns a std error type when it is the only failure, or an enum with
 `Display` and `Error` written by hand. Deriving them with `derive_more` is
-allowed, and `anyhow` and `thiserror` never appear in library code.
+allowed. Library code never uses `anyhow`, even in a lib+bin crate, and never
+uses `thiserror`.
+
+Binary code is `main.rs` and the modules only it declares. It returns
+`anyhow::Result` with `.context()`, and may skip `anyhow` only while no error
+needs context or merging. Binary code that branches on an error keeps a typed
+error or downcasts. A lib+bin crate may list `anyhow` in its manifest, so the
+finding is `anyhow` use in library code, not the manifest entry.
 
 Lint: `lint.luau` thiserror for a direct `thiserror` dependency. `anyhow` is
 Review.
