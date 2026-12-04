@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC';
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
 var start = src.indexOf('  var CalendarPage = (function () {');
 var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
@@ -269,6 +270,28 @@ const scheduleChecks = async () => {
   await setRepeats(false);
 };
 
+const offsetChecks = async () => {
+  await changeFirstDay('0');
+  await setRepeats(true);
+  const weekly = task('o', { due_at: '2026-10-12T23:30:00-05:00', due_repeat: schedule(REPEAT_KIND.WEEKLY, { weekdays: ['mon'] }) });
+  check('calendar_repeat_should_place_instances_on_the_due_offset_day: a weekly Monday repeat due at 23:30 in -05:00 shows on Tuesdays in UTC',
+    chipCells((await openCalendar([weekly])).html, 'o'), [35, [16, 23, 30]]);
+  const monthly = task('n', { due_at: '2026-07-31T23:30:00-05:00', due_repeat: schedule(REPEAT_KIND.MONTHLY) });
+  check('calendar_repeat_should_place_instances_on_the_due_offset_day: a monthly repeat due on the 31st holds each instance on its offset day',
+    chipCells((await openCalendar([monthly])).html, 'n'), [35, [4]]);
+  check('calendar_repeat_should_place_instances_on_the_due_offset_day: the 31 October and 30 November instances show on the next day in UTC',
+    chipCells(await stepMonths(1), 'n'), [35, [0, 30]]);
+  const ended = task('e', { due_at: '2026-10-12T23:30:00-05:00', due_repeat: schedule(REPEAT_KIND.WEEKLY, { weekdays: ['mon'], end_date: '2026-10-19' }) });
+  check('calendar_repeat_should_place_instances_on_the_due_offset_day: an end date counts in the due offset',
+    chipCells((await openCalendar([ended])).html, 'e'), [35, [16, 23]]);
+  process.env.TZ = 'Etc/GMT+5';
+  const east = task('x', { due_at: '2026-10-12T01:00:00+02:00', due_repeat: schedule(REPEAT_KIND.WEEKLY, { weekdays: ['mon'] }) });
+  check('calendar_repeat_should_place_instances_on_the_due_offset_day: a viewer in -05:00 sees a Monday 01:00 +02:00 repeat on Sundays',
+    chipCells((await openCalendar([east])).html, 'x'), [35, [14, 21, 28]]);
+  process.env.TZ = 'UTC';
+  await setRepeats(false);
+};
+
 const weekdayChecks = async () => {
   await changeFirstDay('0');
   const sunday = (await openCalendar([])).html;
@@ -306,7 +329,7 @@ const refusalChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(offsetChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

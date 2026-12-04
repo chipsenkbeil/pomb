@@ -16490,11 +16490,12 @@
       return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
     }
 
+    const localDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
     function parseLocalDay(s) {
       var t = parseDueAt(s).getTime();
       if (isNaN(t)) return null;
-      var d = new Date(t);
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      return localDay(new Date(t));
     }
 
     // expand due_repeat into recurrence instances the way the server's
@@ -16515,54 +16516,90 @@
         kind: repeat.kind,
         interval: interval >= 1 ? interval : 1,
         weekdays: repeat.kind === REPEAT_KIND.WEEKLY ? days : [],
-        end: ends ? new Date(+ends[1], +ends[2] - 1, +ends[3]) : null,
+        end: ends ? Date.UTC(+ends[1], +ends[2] - 1, +ends[3]) : null,
       };
     }
 
-    function mondayOf(d) {
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7);
+    const DAY_MS = 86400000;
+
+    // A due time as its wall clock in its own offset, held in the UTC fields
+    // of a Date. A due time with no offset reads in the browser's zone.
+    const dueWall = (s) => {
+      const t = parseDueAt(s).getTime();
+      if (isNaN(t)) return null;
+      const zone = /(Z|[+-]\d{2}:\d{2})$/.exec(String(s).trim());
+      if (!zone) {
+        const d = new Date(t);
+        return {
+          wall: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(),
+            d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds())),
+          offset: null,
+        };
+      }
+      const parts = /^([+-])(\d{2}):(\d{2})$/.exec(zone[1]);
+      const offset = parts ? (parts[1] === '-' ? -1 : 1) * (+parts[2] * 60 + +parts[3]) * 60000 : 0;
+      return { wall: new Date(t + offset), offset };
+    };
+
+    const wallInstant = (wall, offset) => (offset !== null
+      ? new Date(wall.getTime() - offset)
+      : new Date(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate(),
+        wall.getUTCHours(), wall.getUTCMinutes(), wall.getUTCSeconds(), wall.getUTCMilliseconds()));
+
+    const wallDay = (wall) => Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate());
+
+    function mondayOf(day) {
+      return day - ((new Date(day).getUTCDay() + 6) % 7) * DAY_MS;
     }
 
     function addMonthsClamped(d, n) {
-      var day = d.getDate();
-      var r = new Date(d.getFullYear(), d.getMonth() + n, 1,
-        d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
-      var last = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
-      r.setDate(Math.min(day, last));
+      const day = d.getUTCDate();
+      const r = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1,
+        d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
+      const last = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + 1, 0)).getUTCDate();
+      r.setUTCDate(Math.min(day, last));
       return r;
     }
 
-    function instanceAt(dueDay, cadence, n) {
-      if (cadence === 'daily') { const a = new Date(dueDay.getTime()); a.setDate(a.getDate() + n); return a; }
-      if (cadence === 'weekly') { const w = new Date(dueDay.getTime()); w.setDate(w.getDate() + 7 * n); return w; }
-      if (cadence === 'monthly') return addMonthsClamped(dueDay, n);
-      if (cadence === 'yearly') return addMonthsClamped(dueDay, 12 * n);
-      return new Date(dueDay.getTime());
+    function instanceAt(wall, cadence, n) {
+      const stepped = (days) => new Date(wall.getTime() + days * DAY_MS);
+      if (cadence === REPEAT_KIND.DAILY) return stepped(n);
+      if (cadence === REPEAT_KIND.WEEKLY) return stepped(7 * n);
+      if (cadence === REPEAT_KIND.MONTHLY) return addMonthsClamped(wall, n);
+      if (cadence === REPEAT_KIND.YEARLY) return addMonthsClamped(wall, 12 * n);
+      return new Date(wall.getTime());
     }
 
-    // Recurrence instances of a due day within [start, end], exclusive of
-    // the original day (rendered separately). Capped so pathological input
-    // can't spin forever.
-    function repeatInstances(dueDay, repeat, start, end) {
+    // Recurrence instances of a due time within [start, end], exclusive of
+    // the original day. Capped so pathological input can't spin forever.
+    function repeatInstances(dueAt, repeat, start, end) {
       const schedule = parseRepeat(repeat);
-      if (!schedule) return [];
-      const last = schedule.end && schedule.end < end ? schedule.end : end;
+      const due = schedule && dueWall(dueAt);
+      if (!due) return [];
+      const reach = wallDay(new Date(end.getTime() + 2 * DAY_MS));
+      const last = schedule.end !== null && schedule.end < reach ? schedule.end : reach;
       const out = [];
+      const place = (wall) => {
+        const day = localDay(wallInstant(wall, due.offset));
+        if (day >= start) out.push(day);
+      };
       if (schedule.weekdays.length) {
-        const firstWeek = mondayOf(dueDay).getTime();
+        const first = wallDay(due.wall);
+        const firstWeek = mondayOf(first);
         for (let j = 1; j <= 400 * 7; j++) {
-          const day = new Date(dueDay.getFullYear(), dueDay.getMonth(), dueDay.getDate() + j);
+          const wall = new Date(due.wall.getTime() + j * DAY_MS);
+          const day = wallDay(wall);
           if (day > last) break;
-          const weeks = Math.round((mondayOf(day).getTime() - firstWeek) / (7 * 86400000));
-          if (weeks % schedule.interval !== 0 || schedule.weekdays.indexOf(day.getDay()) < 0) continue;
-          if (day >= start) out.push(day);
+          const weeks = Math.round((mondayOf(day) - firstWeek) / (7 * DAY_MS));
+          if (weeks % schedule.interval !== 0 || schedule.weekdays.indexOf(wall.getUTCDay()) < 0) continue;
+          place(wall);
         }
         return out;
       }
       for (let i = 0; i < 400; i++) {
-        const d = instanceAt(dueDay, schedule.kind, (i + 1) * schedule.interval);
-        if (d > last) break;
-        if (d >= start) out.push(new Date(d.getTime()));
+        const wall = instanceAt(due.wall, schedule.kind, (i + 1) * schedule.interval);
+        if (wallDay(wall) > last) break;
+        place(wall);
       }
       return out;
     }
@@ -16686,7 +16723,7 @@
         if (!day) return;
         addChip(t, day);
         if (!repeats) return;
-        var instances = repeatInstances(day, t.due_repeat, start, end);
+        var instances = repeatInstances(t.due_at, t.due_repeat, start, end);
         for (var i = 0; i < instances.length; i++) addChip(t, instances[i]);
       });
       return { byDay: byDay, shown: shown };
