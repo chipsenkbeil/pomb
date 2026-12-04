@@ -178,6 +178,17 @@ impl ColumnRules {
         changed
     }
 
+    /// Drops the label from the locked labels and from the labels each label move strips, and
+    /// returns whether any list changed. Entries match as [`ColumnRules::rename_label`] does, and
+    /// a prefix pattern ending in `*` stays as written.
+    pub fn remove_label(&mut self, label: &str, fold_case: bool) -> bool {
+        let mut changed = remove_in(&mut self.locked_labels, label, fold_case);
+        for rule in &mut self.label_moves {
+            changed |= remove_in(&mut rule.strip, label, fold_case);
+        }
+        changed
+    }
+
     /// Returns the labels of `labels` that a move from column `from` to column `to` strips, in
     /// their order. `to_is_done` says whether the board marks `to` as a Done column. A rule that
     /// lists no `from` applies to any column the task leaves, and a rule applies to the column it
@@ -528,6 +539,22 @@ fn clean_list(name: &str, items: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("{name} holds at most {MAX_ITEMS} entries"));
     }
     Ok(clean)
+}
+
+/// Drops each entry of `list` that names `label` and returns whether the list changed.
+fn remove_in(list: &mut Vec<String>, label: &str, fold_case: bool) -> bool {
+    let key = |label: &str| label.trim().to_lowercase();
+    let names_label = |entry: &String| {
+        !entry.trim().ends_with('*')
+            && if fold_case {
+                key(entry) == key(label)
+            } else {
+                entry.trim() == label.trim()
+            }
+    };
+    let before = list.len();
+    list.retain(|entry| !names_label(entry));
+    list.len() != before
 }
 
 /// Replaces each entry of `list` that names `old` with `new`, dropping a replacement that
@@ -963,6 +990,35 @@ mod tests {
             };
             assert!(rules.rename_label("old", "new", false));
             assert_eq!(rules.locked_labels, labels(&["new"]));
+        }
+
+        #[test]
+        fn should_drop_a_lock_and_a_strip_and_leave_a_prefix_pattern() {
+            let mut rules = ColumnRules {
+                locked_labels: labels(&[" Hold ", "other"]),
+                label_moves: vec![LabelMove {
+                    into_done: true,
+                    strip: labels(&["hold", "hold*", "keep"]),
+                    ..LabelMove::default()
+                }],
+                ..ColumnRules::default()
+            };
+            assert!(rules.remove_label("hold", true));
+            assert_eq!(rules.locked_labels, labels(&["other"]));
+            assert_eq!(rules.label_moves[0].strip, labels(&["hold*", "keep"]));
+            assert!(!rules.remove_label("hold", true));
+        }
+
+        #[test]
+        fn should_keep_another_spelling_of_a_removed_label_unless_it_folds_case() {
+            let mut rules = ColumnRules {
+                locked_labels: labels(&["Hold"]),
+                ..ColumnRules::default()
+            };
+            assert!(!rules.remove_label("hold", false));
+            assert_eq!(rules.locked_labels, labels(&["Hold"]));
+            assert!(rules.remove_label("hold", true));
+            assert!(rules.locked_labels.is_empty());
         }
 
         #[test]

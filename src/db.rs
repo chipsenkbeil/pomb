@@ -78,7 +78,9 @@ use self::activity::Activity;
 pub use self::agents::{AgentRoleNameTaken, StandardRoles};
 use self::agents::{txn_remove_grants_of_board, txn_seed_standard_roles};
 pub use self::bin::{PurgeOutcome, RestoreOutcome};
-use self::bin::{txn_bin_labels, txn_remove_board_bin, txn_rename_bin_labels};
+use self::bin::{
+    txn_bin_labels, txn_remove_bin_label, txn_remove_board_bin, txn_rename_bin_labels,
+};
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;
@@ -124,7 +126,7 @@ use crate::auth::{
 use crate::backup::Backups;
 use crate::disk::{DiskGuard, MIB};
 use crate::egress::Egress;
-use crate::labels::{CONFIG_KEY, LabelSettings};
+use crate::labels::{CONFIG_KEY, LabelSettings, MAX_ADDED};
 use crate::layouts::{LAYOUTS, Layout};
 use crate::limit::{Limits, TrustProxy};
 use crate::models::{
@@ -4437,7 +4439,14 @@ fn rename_label(labels: &mut Vec<String>, old: &str, new: &str) -> bool {
     true
 }
 
-/// The rows of one board that store a label name, read for a rename.
+/// Drops every copy of `label` from `labels` and returns whether `labels` held it.
+fn remove_label(labels: &mut Vec<String>, label: &str) -> bool {
+    let before = labels.len();
+    labels.retain(|held| held != label);
+    labels.len() != before
+}
+
+/// The rows of one board that store a label name, read for a rename or a delete.
 struct LabelHolders {
     /// Every task of the board.
     tasks: Vec<TaskRow>,
@@ -4510,6 +4519,15 @@ pub enum LabelRename {
     Renamed,
     Missing,
     Taken,
+}
+
+/// What adding a board label did.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LabelAdd {
+    Added,
+    Missing,
+    Taken,
+    Full,
 }
 
 /// An hour estimate rounded to two decimals to avoid float noise.
@@ -13129,6 +13147,119 @@ impl Db {
         txn_store_board(&txn, &board, OverQuota::Allow).context("Failed to store the board")?;
         txn.commit().context("Failed to commit the label rename")?;
         Ok(LabelRename::Renamed)
+    }
+
+    /// Adds the label `label` to the added labels of board `board_id` in one write transaction.
+    ///
+    /// Nothing is written when the board already carries the label ([`LabelAdd::Taken`]) or keeps
+    /// [`MAX_ADDED`] added labels ([`LabelAdd::Full`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn add_board_label(&self, board_id: &str, label: &str) -> DbResult<LabelAdd> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the label add")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
+            return Ok(LabelAdd::Missing);
+        };
+        let holders =
+            txn_label_holders(&txn, board_id).context("Failed to read the label holders")?;
+        let mut settings = LabelSettings::from_config(&board.config_json);
+        if holders.carries(&settings, label) {
+            return Ok(LabelAdd::Taken);
+        }
+        if settings.added.len() >= MAX_ADDED {
+            return Ok(LabelAdd::Full);
+        }
+        settings.added.push(label.to_string());
+        let mut bag: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&board.config_json).unwrap_or_default();
+        bag.insert(CONFIG_KEY.to_string(), settings.to_config_value());
+        board.config_json =
+            serde_json::to_string(&bag).context("Failed to write the board config")?;
+        txn_store_board(&txn, &board, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit().context("Failed to commit the label add")?;
+        Ok(LabelAdd::Added)
+    }
+
+    /// Deletes the label `label` from board `board_id` in one write transaction: from every task
+    /// of the board, from the recycle bin and the time entries of both, from the board's
+    /// highlights and added labels, and from the locked labels and label move rules of its column
+    /// rules. Returns false, writing nothing, when the board does not carry the label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn delete_board_label(
+        &self,
+        board_id: &str,
+        label: &str,
+        actor: Actor<'_>,
+    ) -> DbResult<bool> {
+        // Open the write and read the board
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the label delete")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
+            return Ok(false);
+        };
+
+        // Refuse a label the board lacks
+        let mut holders =
+            txn_label_holders(&txn, board_id).context("Failed to read the label holders")?;
+        let mut settings = LabelSettings::from_config(&board.config_json);
+        if !holders.carries(&settings, label) {
+            return Ok(false);
+        }
+
+        // Drop the label from the board's tasks and time entries
+        let fold_case = !holders.spells_otherwise(label);
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+            for task in &mut holders.tasks {
+                if remove_label(&mut task.labels, label) {
+                    task.updated_at = Some(now.clone());
+                    txn_store_task(&txn, &mut table, task, OverQuota::Allow, actor)
+                        .context("Failed to store a relabelled task")?;
+                }
+            }
+        }
+        for entry in &mut holders.entries {
+            if remove_label(&mut entry.labels, label) {
+                txn_store_entry(&txn, entry, OverQuota::Allow)
+                    .context("Failed to store a relabelled time entry")?;
+            }
+        }
+        txn_remove_bin_label(&txn, board_id, label)
+            .context("Failed to drop the label from the bin")?;
+
+        // Drop it from the board's label settings and column rules
+        let mut bag: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&board.config_json).unwrap_or_default();
+        if settings.remove(label) {
+            bag.insert(CONFIG_KEY.to_string(), settings.to_config_value());
+        }
+        let mut column_rules = rules::ColumnRules::from_config(&board.config_json);
+        if column_rules.remove_label(label, fold_case) {
+            bag.insert(
+                rules::CONFIG_KEY.to_string(),
+                column_rules.to_config_value(),
+            );
+        }
+        board.config_json =
+            serde_json::to_string(&bag).context("Failed to write the board config")?;
+        txn_store_board(&txn, &board, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit().context("Failed to commit the label delete")?;
+        Ok(true)
     }
 
     /// Deletes a time entry and writes a `time_deleted` event on its task, if the task exists, in

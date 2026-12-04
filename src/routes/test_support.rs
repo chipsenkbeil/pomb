@@ -1642,6 +1642,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
             json!({"name": "Renamed"})
         }
         (&Method::PATCH, "/api/boards/:id/colors/:color_id") => json!({"label": "Renamed"}),
+        (&Method::POST, "/api/boards/:id/labels") => json!({"name": "created-label"}),
         (&Method::PATCH, "/api/boards/:id/labels/:label") => json!({"name": "renamed-label"}),
         (&Method::POST, "/api/boards/:id/colors/copy-from") => {
             json!({"source_board_id": body_ids.board2})

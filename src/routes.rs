@@ -76,20 +76,20 @@ use crate::db::{
     CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DevicePoll,
     DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, FeedAdd, FencedWrite,
     FieldCreateOutcome, FirstPasskeyOutcome, GrabRequest, InboundColumnMissing, Incoming,
-    InstanceDb, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads,
-    LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
-    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard,
-    OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
-    PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
-    QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked,
-    RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused,
-    SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
-    SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
-    TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch,
-    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
-    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
-    release_for_owner, round_estimate,
+    InstanceDb, LabelAdd, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
+    LinkReads, LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_EVENTS_PER_BOARD,
+    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
+    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted,
+    OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome,
+    PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome,
+    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome,
+    RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb,
+    SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
+    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
+    UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused, carry_fields,
+    clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
+    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -221,8 +221,14 @@ pub fn router(state: AppState) -> Router {
 
     // Task extras: labels, comments, attachments, history
     let router = router
-        .route("/api/boards/:id/labels", get(list_board_labels))
-        .route("/api/boards/:id/labels/:label", patch(rename_board_label))
+        .route(
+            "/api/boards/:id/labels",
+            get(list_board_labels).post(create_board_label),
+        )
+        .route(
+            "/api/boards/:id/labels/:label",
+            patch(rename_board_label).delete(delete_board_label),
+        )
         .route("/api/boards/:id/events/wait", get(wait_for_board_events))
         .route(
             "/api/tasks/:id/comments",
@@ -1147,11 +1153,18 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::Grows,
         ),
         (Method::GET, "/api/boards/:id/labels", Rc::Board, Wr::No),
+        (Method::POST, "/api/boards/:id/labels", Rc::Board, Wr::Grows),
         (
             Method::PATCH,
             "/api/boards/:id/labels/:label",
             Rc::Board,
             Wr::Grows,
+        ),
+        (
+            Method::DELETE,
+            "/api/boards/:id/labels/:label",
+            Rc::Board,
+            Wr::Exempt,
         ),
         (
             Method::GET,
@@ -25285,6 +25298,125 @@ async fn update_label_settings(
     Ok(Json(stored))
 }
 
+/// Reports whether `label` is `needs:human`, `needs:lead` or `needs:planner`, which Pomb reads
+/// itself, ignoring case and surrounding space.
+fn is_system_label(label: &str) -> bool {
+    let label = label.trim().to_lowercase();
+    label == NEEDS_HUMAN_LABEL
+        || [EscalationTier::Lead, EscalationTier::Planner]
+            .iter()
+            .any(|tier| tier.label() == label)
+}
+
+/// The body of `POST /api/boards/{id}/labels` and its reply.
+#[derive(Deserialize, serde::Serialize, ToSchema)]
+struct CreateLabelInput {
+    /// The new label, trimmed, at most 50 characters.
+    name: String,
+}
+
+/// Adds a label to the board before any task carries it, so the filter and the label picker offer
+/// it. The label joins the board's added labels, at most 100 of them. A name the board already
+/// uses is refused, and so are `needs:human`, `needs:lead` and `needs:planner`, which Pomb itself
+/// reads. Needs `labels.manage`, which the lead and admin presets hold.
+#[utoipa::path(
+    post,
+    path = "/api/boards/{id}/labels",
+    operation_id = "create_board_label",
+    tag = "Boards",
+    params(("id" = String, Path, description = "Board id")),
+    request_body = CreateLabelInput,
+    responses(
+        (status = 200, description = "The label as stored", body = CreateLabelInput),
+        (status = 400, description = "An empty name, a name over 50 characters, a name the board already uses, `needs:human`, `needs:lead` or `needs:planner`, or a board that already keeps 100 added labels"),
+        (status = 404, description = "Board not found"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn create_board_label(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<CreateLabelInput>, AppError> {
+    let board = found(account.board(&id), "board not found")?;
+    let input: CreateLabelInput = parse_body(&headers, body).await?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name must not be empty"));
+    }
+    TextCap::LABEL.check(name)?;
+    if is_system_label(name) {
+        return Err(AppError::bad_request(
+            "the needs:human, needs:lead and needs:planner labels cannot be created",
+        ));
+    }
+    match account
+        .add_board_label(&board, name)
+        .map_err(AppError::from)?
+    {
+        LabelAdd::Added => Ok(Json(CreateLabelInput {
+            name: name.to_string(),
+        })),
+        LabelAdd::Missing => Err(AppError::not_found("board not found")),
+        LabelAdd::Taken => Err(AppError::bad_request("the board already has that label")),
+        LabelAdd::Full => Err(AppError::bad_request(format!(
+            "the board already keeps {} added labels",
+            labels::MAX_ADDED
+        ))),
+    }
+}
+
+/// Deletes a label from the board everywhere it is stored: from every task, the recycle bin and
+/// the time entries of both, from the highlights and the added labels, and from the locked labels
+/// and label move rules of the column rules. The label in the path is URL-encoded. `needs:human`,
+/// `needs:lead` and `needs:planner`, which Pomb itself reads, are refused. A label the column
+/// rules lock is refused unless the token holds `tasks.edit_locked`, since the delete would unlock
+/// its cards. Needs `labels.manage`, which the lead and admin presets hold.
+#[utoipa::path(
+    delete,
+    path = "/api/boards/{id}/labels/{label}",
+    operation_id = "delete_board_label",
+    tag = "Boards",
+    params(
+        ("id" = String, Path, description = "Board id"),
+        ("label" = String, Path, description = "The label to delete, URL-encoded"),
+    ),
+    responses(
+        (status = 200, description = "Label deleted"),
+        (status = 400, description = "`needs:human`, `needs:lead` or `needs:planner` as the label"),
+        (status = 403, description = "`card_locked`: the column rules lock the label and the token lacks `tasks.edit_locked`"),
+        (status = 404, description = "Board not found, or no label of that name on it"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn delete_board_label(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path((id, label)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let board = found(account.board(&id), "board not found")?;
+    if is_system_label(&label) {
+        return Err(AppError::bad_request(
+            "the needs:human, needs:lead and needs:planner labels cannot be deleted",
+        ));
+    }
+    if !user.has(Permission::TasksEditLocked)
+        && board_rules(&account, &id)?.locks(std::slice::from_ref(&label))
+    {
+        return Err(card_locked());
+    }
+    if account
+        .delete_board_label(&board, label.trim(), user.actor())
+        .map_err(AppError::from)?
+    {
+        Ok(StatusCode::OK)
+    } else {
+        Err(AppError::not_found("label not found"))
+    }
+}
+
 /// The body of `PATCH /api/boards/{id}/labels/{label}` and its reply.
 #[derive(Deserialize, serde::Serialize, ToSchema)]
 struct RenameLabelInput {
@@ -25328,14 +25460,7 @@ async fn rename_board_label(
         return Err(AppError::bad_request("name must not be empty"));
     }
     TextCap::LABEL.check(name)?;
-    let reserved = |label: &str| {
-        let label = label.trim().to_lowercase();
-        label == NEEDS_HUMAN_LABEL
-            || [EscalationTier::Lead, EscalationTier::Planner]
-                .iter()
-                .any(|tier| tier.label() == label)
-    };
-    if reserved(&label) || reserved(name) {
+    if is_system_label(&label) || is_system_label(name) {
         return Err(AppError::bad_request(
             "the needs:human, needs:lead and needs:planner labels cannot be renamed or taken as a new name",
         ));
@@ -32908,7 +33033,9 @@ them, which the Backups section of the settings page calls after a confirmation.
         delete_subtask,
         convert_subtask,
         list_board_labels,
+        create_board_label,
         rename_board_label,
+        delete_board_label,
         wait_for_board_events,
         create_comment,
         list_comments,

@@ -92,6 +92,15 @@ impl LabelSettings {
         changed
     }
 
+    /// Drops the label from the highlights and the added labels and returns whether either held
+    /// it.
+    pub fn remove(&mut self, label: &str) -> bool {
+        let before = self.highlights.len() + self.added.len();
+        self.highlights.retain(|highlight| highlight.label != label);
+        self.added.retain(|added| added != label);
+        self.highlights.len() + self.added.len() != before
+    }
+
     /// Returns the settings cleaned up: every label trimmed and deduplicated, every color
     /// lowercase, and a highlighted label dropped from the added ones.
     ///
@@ -220,6 +229,20 @@ mod tests {
         assert!(!settings.rename("b", "d"));
         assert!(settings.holds("c"));
         assert!(!settings.holds("b"));
+    }
+
+    #[test]
+    fn remove_should_drop_a_highlight_and_an_added_label_and_report_a_miss() {
+        let mut settings = LabelSettings {
+            highlights: vec![highlight("a", "#000000"), highlight("b", "#111111")],
+            show_all: true,
+            added: vec!["x".to_string(), "b".to_string()],
+        };
+        assert!(settings.remove("b"));
+        assert_eq!(settings.highlights, vec![highlight("a", "#000000")]);
+        assert_eq!(settings.added, vec!["x"]);
+        assert!(!settings.remove("b"));
+        assert!(settings.show_all);
     }
 
     #[test]

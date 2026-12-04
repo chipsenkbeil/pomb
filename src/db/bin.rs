@@ -9,10 +9,10 @@ use super::{
     DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
     TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before,
     blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove,
-    parent_chain_reaches, push_column_event, push_event, read_in, read_one, rename_label, task_in,
-    task_owner_in, txn_board_accounts, txn_board_task_count, txn_clear_timer_if, txn_limit_mode,
-    txn_mmap_get, txn_read_one, txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal,
-    unlink_deleted_tasks, write_one,
+    parent_chain_reaches, push_column_event, push_event, read_in, read_one, remove_label,
+    rename_label, task_in, task_owner_in, txn_board_accounts, txn_board_task_count,
+    txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one, txn_refuse_board_over_quota,
+    txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
@@ -131,6 +131,35 @@ pub(crate) fn txn_rename_bin_labels(
         let mut changed = rename_label(&mut row.task.labels, old, new);
         for entry in &mut row.entries {
             changed |= rename_label(&mut entry.labels, old, new);
+        }
+        if changed {
+            let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
+            txn_count_usage(txn, &row.account_id, bytes, held)
+                .context("Failed to count the bin usage")?;
+            write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
+        }
+    }
+    Ok(())
+}
+
+/// Drops the label `label` from the tasks in the recycle bin of `board_id` and from their time
+/// entries, and counts the change in size against the owner of each.
+pub(crate) fn txn_remove_bin_label(
+    txn: &WriteTransaction,
+    board_id: &str,
+    label: &str,
+) -> DbResult<()> {
+    let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
+    for task_id in ids {
+        let Some(mut row) =
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?
+        else {
+            continue;
+        };
+        let held = bin_bytes(&row).context("Failed to size a binned task")?;
+        let mut changed = remove_label(&mut row.task.labels, label);
+        for entry in &mut row.entries {
+            changed |= remove_label(&mut entry.labels, label);
         }
         if changed {
             let bytes = bin_bytes(&row).context("Failed to size a binned task")?;

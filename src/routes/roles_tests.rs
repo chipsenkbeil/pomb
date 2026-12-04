@@ -1692,7 +1692,19 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 200, 200],
     ),
     (
+        Method::POST,
+        "/api/boards/:id/labels",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
         Method::PATCH,
+        "/api/boards/:id/labels/:label",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
+        Method::DELETE,
         "/api/boards/:id/labels/:label",
         BoardRole::Owner,
         [200, 403, 403],

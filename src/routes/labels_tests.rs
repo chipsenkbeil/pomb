@@ -479,6 +479,26 @@ impl Fixture {
             .await
     }
 
+    fn labels_uri(&self) -> String {
+        format!("/api/boards/{}/labels", self.board)
+    }
+
+    async fn create(&self, who: Who<'_>, name: &str) -> (StatusCode, String) {
+        self.call(who, "POST", &self.labels_uri(), Some(json!({"name": name})))
+            .await
+    }
+
+    async fn delete(&self, who: Who<'_>, label: &str) -> (StatusCode, String) {
+        let uri = format!("{}/{label}", self.labels_uri());
+        self.call(who, "DELETE", &uri, None).await
+    }
+
+    async fn updated_at_of(&self, task: &str) -> Value {
+        self.json_ok("GET", &format!("/api/tasks/{task}"), None)
+            .await["updated_at"]
+            .clone()
+    }
+
     async fn json_ok(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
         let (status, text) = self.call(Who::Session, method, uri, body).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {text}");
@@ -678,4 +698,210 @@ async fn board_label_rename_should_refuse_a_system_label() {
         assert!(text.contains("cannot be renamed"), "{text}");
         assert_eq!(fx.labels_of(&task).await, before, "{label} {name}");
     }
+}
+
+#[tokio::test]
+async fn board_label_create_should_list_it_before_any_task_uses_it() {
+    let fx = Fixture::new();
+    fx.task_with(&["used"]).await;
+    let (status, text) = fx.create(Who::Session, " idea ").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(parse(&text), json!({"name": "idea"}));
+    let listed = fx.json_ok("GET", &fx.labels_uri(), None).await;
+    assert_eq!(listed, json!(["idea", "used"]));
+    let stored = fx.json_ok("GET", &fx.settings_uri(), None).await;
+    assert_eq!(stored["added"], json!(["idea"]));
+
+    // Refuse a name the board knows, an empty one and an over-long one
+    for name in ["idea", "used", "  ", &"x".repeat(51)] {
+        let (status, text) = fx.create(Who::Session, name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+    }
+    let listed = fx.json_ok("GET", &fx.labels_uri(), None).await;
+    assert_eq!(listed, json!(["idea", "used"]));
+}
+
+#[tokio::test]
+async fn board_label_create_should_refuse_a_label_past_the_added_limit_and_a_system_label() {
+    let fx = Fixture::new();
+
+    // Fill the board to one below the limit and take the last slot
+    let added: Vec<String> = (0..99).map(|n| format!("label-{n}")).collect();
+    assert_eq!(
+        fx.put(Who::Session, json!({"added": added})).await.0,
+        StatusCode::OK
+    );
+    let (status, text) = fx.create(Who::Session, &"x".repeat(50)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Refuse one past the limit and a system label
+    let (status, text) = fx.create(Who::Session, "one-more").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    for name in ["needs:human", " Needs:Lead ", "needs:planner"] {
+        let (status, text) = fx.create(Who::Session, name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+    }
+    let stored = fx.json_ok("GET", &fx.settings_uri(), None).await;
+    assert_eq!(stored["added"].as_array().map(Vec::len), Some(100));
+}
+
+#[tokio::test]
+async fn board_label_delete_should_clear_tasks_and_settings() {
+    let fx = Fixture::new();
+
+    // Seed the label on tasks, a time entry, the bin, the settings, the rules and another board
+    let first = fx.task_with(&["area:api", "keep"]).await;
+    let second = fx.task_with(&["keep"]).await;
+    let binned = fx.task_with(&["area:api", "keep"]).await;
+    let time = json!({"minutes": 5, "labels": ["area:api", "keep"]});
+    fx.json_ok("POST", &format!("/api/tasks/{first}/time"), Some(time))
+        .await;
+    fx.json_ok("DELETE", &format!("/api/tasks/{binned}"), None)
+        .await;
+    let body = json!({"column_id": fx.other_column, "name": "Elsewhere", "labels": ["area:api"]});
+    let (status, text) = fx
+        .call(Who::Session, "POST", "/api/tasks", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let other = parse(&text)["id"].as_str().expect("task id").to_string();
+    let settings = json!({
+        "highlights": [{"label": "area:api", "color": "#b8461f"}],
+        "added": ["idea", "area:api"],
+    });
+    assert_eq!(fx.put(Who::Session, settings).await.0, StatusCode::OK);
+    let rules = json!({
+        "locked_labels": ["area:api", "keep"],
+        "label_moves": [{"into_done": true, "strip": ["area:api", "needs:*"]}],
+    });
+    let rules_uri = format!("/api/boards/{}/rules", fx.board);
+    fx.json_ok("PUT", &rules_uri, Some(rules)).await;
+
+    // Delete a used label and an added one
+    let first_stamp = fx.updated_at_of(&first).await;
+    let second_stamp = fx.updated_at_of(&second).await;
+    assert!(first_stamp.is_string(), "{first_stamp}");
+    let (status, text) = fx.delete(Who::Session, "area%3Aapi").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = fx.delete(Who::Session, "idea").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Read every place the label lived and find it gone
+    assert_eq!(fx.labels_of(&first).await, json!(["keep"]));
+    assert_eq!(fx.labels_of(&second).await, json!(["keep"]));
+    assert_eq!(fx.labels_of(&other).await, json!(["area:api"]));
+    assert_ne!(fx.updated_at_of(&first).await, first_stamp);
+    assert_eq!(fx.updated_at_of(&second).await, second_stamp);
+    let entries = fx
+        .json_ok("GET", &format!("/api/tasks/{first}/time"), None)
+        .await;
+    assert_eq!(entries[0]["labels"], json!(["keep"]), "{entries}");
+    let stored = fx.json_ok("GET", &fx.settings_uri(), None).await;
+    assert_eq!(stored["highlights"], json!([]));
+    assert_eq!(stored["added"], json!([]));
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["keep"]), "{rules}");
+    assert_eq!(
+        rules["label_moves"][0]["strip"],
+        json!(["needs:*"]),
+        "{rules}"
+    );
+    fx.json_ok("POST", &format!("/api/bin/{binned}/restore"), None)
+        .await;
+    assert_eq!(fx.labels_of(&binned).await, json!(["keep"]));
+    let listed = fx.json_ok("GET", &fx.labels_uri(), None).await;
+    assert_eq!(listed, json!(["keep"]));
+
+    // A label already gone answers 404
+    let (status, text) = fx.delete(Who::Session, "area%3Aapi").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+}
+
+#[tokio::test]
+async fn board_label_routes_should_need_labels_manage() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["old"]).await;
+    for token in [&fx.work, &fx.read] {
+        let (status, text) = fx.create(Who::Token(token), "fresh").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(text.contains("labels.manage"), "{text}");
+        let (status, text) = fx.delete(Who::Token(token), "old").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(text.contains("labels.manage"), "{text}");
+    }
+    assert_eq!(fx.labels_of(&task).await, json!(["old"]));
+    let (status, text) = fx.create(Who::Token(&fx.lead), "fresh").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = fx.delete(Who::Token(&fx.lead), "old").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!([]));
+}
+
+#[tokio::test]
+async fn board_label_routes_should_hide_another_accounts_board() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["old"]).await;
+    let (status, text) = fx.create(Who::Token(&fx.stranger), "fresh").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    let (status, text) = fx.delete(Who::Token(&fx.stranger), "old").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!(["old"]));
+    let listed = fx.json_ok("GET", &fx.labels_uri(), None).await;
+    assert_eq!(listed, json!(["old"]));
+}
+
+#[tokio::test]
+async fn board_label_delete_should_refuse_a_locked_label_without_tasks_edit_locked() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["hold"]).await;
+    let rules_uri = format!("/api/boards/{}/rules", fx.board);
+    let rules = json!({"locked_labels": ["hold"]});
+    fx.json_ok("PUT", &rules_uri, Some(rules)).await;
+    let (status, text) = fx.delete(Who::Token(&fx.lead), "hold").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("card_locked"), "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!(["hold"]));
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["hold"]), "{rules}");
+    let (status, text) = fx.delete(Who::Session, "hold").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&task).await, json!([]));
+}
+
+#[tokio::test]
+async fn board_label_delete_should_keep_a_lock_while_another_spelling_of_the_label_remains() {
+    let fx = Fixture::new();
+    let upper = fx.task_with(&["Hold"]).await;
+    let lower = fx.task_with(&["hold"]).await;
+    let rules_uri = format!("/api/boards/{}/rules", fx.board);
+    fx.json_ok("PUT", &rules_uri, Some(json!({"locked_labels": ["hold"]})))
+        .await;
+    let (status, text) = fx.delete(Who::Session, "Hold").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(fx.labels_of(&upper).await, json!([]));
+    assert_eq!(fx.labels_of(&lower).await, json!(["hold"]));
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!(["hold"]), "{rules}");
+    let (status, text) = fx.delete(Who::Session, "hold").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let rules = fx.json_ok("GET", &rules_uri, None).await;
+    assert_eq!(rules["locked_labels"], json!([]), "{rules}");
+}
+
+#[tokio::test]
+async fn board_label_delete_should_refuse_a_system_label() {
+    let fx = Fixture::new();
+    let task = fx.task_with(&["needs:human", "needs:lead", "keep"]).await;
+    let settings = json!({"highlights": [{"label": "needs:human", "color": "#b8461f"}]});
+    assert_eq!(fx.put(Who::Session, settings).await.0, StatusCode::OK);
+    for label in ["needs:human", "needs%3Alead", "Needs%3APlanner"] {
+        let (status, text) = fx.delete(Who::Session, label).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {text}");
+        assert!(text.contains("cannot be deleted"), "{text}");
+    }
+    assert_eq!(
+        fx.labels_of(&task).await,
+        json!(["needs:human", "needs:lead", "keep"])
+    );
+    let stored = fx.json_ok("GET", &fx.settings_uri(), None).await;
+    assert_eq!(stored["highlights"][0]["label"], "needs:human");
 }

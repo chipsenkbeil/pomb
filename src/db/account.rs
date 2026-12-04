@@ -22,12 +22,12 @@ use super::{
     ColumnKind, ColumnMove, ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db,
     DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd,
     FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming,
-    IssuedInbound, LINKS_BY_TARGET, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
-    LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement,
-    NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove,
-    QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
-    SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
+    IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome,
+    LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion, OwnerChange,
+    OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard,
+    QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows,
+    SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
     SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
     TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
     TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WipCheck, first_board, index_in,
@@ -1371,6 +1371,30 @@ impl AccountDb {
         actor: Actor<'_>,
     ) -> DbResult<LabelRename> {
         self.db.rename_board_label(&board.row().id, old, new, actor)
+    }
+
+    /// Adds a label to the added labels of `board`, as [`Db::add_board_label`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn add_board_label(&self, board: &OwnedBoard, label: &str) -> DbResult<LabelAdd> {
+        self.db.add_board_label(&board.row().id, label)
+    }
+
+    /// Deletes a label of `board` everywhere the board stores it, as [`Db::delete_board_label`]
+    /// does, and returns false when the board carries no such label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the write fails.
+    pub fn delete_board_label(
+        &self,
+        board: &OwnedBoard,
+        label: &str,
+        actor: Actor<'_>,
+    ) -> DbResult<bool> {
+        self.db.delete_board_label(&board.row().id, label, actor)
     }
 
     /// Returns the events of `board` after cursor `after` whose kind is in `kinds`, at most
