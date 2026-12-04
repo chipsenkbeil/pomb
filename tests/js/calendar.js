@@ -46,6 +46,9 @@ const toast = (message) => {
   el.textContent = message;
   el.hidden = false;
 };
+const REPEAT_KIND = Object.freeze({
+  DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly',
+});
 var accountPrefs = { hour12: true, weekStart: 0 };
 function escapeHtml(s) { return String(s); }
 function parseDueAt(s) { return new Date(s); }
@@ -202,8 +205,11 @@ const filterChecks = async () => {
   applyFilters({});
 };
 
+const schedule = (kind, extra) =>
+  Object.assign({ kind, interval: 1, weekdays: [], end_date: null, start_column_id: null }, extra);
+
 const repeatChecks = async () => {
-  const weekly = task('w', { due_repeat: 'every week' });
+  const weekly = task('w', { due_repeat: schedule('weekly') });
   const plain = task('p');
   await setRepeats(true);
   let shown = await openCalendar([weekly, plain]);
@@ -235,16 +241,31 @@ const stepMonths = (months) => {
 const monthEndChecks = async () => {
   await changeFirstDay('0');
   await setRepeats(true);
-  const { html } = await openCalendar([task('m', { due_at: '2026-07-31T12:00:00', due_repeat: 'every month' })]);
+  const { html } = await openCalendar([task('m', { due_at: '2026-07-31T12:00:00', due_repeat: schedule('monthly') })]);
   check('calendar_repeats_should_count_months_from_the_due_date: a monthly repeat due on the 31st sits on 31 October',
     chipCells(html, 'm'), [35, [3, 34]]);
-  const leap = task('y', { due_at: '2024-02-29T12:00:00', due_repeat: 'every year' });
+  const leap = task('y', { due_at: '2024-02-29T12:00:00', due_repeat: schedule('yearly') });
   await openCalendar([leap]);
   check('calendar_repeats_should_count_months_from_the_due_date: a yearly repeat due on 29 February sits on 28 February in a common year',
     chipCells(await stepMonths(-20), 'y'), [35, [33]]);
   await openCalendar([leap]);
   check('calendar_repeats_should_count_months_from_the_due_date: a yearly repeat due on 29 February sits on 29 February in a leap year',
     chipCells(await stepMonths(16), 'y'), [35, [30]]);
+  await setRepeats(false);
+};
+
+const scheduleChecks = async () => {
+  await changeFirstDay('0');
+  await setRepeats(true);
+  const cells = async (due_repeat) => chipCells((await openCalendar([task('s', { due_repeat })])).html, 's');
+  check('calendar_repeats_should_expand_a_schedule: a schedule expands by interval, three days apart',
+    await cells(schedule('daily', { interval: 3 })), [35, [10, 13, 16, 19, 22, 25, 28, 31, 34]]);
+  check('calendar_repeats_should_expand_a_schedule: a schedule expands by interval and weekday, in every second week',
+    await cells(schedule('weekly', { interval: 2, weekdays: ['mon', 'thu'] })), [35, [10, 11, 22, 25]]);
+  check('calendar_repeats_should_expand_a_schedule: a schedule stops at its end date',
+    await cells(schedule('daily', { end_date: '2026-10-09' })), [35, [10, 11, 12]]);
+  check('calendar_repeats_should_expand_a_schedule: text in place of a schedule expands nothing',
+    await cells('every week'), [35, [10]]);
   await setRepeats(false);
 };
 
@@ -285,7 +306,7 @@ const refusalChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

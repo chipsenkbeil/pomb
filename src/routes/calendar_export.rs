@@ -1,8 +1,8 @@
-use chrono::{DateTime, Days, FixedOffset, Months, NaiveDate, SecondsFormat};
+use chrono::{DateTime, Datelike, Days, FixedOffset, Months, NaiveDate, SecondsFormat};
 use flate2::Crc;
 
-use super::{RepeatCadence, csv_field, parse_repeat_cadence};
-use crate::models::{ColumnRow, TaskRow};
+use super::csv_field;
+use crate::models::{ColumnRow, RepeatKind, RepeatSchedule, TaskRow};
 
 /// The column titles of an export.
 const HEADER: [&str; 7] = [
@@ -116,23 +116,43 @@ impl Range {
     }
 }
 
-/// Returns the `n`th instance of `due` for `cadence`, counted from `due` so a month end holds.
+/// Returns the `n`th instance of `due` for `schedule`, counted from `due` so a month end holds.
 fn instance_of(
     due: DateTime<FixedOffset>,
-    cadence: RepeatCadence,
+    schedule: &RepeatSchedule,
     n: u32,
 ) -> Option<DateTime<FixedOffset>> {
-    match cadence {
-        RepeatCadence::Daily => due.checked_add_days(Days::new(u64::from(n))),
-        RepeatCadence::Weekly => due.checked_add_days(Days::new(7 * u64::from(n))),
-        RepeatCadence::Monthly => due.checked_add_months(Months::new(n)),
-        RepeatCadence::Yearly => due.checked_add_months(Months::new(12 * n)),
+    let steps = n.checked_mul(schedule.interval)?;
+    match schedule.kind {
+        RepeatKind::Daily => due.checked_add_days(Days::new(u64::from(steps))),
+        RepeatKind::Weekly => due.checked_add_days(Days::new(7 * u64::from(steps))),
+        RepeatKind::Monthly => due.checked_add_months(Months::new(steps)),
+        RepeatKind::Yearly => due.checked_add_months(Months::new(steps.checked_mul(12)?)),
     }
 }
 
+/// Returns the Monday of the week that holds `day`.
+#[must_use]
+fn week_start(day: NaiveDate) -> NaiveDate {
+    day - Days::new(u64::from(day.weekday().num_days_from_monday()))
+}
+
+/// Returns whether a weekly `schedule` with weekdays falls on `day`, counting weeks from the one
+/// that holds `first`.
+#[must_use]
+fn falls_on(schedule: &RepeatSchedule, first: NaiveDate, day: NaiveDate) -> bool {
+    let weeks = (week_start(day) - week_start(first)).num_days() / 7;
+    weeks % i64::from(schedule.interval) == 0
+        && schedule
+            .weekdays
+            .iter()
+            .any(|weekday| weekday.to_chrono() == day.weekday())
+}
+
 /// Returns the due dates after the first that the repeat of a task puts in `range`.
-fn repeat_dates(due_at: &str, repeat: Option<&str>, range: Range) -> Vec<String> {
-    let Some(cadence) = parse_repeat_cadence(repeat) else {
+#[must_use]
+fn repeat_dates(due_at: &str, repeat: Option<&RepeatSchedule>, range: Range) -> Vec<String> {
+    let Some(schedule) = repeat else {
         return Vec::new();
     };
     let Ok(due) = DateTime::parse_from_rfc3339(due_at) else {
@@ -142,14 +162,27 @@ fn repeat_dates(due_at: &str, repeat: Option<&str>, range: Range) -> Vec<String>
         due.date_naive()
             .checked_add_days(Days::new(OPEN_RANGE_DAYS))
     });
+    let last = match (last, schedule.end_day()) {
+        (Some(last), Some(end)) => Some(last.min(end)),
+        (last, end) => last.or(end),
+    };
+    let on_weekdays = schedule.kind == RepeatKind::Weekly && !schedule.weekdays.is_empty();
     let mut dates = Vec::new();
     for n in 1.. {
-        let Some(next) = instance_of(due, cadence, n) else {
+        let next = if on_weekdays {
+            due.checked_add_days(Days::new(u64::from(n)))
+        } else {
+            instance_of(due, schedule, n)
+        };
+        let Some(next) = next else {
             break;
         };
         let day = next.date_naive();
         if last.is_some_and(|last| day > last) {
             break;
+        }
+        if on_weekdays && !falls_on(schedule, due.date_naive(), day) {
+            continue;
         }
         if range.holds_day(day) {
             dates.push(next.to_rfc3339_opts(SecondsFormat::AutoSi, true));
@@ -184,7 +217,7 @@ pub(crate) fn due_rows(
         if level != Level::Subtask
             && let Some(first) = task.due_at.as_deref()
         {
-            let later = repeat_dates(first, task.due_repeat.as_deref(), range);
+            let later = repeat_dates(first, task.due_repeat.as_ref(), range);
             let own = Some(first.to_string()).filter(|due| range.holds(due));
             for due in own.into_iter().chain(later) {
                 rows.push(vec![
@@ -194,7 +227,10 @@ pub(crate) fn due_rows(
                     String::new(),
                     column.to_string(),
                     due,
-                    task.due_repeat.clone().unwrap_or_default(),
+                    task.due_repeat
+                        .as_ref()
+                        .map(RepeatSchedule::label)
+                        .unwrap_or_default(),
                 ]);
             }
         }
@@ -362,7 +398,8 @@ fn zip_stored(files: &[(&str, String)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{repeat_dates as schedule_dates, *};
+    use crate::models::RepeatWeekday;
 
     fn text_rows() -> Vec<Vec<String>> {
         vec![
@@ -464,6 +501,110 @@ mod tests {
             from: None,
             to: Some(day(to)),
         }
+    }
+
+    #[must_use]
+    fn repeat_dates(due_at: &str, text: Option<&str>, range: Range) -> Vec<String> {
+        let schedule = text.and_then(RepeatSchedule::from_legacy);
+        schedule_dates(due_at, schedule.as_ref(), range)
+    }
+
+    #[must_use]
+    fn weekly_on(interval: u32, weekdays: &[RepeatWeekday]) -> RepeatSchedule {
+        RepeatSchedule {
+            weekdays: weekdays.to_vec(),
+            ..RepeatSchedule::every(RepeatKind::Weekly, interval)
+        }
+    }
+
+    #[test]
+    fn repeat_should_step_by_the_interval_and_stop_at_the_end_date() {
+        let every_third_day = RepeatSchedule {
+            end_date: Some("2030-01-19".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Daily, 3)
+        };
+        let dates = schedule_dates(
+            "2030-01-10T10:00:00Z",
+            Some(&every_third_day),
+            through("2030-02-28"),
+        );
+        assert_eq!(
+            dates,
+            [
+                "2030-01-13T10:00:00Z",
+                "2030-01-16T10:00:00Z",
+                "2030-01-19T10:00:00Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn weekly_repeat_should_fall_on_its_weekdays_in_every_nth_week() {
+        let schedule = weekly_on(2, &[RepeatWeekday::Mon, RepeatWeekday::Thu]);
+        let dates = schedule_dates(
+            "2030-01-10T10:00:00Z",
+            Some(&schedule),
+            through("2030-02-07"),
+        );
+        assert_eq!(
+            dates,
+            [
+                "2030-01-21T10:00:00Z",
+                "2030-01-24T10:00:00Z",
+                "2030-02-04T10:00:00Z",
+                "2030-02-07T10:00:00Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn weekly_repeat_without_weekdays_should_step_whole_weeks_by_the_interval() {
+        let schedule = weekly_on(2, &[]);
+        let dates = schedule_dates(
+            "2030-01-10T10:00:00Z",
+            Some(&schedule),
+            through("2030-02-10"),
+        );
+        assert_eq!(dates, ["2030-01-24T10:00:00Z", "2030-02-07T10:00:00Z"]);
+    }
+
+    #[test]
+    fn monthly_repeat_should_step_by_the_interval_in_months() {
+        let schedule = RepeatSchedule::every(RepeatKind::Monthly, 3);
+        let dates = schedule_dates(
+            "2030-01-31T10:00:00Z",
+            Some(&schedule),
+            through("2030-08-31"),
+        );
+        assert_eq!(dates, ["2030-04-30T10:00:00Z", "2030-07-31T10:00:00Z"]);
+    }
+
+    #[test]
+    fn repeat_ending_before_its_due_date_should_expand_to_nothing() {
+        let schedule = RepeatSchedule {
+            end_date: Some("2030-01-01".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Daily, 1)
+        };
+        let dates = schedule_dates(
+            "2030-01-10T10:00:00Z",
+            Some(&schedule),
+            through("2030-02-10"),
+        );
+        assert!(dates.is_empty(), "{dates:?}");
+    }
+
+    #[test]
+    fn repeat_with_an_end_date_should_stop_in_an_open_range() {
+        let schedule = RepeatSchedule {
+            end_date: Some("2030-01-12".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Daily, 1)
+        };
+        let open = Range {
+            from: None,
+            to: None,
+        };
+        let dates = schedule_dates("2030-01-10T10:00:00Z", Some(&schedule), open);
+        assert_eq!(dates, ["2030-01-11T10:00:00Z", "2030-01-12T10:00:00Z"]);
     }
 
     #[test]

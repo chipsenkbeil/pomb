@@ -137,12 +137,12 @@ use crate::models::{
     LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
-    QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, ReportBookmark, Responsible,
-    SECONDS_PER_HOUR, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment,
-    TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow, TextCap,
-    TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks, custom_color_hexes,
-    custom_color_value, format_minutes, is_custom_color, lighter_hex, normalize_hex,
-    standard_color, text_contrast,
+    QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
+    Responsible, SECONDS_PER_HOUR, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow,
+    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow,
+    TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
+    custom_color_hexes, custom_color_value, format_minutes, is_custom_color, lighter_hex,
+    normalize_hex, repeat_or_legacy, standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -1326,7 +1326,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 113;
+pub const SCHEMA_VERSION: u64 = 114;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1446,6 +1446,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "dbf26c26240559393b0712ecea5716c093efa152f679f2deae7afb757555f3ce",
     "a27c836130bc236252cf51bcf2a475edb0b335c82925ee04392af8b6c81d0fd4",
     "fd6a6029708218793f7c60a32867ed911f31316b30237df3384db51fa9d929af",
+    "e1bc759831a89cbf4724808ecab3a3fa29fb658e76a1ce2c94b0b14e36c03a11",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -8814,15 +8815,25 @@ impl Db {
             }
         }
 
-        // No task keeps a due target column that no longer exists
+        // No task keeps a due target or repeat start column that no longer exists
         for sibling in
             txn_indexed_rows::<ColumnRow>(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)?
         {
             let tasks: Vec<TaskRow> = txn_indexed_rows(&txn, TASKS_BY_COLUMN, &sibling.id, TASKS)?;
             let mut tbl = txn.open_table(TASKS)?;
             for mut task in tasks {
-                if task.due_target_column_id.as_deref() == Some(id) {
-                    task.due_target_column_id = None;
+                let target_gone = task.due_target_column_id.as_deref() == Some(id);
+                let start_gone = task
+                    .due_repeat
+                    .as_ref()
+                    .is_some_and(|repeat| repeat.start_column_id.as_deref() == Some(id));
+                if target_gone || start_gone {
+                    if target_gone {
+                        task.due_target_column_id = None;
+                    }
+                    if let Some(repeat) = task.due_repeat.as_mut().filter(|_| start_gone) {
+                        repeat.start_column_id = None;
+                    }
                     task.updated_at = Some(Utc::now().to_rfc3339());
                     txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, Actor::SYSTEM)?;
                 }
@@ -9725,6 +9736,20 @@ impl Db {
                     subtask.member_ids.clear();
                 }
             }
+
+            // The start column is written by name and position, like the due target column
+            let repeat_start = task
+                .due_repeat
+                .as_ref()
+                .and_then(|repeat| repeat.start_column_id.as_deref());
+            let repeat = task
+                .due_repeat
+                .clone()
+                .filter(|_| task.due_at.is_some())
+                .map(|repeat| RepeatSchedule {
+                    start_column_id: None,
+                    ..repeat
+                });
             let mut entry = serde_json::json!({
                 "name": task.name,
                 "description": task.description,
@@ -9741,7 +9766,11 @@ impl Db {
                     .and_then(|id| lane_names.get(id)),
                 "position": task.position,
                 "due_at": task.due_at,
-                "due_repeat": task.due_repeat.as_ref().filter(|_| task.due_at.is_some()),
+                "due_repeat": repeat,
+                "repeat_start": repeat_start
+                    .and_then(|id| column_names.get(id)),
+                "repeat_start_index": repeat_start
+                    .and_then(|id| column_indexes.get(id)),
                 "due_target": task
                     .due_target_column_id
                     .as_deref()
@@ -10117,9 +10146,13 @@ impl Db {
             // A repeat needs a due date and older snapshots may lack one
             let due_repeat = task
                 .get("due_repeat")
-                .and_then(|value| value.as_str())
+                .and_then(|value| repeat_or_legacy(value).ok().flatten())
+                .and_then(|repeat| repeat.checked().ok())
                 .filter(|_| due_at.is_some())
-                .map(str::to_string);
+                .map(|repeat| RepeatSchedule {
+                    start_column_id: resolve_column(task, "repeat_start", "repeat_start_index"),
+                    ..repeat
+                });
             let id = Uuid::new_v4().to_string();
             let now = Utc::now().to_rfc3339();
             let row = TaskRow {
@@ -10635,19 +10668,18 @@ impl Db {
         })
     }
 
-    /// Sets (Some) or clears (None) a task's due date (RFC3339) and repeat text (KanbanFlow parity:
-    /// "Add due date"). Without a due date the repeat is cleared too. Returns false when the task
-    /// does not exist.
+    /// Sets (Some) or clears (None) a task's due date (RFC3339) and repeat schedule (KanbanFlow
+    /// parity: "Add due date"). Without a due date the repeat is cleared too. Returns false when
+    /// the task does not exist.
+    #[cfg(test)]
     pub fn set_task_due(
         &self,
         task_id: &str,
         due_at: Option<&str>,
-        repeat: Option<&str>,
+        repeat: Option<RepeatSchedule>,
     ) -> DbResult<bool> {
         let due_at = due_at.map(str::to_string);
-        let repeat = repeat
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty() && due_at.is_some());
+        let repeat = repeat.filter(|_| due_at.is_some());
         mutate_task(&self.db, task_id, |task| {
             task.due_at = due_at.clone();
             task.due_repeat = repeat.clone();
@@ -13430,9 +13462,12 @@ impl Db {
             ..task
         };
 
-        // A due target column belongs to the task's old board
+        // A due target column and a repeat start column belong to the task's old board
         if crosses_boards {
             moved.due_target_column_id = None;
+            if let Some(repeat) = moved.due_repeat.as_mut() {
+                repeat.start_column_id = None;
+            }
             remap_question_choices(txn, &mut moved, &target.board_id)?;
         }
         let dropped = if crosses_boards {
@@ -14221,7 +14256,10 @@ mod template_repeat_tests {
             (task.due_at.is_some(), task.due_repeat.clone())
         };
         assert_eq!(repeat_of("orphan"), (false, None));
-        assert_eq!(repeat_of("dated"), (true, Some("every week".to_string())));
+        assert_eq!(
+            repeat_of("dated"),
+            (true, RepeatSchedule::from_legacy("every week"))
+        );
     }
 
     #[test]
@@ -15739,7 +15777,7 @@ mod schema_version_tests {
     use super::*;
     use crate::auth::new_api_token_record;
     use crate::db::support::drop_seeded_roles;
-    use crate::models::{AgentRoleRow, FieldKind, FieldOwner};
+    use crate::models::{AgentRoleRow, FieldKind, FieldOwner, RepeatKind};
     use crate::permissions::Preset;
 
     fn lead_role_permissions() -> BTreeSet<Permission> {
@@ -15797,7 +15835,7 @@ mod schema_version_tests {
             let column = db.create_column(&board, "Todo", None).expect("column");
             let task = db.create_task(&column, None, "T", 1, None).expect("task");
             mutate(&db.db, TASKS, &task, |row: &mut TaskRow| {
-                row.due_repeat = Some("every week".to_string());
+                row.due_repeat = RepeatSchedule::from_legacy("every week");
             })
             .expect("write legacy row");
             let template = db
@@ -15814,6 +15852,53 @@ mod schema_version_tests {
             .expect("get")
             .expect("snapshot");
         assert_eq!(snapshot["tasks"][0]["due_repeat"], serde_json::Value::Null);
+    }
+
+    /// A file written when a repeat was free text opens with each stored phrase read as its
+    /// schedule, and a phrase the old reader did not know reads as no repeat.
+    #[test]
+    fn rows_with_string_repeats_should_read_as_schedules() {
+        let (_dir, path) = temp_path();
+        let ids: Vec<(String, &str)> = {
+            let db = Db::connect(&path).expect("connect");
+            let board = db
+                .create_board(&AccountId::ownerless(), "Old")
+                .expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            ["every week", "every 3 days", "annually", "every fortnight"]
+                .into_iter()
+                .map(|text| {
+                    let id = db.create_task(&column, None, text, 1, None).expect("task");
+                    (id, text)
+                })
+                .collect()
+        };
+        for (id, text) in &ids {
+            let db = Db::connect(&path).expect("reconnect");
+            let mut row =
+                serde_json::to_value(db.task(id).expect("get").expect("task")).expect("json");
+            drop(db);
+            row["due_at"] = serde_json::json!("2099-01-01T17:00:00Z");
+            row["due_repeat"] = serde_json::json!(text);
+            put_raw(&path, TASKS, id, &row);
+        }
+        let db = Db::connect(&path).expect("reopen");
+        let read: Vec<Option<(RepeatKind, u32)>> = ids
+            .iter()
+            .map(|(id, _)| {
+                let task = db.task(id).expect("get").expect("task");
+                task.due_repeat.map(|repeat| (repeat.kind, repeat.interval))
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                Some((RepeatKind::Weekly, 1)),
+                Some((RepeatKind::Daily, 3)),
+                Some((RepeatKind::Yearly, 1)),
+                None
+            ]
+        );
     }
 
     /// Writes `row` into `table` as a version-4 file held it, with a `scopes` list.
@@ -19052,8 +19137,9 @@ mod schema_fingerprint_tests {
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
         BoardMemberRow, BoardRole, BreakActivity, DiskLimits, FieldColumn, InviteRow, LimitGroup,
         NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings, PruneStatus,
-        QuestionChoice, Quotas, RateLimits, RegistrationMode, Responsible, SeatVerdict,
-        SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode, WebhookEvent, WeekStart,
+        QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind, RepeatWeekday,
+        Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode,
+        WebhookEvent, WeekStart,
     };
     use crate::permissions::StandardKey;
 
@@ -19389,6 +19475,9 @@ mod schema_fingerprint_tests {
             shape::<RateLimits>("RateLimits"),
             shape::<RecoveryCodeRow>("RecoveryCodeRow"),
             shape::<ReportBookmark>("ReportBookmark"),
+            shape::<RepeatKind>("RepeatKind"),
+            shape::<RepeatSchedule>("RepeatSchedule"),
+            shape::<RepeatWeekday>("RepeatWeekday"),
             shape::<RegistrationMode>("RegistrationMode"),
             shape::<OutboxRow>("OutboxRow"),
             shape::<Owner>("Owner"),

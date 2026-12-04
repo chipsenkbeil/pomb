@@ -4688,7 +4688,7 @@ async fn a_repeat_only_patch_should_never_restore_an_old_due_date() {
             let body = if which == 0 {
                 json!({"due_at": format!("2026-11-{:02}T10:00:00Z", round + 1)})
             } else {
-                json!({"due_repeat": format!("every {round} days")})
+                json!({"due_repeat": {"kind": "daily", "interval": round + 1}})
             };
             assert_eq!(call(&fx, "PATCH", &uri, Some(body)).await.0, StatusCode::OK);
         }
@@ -4699,7 +4699,8 @@ async fn a_repeat_only_patch_should_never_restore_an_old_due_date() {
         task["due_at"], "2026-11-20T10:00:00Z",
         "the due date of the last round survives"
     );
-    assert_eq!(task["due_repeat"], "every 19 days");
+    assert_eq!(task["due_repeat"]["kind"], "daily");
+    assert_eq!(task["due_repeat"]["interval"], 20);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

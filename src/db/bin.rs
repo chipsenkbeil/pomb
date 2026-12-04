@@ -486,6 +486,19 @@ impl Db {
         if target_gone {
             row.task.due_target_column_id = None;
         }
+        let start_gone = match row
+            .task
+            .due_repeat
+            .as_ref()
+            .and_then(|repeat| repeat.start_column_id.as_deref())
+        {
+            Some(start) => read_in::<ColumnRow>(&txn, COLUMNS, start)?
+                .is_none_or(|found| found.board_id != row.board_id),
+            None => false,
+        };
+        if start_gone && let Some(repeat) = row.task.due_repeat.as_mut() {
+            repeat.start_column_id = None;
+        }
         let mut last: Option<f64> = None;
         for sibling_id in txn_mmap_get(&txn, TASKS_BY_COLUMN, &column.id)? {
             if let Some(sibling) = txn_read_one::<TaskRow>(&txn, TASKS, &sibling_id)?

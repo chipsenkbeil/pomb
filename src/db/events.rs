@@ -316,7 +316,9 @@ mod tests {
         BOARD_EVENTS, EVENT_WAKEUPS, META, MoveGuards, NewComment, NewTaskPlacement,
         SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event, read_schema_version,
     };
-    use crate::models::{API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken};
+    use crate::models::{
+        API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule,
+    };
 
     /// A board with a Todo and a Done column.
     struct Fixture {
@@ -533,7 +535,7 @@ mod tests {
         let task = fx.task("Same");
         fx.db
             .apply_task_change(&task, USER, |row| {
-                row.due_repeat = Some("weekly".to_string());
+                row.due_repeat = RepeatSchedule::from_legacy("weekly");
                 ((), true)
             })
             .expect("change");

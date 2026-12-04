@@ -344,8 +344,6 @@ impl TextCap {
     pub const DEVICE_BOARDS: Self = Self::items("boards", 50);
     /// The reason a device request gives.
     pub const DEVICE_REASON: Self = Self::chars("reason", 200);
-    /// A task's due-date repeat text.
-    pub const DUE_REPEAT: Self = Self::chars("due_repeat", 200);
     /// A time entry's note.
     pub const ENTRY_NOTE: Self = Self::bytes("note", 4 * 1024);
     /// A calendar feed's label.
@@ -1109,10 +1107,10 @@ pub struct TaskRow {
     /// The task's number such as "PS-1", or null when it was created without numbering.
     #[serde(default)]
     pub number: Option<String>,
-    /// Repeat cadence for the due date, e.g. "every week". Null means no
-    /// repeat. Kept as free text mirroring the dialog's Repeat field.
-    #[serde(default)]
-    pub due_repeat: Option<String>,
+    /// How the due date repeats, or null for no repeat. A row an older binary wrote holds text
+    /// such as "every week", which reads as the matching schedule.
+    #[serde(default, deserialize_with = "repeat_or_legacy")]
+    pub due_repeat: Option<RepeatSchedule>,
     /// Whether the due date was marked done (KanbanFlow parity: the
     /// due-date item can be checked; the card then shows "(Done)").
     /// False for rows written before the field existed.
@@ -1730,9 +1728,9 @@ pub struct TaskCard {
     /// The task's number such as "PS-1", or null.
     #[serde(default)]
     pub number: Option<String>,
-    /// Repeat cadence for the due date, e.g. "every week", or null.
-    #[serde(default)]
-    pub due_repeat: Option<String>,
+    /// How the due date repeats, or null.
+    #[serde(default, deserialize_with = "repeat_or_legacy")]
+    pub due_repeat: Option<RepeatSchedule>,
     /// Whether the due date was marked done.
     #[serde(default)]
     pub due_done: bool,
@@ -1886,9 +1884,9 @@ pub struct FeedTask {
     /// Due date/time as RFC3339, or null when the task has no due date.
     #[serde(default)]
     pub due_at: Option<String>,
-    /// Repeat cadence for the due date, e.g. "every week", or null.
-    #[serde(default)]
-    pub due_repeat: Option<String>,
+    /// How the due date repeats, or null.
+    #[serde(default, deserialize_with = "repeat_or_legacy")]
+    pub due_repeat: Option<RepeatSchedule>,
     /// The task's kind.
     #[serde(default)]
     pub kind: TaskKind,
@@ -2138,11 +2136,6 @@ impl TaskRow {
             before.map(|row| row.description.as_str()),
         ) {
             TextCap::DESCRIPTION.check(&self.description)?;
-        }
-        if let Some(repeat) = &self.due_repeat
-            && changed(repeat, before.and_then(|row| row.due_repeat.as_deref()))
-        {
-            TextCap::DUE_REPEAT.check(repeat)?;
         }
         check_labels(&self.labels, before.map(|row| row.labels.as_slice()))?;
         for subtask in &self.subtasks {
@@ -2718,6 +2711,253 @@ impl TaskClaim {
     pub fn is_live(&self, now: DateTime<Utc>) -> bool {
         DateTime::parse_from_rfc3339(&self.expires_at).is_ok_and(|at| at >= now)
     }
+}
+
+/// The unit a repeating due date steps by.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatKind {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl RepeatKind {
+    /// Returns the singular unit name, such as `week`.
+    #[must_use]
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Daily => "day",
+            Self::Weekly => "week",
+            Self::Monthly => "month",
+            Self::Yearly => "year",
+        }
+    }
+}
+
+/// A day of the week a weekly repeat falls on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatWeekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl RepeatWeekday {
+    /// Returns the same day as a [`chrono::Weekday`].
+    #[must_use]
+    pub fn to_chrono(self) -> chrono::Weekday {
+        match self {
+            Self::Mon => chrono::Weekday::Mon,
+            Self::Tue => chrono::Weekday::Tue,
+            Self::Wed => chrono::Weekday::Wed,
+            Self::Thu => chrono::Weekday::Thu,
+            Self::Fri => chrono::Weekday::Fri,
+            Self::Sat => chrono::Weekday::Sat,
+            Self::Sun => chrono::Weekday::Sun,
+        }
+    }
+
+    /// Returns the two-letter iCalendar day name, such as `MO`.
+    #[must_use]
+    pub fn ical(self) -> &'static str {
+        match self {
+            Self::Mon => "MO",
+            Self::Tue => "TU",
+            Self::Wed => "WE",
+            Self::Thu => "TH",
+            Self::Fri => "FR",
+            Self::Sat => "SA",
+            Self::Sun => "SU",
+        }
+    }
+
+    /// Returns the lowercase three-letter name, such as `mon`.
+    #[must_use]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mon => "mon",
+            Self::Tue => "tue",
+            Self::Wed => "wed",
+            Self::Thu => "thu",
+            Self::Fri => "fri",
+            Self::Sat => "sat",
+            Self::Sun => "sun",
+        }
+    }
+}
+
+/// How a task's due date repeats.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepeatSchedule {
+    /// The unit the schedule steps by.
+    pub kind: RepeatKind,
+    /// How many units pass between two instances, from 1 to 99. Absent means 1.
+    #[serde(default = "RepeatSchedule::default_interval")]
+    pub interval: u32,
+    /// The days of the week a weekly schedule falls on, in week order. Empty means the due date's
+    /// own weekday, and any other kind must leave it empty.
+    #[serde(default)]
+    pub weekdays: Vec<RepeatWeekday>,
+    /// The last day an instance may fall on, as `YYYY-MM-DD`, or null for no end.
+    #[serde(default)]
+    pub end_date: Option<String>,
+    /// The id of a column on the task's board that a copy of the task starts in, or null for the
+    /// task's own column.
+    #[serde(default)]
+    pub start_column_id: Option<String>,
+}
+
+impl RepeatSchedule {
+    /// Most units that may pass between two instances.
+    pub const MAX_INTERVAL: u32 = 99;
+
+    /// Returns the interval a schedule gets when it names none.
+    #[must_use]
+    fn default_interval() -> u32 {
+        1
+    }
+
+    /// Returns the schedule that steps by `interval` units of `kind`, with no weekdays, end or
+    /// start column.
+    #[must_use]
+    pub fn every(kind: RepeatKind, interval: u32) -> Self {
+        Self {
+            kind,
+            interval,
+            weekdays: Vec::new(),
+            end_date: None,
+            start_column_id: None,
+        }
+    }
+
+    /// Reads the text an older binary stored as a repeat, such as `every week` or
+    /// `every 3 days`, and returns [`None`] for text it does not know.
+    #[must_use]
+    pub fn from_legacy(text: &str) -> Option<Self> {
+        let text = text.trim().to_lowercase();
+        let (kind, interval) = match text.as_str() {
+            "every day" | "daily" => (RepeatKind::Daily, 1),
+            "every week" | "weekly" => (RepeatKind::Weekly, 1),
+            "every month" | "monthly" => (RepeatKind::Monthly, 1),
+            "every year" | "yearly" | "annually" => (RepeatKind::Yearly, 1),
+            other => {
+                let (count, unit) = other.strip_prefix("every ")?.split_once(' ')?;
+                let kind = match unit {
+                    "days" => RepeatKind::Daily,
+                    "weeks" => RepeatKind::Weekly,
+                    "months" => RepeatKind::Monthly,
+                    "years" => RepeatKind::Yearly,
+                    _ => return None,
+                };
+                (kind, count.parse::<u32>().ok()?)
+            }
+        };
+        (1..=Self::MAX_INTERVAL)
+            .contains(&interval)
+            .then(|| Self::every(kind, interval))
+    }
+
+    /// Returns the schedule with its weekdays sorted and without repeats, or the reason it is
+    /// invalid. The start column is checked against the board where the schedule is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the interval is outside 1 to 99, weekdays sit on a schedule that
+    /// is not weekly, or the end date is not a real `YYYY-MM-DD` day.
+    pub fn checked(mut self) -> Result<Self, String> {
+        if !(1..=Self::MAX_INTERVAL).contains(&self.interval) {
+            return Err(format!(
+                "repeat interval must be from 1 to {}",
+                Self::MAX_INTERVAL
+            ));
+        }
+        if !self.weekdays.is_empty() && self.kind != RepeatKind::Weekly {
+            return Err("repeat weekdays need a weekly repeat".to_string());
+        }
+        self.weekdays.sort_unstable();
+        self.weekdays.dedup();
+        if let Some(end) = &self.end_date {
+            let day = chrono::NaiveDate::parse_from_str(end.trim(), "%Y-%m-%d")
+                .map_err(|_| "repeat end_date must be a real day written YYYY-MM-DD")?;
+            self.end_date = Some(day.format("%Y-%m-%d").to_string());
+        }
+        self.start_column_id = self
+            .start_column_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        Ok(self)
+    }
+
+    /// Returns the last day an instance may fall on, or [`None`] without an end.
+    #[must_use]
+    pub fn end_day(&self) -> Option<chrono::NaiveDate> {
+        chrono::NaiveDate::parse_from_str(self.end_date.as_deref()?, "%Y-%m-%d").ok()
+    }
+
+    /// Returns the schedule as words, such as `every 2 weeks on mon, wed until 2026-12-31`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let unit = self.kind.unit();
+        let mut label = match self.interval {
+            1 => format!("every {unit}"),
+            interval => format!("every {interval} {unit}s"),
+        };
+        if !self.weekdays.is_empty() {
+            let days: Vec<&str> = self.weekdays.iter().map(|day| day.name()).collect();
+            label.push_str(&format!(" on {}", days.join(", ")));
+        }
+        if let Some(end) = &self.end_date {
+            label.push_str(&format!(" until {end}"));
+        }
+        label
+    }
+}
+
+/// Reads a stored repeat, which an older binary wrote as text such as `every week`, as a
+/// schedule, and text it does not know as no repeat.
+///
+/// # Errors
+///
+/// Returns the deserializer's error when the value is neither text, null nor a schedule object.
+pub fn repeat_or_legacy<'de, D>(deserializer: D) -> Result<Option<RepeatSchedule>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Repeat;
+
+    impl<'de> Visitor<'de> for Repeat {
+        type Value = Option<RepeatSchedule>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a repeat schedule, repeat text or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+            Ok(RepeatSchedule::from_legacy(text))
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            RepeatSchedule::deserialize(de::value::MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(Repeat)
 }
 
 /// What a task is: a plain task, or an epic that groups children.

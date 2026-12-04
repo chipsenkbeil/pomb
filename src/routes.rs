@@ -4479,7 +4479,7 @@ impl TaskView {
                 in_window: true,
                 done: row.due_done,
             },
-            due_repeat: row.due_repeat.clone(),
+            due_repeat: row.due_repeat.as_ref().map(RepeatSchedule::label),
             due_card: row
                 .due_at
                 .as_deref()
@@ -9389,8 +9389,9 @@ struct CreateTaskInput {
     /// Due date/time in one of the forms under Due dates in the Tasks section. Absent, null, empty
     /// or whitespace-only means no due date.
     due_at: Option<String>,
-    /// Due-date repeat text, e.g. "every week", dropped without a due date.
-    due_repeat: Option<String>,
+    /// How the due date repeats, dropped without a due date. See the repeat schedule under Due
+    /// dates in the Tasks section.
+    due_repeat: Option<RepeatSchedule>,
     /// First day of the task's timeline as `YYYY-MM-DD`. Needs `timeline_end`. Absent, null or blank
     /// means no timeline.
     timeline_start: Option<String>,
@@ -10000,6 +10001,11 @@ async fn create_task(
         .map(|raw| normalize_due_input(raw, due_time))
         .transpose()
         .map_err(AppError::bad_request)?;
+    let due_repeat = input
+        .due_repeat
+        .clone()
+        .map(|repeat| check_repeat(db, repeat, &column.row().board_id))
+        .transpose()?;
 
     let (timeline_start, timeline_end) = check_timeline(
         timeline_input(input.timeline_start.as_deref()),
@@ -10071,12 +10077,7 @@ async fn create_task(
     // date is dropped.
     if due_at.is_some() {
         row.due_at = due_at;
-        row.due_repeat = input
-            .due_repeat
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        row.due_repeat = due_repeat;
     }
     row.timeline_start = timeline_start;
     row.timeline_end = timeline_end;
@@ -10343,10 +10344,10 @@ struct UpdateTaskInput {
     /// string or whitespace-only clears it, and absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
     due_at: Option<Option<String>>,
-    /// Due-date repeat text, e.g. "every week". Null or an empty string clears it, and absent
-    /// leaves it unchanged.
+    /// How the due date repeats, as a repeat schedule under Due dates in the Tasks section. Null
+    /// clears it, and absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
-    due_repeat: Option<Option<String>>,
+    due_repeat: Option<Option<RepeatSchedule>>,
     /// First day of the task's timeline as `YYYY-MM-DD`. The timeline needs both dates after the
     /// request and its end may not be before its start, or the request is a 400. Null or an empty
     /// string clears it, and absent leaves it unchanged. Clear a timeline by sending both dates
@@ -10531,11 +10532,31 @@ fn responsible_name(responsible: Option<&Responsible>, users: &[UserRow]) -> Opt
     }
 }
 
+/// Returns `repeat` with its problems refused as a 400, among them a start column that is not a
+/// column of the board `board_id`.
+fn check_repeat(
+    db: &AccountDb,
+    repeat: RepeatSchedule,
+    board_id: &str,
+) -> Result<RepeatSchedule, AppError> {
+    let repeat = repeat.checked().map_err(AppError::bad_request)?;
+    if let Some(start) = repeat.start_column_id.as_deref() {
+        let start = db
+            .column(start)
+            .map_err(AppError::from)?
+            .filter(|column| column.row().board_id == board_id);
+        if start.is_none() {
+            return Err(AppError::bad_request("unknown start column"));
+        }
+    }
+    Ok(repeat)
+}
+
 /// Returns the due date of `task` as an event value, with its repeat, or none without a date.
 fn due_value(task: &TaskRow) -> Option<String> {
     let due = task.due_at.as_deref()?;
-    Some(match task.due_repeat.as_deref() {
-        Some(repeat) => format!("{} (repeats {repeat})", format_datetime(due)),
+    Some(match &task.due_repeat {
+        Some(repeat) => format!("{} (repeats {})", format_datetime(due), repeat.label()),
         None => format_datetime(due),
     })
 }
@@ -10544,8 +10565,8 @@ fn due_value(task: &TaskRow) -> Option<String> {
 /// date, for a history event that the History view formats on read.
 fn due_stored(task: &TaskRow) -> Option<String> {
     let due = task.due_at.as_deref()?;
-    Some(match task.due_repeat.as_deref() {
-        Some(repeat) => format!("{due} (repeats {repeat})"),
+    Some(match &task.due_repeat {
+        Some(repeat) => format!("{due} (repeats {})", repeat.label()),
         None => due.to_string(),
     })
 }
@@ -10837,10 +10858,21 @@ async fn update_task(
         Some(None) => Some(None),
         None => None,
     };
-    let requested_repeat = match input.due_repeat.as_ref().map(|inner| inner.as_deref()) {
-        Some(Some(s)) if s.trim().is_empty() => Some(None),
-        Some(Some(s)) => Some(Some(s.trim().to_string())),
+    let requested_repeat = match input.due_repeat.clone() {
+        Some(Some(repeat)) => Some(Some(repeat.checked().map_err(AppError::bad_request)?)),
         Some(None) => Some(None),
+        None => None,
+    };
+    let repeat_start = match requested_repeat
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(|repeat| repeat.start_column_id.as_deref())
+    {
+        Some(start) => Some(
+            db.column(start)
+                .map_err(AppError::from)?
+                .ok_or_else(|| AppError::bad_request("unknown start column"))?,
+        ),
         None => None,
     };
 
@@ -11104,6 +11136,11 @@ async fn update_task(
                         Some(repeat) => repeat.clone(),
                         None => before.due_repeat.clone(),
                     };
+                    if let Some(start) = &repeat_start
+                        && context.board_id.as_deref() != Some(start.row().board_id.as_str())
+                    {
+                        return Err(AppError::bad_request("unknown start column"));
+                    }
 
                     // Clearing or changing the due date also clears its done flag, which belongs to
                     // the old date.
@@ -13185,8 +13222,8 @@ struct TaskDetail {
     labels: Vec<String>,
     /// Due date/time as RFC3339, if set (KanbanFlow parity).
     due_at: Option<String>,
-    /// Due-date repeat text, if set.
-    due_repeat: Option<String>,
+    /// How the due date repeats, if set.
+    due_repeat: Option<RepeatSchedule>,
     /// Whether the due date was marked done (KanbanFlow parity: the card
     /// renders "(Done)").
     due_done: bool,
@@ -21194,38 +21231,32 @@ fn generate_feed_token() -> String {
     URL_SAFE_NO_PAD.encode(raw)
 }
 
-/// Repeat cadence recognized for calendar expansion and iCal RRULE. Pomb stores `due_repeat` as
-/// free text ("every week" from the dialog checkbox) and only these canonical cadences expand.
-/// Anything else renders as a single due date, the behavior before repeat expansion.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum RepeatCadence {
-    Daily,
-    Weekly,
-    Monthly,
-    Yearly,
-}
-
-/// Parse free-text `due_repeat` into a [`RepeatCadence`]. Never panics.
-fn parse_repeat_cadence(raw: Option<&str>) -> Option<RepeatCadence> {
-    let s = raw?.trim().to_lowercase();
-    match s.as_str() {
-        "every day" | "daily" => Some(RepeatCadence::Daily),
-        "every week" | "weekly" => Some(RepeatCadence::Weekly),
-        "every month" | "monthly" => Some(RepeatCadence::Monthly),
-        "every year" | "yearly" | "annually" => Some(RepeatCadence::Yearly),
-        _ => None,
+/// Returns the RRULE value of `schedule`. An end date becomes an UNTIL of the same type as the
+/// event's start: a date for an all-day event and the end of that day in UTC otherwise.
+#[must_use]
+fn rrule(schedule: &RepeatSchedule, all_day: bool) -> String {
+    let freq = match schedule.kind {
+        RepeatKind::Daily => "DAILY",
+        RepeatKind::Weekly => "WEEKLY",
+        RepeatKind::Monthly => "MONTHLY",
+        RepeatKind::Yearly => "YEARLY",
+    };
+    let mut rule = format!("FREQ={freq}");
+    if schedule.interval > 1 {
+        rule.push_str(&format!(";INTERVAL={}", schedule.interval));
     }
-}
-
-impl RepeatCadence {
-    fn rrule_freq(self) -> &'static str {
-        match self {
-            RepeatCadence::Daily => "DAILY",
-            RepeatCadence::Weekly => "WEEKLY",
-            RepeatCadence::Monthly => "MONTHLY",
-            RepeatCadence::Yearly => "YEARLY",
+    if !schedule.weekdays.is_empty() {
+        let days: Vec<&str> = schedule.weekdays.iter().map(|day| day.ical()).collect();
+        rule.push_str(&format!(";BYDAY={}", days.join(",")));
+    }
+    if let Some(end) = schedule.end_day() {
+        let end = end.format("%Y%m%d");
+        match all_day {
+            true => rule.push_str(&format!(";UNTIL={end}")),
+            false => rule.push_str(&format!(";UNTIL={end}T235959Z")),
         }
     }
+    rule
 }
 
 /// Escape iCalendar TEXT values (RFC 5545 §3.3.11).
@@ -21275,7 +21306,7 @@ fn ical_fold(line: &str) -> String {
 
 /// Builds the iCalendar feed for a board. Only tasks with a parseable RFC3339 due date become
 /// VEVENTs. Date-only dues (midnight) become all-day events and timed dues become UTC date-times
-/// with a 1-hour default duration. Recognized `due_repeat` cadences become RRULEs.
+/// with a 1-hour default duration. A `due_repeat` schedule becomes an RRULE.
 fn build_ical_feed(
     board_name: &str,
     columns: &[ColumnRow],
@@ -21338,8 +21369,9 @@ fn build_ical_feed(
         // A VEVENT status is never COMPLETED, which is VTODO-only
         // So even done tasks are CONFIRMED events
         out.push_str(&ical_fold("STATUS:CONFIRMED"));
-        if let Some(cadence) = parse_repeat_cadence(task.due_repeat.as_deref()) {
-            out.push_str(&ical_fold(&format!("RRULE:FREQ={}", cadence.rrule_freq())));
+        if let Some(schedule) = &task.due_repeat {
+            let all_day = due.time() == NaiveTime::MIN;
+            out.push_str(&ical_fold(&format!("RRULE:{}", rrule(schedule, all_day))));
         }
         out.push_str(&ical_fold("END:VEVENT"));
     }
@@ -32258,8 +32290,15 @@ the same instant in another format is not a change, so the stored string and `du
 while a new instant resets `due_done`. A task is overdue only once the full due timestamp has
 passed, never merely on the due date. Subtask `due_at` takes the same forms.
 
-`due_repeat` is free text such as `every week` and needs a due date: clearing `due_at` clears it,
-and a repeat sent for a task with no due date is dropped. `due_target_column_id` names the column
+`due_repeat` is a schedule object, or null for no repeat, and needs a due date: clearing `due_at`
+clears it, and a repeat sent for a task with no due date is dropped. Its `kind` is `daily`,
+`weekly`, `monthly` or `yearly`. `interval` runs 1 to 99 and defaults to 1. `weekdays` lists
+`mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun`, only for a weekly schedule, and an empty list
+means the due date's own weekday. `end_date` is the last day an instance may fall on, written
+`YYYY-MM-DD`, or null. `start_column_id` is a column on the task's board that a copy starts in, or
+null. A schedule outside these rules, an `end_date` that is not a real day, or a start column on
+another board is a 400 that changes nothing. A task stored with repeat text such as `every week`
+reads as the matching schedule. `due_target_column_id` names the column
 the task should reach by its due date, a column on the task's board. Sending one for a task with
 no due date is a 400, and clearing `due_at`, deleting that column or moving the task to another
 board clears it. `due_done` marks the due date done and is ignored without a due date.
@@ -33529,16 +33568,16 @@ mod tests {
         ApiDoc, AvatarView, BandView, BoardDeleteTemplate, BoardLayout, BoardTemplate, Build,
         COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead, CommentReaction,
         CreatedWebhookView, EstimateUnit, HistoryText, MAX_COMMIT_URL_TEMPLATE_CHARS,
-        MIN_SESSION_SECS, RepeatCadence, ShellChrome, SubtaskDisplay, TaskCardDisplay,
-        TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data,
-        build_ical_feed, csv_field, done_drop_position, done_group_label, due_time_on, entry_badge,
+        MIN_SESSION_SECS, ShellChrome, SubtaskDisplay, TaskCardDisplay, TimerSession,
+        UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data, build_ical_feed,
+        csv_field, done_drop_position, done_group_label, due_time_on, entry_badge,
         estimate_hours_to_size, folds_done_subtasks, format_added, format_due,
         format_entry_duration, format_estimate_hours, format_pomodori, format_relative_day,
         format_time_kf, format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold,
         is_overdue, log_timer_session, needs_lane_label_column, normalize_due_input,
         normalize_due_input_at, normalize_due_input_in, normalize_estimate_hours,
-        parse_manual_range, parse_repeat_cadence, place_overdue_strips, reaction_pills, router,
-        static_response, subtasks_on_face, timer_status_view, version_info,
+        parse_manual_range, place_overdue_strips, reaction_pills, router, static_response,
+        subtasks_on_face, timer_status_view, version_info,
     };
     use crate::auth::is_event_wait;
     use crate::db::{BootstrapToken, Db, NewTimeEntry, SwimlanePatch};
@@ -33547,8 +33586,9 @@ mod tests {
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
         AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnRow, EntryKind, FeedTask,
         FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit, MAX_BOARD_FEEDS,
-        MAX_REPORT_BOOKMARKS, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow,
-        TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart,
+        MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule, RepeatWeekday, SECONDS_PER_DAY, Subtask,
+        SwimlaneRow, TaskEvent, TaskKind, TaskRow, TimeFormat, TimerMode, UserRow, WebhookEvent,
+        WebhookRow, WeekStart,
     };
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
 
@@ -35728,10 +35768,13 @@ mod tests {
         assert_eq!(input.due_at, None);
         assert_eq!(input.due_repeat, None);
         let input: UpdateTaskInput =
-            serde_json::from_str(r#"{"due_at":"2026-10-05 17:00","due_repeat":"every week"}"#)
+            serde_json::from_str(r#"{"due_at":"2026-10-05 17:00","due_repeat":{"kind":"weekly"}}"#)
                 .unwrap();
         assert_eq!(input.due_at, Some(Some("2026-10-05 17:00".to_string())));
-        assert_eq!(input.due_repeat, Some(Some("every week".to_string())));
+        assert_eq!(
+            input.due_repeat,
+            Some(Some(RepeatSchedule::every(RepeatKind::Weekly, 1)))
+        );
         let input: UpdateTaskInput = serde_json::from_str(r#"{"due_at":""}"#).unwrap();
         assert_eq!(input.due_at, Some(Some(String::new())));
     }
@@ -35957,33 +36000,46 @@ mod tests {
         );
     }
 
-    /// Free-text due_repeat parses to the canonical cadences, and anything else means no expansion
-    /// (single-date behavior).
+    /// Stored repeat text maps to the matching schedule with an interval of 1 or N, and text the
+    /// old reader did not know, or an interval outside 1 to 99, reads as no repeat.
     #[test]
-    fn repeat_cadence_should_parse_canonical_text() {
+    fn repeat_schedule_should_read_legacy_text() {
+        let kind_and_interval = |text: &str| {
+            RepeatSchedule::from_legacy(text).map(|repeat| (repeat.kind, repeat.interval))
+        };
         assert_eq!(
-            parse_repeat_cadence(Some("every week")),
-            Some(RepeatCadence::Weekly)
+            kind_and_interval("every week"),
+            Some((RepeatKind::Weekly, 1))
         );
         assert_eq!(
-            parse_repeat_cadence(Some("Every Week")),
-            Some(RepeatCadence::Weekly)
+            kind_and_interval("Every Week"),
+            Some((RepeatKind::Weekly, 1))
         );
         assert_eq!(
-            parse_repeat_cadence(Some("  every day ")),
-            Some(RepeatCadence::Daily)
+            kind_and_interval("  every day "),
+            Some((RepeatKind::Daily, 1))
         );
+        assert_eq!(kind_and_interval("monthly"), Some((RepeatKind::Monthly, 1)));
+        assert_eq!(kind_and_interval("annually"), Some((RepeatKind::Yearly, 1)));
         assert_eq!(
-            parse_repeat_cadence(Some("monthly")),
-            Some(RepeatCadence::Monthly)
+            kind_and_interval("every 3 days"),
+            Some((RepeatKind::Daily, 3))
         );
+        assert_eq!(kind_and_interval("every fortnight"), None);
+        assert_eq!(kind_and_interval("every 100 days"), None);
+        assert_eq!(kind_and_interval("every 0 weeks"), None);
+        assert_eq!(kind_and_interval(""), None);
+        let stored: TaskRow = serde_json::from_value(serde_json::json!({
+            "id": "t", "column_id": "c", "name": "n", "description": "", "size": 1,
+            "position": 0.0, "created_at": "2026-01-01T00:00:00Z", "total_minutes": 0,
+            "pomodori_completed": 0, "interruptions": 0, "subtasks": [],
+            "due_repeat": "every 2 weeks",
+        }))
+        .expect("a row that holds repeat text");
         assert_eq!(
-            parse_repeat_cadence(Some("annually")),
-            Some(RepeatCadence::Yearly)
+            stored.due_repeat,
+            Some(RepeatSchedule::every(RepeatKind::Weekly, 2))
         );
-        assert_eq!(parse_repeat_cadence(Some("every fortnight")), None);
-        assert_eq!(parse_repeat_cadence(Some("")), None);
-        assert_eq!(parse_repeat_cadence(None), None);
     }
 
     /// ICalendar TEXT escaping (RFC 5545 §3.3.11).
@@ -36029,9 +36085,47 @@ mod tests {
             column_id: "c1".into(),
             swimlane_id: None,
             due_at: due_at.map(Into::into),
-            due_repeat: repeat.map(Into::into),
+            due_repeat: repeat.and_then(RepeatSchedule::from_legacy),
             kind: TaskKind::Task,
         }
+    }
+
+    /// A schedule's interval, weekdays and end date reach the RRULE only when set, and an end
+    /// date is typed like the event's start.
+    #[test]
+    fn ical_feed_should_emit_rrule_from_schedule() {
+        let mut every_other_week = feed_task("t1", "Gym", Some("2026-10-15T14:30:00Z"), None);
+        every_other_week.due_repeat = Some(RepeatSchedule {
+            weekdays: vec![RepeatWeekday::Mon, RepeatWeekday::Thu],
+            end_date: Some("2026-12-31".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Weekly, 2)
+        });
+        let mut all_day = feed_task("t2", "Rent", Some("2026-10-16T00:00:00Z"), None);
+        all_day.due_repeat = Some(RepeatSchedule {
+            end_date: Some("2027-06-30".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Monthly, 3)
+        });
+        let migrated = feed_task(
+            "t3",
+            "Old",
+            Some("2026-10-17T09:00:00Z"),
+            Some("every week"),
+        );
+        let feed = build_ical_feed(
+            "Work",
+            &[],
+            &[every_other_week, all_day, migrated],
+            Utc::now(),
+        );
+        assert!(
+            feed.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;UNTIL=20261231T235959Z\r\n"),
+            "{feed}"
+        );
+        assert!(
+            feed.contains("RRULE:FREQ=MONTHLY;INTERVAL=3;UNTIL=20270630\r\n"),
+            "{feed}"
+        );
+        assert!(feed.contains("RRULE:FREQ=WEEKLY\r\n"), "{feed}");
     }
 
     /// The feed exposes only tasks with due dates, with minimal fields (no
@@ -37816,22 +37910,133 @@ mod tests {
         ] {
             let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
             let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
-            let set =
-                serde_json::json!({"due_at": "2026-10-20T08:00:00Z", "due_repeat": "every week"});
+            let set = serde_json::json!({
+                "due_at": "2026-10-20T08:00:00Z",
+                "due_repeat": {"kind": "weekly"},
+            });
             send(&fx, "PATCH", &uri, Some(set)).await;
-            assert_eq!(get_json(&fx, &uri).await["due_repeat"], "every week");
+            assert_eq!(get_json(&fx, &uri).await["due_repeat"]["kind"], "weekly");
             let (status, text) = send(&fx, "PATCH", &uri, Some(clear.clone())).await;
             assert_eq!(status, StatusCode::OK, "{text}");
             let task = get_json(&fx, &uri).await;
             assert_eq!(task["due_at"], serde_json::Value::Null, "{clear}");
             assert_eq!(task["due_repeat"], serde_json::Value::Null, "{clear}");
-            let repeat_only = serde_json::json!({"due_repeat": "every day"});
+            let repeat_only = serde_json::json!({"due_repeat": {"kind": "daily"}});
             send(&fx, "PATCH", &uri, Some(repeat_only)).await;
             assert_eq!(
                 get_json(&fx, &uri).await["due_repeat"],
                 serde_json::Value::Null
             );
         }
+    }
+
+    /// A schedule with every field set comes back as it was sent, from create and from patch, and
+    /// null clears it.
+    #[tokio::test]
+    async fn repeat_schedule_should_round_trip_through_the_api() {
+        let (_dir, fx) = kf221_fixture();
+        let schedule = serde_json::json!({
+            "kind": "weekly",
+            "interval": 2,
+            "weekdays": ["mon", "thu"],
+            "end_date": "2027-01-31",
+            "start_column_id": fx.col_wip,
+        });
+        let (status, created) = create_task_json(
+            &fx,
+            serde_json::json!({
+                "due_at": "2026-10-20T08:00:00Z",
+                "due_repeat": {"kind": "weekly", "interval": 2, "weekdays": ["thu", "mon", "mon"]},
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(
+            created["due_repeat"],
+            serde_json::json!({
+                "kind": "weekly", "interval": 2, "weekdays": ["mon", "thu"],
+                "end_date": null, "start_column_id": null,
+            })
+        );
+        let uri = format!("/api/tasks/{}", created["id"].as_str().expect("id"));
+        let patch = serde_json::json!({"due_repeat": schedule});
+        let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(get_json(&fx, &uri).await["due_repeat"], schedule);
+        let (status, text) = send(
+            &fx,
+            "PATCH",
+            &uri,
+            Some(serde_json::json!({"due_repeat": null})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            get_json(&fx, &uri).await["due_repeat"],
+            serde_json::Value::Null
+        );
+    }
+
+    /// Each invalid schedule is a 400 that leaves the stored repeat as it was, and a create with
+    /// one makes no task.
+    #[tokio::test]
+    async fn repeat_patch_should_refuse_an_invalid_schedule() {
+        let (_dir, fx) = kf221_fixture();
+        let keep = serde_json::json!({"kind": "daily", "interval": 4});
+        let (_, task) = create_task_json(
+            &fx,
+            serde_json::json!({"due_at": "2026-10-20T08:00:00Z", "due_repeat": keep}),
+        )
+        .await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+        let (_, other) = send(
+            &fx,
+            "POST",
+            "/api/boards",
+            Some(serde_json::json!({"name": "Other"})),
+        )
+        .await;
+        let other: serde_json::Value = serde_json::from_str(&other).expect("json");
+        let foreign = get_json(
+            &fx,
+            &format!(
+                "/api/boards/{}/columns",
+                other["id"].as_str().expect("board id")
+            ),
+        )
+        .await[0]["id"]
+            .as_str()
+            .expect("column id")
+            .to_string();
+        let bad = [
+            serde_json::json!({"kind": "daily", "interval": 0}),
+            serde_json::json!({"kind": "daily", "interval": 100}),
+            serde_json::json!({"kind": "monthly", "weekdays": ["mon"]}),
+            serde_json::json!({"kind": "weekly", "weekdays": ["funday"]}),
+            serde_json::json!({"kind": "weekly", "end_date": "2026-02-30"}),
+            serde_json::json!({"kind": "weekly", "end_date": "next friday"}),
+            serde_json::json!({"kind": "hourly"}),
+            serde_json::json!({"kind": "weekly", "start_column_id": foreign}),
+            serde_json::json!({"kind": "weekly", "start_column_id": "no-such-column"}),
+            serde_json::json!("every week"),
+        ];
+        for schedule in bad {
+            let patch = serde_json::json!({"due_repeat": schedule});
+            let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{schedule}: {text}");
+            let held = get_json(&fx, &uri).await["due_repeat"].clone();
+            assert_eq!(held["interval"], 4, "{schedule} changed the repeat");
+            let create = serde_json::json!({
+                "column_id": fx.col_wip,
+                "name": "Never made",
+                "due_at": "2026-10-20T08:00:00Z",
+                "due_repeat": schedule,
+            });
+            let (status, text) = send(&fx, "POST", "/api/tasks", Some(create)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{schedule}: {text}");
+        }
+        let tasks = fx.db.board_tasks(&fx.board_id).expect("tasks");
+        assert!(tasks.iter().all(|task| task.name != "Never made"));
     }
 
     /// Re-saving the same due instant in another format keeps `due_done` and the stored string, and
@@ -39884,6 +40089,122 @@ mod tests {
         assert!(detail["due_at"].is_string(), "the due date itself stays");
     }
 
+    /// Deleting the repeat's start column, or moving the task to another board, clears the start
+    /// column and keeps the rest of the schedule.
+    #[tokio::test]
+    async fn repeat_start_should_clear_when_its_column_goes_away() {
+        // A task with a due date and a second column to start from
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) =
+            create_task_json(&fx, serde_json::json!({"due_at": "2099-01-01T09:00:00Z"})).await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+        let (_, extra) = send(
+            &fx,
+            "POST",
+            "/api/columns",
+            Some(serde_json::json!({"board_id": fx.board_id, "name": "Extra"})),
+        )
+        .await;
+        let extra: serde_json::Value = serde_json::from_str(&extra).expect("json");
+        let extra = extra["id"].as_str().expect("column id").to_string();
+
+        // Deleting the column
+        let start = |column: &str| serde_json::json!({"due_repeat": {"kind": "weekly", "interval": 2, "start_column_id": column}});
+        let (status, text) = send(&fx, "PATCH", &uri, Some(start(&extra))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{extra}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let repeat = get_json(&fx, &uri).await["due_repeat"].clone();
+        assert_eq!(repeat["start_column_id"], serde_json::Value::Null);
+        assert_eq!(repeat["interval"], 2);
+
+        // Moving the task to another board
+        send(&fx, "PATCH", &uri, Some(start(&fx.col_done))).await;
+        let (_, other) = send(
+            &fx,
+            "POST",
+            "/api/boards",
+            Some(serde_json::json!({"name": "Other"})),
+        )
+        .await;
+        let other: serde_json::Value = serde_json::from_str(&other).expect("json");
+        let columns = get_json(
+            &fx,
+            &format!("/api/boards/{}/columns", other["id"].as_str().expect("id")),
+        )
+        .await;
+        let foreign = columns[0]["id"].as_str().expect("column id");
+        let (status, text) = send(
+            &fx,
+            "POST",
+            &format!("{uri}/move"),
+            Some(serde_json::json!({ "column_id": foreign, "position": 0 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let repeat = get_json(&fx, &uri).await["due_repeat"].clone();
+        assert_eq!(repeat["start_column_id"], serde_json::Value::Null);
+        assert_eq!(repeat["interval"], 2);
+    }
+
+    /// A template keeps each task's repeat start column by name.
+    #[tokio::test]
+    async fn template_should_keep_the_repeat_start_column() {
+        // A task that repeats from the Done column
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(
+            &fx,
+            serde_json::json!({
+                "due_at": "2099-01-01T09:00:00Z",
+                "due_repeat": {"kind": "daily", "start_column_id": fx.col_done},
+            }),
+        )
+        .await;
+        assert!(task["id"].is_string(), "{task}");
+
+        // The board saved as a template
+        let (status, saved) = send(
+            &fx,
+            "POST",
+            &format!("/api/boards/{}/save-as-template", fx.board_id),
+            Some(serde_json::json!({"name": "With starts"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let saved: serde_json::Value = serde_json::from_str(&saved).expect("json");
+
+        // A new board made from the template
+        let (status, made) = send(
+            &fx,
+            "POST",
+            "/api/boards",
+            Some(serde_json::json!({"name": "Copy", "template_id": saved["id"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let made: serde_json::Value = serde_json::from_str(&made).expect("json");
+        let copy = made["id"].as_str().expect("board id");
+
+        // The copy's task starts in the copy's own Done column
+        let columns = get_json(&fx, &format!("/api/boards/{copy}/columns")).await;
+        let done = columns
+            .as_array()
+            .expect("columns")
+            .iter()
+            .find(|column| column["name"] == "Done")
+            .expect("Done column");
+        let tasks = get_json(&fx, &format!("/api/boards/{copy}/tasks")).await;
+        let tasks = tasks["items"].as_array().expect("tasks");
+        assert_eq!(tasks.len(), 1);
+        let detail = get_json(
+            &fx,
+            &format!("/api/tasks/{}", tasks[0]["id"].as_str().expect("id")),
+        )
+        .await;
+        assert_eq!(detail["due_repeat"]["kind"], "daily");
+        assert_eq!(detail["due_repeat"]["start_column_id"], done["id"]);
+    }
+
     /// A template keeps each task's due target column (by name) and the board's due date time.
     #[tokio::test]
     async fn template_should_keep_due_target_and_due_time() {
@@ -40187,7 +40508,10 @@ mod tests {
         let (_, task) = create_task_json(&fx, serde_json::json!({"name": "Due"})).await;
         let id = task["id"].as_str().expect("id").to_string();
         let uri = format!("/api/tasks/{id}");
-        let patch = serde_json::json!({"due_at": "2099-01-01 17:00", "due_repeat": "every week"});
+        let patch = serde_json::json!({
+            "due_at": "2099-01-01 17:00",
+            "due_repeat": {"kind": "weekly"},
+        });
         send(&fx, "PATCH", &uri, Some(patch)).await;
         let clock = serde_json::json!({"time_format": "24h"});
         send(&fx, "PUT", "/api/settings", Some(clock)).await;

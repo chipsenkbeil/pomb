@@ -5008,6 +5008,9 @@
   const MD_LINE_MARKERS = Object.freeze({ heading: '## ', list: '- ' });
   const MD_LIST_LINE = /^(\s*)(?:([-*])|(\d+)\.) (.*)$/;
   const DESC_TAB = Object.freeze({ WRITE: 'write', PREVIEW: 'preview' });
+  const REPEAT_KIND = Object.freeze({
+    DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly',
+  });
 
   const mdLineStart = (value, pos) => (pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1);
 
@@ -10196,6 +10199,7 @@
       dlg.style.top = Math.max(0, Math.min(top, window.innerHeight - h)) + 'px';
     },
     loaded: null,
+    loadedRepeat: null,
     // a subtask's due date reuses the dialog with Date and Time only;
     // `subtaskId` is set while it edits a subtask instead of the task.
     subtaskId: null,
@@ -10234,6 +10238,7 @@
             }
           }
           // KanbanFlow's repeat is a checkbox, not free text.
+          self.loadedRepeat = detail.due_repeat || null;
           document.getElementById('dd-repeat').checked = !!detail.due_repeat;
           document.getElementById('dd-delete').hidden = !detail.due_at;
           document.getElementById('dd-title').textContent =
@@ -10300,8 +10305,11 @@
     collect: function () {
       var date = document.getElementById('dd-date').value;
       var time = document.getElementById('dd-time').value;
-      // KanbanFlow's repeat is a checkbox.
-      var repeat = document.getElementById('dd-repeat').checked ? 'every week' : null;
+      // KanbanFlow's repeat is a checkbox. A stored schedule is sent back as it was and a new
+      // repeat is weekly, every week.
+      var repeat = document.getElementById('dd-repeat').checked
+        ? this.loadedRepeat || { kind: REPEAT_KIND.WEEKLY, interval: 1, weekdays: [], end_date: null, start_column_id: null }
+        : null;
       if (!date || !time) return null;
       var target = document.getElementById('dd-column').value || null;
       var loaded = this.loaded;
@@ -16489,16 +16497,30 @@
       return new Date(d.getFullYear(), d.getMonth(), d.getDate());
     }
 
-    // expand due_repeat into recurrence instances. Mirrors the
-    // server's parse_repeat_cadence ("every week" from the dialog checkbox,
-    // plus plain-English alternates); unrecognized text -> no expansion.
-    function parseRepeatCadence(text) {
-      var s = (text || '').trim().toLowerCase();
-      if (s === 'every day' || s === 'daily') return 'daily';
-      if (s === 'every week' || s === 'weekly') return 'weekly';
-      if (s === 'every month' || s === 'monthly') return 'monthly';
-      if (s === 'every year' || s === 'yearly' || s === 'annually') return 'yearly';
-      return null;
+    // expand due_repeat into recurrence instances the way the server's
+    // calendar export does: the schedule object steps by its kind and
+    // interval, a weekly one with weekdays falls on them in every
+    // interval-th week (weeks start on Monday), and none runs past its
+    // end_date. Anything but a schedule object -> no expansion.
+    const REPEAT_DAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+    function parseRepeat(repeat) {
+      if (!repeat || typeof repeat !== 'object') return null;
+      if (!Object.values(REPEAT_KIND).includes(repeat.kind)) return null;
+      const interval = Math.floor(Number(repeat.interval));
+      const days = (repeat.weekdays || []).map((name) => REPEAT_DAYS[name])
+        .filter((day) => day !== undefined);
+      const ends = /^(\d{4})-(\d{2})-(\d{2})$/.exec(repeat.end_date || '');
+      return {
+        kind: repeat.kind,
+        interval: interval >= 1 ? interval : 1,
+        weekdays: repeat.kind === REPEAT_KIND.WEEKLY ? days : [],
+        end: ends ? new Date(+ends[1], +ends[2] - 1, +ends[3]) : null,
+      };
+    }
+
+    function mondayOf(d) {
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7);
     }
 
     function addMonthsClamped(d, n) {
@@ -16521,13 +16543,25 @@
     // Recurrence instances of a due day within [start, end], exclusive of
     // the original day (rendered separately). Capped so pathological input
     // can't spin forever.
-    function repeatInstances(dueDay, repeatText, start, end) {
-      var cadence = parseRepeatCadence(repeatText);
-      if (!cadence) return [];
-      var out = [];
-      for (var i = 0; i < 400; i++) {
-        const d = instanceAt(dueDay, cadence, i + 1);
-        if (d > end) break;
+    function repeatInstances(dueDay, repeat, start, end) {
+      const schedule = parseRepeat(repeat);
+      if (!schedule) return [];
+      const last = schedule.end && schedule.end < end ? schedule.end : end;
+      const out = [];
+      if (schedule.weekdays.length) {
+        const firstWeek = mondayOf(dueDay).getTime();
+        for (let j = 1; j <= 400 * 7; j++) {
+          const day = new Date(dueDay.getFullYear(), dueDay.getMonth(), dueDay.getDate() + j);
+          if (day > last) break;
+          const weeks = Math.round((mondayOf(day).getTime() - firstWeek) / (7 * 86400000));
+          if (weeks % schedule.interval !== 0 || schedule.weekdays.indexOf(day.getDay()) < 0) continue;
+          if (day >= start) out.push(day);
+        }
+        return out;
+      }
+      for (let i = 0; i < 400; i++) {
+        const d = instanceAt(dueDay, schedule.kind, (i + 1) * schedule.interval);
+        if (d > last) break;
         if (d >= start) out.push(new Date(d.getTime()));
       }
       return out;

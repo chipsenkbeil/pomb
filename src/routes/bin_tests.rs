@@ -531,6 +531,48 @@ async fn restoring_should_clear_a_due_target_column_that_was_deleted_while_the_t
 }
 
 #[tokio::test]
+async fn restoring_should_clear_a_repeat_start_column_that_was_deleted_while_the_task_was_binned() {
+    // A repeating task that starts in Done
+    let (_dir, fx) = fixture();
+    let id = task_in(&fx, &fx.col_todo, "Repeating");
+    let (status, text) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{id}"),
+        Some(serde_json::json!({
+            "due_at": "2099-01-01T09:00:00+00:00",
+            "due_repeat": {"kind": "weekly", "interval": 3, "start_column_id": fx.col_done},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The task is binned and its start column deleted
+    call(&fx, "DELETE", &format!("/api/tasks/{id}"), None).await;
+    let (status, text) = call(
+        &fx,
+        "DELETE",
+        &format!("/api/columns/{}", fx.col_done),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Restoring drops the start column and keeps the rest of the schedule
+    let (status, body) = call(&fx, "POST", &format!("/api/bin/{id}/restore"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let repeat = fx
+        .db
+        .task(&id)
+        .expect("read")
+        .expect("task")
+        .due_repeat
+        .expect("repeat");
+    assert_eq!(repeat.start_column_id, None);
+    assert_eq!(repeat.interval, 3);
+}
+
+#[tokio::test]
 async fn a_permanent_delete_should_be_refused_until_the_board_allows_it() {
     let (_dir, fx) = fixture();
     let id = task_in(&fx, &fx.col_todo, "Keep");

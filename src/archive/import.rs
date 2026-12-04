@@ -27,9 +27,9 @@ use crate::models::{
     ALARM_SOUNDS, AccountId, AccountRole, AttachmentVersion, BreakActivity, ColorRow, ColumnRow,
     ColumnStage, EntryKind, FieldDefRow, FieldKind, HINT_IDS, LaneLimit, LimitGroup, LinkKind,
     MAIN_SWIMLANE_KEY, MAX_DAILY_GOAL, MAX_LIMIT_GROUPS, MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES,
-    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, Responsible,
-    Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment, TaskClaim, TaskComment,
-    TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, custom_color_hexes,
+    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, RepeatSchedule,
+    Responsible, Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment, TaskClaim,
+    TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, custom_color_hexes,
     is_custom_color, parse_due_time, standard_color, valid_field_key,
 };
 use crate::routes::{
@@ -1282,6 +1282,20 @@ impl Builder<'_> {
             task.due_target_column_id.as_deref(),
             "the due target column of a task",
         )?;
+        let due_repeat = task
+            .due_repeat
+            .map(|repeat| -> Result<RepeatSchedule, ImportError> {
+                let mut repeat = repeat
+                    .checked()
+                    .map_err(|reason| ImportError::invalid(format!("{label}: {reason}")))?;
+                repeat.start_column_id = resolve_opt(
+                    &self.columns,
+                    repeat.start_column_id.as_deref(),
+                    "the repeat start column of a task",
+                )?;
+                Ok(repeat)
+            })
+            .transpose()?;
 
         let subtasks = self.subtasks(&label, task.subtasks)?;
         let comments = self.comments(&label, task.comments)?;
@@ -1333,7 +1347,7 @@ impl Builder<'_> {
             estimate_hours: task.estimate_hours,
             points,
             number: task.number,
-            due_repeat: task.due_repeat,
+            due_repeat,
             due_done: task.due_done,
             due_target_column_id,
             column_entered_at: task.column_entered_at,
@@ -2126,7 +2140,9 @@ mod tests {
     use super::*;
     use crate::archive::Archive;
     use crate::db::{ColumnKind, GroupWrite, NewComment};
-    use crate::models::{API_TOKEN_ACTOR, Actor, ActorKind, FieldOwner, HistoryKind, InstanceMode};
+    use crate::models::{
+        API_TOKEN_ACTOR, Actor, ActorKind, FieldOwner, HistoryKind, InstanceMode, RepeatKind,
+    };
 
     #[must_use]
     fn now() -> DateTime<Utc> {
@@ -2280,6 +2296,21 @@ mod tests {
         assert_eq!(import.tasks[0].row.column_id, import.columns[0].id);
     }
 
+    #[test]
+    fn read_board_should_read_the_repeat_text_of_an_older_archive() {
+        // An archive from before schedules holds the repeat as text
+        let mut document = base();
+        document["tasks"][0]["due_repeat"] = json!("every 2 weeks");
+        let (import, _) = read(&document).expect("a board");
+        let repeat = import.tasks[0].row.due_repeat.clone().expect("repeat");
+        assert_eq!(repeat, RepeatSchedule::every(RepeatKind::Weekly, 2));
+
+        // Text no schedule matches imports as no repeat
+        document["tasks"][0]["due_repeat"] = json!("every fortnight");
+        let (import, _) = read(&document).expect("a board");
+        assert_eq!(import.tasks[0].row.due_repeat, None);
+    }
+
     type Edit = Box<dyn Fn(&mut Value)>;
 
     #[must_use]
@@ -2340,6 +2371,21 @@ mod tests {
                 "due target",
                 Box::new(|d: &mut Value| d["tasks"][0]["due_target_column_id"] = json!("nope")),
                 "is not a row of the archive",
+            ),
+            (
+                "repeat start column",
+                Box::new(|d: &mut Value| {
+                    d["tasks"][0]["due_repeat"] =
+                        json!({"kind": "weekly", "start_column_id": "nope"});
+                }),
+                "is not a row of the archive",
+            ),
+            (
+                "repeat interval",
+                Box::new(|d: &mut Value| {
+                    d["tasks"][0]["due_repeat"] = json!({"kind": "daily", "interval": 0});
+                }),
+                "repeat interval",
             ),
             (
                 "main swimlane",

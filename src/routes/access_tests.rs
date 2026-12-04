@@ -15,7 +15,9 @@ use super::{ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::AppState;
 use crate::auth::{PENDING_ROUTES, new_api_token_record, required_permission, required_role};
 use crate::db::{BootstrapToken, Change, Db};
-use crate::models::{AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, TaskKind};
+use crate::models::{
+    AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, RepeatSchedule, TaskKind,
+};
 use crate::permissions::Permission;
 
 /// Largest response body a test reads.
@@ -1746,7 +1748,7 @@ fn repeat_weekly_for_a(fx: &Accounts) {
     let proof = owned.task(&fx.a_ids.task).expect("read").expect("task");
     owned
         .apply_task_change(&proof, Actor::SYSTEM, |row| {
-            row.due_repeat = Some("every week".to_string());
+            row.due_repeat = RepeatSchedule::from_legacy("every week");
             ((), true)
         })
         .expect("repeat")

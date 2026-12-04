@@ -29,8 +29,9 @@ pub use spool::Spool;
 use crate::db::{BoardSnapshot, DbResult, OfflineDb};
 use crate::models::{
     ActorKind, BoardRow, ColorRow, ColumnRow, ColumnStage, FieldColumn, FieldDefRow, FieldKind,
-    FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, Responsible,
-    SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow,
+    FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, RepeatSchedule,
+    Responsible, SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow,
+    repeat_or_legacy,
 };
 use crate::taskjson::TaskArray;
 use crate::text::cut_to_bytes;
@@ -320,8 +321,9 @@ struct TaskInfo {
     watching: bool,
     /// The due date, as RFC 3339, or null.
     due_at: Option<String>,
-    /// How the due date repeats, as free text, or null.
-    due_repeat: Option<String>,
+    /// How the due date repeats, or null. An older archive holds text such as `every week`.
+    #[serde(default, deserialize_with = "repeat_or_legacy")]
+    due_repeat: Option<RepeatSchedule>,
     /// Whether the due date was marked done.
     due_done: bool,
     /// The id of the column the task should reach by its due date, or null.
@@ -1000,7 +1002,10 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
         owner,
         watching: row.watched,
         due_at: row.due_at,
-        due_repeat: row.due_repeat,
+        due_repeat: row.due_repeat.map(|repeat| RepeatSchedule {
+            start_column_id: lookup.column(repeat.start_column_id.clone()),
+            ..repeat
+        }),
         due_done: row.due_done,
         kind: row.kind,
         closed: row.closed,
@@ -1434,7 +1439,9 @@ mod tests {
         AccountDb, ColumnKind, ColumnPatch, Db, NewComment, NewTimeEntry, SCHEMA_VERSION,
         SchemaTooNew, SwimlanePatch, push_change_event,
     };
-    use crate::models::{API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner};
+    use crate::models::{
+        API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner, RepeatKind,
+    };
 
     fn untar(gzipped: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut tar = Vec::new();
@@ -1695,6 +1702,57 @@ mod tests {
                 id: "acc".to_string()
             })
         );
+    }
+
+    #[test]
+    fn repeat_start_column_should_survive_an_export_and_import_round_trip() {
+        // A seeded board and the column its task sits in
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let column = seeded
+            .db
+            .task(&seeded.task)
+            .expect("read")
+            .expect("task")
+            .column_id;
+
+        // The task repeats from its own column
+        seeded
+            .db
+            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
+                row.due_at = Some("2026-10-30T09:00:00Z".to_string());
+                row.due_repeat = Some(RepeatSchedule {
+                    start_column_id: Some(column.clone()),
+                    ..RepeatSchedule::every(RepeatKind::Weekly, 2)
+                });
+                ((), true)
+            })
+            .expect("repeat");
+        assert_eq!(
+            document(&archive_of(&seeded))["tasks"][0]["due_repeat"]["start_column_id"],
+            column.as_str()
+        );
+
+        // The importer maps the start column to the copy's column
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            activities: &[],
+            max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+        };
+        let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
+            .expect("import")
+            .0
+            .tasks
+            .remove(0)
+            .row;
+        let repeat = row.due_repeat.expect("repeat");
+        assert_eq!(repeat.interval, 2);
+        assert_ne!(repeat.start_column_id.as_deref(), Some(column.as_str()));
+        assert_eq!(repeat.start_column_id, Some(row.column_id));
     }
 
     #[test]
