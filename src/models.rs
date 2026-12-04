@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, Months, NaiveDate, Utc};
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1172,6 +1172,10 @@ pub struct TaskRow {
     #[serde(default)]
     #[schema(value_type = Object)]
     pub fields: serde_json::Map<String, serde_json::Value>,
+    /// The due instant of the latest repeat copy made from this task, as RFC 3339. Null before
+    /// the first copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_last_at: Option<String>,
 }
 
 /// The actor a task is the responsibility of: a member account, or a named agent session.
@@ -2902,6 +2906,41 @@ impl RepeatSchedule {
         chrono::NaiveDate::parse_from_str(self.end_date.as_deref()?, "%Y-%m-%d").ok()
     }
 
+    /// Returns the instances after `due`, in `due`'s own offset, that fall on or before the day
+    /// `last`, or without a bound when `last` is [`None`]. A monthly or yearly instance counts
+    /// from `due` so a month end holds, and a weekly schedule with weekdays falls on them in every
+    /// nth week from the one that holds `due`.
+    #[must_use]
+    pub fn occurrences(
+        &self,
+        due: DateTime<FixedOffset>,
+        last: Option<NaiveDate>,
+    ) -> Occurrences<'_> {
+        Occurrences {
+            schedule: self,
+            due,
+            last,
+            step: 0,
+        }
+    }
+
+    /// Returns the latest instance after `due_at` that is at or before `now`, counting in the
+    /// offset of `due_at`, and stops at the end date. Returns [`None`] when `due_at` is not RFC
+    /// 3339 or no instance is due yet.
+    #[must_use]
+    pub fn latest_through(
+        &self,
+        due_at: &str,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<FixedOffset>> {
+        let due = DateTime::parse_from_rfc3339(due_at).ok()?;
+        let today = now.with_timezone(due.offset()).date_naive();
+        let last = self.end_day().map_or(today, |end| end.min(today));
+        self.occurrences(due, Some(last))
+            .take_while(|instance| *instance <= now)
+            .last()
+    }
+
     /// Returns the schedule as words, such as `every 2 weeks on mon, wed until 2026-12-31`.
     #[must_use]
     pub fn label(&self) -> String {
@@ -2918,6 +2957,84 @@ impl RepeatSchedule {
             label.push_str(&format!(" until {end}"));
         }
         label
+    }
+}
+
+/// The instances of a [`RepeatSchedule`] after a due date, from [`RepeatSchedule::occurrences`].
+#[derive(Clone, Debug)]
+pub struct Occurrences<'a> {
+    /// The schedule that sets the steps.
+    schedule: &'a RepeatSchedule,
+    /// The due date the steps count from.
+    due: DateTime<FixedOffset>,
+    /// The last day an instance may fall on, or null for no bound.
+    last: Option<NaiveDate>,
+    /// The number of days or units the walk has stepped past the due date.
+    step: u32,
+}
+
+impl Occurrences<'_> {
+    /// Returns the `step`th instance of the due date, counted from it so a month end holds.
+    #[must_use]
+    fn instance(&self, step: u32) -> Option<DateTime<FixedOffset>> {
+        let units = step.checked_mul(self.schedule.interval)?;
+        match self.schedule.kind {
+            RepeatKind::Daily => self.due.checked_add_days(Days::new(u64::from(units))),
+            RepeatKind::Weekly => self.due.checked_add_days(Days::new(7 * u64::from(units))),
+            RepeatKind::Monthly => self.due.checked_add_months(Months::new(units)),
+            RepeatKind::Yearly => self
+                .due
+                .checked_add_months(Months::new(units.checked_mul(12)?)),
+        }
+    }
+
+    /// Returns whether a weekly schedule with weekdays falls on `day`.
+    #[must_use]
+    fn falls_on(&self, day: NaiveDate) -> bool {
+        let weeks =
+            (Self::week_start(day) - Self::week_start(self.due.date_naive())).num_days() / 7;
+        weeks % i64::from(self.schedule.interval) == 0
+            && self
+                .schedule
+                .weekdays
+                .iter()
+                .any(|weekday| weekday.to_chrono() == day.weekday())
+    }
+
+    /// Returns the Monday of the week that holds `day`.
+    #[must_use]
+    fn week_start(day: NaiveDate) -> NaiveDate {
+        day - Days::new(u64::from(day.weekday().num_days_from_monday()))
+    }
+}
+
+impl Iterator for Occurrences<'_> {
+    type Item = DateTime<FixedOffset>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let on_weekdays =
+            self.schedule.kind == RepeatKind::Weekly && !self.schedule.weekdays.is_empty();
+        loop {
+            self.step = self.step.checked_add(1)?;
+            let next = if on_weekdays {
+                self.due.checked_add_days(Days::new(u64::from(self.step)))
+            } else {
+                self.instance(self.step)
+            };
+            let Some(next) = next else {
+                self.step = u32::MAX;
+                return None;
+            };
+            let day = next.date_naive();
+            if self.last.is_some_and(|last| day > last) {
+                self.step = u32::MAX;
+                return None;
+            }
+            if on_weekdays && !self.falls_on(day) {
+                continue;
+            }
+            return Some(next);
+        }
     }
 }
 

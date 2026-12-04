@@ -1296,6 +1296,7 @@ impl Builder<'_> {
                 Ok(repeat)
             })
             .transpose()?;
+        let repeat_last_at = task.repeat_last_at.filter(|_| due_repeat.is_some());
 
         let subtasks = self.subtasks(&label, task.subtasks)?;
         let comments = self.comments(&label, task.comments)?;
@@ -1364,6 +1365,7 @@ impl Builder<'_> {
             kind: task.kind,
             closed: task.closed,
             fields,
+            repeat_last_at,
         };
         row.check_caps(None)
             .map_err(|refusal| ImportError::invalid(format!("{label}: {refusal}")))?;

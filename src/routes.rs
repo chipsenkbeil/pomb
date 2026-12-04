@@ -34602,6 +34602,7 @@ mod tests {
             owner: None,
             seats: Vec::new(),
             fields: serde_json::Map::new(),
+            repeat_last_at: None,
         };
         assert_eq!(
             format_added(row.column_entered_at.as_deref(), &row.created_at),

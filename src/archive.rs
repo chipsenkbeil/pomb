@@ -324,6 +324,9 @@ struct TaskInfo {
     /// How the due date repeats, or null. An older archive holds text such as `every week`.
     #[serde(default, deserialize_with = "repeat_or_legacy")]
     due_repeat: Option<RepeatSchedule>,
+    /// The due instant of the latest repeat copy made from the task, as RFC 3339, or null.
+    #[serde(default)]
+    repeat_last_at: Option<String>,
     /// Whether the due date was marked done.
     due_done: bool,
     /// The id of the column the task should reach by its due date, or null.
@@ -1006,6 +1009,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             start_column_id: lookup.column(repeat.start_column_id.clone()),
             ..repeat
         }),
+        repeat_last_at: row.repeat_last_at,
         due_done: row.due_done,
         kind: row.kind,
         closed: row.closed,
@@ -1753,6 +1757,37 @@ mod tests {
         assert_eq!(repeat.interval, 2);
         assert_ne!(repeat.start_column_id.as_deref(), Some(column.as_str()));
         assert_eq!(repeat.start_column_id, Some(row.column_id));
+    }
+
+    #[test]
+    fn repeat_stamp_should_survive_an_export_and_import_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        seeded
+            .db
+            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
+                row.due_at = Some("2026-10-30T09:00:00Z".to_string());
+                row.due_repeat = Some(RepeatSchedule::every(RepeatKind::Daily, 1));
+                row.repeat_last_at = Some("2026-11-02T09:00:00Z".to_string());
+                ((), true)
+            })
+            .expect("repeat");
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            activities: &[],
+            max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+        };
+        let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
+            .expect("import")
+            .0
+            .tasks
+            .remove(0)
+            .row;
+        assert_eq!(row.repeat_last_at.as_deref(), Some("2026-11-02T09:00:00Z"));
     }
 
     #[test]

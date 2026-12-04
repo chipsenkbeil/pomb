@@ -1,8 +1,8 @@
-use chrono::{DateTime, Datelike, Days, FixedOffset, Months, NaiveDate, SecondsFormat};
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat};
 use flate2::Crc;
 
 use super::csv_field;
-use crate::models::{ColumnRow, RepeatKind, RepeatSchedule, TaskRow};
+use crate::models::{ColumnRow, RepeatSchedule, TaskRow};
 
 /// The column titles of an export.
 const HEADER: [&str; 7] = [
@@ -116,39 +116,6 @@ impl Range {
     }
 }
 
-/// Returns the `n`th instance of `due` for `schedule`, counted from `due` so a month end holds.
-fn instance_of(
-    due: DateTime<FixedOffset>,
-    schedule: &RepeatSchedule,
-    n: u32,
-) -> Option<DateTime<FixedOffset>> {
-    let steps = n.checked_mul(schedule.interval)?;
-    match schedule.kind {
-        RepeatKind::Daily => due.checked_add_days(Days::new(u64::from(steps))),
-        RepeatKind::Weekly => due.checked_add_days(Days::new(7 * u64::from(steps))),
-        RepeatKind::Monthly => due.checked_add_months(Months::new(steps)),
-        RepeatKind::Yearly => due.checked_add_months(Months::new(steps.checked_mul(12)?)),
-    }
-}
-
-/// Returns the Monday of the week that holds `day`.
-#[must_use]
-fn week_start(day: NaiveDate) -> NaiveDate {
-    day - Days::new(u64::from(day.weekday().num_days_from_monday()))
-}
-
-/// Returns whether a weekly `schedule` with weekdays falls on `day`, counting weeks from the one
-/// that holds `first`.
-#[must_use]
-fn falls_on(schedule: &RepeatSchedule, first: NaiveDate, day: NaiveDate) -> bool {
-    let weeks = (week_start(day) - week_start(first)).num_days() / 7;
-    weeks % i64::from(schedule.interval) == 0
-        && schedule
-            .weekdays
-            .iter()
-            .any(|weekday| weekday.to_chrono() == day.weekday())
-}
-
 /// Returns the due dates after the first that the repeat of a task puts in `range`.
 #[must_use]
 fn repeat_dates(due_at: &str, repeat: Option<&RepeatSchedule>, range: Range) -> Vec<String> {
@@ -166,25 +133,9 @@ fn repeat_dates(due_at: &str, repeat: Option<&RepeatSchedule>, range: Range) -> 
         (Some(last), Some(end)) => Some(last.min(end)),
         (last, end) => last.or(end),
     };
-    let on_weekdays = schedule.kind == RepeatKind::Weekly && !schedule.weekdays.is_empty();
     let mut dates = Vec::new();
-    for n in 1.. {
-        let next = if on_weekdays {
-            due.checked_add_days(Days::new(u64::from(n)))
-        } else {
-            instance_of(due, schedule, n)
-        };
-        let Some(next) = next else {
-            break;
-        };
-        let day = next.date_naive();
-        if last.is_some_and(|last| day > last) {
-            break;
-        }
-        if on_weekdays && !falls_on(schedule, due.date_naive(), day) {
-            continue;
-        }
-        if range.holds_day(day) {
+    for next in schedule.occurrences(due, last) {
+        if range.holds_day(next.date_naive()) {
             dates.push(next.to_rfc3339_opts(SecondsFormat::AutoSi, true));
             if dates.len() >= MAX_INSTANCES as usize {
                 break;
@@ -217,7 +168,16 @@ pub(crate) fn due_rows(
         if level != Level::Subtask
             && let Some(first) = task.due_at.as_deref()
         {
-            let later = repeat_dates(first, task.due_repeat.as_ref(), range);
+            let copied = task
+                .repeat_last_at
+                .as_deref()
+                .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok());
+            let later = repeat_dates(first, task.due_repeat.as_ref(), range)
+                .into_iter()
+                .filter(|due| {
+                    let due = DateTime::parse_from_rfc3339(due).ok();
+                    !matches!((due, copied), (Some(due), Some(copied)) if due <= copied)
+                });
             let own = Some(first.to_string()).filter(|due| range.holds(due));
             for due in own.into_iter().chain(later) {
                 rows.push(vec![
@@ -399,7 +359,12 @@ fn zip_stored(files: &[(&str, String)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{repeat_dates as schedule_dates, *};
-    use crate::models::RepeatWeekday;
+    use crate::db::Db;
+    use crate::models::{RepeatKind, RepeatWeekday};
+
+    /// Unix seconds of 2030-01-15T12:00:00Z, the day after the first Monday the schedule below
+    /// falls on in its own offset.
+    const JAN_15: i64 = 1_894_708_800;
 
     fn text_rows() -> Vec<Vec<String>> {
         vec![
@@ -749,6 +714,63 @@ mod tests {
                 to: None
             }
             .holds("2030-01-13T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn repeat_copy_should_match_the_calendar_export_occurrence() {
+        let due = "2030-01-07T23:30:00-05:00";
+        let schedule = weekly_on(1, &[RepeatWeekday::Mon]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("export.redb").to_str().expect("utf8")).expect("db");
+        let admin = db.create_user("admin").expect("admin");
+        let board = db.create_board(&admin, "Board").expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let id = db
+            .create_task(&column, None, "Water", 1, None)
+            .expect("task");
+        db.set_task_due(&id, Some(due), Some(schedule.clone()))
+            .expect("due");
+
+        assert_eq!(db.create_repeat_copies(JAN_15).expect("copies"), 1);
+        let copy = db
+            .all_tasks()
+            .expect("tasks")
+            .into_iter()
+            .find(|task| task.id != id && task.name == "Water")
+            .expect("copy");
+        let exported = schedule_dates(due, Some(&schedule), through("2030-01-15"));
+        assert_eq!(exported, ["2030-01-14T23:30:00-05:00"]);
+        assert_eq!(copy.due_at.as_deref(), exported.last().map(String::as_str));
+    }
+
+    #[test]
+    fn repeat_export_should_list_a_copied_occurrence_once() {
+        let mut original = Db::new_task_row("column", None, "Water", 1, None);
+        original.due_at = Some("2030-01-10T10:00:00Z".to_string());
+        original.due_repeat = Some(RepeatSchedule::every(RepeatKind::Daily, 1));
+        original.repeat_last_at = Some("2030-01-12T10:00:00Z".to_string());
+        let mut copy = Db::new_task_row("column", None, "Water", 1, None);
+        copy.due_at = Some("2030-01-12T10:00:00Z".to_string());
+        let mut rows = Vec::new();
+        due_rows(
+            &mut rows,
+            "Board",
+            &[],
+            &[original, copy],
+            Level::Task,
+            through("2030-01-14"),
+        );
+        let mut dues: Vec<&str> = rows.iter().map(|row| row[5].as_str()).collect();
+        dues.sort_unstable();
+        assert_eq!(
+            dues,
+            [
+                "2030-01-10T10:00:00Z",
+                "2030-01-12T10:00:00Z",
+                "2030-01-13T10:00:00Z",
+                "2030-01-14T10:00:00Z",
+            ]
         );
     }
 }

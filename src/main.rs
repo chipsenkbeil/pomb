@@ -689,6 +689,12 @@ fn upkeep(db: &Db) {
         Ok(_) => {}
         Err(error) => eprintln!("pomb: could not empty the recycle bin: {error}"),
     }
+    match db.create_repeat_copies(now) {
+        Ok(0) => {}
+        Ok(1) => println!("pomb: created 1 repeat copy"),
+        Ok(made) => println!("pomb: created {made} repeat copies"),
+        Err(error) => eprintln!("pomb: could not create repeat copies: {error}"),
+    }
     match db.prune_unused_boards(now) {
         Ok(Some(status)) => println!(
             "pomb: deleted {} and {} left without a board",

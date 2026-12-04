@@ -33,6 +33,7 @@ mod notifications;
 mod outbox;
 mod prune;
 mod public;
+mod repeat;
 mod sharing;
 mod snapshot;
 mod store;
@@ -1328,7 +1329,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 115;
+pub const SCHEMA_VERSION: u64 = 116;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1450,6 +1451,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "fd6a6029708218793f7c60a32867ed911f31316b30237df3384db51fa9d929af",
     "e1bc759831a89cbf4724808ecab3a3fa29fb658e76a1ce2c94b0b14e36c03a11",
     "931d7a2fd92f1f57751c8696e24d02b9c554e497131e002f51913f1a21996a27",
+    "f8ae44e8c54675967339107525f96aca76dae471ca1bb0a352376f36fc188a21",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -9786,6 +9788,7 @@ impl Db {
                 "position": task.position,
                 "due_at": task.due_at,
                 "due_repeat": repeat,
+                "repeat_last_at": task.repeat_last_at,
                 "repeat_start": repeat_start
                     .and_then(|id| column_names.get(id)),
                 "repeat_start_index": repeat_start
@@ -10172,6 +10175,11 @@ impl Db {
                     start_column_id: resolve_column(task, "repeat_start", "repeat_start_index"),
                     ..repeat
                 });
+            let repeat_last_at = task
+                .get("repeat_last_at")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+                .filter(|_| due_repeat.is_some());
             let id = Uuid::new_v4().to_string();
             let now = Utc::now().to_rfc3339();
             let row = TaskRow {
@@ -10249,6 +10257,7 @@ impl Db {
                 owner: None,
                 seats: seats.clone(),
                 fields: serde_json::Map::new(),
+                repeat_last_at,
             };
             txn_store_task(txn, &mut txn.open_table(TASKS)?, &row, over, actor)?;
             mmap_insert(txn, TASKS_BY_COLUMN, &column_id, &id)?;
@@ -10408,6 +10417,7 @@ impl Db {
             owner: None,
             seats: Vec::new(),
             fields: serde_json::Map::new(),
+            repeat_last_at: None,
         }
     }
 
@@ -10431,32 +10441,48 @@ impl Db {
     /// then it is stored and [`TaskCreated::over`] names the limit.
     pub fn insert_task_checked(
         &self,
-        mut row: TaskRow,
+        row: TaskRow,
         placement: NewTaskPlacement,
         actor: Actor<'_>,
         wip: WipCheck,
     ) -> DbResult<Result<TaskCreated, String>> {
         let txn = self.db.begin_write()?;
+        let created = Self::txn_insert_task(&txn, row, placement, actor, wip)?;
+        if created.is_ok() {
+            txn.commit()?;
+        }
+        Ok(created)
+    }
+
+    /// Stores a new task in `txn` as [`Db::insert_task_checked`] does, leaving the commit to the
+    /// caller. Nothing is stored when the result is `Err`.
+    fn txn_insert_task(
+        txn: &WriteTransaction,
+        mut row: TaskRow,
+        placement: NewTaskPlacement,
+        actor: Actor<'_>,
+        wip: WipCheck,
+    ) -> DbResult<Result<TaskCreated, String>> {
         let mut over = None;
-        if let Some(column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, &row.column_id)? {
-            let held = txn_board_task_count(&txn, &column.board_id)?;
-            txn_refuse_board_over_quota(&txn, &column.board_id, Quota::TasksPerBoard, held + 1)?;
+        if let Some(column) = txn_read_one::<ColumnRow>(txn, COLUMNS, &row.column_id)? {
+            let held = txn_board_task_count(txn, &column.board_id)?;
+            txn_refuse_board_over_quota(txn, &column.board_id, Quota::TasksPerBoard, held + 1)?;
             if wip == WipCheck::Enforce
-                && let Some(refusal) = txn_wip_refusal(&txn, &row, &column, None)?
+                && let Some(refusal) = txn_wip_refusal(txn, &row, &column, None)?
             {
-                if txn_limit_mode(&txn, &column.board_id)? == LimitMode::Refuse {
+                if txn_limit_mode(txn, &column.board_id)? == LimitMode::Refuse {
                     return Err(refusal.into());
                 }
                 over = Some(refusal);
             }
-            txn_ensure_board_colors(&txn, &column.board_id)?;
+            txn_ensure_board_colors(txn, &column.board_id)?;
             if row.seats.is_empty()
-                && let Some(board) = txn_read_one::<BoardRow>(&txn, BOARDS, &column.board_id)?
+                && let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)?
             {
                 row.seats = board.seats.iter().map(Seat::open).collect();
             }
             if row.number.is_none() {
-                row.number = txn_take_task_number(&txn, &column.board_id)?;
+                row.number = txn_take_task_number(txn, &column.board_id)?;
             }
 
             // A task created in a done column is complete from the start
@@ -10466,15 +10492,15 @@ impl Db {
             }
         }
         if let Some(color_id) = &row.color_id
-            && txn_read_one::<ColorRow>(&txn, TASK_COLORS, color_id)?.is_none()
+            && txn_read_one::<ColorRow>(txn, TASK_COLORS, color_id)?.is_none()
         {
             return Err(UNKNOWN_COLOR.into());
         }
         {
             if !row.fields.is_empty() {
-                let board_id = column_board_in(&txn, &row.column_id)?;
+                let board_id = column_board_in(txn, &row.column_id)?;
                 let defs = match &board_id {
-                    Some(board_id) => board_fields_in(&txn, board_id)?,
+                    Some(board_id) => board_fields_in(txn, board_id)?,
                     None => Vec::new(),
                 };
                 for (key, value) in &row.fields {
@@ -10489,7 +10515,7 @@ impl Db {
 
             // The cell is read inside the transaction so two creates
             // cannot take the same position.
-            let cell = txn_mmap_get(&txn, TASKS_BY_COLUMN, &row.column_id)?;
+            let cell = txn_mmap_get(txn, TASKS_BY_COLUMN, &row.column_id)?;
             let tasks = txn.open_table(TASKS)?;
             let mut bounds: Option<(f64, f64)> = None;
             for task_id in &cell {
@@ -10507,14 +10533,13 @@ impl Db {
             };
         }
         txn_store_task(
-            &txn,
+            txn,
             &mut txn.open_table(TASKS)?,
             &row,
             OverQuota::Refuse,
             actor,
         )?;
-        mmap_insert(&txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
-        txn.commit()?;
+        mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
         Ok(Ok(TaskCreated { id: row.id, over }))
     }
 
