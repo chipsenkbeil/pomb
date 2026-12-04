@@ -4,6 +4,7 @@ function fn(start) {
   if (from < 0) throw new Error(start + ' not found');
   return src.slice(from, src.indexOf('\n  }\n', from) + '\n  }\n'.length);
 }
+const REPEAT_KIND = { WEEKLY: 'weekly' };
 var from = src.indexOf('  var DueDateDialog = {');
 var DueDateDialog;
 eval(src.slice(from, src.indexOf('\n  };\n', from) + '\n  };\n'.length));

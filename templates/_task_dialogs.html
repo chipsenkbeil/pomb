@@ -259,14 +259,53 @@
       <span>Target column</span>
       <select id="dd-column"></select>
     </label>
-    <label class="check-label">
-      <input type="checkbox" id="dd-repeat">
-      <span>Repeat (e.g. every week)</span>
-    </label>
+    <div class="dd-repeat-row">
+      <button type="button" class="btn" id="dd-repeat-btn">Repeat</button>
+      <span id="dd-repeat-summary" class="dd-repeat-summary">Does not repeat</span>
+    </div>
     <div class="dlg-actions">
       <!-- Red Delete, shown only when the task has a due date. -->
       <button type="button" class="btn btn-danger" id="dd-delete" hidden>Delete</button>
       <button type="button" class="btn btn-success" id="dd-add">Add</button>
+    </div>
+  </div>
+</div>
+
+<!-- Repeat setup, stacked above the due date dialog. Done keeps the
+     schedule on the due date dialog, whose Add or Update saves it. -->
+<div id="repeat-dialog" class="dlg-overlay dlg-overlay-top" hidden>
+  <div class="dlg dlg-light repeat-dlg" role="dialog" aria-labelledby="rp-title">
+    <div class="dlg-title"><span id="rp-title">Repeat</span><button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
+    <div class="repeat-tabs" role="tablist">
+      <button type="button" class="repeat-tab" role="tab" data-repeat-kind="daily">Daily</button>
+      <button type="button" class="repeat-tab" role="tab" data-repeat-kind="weekly">Weekly</button>
+      <button type="button" class="repeat-tab" role="tab" data-repeat-kind="monthly">Monthly</button>
+      <button type="button" class="repeat-tab" role="tab" data-repeat-kind="yearly">Yearly</button>
+    </div>
+    <div id="rp-weekdays" class="repeat-weekdays">
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="mon"><span>Mon</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="tue"><span>Tue</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="wed"><span>Wed</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="thu"><span>Thu</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="fri"><span>Fri</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="sat"><span>Sat</span></label>
+      <label class="check-label"><input type="checkbox" name="rp-weekday" value="sun"><span>Sun</span></label>
+    </div>
+    <label class="dlg-field">
+      <span>Interval</span>
+      <select id="rp-interval"></select>
+    </label>
+    <label class="dlg-field">
+      <span>End date</span>
+      <input type="date" id="rp-end">
+    </label>
+    <label class="dlg-field">
+      <span>Start in column</span>
+      <select id="rp-column"></select>
+    </label>
+    <div class="dlg-actions">
+      <button type="button" class="btn btn-danger" id="rp-remove">Remove</button>
+      <button type="button" class="btn btn-success" id="rp-done">Done</button>
     </div>
   </div>
 </div>

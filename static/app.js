@@ -5012,6 +5012,53 @@
     DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly',
   });
 
+  const REPEAT_WEEKDAYS = Object.freeze(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+  const REPEAT_UNIT = Object.freeze({
+    [REPEAT_KIND.DAILY]: 'day',
+    [REPEAT_KIND.WEEKLY]: 'week',
+    [REPEAT_KIND.MONTHLY]: 'month',
+    [REPEAT_KIND.YEARLY]: 'year',
+  });
+  const REPEAT_MAX_INTERVAL = 99;
+
+  function repeatFormToSchedule(form) {
+    const kind = Object.values(REPEAT_KIND).includes(form.kind) ? form.kind : REPEAT_KIND.WEEKLY;
+    const interval = Math.min(REPEAT_MAX_INTERVAL, Math.max(1, Math.floor(Number(form.interval)) || 1));
+    const picked = form.weekdays || [];
+    return {
+      kind: kind,
+      interval: interval,
+      weekdays: kind === REPEAT_KIND.WEEKLY ? REPEAT_WEEKDAYS.filter((d) => picked.includes(d)) : [],
+      end_date: form.endDate || null,
+      start_column_id: form.startColumnId || null,
+    };
+  }
+
+  function scheduleToRepeatForm(schedule) {
+    if (!schedule) {
+      return { kind: REPEAT_KIND.WEEKLY, interval: 1, weekdays: [], endDate: '', startColumnId: '' };
+    }
+    return {
+      kind: schedule.kind,
+      interval: schedule.interval || 1,
+      weekdays: schedule.weekdays || [],
+      endDate: schedule.end_date || '',
+      startColumnId: schedule.start_column_id || '',
+    };
+  }
+
+  function repeatSummary(schedule) {
+    if (!schedule) return 'Does not repeat';
+    const unit = REPEAT_UNIT[schedule.kind] || schedule.kind;
+    const every = schedule.interval > 1 ? 'Every ' + schedule.interval + ' ' + unit + 's' : 'Every ' + unit;
+    const days = schedule.kind === REPEAT_KIND.WEEKLY ? schedule.weekdays || [] : [];
+    const on = days.length
+      ? ' on ' + days.map((d) => d.charAt(0).toUpperCase() + d.slice(1)).join(', ')
+      : '';
+    const until = schedule.end_date ? ' until ' + schedule.end_date : '';
+    return every + on + until;
+  }
+
   const mdLineStart = (value, pos) => (pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1);
 
   function mdToolbarApply(state, action) {
@@ -10199,13 +10246,101 @@
       dlg.style.top = Math.max(0, Math.min(top, window.innerHeight - h)) + 'px';
     },
     loaded: null,
-    loadedRepeat: null,
+    repeat: null,
+    repeatKind: REPEAT_KIND.WEEKLY,
     // a subtask's due date reuses the dialog with Date and Time only;
     // `subtaskId` is set while it edits a subtask instead of the task.
     subtaskId: null,
-    setSubtaskMode: function (on) {
+    setSubtaskMode(on) {
       document.getElementById('dd-column').closest('label').hidden = on;
-      document.getElementById('dd-repeat').closest('label').hidden = on;
+      document.querySelector('.dd-repeat-row').hidden = on;
+    },
+    setRepeat(schedule) {
+      this.repeat = schedule;
+      document.getElementById('dd-repeat-summary').textContent = repeatSummary(schedule);
+    },
+    showRepeatTab(kind) {
+      this.repeatKind = kind;
+      document.querySelectorAll('.repeat-tab').forEach((tab) => {
+        const on = tab.dataset.repeatKind === kind;
+        tab.classList.toggle('repeat-tab--on', on);
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.getElementById('rp-weekdays').hidden = kind !== REPEAT_KIND.WEEKLY;
+    },
+    fillRepeatColumns(selectedId) {
+      const sel = document.getElementById('rp-column');
+      const fill = (columns) => {
+        sel.innerHTML = '';
+        const own = document.createElement('option');
+        own.value = '';
+        own.textContent = 'The task’s own column';
+        sel.appendChild(own);
+        columns.forEach((column) => {
+          const opt = document.createElement('option');
+          opt.value = column.id;
+          opt.textContent = column.name || 'Column';
+          sel.appendChild(opt);
+        });
+        if (selectedId && !sel.querySelector('option[value="' + cssEscape(selectedId) + '"]')) {
+          const kept = document.createElement('option');
+          kept.value = selectedId;
+          kept.textContent = 'Column';
+          sel.appendChild(kept);
+        }
+        sel.value = selectedId || '';
+      };
+      const headers = Array.from(document.querySelectorAll('.columnHeader[data-column-id]'));
+      fill(headers.map((th) => ({ id: th.getAttribute('data-column-id'), name: th.dataset.columnName })));
+      const bid = modalBoardId();
+      if (headers.length || !bid) return;
+      const taskId = this.taskId;
+      sel.dataset.taskId = taskId;
+      fetchJson('/api/boards/' + encodeURIComponent(bid) + '/columns').then((columns) => {
+        if (!sel.isConnected || sel.dataset.taskId !== taskId) return;
+        fill(columns || []);
+      }).catch(() => toast('Could not load board columns.'));
+    },
+    openRepeat() {
+      const form = scheduleToRepeatForm(this.repeat);
+      const interval = document.getElementById('rp-interval');
+      if (!interval.options.length) {
+        for (let n = 1; n <= REPEAT_MAX_INTERVAL; n++) {
+          const opt = document.createElement('option');
+          opt.value = String(n);
+          opt.textContent = String(n);
+          interval.appendChild(opt);
+        }
+      }
+      interval.value = String(form.interval);
+      document.getElementById('rp-end').value = form.endDate;
+      document.querySelectorAll('input[name="rp-weekday"]').forEach((box) => {
+        box.checked = form.weekdays.includes(box.value);
+      });
+      this.fillRepeatColumns(form.startColumnId);
+      this.showRepeatTab(form.kind);
+      document.getElementById('repeat-dialog').hidden = false;
+    },
+    readRepeat() {
+      const picked = [];
+      document.querySelectorAll('input[name="rp-weekday"]').forEach((box) => {
+        if (box.checked) picked.push(box.value);
+      });
+      return repeatFormToSchedule({
+        kind: this.repeatKind,
+        interval: document.getElementById('rp-interval').value,
+        weekdays: picked,
+        endDate: document.getElementById('rp-end').value,
+        startColumnId: document.getElementById('rp-column').value,
+      });
+    },
+    doneRepeat() {
+      this.setRepeat(this.readRepeat());
+      document.getElementById('repeat-dialog').hidden = true;
+    },
+    removeRepeat() {
+      this.setRepeat(null);
+      document.getElementById('repeat-dialog').hidden = true;
     },
     open: function (source, subtaskId) {
       var id = modalTaskId();
@@ -10237,9 +10372,7 @@
               self.loaded = { dueAt: detail.due_at, date: dateInput.value, time: timeInput.value };
             }
           }
-          // KanbanFlow's repeat is a checkbox, not free text.
-          self.loadedRepeat = detail.due_repeat || null;
-          document.getElementById('dd-repeat').checked = !!detail.due_repeat;
+          self.setRepeat(detail.due_repeat || null);
           document.getElementById('dd-delete').hidden = !detail.due_at;
           document.getElementById('dd-title').textContent =
             detail.due_at ? 'Edit due date' : 'Add due date';
@@ -10305,11 +10438,7 @@
     collect: function () {
       var date = document.getElementById('dd-date').value;
       var time = document.getElementById('dd-time').value;
-      // KanbanFlow's repeat is a checkbox. A stored schedule is sent back as it was and a new
-      // repeat is weekly, every week.
-      var repeat = document.getElementById('dd-repeat').checked
-        ? this.loadedRepeat || { kind: REPEAT_KIND.WEEKLY, interval: 1, weekdays: [], end_date: null, start_column_id: null }
-        : null;
+      var repeat = this.repeat;
       if (!date || !time) return null;
       var target = document.getElementById('dd-column').value || null;
       var loaded = this.loaded;
@@ -11802,6 +11931,17 @@
     // Due-date dialog ("Add due date" with inline calendar).
     var ddAdd = document.getElementById('dd-add');
     if (ddAdd) ddAdd.addEventListener('click', function () { DueDateDialog.add(); });
+    const ddRepeatBtn = document.getElementById('dd-repeat-btn');
+    if (ddRepeatBtn) ddRepeatBtn.addEventListener('click', () => DueDateDialog.openRepeat());
+    const rpDone = document.getElementById('rp-done');
+    if (rpDone) rpDone.addEventListener('click', () => DueDateDialog.doneRepeat());
+    const rpRemove = document.getElementById('rp-remove');
+    if (rpRemove) rpRemove.addEventListener('click', () => DueDateDialog.removeRepeat());
+    const repeatTabs = document.querySelector('.repeat-tabs');
+    if (repeatTabs) repeatTabs.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-repeat-kind]');
+      if (tab) DueDateDialog.showRepeatTab(tab.dataset.repeatKind);
+    });
     var ddDelete = document.getElementById('dd-delete');
     if (ddDelete) ddDelete.addEventListener('click', function () { DueDateDialog.remove(); });
 

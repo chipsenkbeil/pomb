@@ -6502,6 +6502,23 @@ body.dark .task-modal .tm-comment-agent .tm-comment-avatar { background: var(--t
 }
 .duedate-dlg #dd-add { margin-left: auto; background: var(--kf-success); border-color: var(--kf-success); }
 .duedate-dlg #dd-delete[hidden] + #dd-add { width: 130px; }
+.dd-repeat-row { display: flex; align-items: center; gap: 10px; height: 22px; margin-top: 4px; }
+.dd-repeat-row[hidden] { display: none; }
+.dd-repeat-row .btn { height: 22px; padding: 0 10px; font-size: 13px; line-height: 20px; }
+.dd-repeat-summary { overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+/* The Repeat setup dialog. */
+.repeat-dlg { min-width: min(22rem, 90vw); }
+.repeat-tabs { display: flex; margin-bottom: 0.75rem; border-bottom: 1px solid var(--divider); }
+.repeat-tab { flex: 1; padding: 6px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font-size: 13px; font-weight: 700; cursor: pointer; }
+.repeat-tab--on { border-bottom-color: var(--kf-success); color: var(--ink); }
+.repeat-weekdays { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 0.8rem; }
+.repeat-weekdays[hidden] { display: none; }
+.repeat-dlg .dlg-actions { justify-content: space-between; }
+.repeat-dlg .btn-success { border-color: var(--kf-success); background: var(--kf-success); color: var(--surface-white); }
+body.dark .repeat-dlg .repeat-tab { color: var(--btn-ink); opacity: 0.7; }
+body.dark .repeat-dlg .repeat-tab--on { color: var(--btn-ink); opacity: 1; }
+body.dark .repeat-dlg .repeat-tabs { border-bottom-color: var(--btn-border); }
+body.dark .dd-repeat-summary { color: var(--btn-ink); opacity: 0.7; }
 .labels-list { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.6rem; min-height: 1.5rem; }
 .labels-suggestions { display: flex; gap: 0.35rem; flex-wrap: wrap; max-height: 8rem; overflow-y: auto; align-content: flex-start; }
 /* The "Add due date" dialog's inline calendar grid.
@@ -8266,24 +8283,22 @@ body.dark .boards-dropdown .bs-archived-empty { color: #cccccc; }
   padding: 3px;
 }
 #duedate-dialog.dlg-overlay--popover .dd-cal-inline + .dlg-field { margin-top: 4px; }
-#duedate-dialog.dlg-overlay--popover .check-label { height: 15px; margin-top: 10px; }
 #duedate-dialog.dlg-overlay--popover .dlg-actions { position: absolute; left: 10px; top: 391px; margin: 0; width: 260px; }
 
 /* Take break is two 16 px lines (golden timer/26). */
 #tp-take-break { padding: 0 20px; font-size: 16px; line-height: 18px; }
 
-/* The Edit due date popover's shadow, header band, calendar day
-   cells and Repeat checkbox (golden dark/modal/23). */
+/* The Edit due date popover's shadow, header band and calendar day
+   cells (golden dark/modal/23). */
 #duedate-dialog.dlg-overlay--popover .dlg.duedate-dlg { box-shadow: 0 2px 9px 4px var(--popover-shadow-color); }
 #duedate-dialog.dlg-overlay--popover .dlg-title { border-radius: 2px 2px 0 0; background: var(--kf-title-bg); }
 #duedate-dialog.dlg-overlay--popover .mt-cal-day:not(.selected):not(.other-month) { background: var(--kf-day-bg); }
-#duedate-dialog.dlg-overlay--popover #dd-repeat { width: 15px; height: 15px; }
 
 /* A subtask due date shows Date, Time, the calendar and Add only, in
    a 280x350 popover (golden modal/22). */
 #duedate-dialog.dlg-overlay--popover .dlg.duedate-dlg.duedate-dlg--add { height: 350px; }
 #duedate-dialog.dlg-overlay--popover .duedate-dlg--add .dd-cal-inline + .dlg-field,
-#duedate-dialog.dlg-overlay--popover .duedate-dlg--add .check-label { display: none; }
+#duedate-dialog.dlg-overlay--popover .duedate-dlg--add .dd-repeat-row { display: none; }
 #duedate-dialog.dlg-overlay--popover .duedate-dlg--add .dlg-actions { top: 301px; }
 
 /* The bell's unread badge, 17 px red disc at the button's top right
