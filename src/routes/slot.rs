@@ -22,12 +22,8 @@ pub(crate) const QUEUE_WAIT_SECS: u64 = 10;
 
 /// Seconds a slotted response or a streamed export may go without the connection taking a byte
 /// before the server gives up on it, and seconds into the send from which it must also average
-/// [`MIN_SEND_BYTES_PER_SEC`].
+/// the admin's send floor.
 pub(crate) const SEND_SECS: u64 = 120;
-
-/// Bytes a second, 64 KiB, that a send must average once [`SEND_SECS`] have passed since its
-/// start.
-pub(crate) const MIN_SEND_BYTES_PER_SEC: u64 = 65_536;
 
 /// Bytes of a slotted response the server hands the connection at once, 64 KiB.
 const CHUNK_BYTES: usize = 65_536;
@@ -93,7 +89,10 @@ impl Slot<'_> {
                 }
             }
         }
-        Ok(SlotGuard { _permits: permits })
+        Ok(SlotGuard {
+            _permits: permits,
+            floor_kib: state.send_floor_kib(),
+        })
     }
 }
 
@@ -102,6 +101,15 @@ impl Slot<'_> {
 pub(crate) struct SlotGuard {
     /// One permit per slot the request took.
     _permits: Vec<OwnedSemaphorePermit>,
+    /// The send floor in force when the request took its slots, in KiB a second.
+    floor_kib: u32,
+}
+
+impl SlotGuard {
+    /// Returns the send floor in force when the request took its slots, in KiB a second.
+    pub(crate) fn floor_kib(&self) -> u32 {
+        self.floor_kib
+    }
 }
 
 /// The waits for board events a request holds, freed when it is dropped, which includes the
@@ -140,9 +148,12 @@ impl WaitGuard {
 /// Why a slotted response stopped before its last byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SendFailed {
-    /// When the connection took no bytes for [`SEND_SECS`], or averaged under
-    /// [`MIN_SEND_BYTES_PER_SEC`] once [`SEND_SECS`] had passed.
-    TimedOut,
+    /// When the connection took no bytes for [`SEND_SECS`], or averaged under the send floor,
+    /// `floor_kib` KiB a second, once [`SEND_SECS`] had passed.
+    TimedOut {
+        /// The send floor the send had to meet, in KiB a second.
+        floor_kib: u32,
+    },
     /// When the file the response streams could not be read to its end.
     Unreadable,
 }
@@ -150,11 +161,10 @@ pub(crate) enum SendFailed {
 impl fmt::Display for SendFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TimedOut => write!(
+            Self::TimedOut { floor_kib } => write!(
                 f,
-                "the connection took no bytes for {SEND_SECS} seconds, or under {} KiB a second \
-                 on average",
-                MIN_SEND_BYTES_PER_SEC / 1024
+                "the connection took no bytes for {SEND_SECS} seconds, or under {floor_kib} KiB \
+                 a second on average, the send floor, which the admin can change in the settings"
             ),
             Self::Unreadable => write!(f, "the file could not be read to its end"),
         }
@@ -171,6 +181,8 @@ struct Clock<T> {
     last: Instant,
     /// The bytes handed to the connection so far.
     bytes: u64,
+    /// The send floor the send must average once [`SEND_SECS`] have passed, in KiB a second.
+    floor_kib: u32,
     /// The slot, freed when the send ends or fails.
     slot: Option<SlotGuard>,
     /// What is left to send, dropped when the send fails so a client that stopped reading holds
@@ -183,10 +195,11 @@ struct Clock<T> {
 }
 
 impl<T> Clock<T> {
-    /// Returns how long the send may run at `bytes` before the average drops under
-    /// [`MIN_SEND_BYTES_PER_SEC`].
+    /// Returns how long the send may run at `bytes` before the average drops under the send
+    /// floor.
     fn pace_allowance(&self) -> Duration {
-        let millis = u128::from(self.bytes) * 1000 / u128::from(MIN_SEND_BYTES_PER_SEC);
+        let floor_bytes = u128::from(self.floor_kib.max(1)) * 1024;
+        let millis = u128::from(self.bytes) * 1000 / floor_bytes;
         Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
     }
 
@@ -218,7 +231,7 @@ impl<T> Clock<T> {
 /// client stops reading.
 ///
 /// A send fails when the connection takes no bytes for [`SEND_SECS`], or when, once [`SEND_SECS`]
-/// have passed since its start, it has averaged under [`MIN_SEND_BYTES_PER_SEC`].
+/// have passed since its start, it has averaged under the send floor.
 pub(crate) struct Pace<T> {
     /// The state shared with the watcher task.
     clock: Arc<Mutex<Clock<T>>>,
@@ -231,13 +244,14 @@ where
     T: Send + 'static,
 {
     /// Starts the clock of a send of `payload` that holds `slot`, if any, and the task that
-    /// watches it.
-    pub(crate) fn start(slot: Option<SlotGuard>, payload: T) -> Self {
+    /// watches it. The send must average `floor_kib` KiB a second once [`SEND_SECS`] have passed.
+    pub(crate) fn start(slot: Option<SlotGuard>, payload: T, floor_kib: u32) -> Self {
         let now = Instant::now();
         let clock = Arc::new(Mutex::new(Clock {
             start: now,
             last: now,
             bytes: 0,
+            floor_kib,
             slot,
             payload: Some(payload),
             failed: false,
@@ -284,7 +298,11 @@ where
         let mut payload = {
             let mut clock = lock(&self.clock);
             clock.expire(Instant::now());
-            clock.payload.take().ok_or(SendFailed::TimedOut)?
+            let floor_kib = clock.floor_kib;
+            clock
+                .payload
+                .take()
+                .ok_or(SendFailed::TimedOut { floor_kib })?
         };
         let out = step(&mut payload);
         let mut clock = lock(&self.clock);
@@ -330,7 +348,7 @@ enum Sending {
 }
 
 /// A response body that holds its slot until the last byte goes out or the send stalls or
-/// crawls, as [`SEND_SECS`] and [`MIN_SEND_BYTES_PER_SEC`] describe.
+/// crawls, as [`SEND_SECS`] and the admin's send floor describe.
 ///
 /// It hands the connection copies of at most [`CHUNK_BYTES`], so once the send fails and the
 /// body is dropped, a client that stopped reading holds no more than the connection's buffer.
@@ -345,8 +363,9 @@ impl SlotBody {
     /// Returns the body that sends `data` while it holds `slot`, and starts the clock that ends
     /// a stalled or crawling send.
     pub(crate) fn wrap(data: Bytes, slot: SlotGuard) -> Body {
+        let floor_kib = slot.floor_kib();
         Body::new(Self {
-            pace: Pace::start(Some(slot), Sending::Data(data)),
+            pace: Pace::start(Some(slot), Sending::Data(data), floor_kib),
             failed: false,
         })
     }
@@ -355,8 +374,9 @@ impl SlotBody {
     /// `slot`, and starts the clock that ends a stalled or crawling send. The file is read a
     /// chunk at a time as the connection takes them.
     pub(crate) fn stream(file: tokio::fs::File, len: u64, slot: SlotGuard) -> Body {
+        let floor_kib = slot.floor_kib();
         Body::new(Self {
-            pace: Pace::start(Some(slot), Sending::File { file, left: len }),
+            pace: Pace::start(Some(slot), Sending::File { file, left: len }, floor_kib),
             failed: false,
         })
     }

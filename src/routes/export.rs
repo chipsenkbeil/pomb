@@ -42,10 +42,15 @@ struct Streamed {
 }
 
 impl Streamed {
-    /// Returns the body that sends `pieces` while it holds `slot`, if any.
-    pub(crate) fn body(pieces: impl Pieces + 'static, slot: Option<SlotGuard>) -> Body {
+    /// Returns the body that sends `pieces` while it holds `slot`, if any, and must average
+    /// `floor_kib` KiB a second once its first seconds have passed.
+    pub(crate) fn body(
+        pieces: impl Pieces + 'static,
+        slot: Option<SlotGuard>,
+        floor_kib: u32,
+    ) -> Body {
         Body::new(Self {
-            pace: Pace::start(slot, Box::new(pieces)),
+            pace: Pace::start(slot, Box::new(pieces), floor_kib),
             closed: false,
         })
     }
@@ -119,9 +124,10 @@ impl TaskStream {
         head: &impl Serialize,
         account: AccountDb,
         ids: Vec<String>,
+        floor_kib: u32,
     ) -> Result<Body, ExportFailed> {
         let array = TaskArray::new(head, ids).map_err(|error| ExportFailed(error.to_string()))?;
-        Ok(Streamed::body(Self { account, array }, None))
+        Ok(Streamed::body(Self { account, array }, None, floor_kib))
     }
 }
 
@@ -151,6 +157,7 @@ impl ArchiveStream {
     /// [`Pace`], which frees the slot with no further poll.
     pub(crate) fn wrap(archive: Archive, board: String, slot: SlotGuard) -> Body {
         let log = Box::new(|line: &str| eprintln!("{line}"));
+        let floor_kib = slot.floor_kib();
         Streamed::body(
             Self {
                 archive,
@@ -158,6 +165,7 @@ impl ArchiveStream {
                 log,
             },
             Some(slot),
+            floor_kib,
         )
     }
 }

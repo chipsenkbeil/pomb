@@ -240,6 +240,7 @@
           min_free_mib: limitValue('min_free_mib'),
           max_attachment_mib: limitValue('max_attachment_mib'),
         },
+        send_floor_kib: limitValue('send_floor_kib'),
       };
     }
     function saveSettings(section, pane, errorElement, prefix) {
@@ -2314,6 +2315,7 @@
             min_free_mib: parseInt(document.getElementById('storage-min-free').value, 10),
             max_attachment_mib: parseInt(document.getElementById('storage-max-attachment').value, 10),
           },
+          send_floor_kib: rate('storage-send-floor'),
         }).then(function () { location.hash = 'storage'; location.reload(); })
           .catch(failed(storageError, 'Could not save storage settings: '));
       });

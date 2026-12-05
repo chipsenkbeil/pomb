@@ -466,7 +466,7 @@
   </div>
   {% endif %}
 
-  {% if let Some(StoragePane { rates, limits, storage, usage }) = storage %}
+  {% if let Some(StoragePane { rates, limits, send_floor_kib, storage, usage }) = storage %}
   <div id="storage" class="settings-pane">
   <section class="settings-section">
     <h2>Storage</h2>
@@ -488,6 +488,11 @@
         <input type="number" id="storage-max-attachment" min="{{ DiskLimits::MIN_ATTACHMENT_MIB }}" max="{{ DiskLimits::MAX_ATTACHMENT_MIB }}" value="{{ limits.max_attachment_mib }}" required>
       </label>
       <p class="settings-hint" id="attachment-use">Largest attachment right now: {{ usage.file }}.</p>
+      <label>Slowest average send speed in KiB a second
+        <input type="number" id="storage-send-floor" min="{{ InstanceSettings::MIN_SEND_FLOOR_KIB }}" max="{{ InstanceSettings::MAX_SEND_FLOOR_KIB }}" value="{{ send_floor_kib }}" required>
+      </label>
+      <p class="settings-hint">A download or export that has run 120 seconds and averages under this speed is cut off.
+        The default is {{ InstanceSettings::DEFAULT_SEND_FLOOR_KIB }}.</p>
       <div class="settings-savebar">
         <button type="submit" class="kf-btn kf-btn-success">Save storage settings</button>
       </div>

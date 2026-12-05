@@ -4612,19 +4612,50 @@ pub struct InstanceSettings {
     /// Whether first-visit tips are off for every account, whatever each account's own setting.
     #[serde(default)]
     pub disable_tips: bool,
+    /// KiB a second that a slotted response or a streamed export must average once its first
+    /// seconds have passed.
+    #[serde(default = "InstanceSettings::default_send_floor_kib")]
+    pub send_floor_kib: u32,
 }
 
 impl InstanceSettings {
     /// Most pending accounts an instance takes unless the admin sets another cap.
     pub const DEFAULT_PENDING_CAP: u32 = 100;
+    /// KiB a second a send must average unless the admin sets another floor.
+    pub const DEFAULT_SEND_FLOOR_KIB: u32 = 64;
     /// Largest pending-account cap the admin may set.
     pub const MAX_PENDING_CAP: u32 = 10_000;
+    /// Largest send floor the admin may set, in KiB a second.
+    pub const MAX_SEND_FLOOR_KIB: u32 = 1024;
     /// Smallest pending-account cap the admin may set.
     pub const MIN_PENDING_CAP: u32 = 1;
+    /// Smallest send floor the admin may set, in KiB a second.
+    pub const MIN_SEND_FLOOR_KIB: u32 = 1;
 
     /// Returns [`InstanceSettings::DEFAULT_PENDING_CAP`], which a stored row without a cap reads.
     fn default_pending_cap() -> u32 {
         Self::DEFAULT_PENDING_CAP
+    }
+
+    /// Returns [`InstanceSettings::DEFAULT_SEND_FLOOR_KIB`], which a stored row without a floor
+    /// reads.
+    fn default_send_floor_kib() -> u32 {
+        Self::DEFAULT_SEND_FLOOR_KIB
+    }
+
+    /// Returns an error naming `send_floor_kib` when `floor` lies outside the bounds the admin may
+    /// set.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message the 400 carries when `floor` is out of range.
+    pub fn validate_send_floor_kib(floor: u32) -> Result<(), String> {
+        check_bound(
+            "send_floor_kib",
+            floor,
+            Self::MIN_SEND_FLOOR_KIB,
+            Self::MAX_SEND_FLOOR_KIB,
+        )
     }
 
     /// Replaces the prune settings with `prune`, and records `now` as the time they changed when
@@ -4665,6 +4696,7 @@ impl Default for InstanceSettings {
             prune: PruneSettings::default(),
             prune_changed_at: None,
             disable_tips: false,
+            send_floor_kib: Self::DEFAULT_SEND_FLOOR_KIB,
         }
     }
 }

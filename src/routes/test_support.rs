@@ -29,9 +29,9 @@ use crate::db::{
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, ExportTemplate,
-    FieldDefRow, FieldKind, FieldOwner, InstanceMode, LimitMode, LinkKind, PruneSettings,
-    QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot, SubtaskTemplate, TaskKind,
-    WebhookEvent,
+    FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode, LinkKind,
+    PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
+    SubtaskTemplate, TaskKind, WebhookEvent,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -369,6 +369,7 @@ pub(crate) fn admin_settings(mode: &str, cap: u32) -> Value {
         "disk": DiskLimits::default(),
         "prune": PruneSettings::default(),
         "disable_tips": false,
+        "send_floor_kib": InstanceSettings::DEFAULT_SEND_FLOOR_KIB,
     })
 }
 

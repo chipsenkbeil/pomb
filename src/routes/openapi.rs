@@ -5,12 +5,12 @@ use serde_json::Value;
 use utoipa::OpenApi;
 
 use super::docs::{one_line, operations as all_operations, render_api_reference};
-use super::slot::{MIN_SEND_BYTES_PER_SEC, QUEUE_WAIT_SECS, SEND_SECS};
+use super::slot::{QUEUE_WAIT_SECS, SEND_SECS};
 use super::test_support::{call, held_disk};
 use super::{ApiDoc, DEFAULT_WAIT_SECS, MAX_EVENTS_PER_REPLY, MAX_WAIT_SECS, router};
 use crate::archive::MAX_ARCHIVE_BYTES;
 use crate::db::{Db, MAX_API_TOKENS_PER_ACCOUNT, MAX_EVENTS_PER_BOARD};
-use crate::models::{AuthScope, RateLimits};
+use crate::models::{AuthScope, InstanceSettings, RateLimits};
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, auth};
 
@@ -768,10 +768,12 @@ fn spec_should_name_the_upload_download_and_device_limits_the_server_enforces() 
             AppState::BOARDS_AT_ONCE
         ),
         format!("reads no bytes of the archive for {SEND_SECS} seconds"),
+        format!("averages under the send floor after the first {SEND_SECS} seconds"),
         format!(
-            "averages under {} KiB a second after the first {SEND_SECS} seconds",
-            MIN_SEND_BYTES_PER_SEC / 1024
+            "The floor is {} KiB a second",
+            InstanceSettings::DEFAULT_SEND_FLOOR_KIB
         ),
+        "unless the admin sets another in the settings".to_string(),
         format!(
             "{} device requests from this client network, or {} in all",
             Db::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK,

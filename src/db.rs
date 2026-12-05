@@ -49,7 +49,7 @@ use std::error::Error;
 use std::fs::File;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::{cmp, fmt};
 
@@ -1347,7 +1347,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 118;
+pub const SCHEMA_VERSION: u64 = 119;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1472,6 +1472,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "f8ae44e8c54675967339107525f96aca76dae471ca1bb0a352376f36fc188a21",
     "37b980d5a737679a3561da268a2a3353011b08f8e902440170b87e9dfcb57c14",
     "c18d2925720744a1232af99c08129709dd5baef487e8cb52e29cef1450494997",
+    "6578ce10eff738375d8525f7f8d506273e26baa905eaf154c9a157226d31afcf",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -3143,6 +3144,8 @@ pub struct AppState {
     account_slots: Arc<Mutex<AccountSlots>>,
     /// Held while settings are stored and applied, so saves run one at a time.
     settings_gate: Arc<Mutex<()>>,
+    /// The stored send floor in KiB a second, which each send reads as it starts.
+    send_floor_kib: Arc<AtomicU32>,
     /// The OpenAPI document as JSON, with the public URL as its server, built on its first
     /// request.
     pub openapi: Arc<OnceLock<String>>,
@@ -3242,6 +3245,7 @@ impl AppState {
             boards: Arc::new(Semaphore::new(Self::BOARDS_AT_ONCE)),
             account_slots: Arc::default(),
             settings_gate: Arc::new(Mutex::new(())),
+            send_floor_kib: Arc::new(AtomicU32::new(settings.send_floor_kib)),
             openapi: Arc::default(),
             prober: Prober::new(is_public_address),
         }
@@ -3275,7 +3279,19 @@ impl AppState {
         let stored = instance.update_settings(edit)?;
         self.limits.apply(&stored.limits);
         self.disk.apply(&stored.disk);
+        self.send_floor_kib
+            .store(stored.send_floor_kib, Ordering::Relaxed);
         Ok(stored)
+    }
+
+    /// Returns the KiB a second a send that starts now must average once its first seconds have
+    /// passed, as the admin last saved it.
+    #[must_use]
+    pub fn send_floor_kib(&self) -> u32 {
+        self.send_floor_kib.load(Ordering::Relaxed).clamp(
+            InstanceSettings::MIN_SEND_FLOOR_KIB,
+            InstanceSettings::MAX_SEND_FLOOR_KIB,
+        )
     }
 
     /// Replaces the prober, to reach a local server or another resolver.

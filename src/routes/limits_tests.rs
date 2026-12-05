@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::slot::{MIN_SEND_BYTES_PER_SEC, SEND_SECS};
+use super::slot::SEND_SECS;
 use super::test_support::{
     Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, held_disk, task_snapshot, unique_token_name,
 };
@@ -49,6 +49,8 @@ use crate::models::{
 use crate::passkey::CeremoniesFull;
 use crate::permissions::Permission;
 
+/// Bytes a second a send must average with no admin change.
+const DEFAULT_FLOOR_BYTES_PER_SEC: u64 = InstanceSettings::DEFAULT_SEND_FLOOR_KIB as u64 * 1024;
 /// Free space of a disk with room to spare, in MiB.
 const ROOMY_MIB: u64 = 100_000;
 /// A database larger than the default limit, in MiB.
@@ -5497,7 +5499,7 @@ async fn send_above_the_rate_floor_should_complete() {
             let chunk = chunk.unwrap_or_else(|error| panic!("{transfer:?} failed: {error}"));
             taken += chunk;
             let wait = Duration::from_millis(
-                chunk as u64 * PER_MILLE_OF_THE_FLOOR / MIN_SEND_BYTES_PER_SEC,
+                chunk as u64 * PER_MILLE_OF_THE_FLOOR / DEFAULT_FLOOR_BYTES_PER_SEC,
             );
             elapsed += wait;
             pass(wait).await;
@@ -5659,6 +5661,248 @@ async fn trickle_send_should_fail_on_the_rate_floor() {
         let late = next_chunk(&mut body).await;
         assert!(matches!(late, Some(Err(_))), "{transfer:?}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_floor_should_default_to_64_kib() {
+    const LENGTH_BYTES: usize = 10 * 1024 * 1024;
+
+    // The model and a stored row without the field both read 64
+    assert_eq!(InstanceSettings::default().send_floor_kib, 64);
+    let unset: InstanceSettings = serde_json::from_value(json!({"mode": "single"})).expect("row");
+    assert_eq!(unset.send_floor_kib, 64);
+
+    // A send a tenth under 64 KiB a second is cut off once SEND_SECS have passed
+    for transfer in Transfer::ALL {
+        let fx = Fixture::multi();
+        assert_eq!(fx.state.send_floor_kib(), 64);
+        let uri = transfer.uri(&fx, LENGTH_BYTES);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        let mut body = response.into_body();
+        let drained = drain_at(&mut body, DEFAULT_FLOOR_BYTES_PER_SEC * 10 / 11).await;
+        let error = drained.error.unwrap_or_default();
+        assert!(error.contains("under 64 KiB"), "{transfer:?}: {error:?}");
+        assert!(
+            drained.elapsed >= Duration::from_secs(SEND_SECS),
+            "{transfer:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slot_should_use_the_admin_send_floor_when_raised() {
+    const FLOOR_KIB: u32 = 200;
+    const LENGTH_BYTES: usize = 20 * 1024 * 1024;
+    const BYTES_PER_SEC: u64 = 100 * 1024;
+    for transfer in Transfer::ALL {
+        // Raise the floor after the server started
+        let fx = Fixture::multi();
+        save_floor(&fx, FLOOR_KIB).await;
+
+        // A send of 100 KiB a second clears the default floor and misses the raised one
+        let uri = transfer.uri(&fx, LENGTH_BYTES);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        let mut body = response.into_body();
+        let drained = drain_at(&mut body, BYTES_PER_SEC).await;
+
+        // Check the cut names the floor in force and the admin
+        let error = drained.error.unwrap_or_default();
+        assert!(error.contains("under 200 KiB"), "{transfer:?}: {error:?}");
+        assert!(
+            error.contains("the admin can change"),
+            "{transfer:?}: {error:?}"
+        );
+        assert!(
+            drained.elapsed >= Duration::from_secs(SEND_SECS),
+            "{transfer:?}"
+        );
+        assert_eq!(transfer.in_use(&fx), 0, "{transfer:?} stayed held");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slot_should_use_the_admin_send_floor_for_the_export_data() {
+    const FLOOR_KIB: u32 = 1024;
+
+    // Raise the floor and open an export of a one-task board
+    let fx = Fixture::multi();
+    save_floor(&fx, FLOOR_KIB).await;
+    let (board, column) = fx.board(&fx.member, "Board");
+    fx.db
+        .create_task(&column, None, "Task", 1, None)
+        .expect("task");
+    let uri = format!("/api/boards/{board}/export-data");
+    let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+    let mut body = response.into_body();
+
+    // Take the head, then nothing until SEND_SECS have passed
+    let head = next_chunk(&mut body).await;
+    assert!(matches!(head, Some(Ok(_))), "the head goes out");
+    pass(Duration::from_secs(SEND_SECS + 1)).await;
+
+    // Check the cut names the raised floor
+    let late = next_chunk(&mut body).await;
+    let Some(Err(error)) = late else {
+        panic!("the send was not cut off");
+    };
+    assert!(error.to_string().contains("under 1024 KiB"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn slot_should_use_the_admin_send_floor_when_lowered() {
+    const FLOOR_KIB: u32 = 16;
+    const LENGTH_BYTES: usize = 5 * 1024 * 1024;
+    const BYTES_PER_SEC: u64 = 30 * 1024;
+    for transfer in Transfer::ALL {
+        // Lower the floor after the server started
+        let fx = Fixture::multi();
+        save_floor(&fx, FLOOR_KIB).await;
+
+        // A send of 30 KiB a second misses the default floor and clears the lowered one
+        let uri = transfer.uri(&fx, LENGTH_BYTES);
+        let response = get_unread(&fx, &uri, &fx.member_bearer).await;
+        let mut body = response.into_body();
+        let drained = drain_at(&mut body, BYTES_PER_SEC).await;
+
+        // Check the send finished whole and took longer than SEND_SECS
+        assert_eq!(drained.error, None, "{transfer:?}");
+        assert!(
+            drained.taken >= LENGTH_BYTES,
+            "{transfer:?} sent {}",
+            drained.taken
+        );
+        assert!(
+            drained.elapsed > Duration::from_secs(SEND_SECS),
+            "{transfer:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn send_floor_should_refuse_a_value_out_of_range() {
+    const STORED_KIB: u32 = 200;
+    for mode in [InstanceMode::Multi, InstanceMode::Single] {
+        let fx = Fixture::new(mode, unthrottled_limits(), |_| roomy());
+        let body = |floor: u32| floor_body(mode, Some(floor));
+
+        // Store a floor, then refuse every value outside 1 to 1024 and keep the stored one
+        let saved = fx.put_settings(body(STORED_KIB)).await;
+        assert_eq!(saved.status, StatusCode::OK, "{mode}: {}", saved.body);
+        for floor in [0, 1025, u32::MAX] {
+            let refused = fx.put_settings(body(floor)).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::BAD_REQUEST,
+                "{mode} {floor}: {}",
+                refused.body
+            );
+            assert_eq!(
+                fx.db.instance_settings().expect("read").send_floor_kib,
+                STORED_KIB,
+                "{mode} {floor}"
+            );
+            assert_eq!(fx.state.send_floor_kib(), STORED_KIB, "{mode} {floor}");
+        }
+
+        // Accept both bounds
+        for floor in [1, 1024] {
+            let saved = fx.put_settings(body(floor)).await;
+            assert_eq!(
+                saved.status,
+                StatusCode::OK,
+                "{mode} {floor}: {}",
+                saved.body
+            );
+            assert_eq!(fx.state.send_floor_kib(), floor, "{mode} {floor}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn send_floor_should_stay_when_a_save_omits_it() {
+    const STORED_KIB: u32 = 200;
+    for mode in [InstanceMode::Multi, InstanceMode::Single] {
+        let fx = Fixture::new(mode, unthrottled_limits(), |_| roomy());
+
+        // Store a floor, then save the rest of the settings without it
+        let saved = fx.put_settings(floor_body(mode, Some(STORED_KIB))).await;
+        assert_eq!(saved.status, StatusCode::OK, "{mode}: {}", saved.body);
+        let omitted = fx.put_settings(floor_body(mode, None)).await;
+        assert_eq!(omitted.status, StatusCode::OK, "{mode}: {}", omitted.body);
+
+        // Check the stored and the live floor stayed
+        assert_eq!(
+            fx.db.instance_settings().expect("read").send_floor_kib,
+            STORED_KIB,
+            "{mode}"
+        );
+        assert_eq!(fx.state.send_floor_kib(), STORED_KIB, "{mode}");
+        assert_eq!(omitted.body["send_floor_kib"], STORED_KIB, "{mode}");
+    }
+}
+
+/// Returns the `PUT /api/v1/admin/settings` body of an instance in `mode` that sets the send floor
+/// to `floor_kib`, or leaves the field out.
+fn floor_body(mode: InstanceMode, floor_kib: Option<u32>) -> Value {
+    let mut body = match mode {
+        InstanceMode::Multi => settings(
+            Quotas::default(),
+            RateLimits::default(),
+            DiskLimits::default(),
+        ),
+        InstanceMode::Single => json!({
+            "limits": RateLimits::default(),
+            "disk": DiskLimits::default(),
+        }),
+    };
+    if let Some(floor) = floor_kib {
+        body["send_floor_kib"] = json!(floor);
+    }
+    body
+}
+
+/// Saves `floor_kib` as the send floor through the admin settings.
+async fn save_floor(fx: &Fixture, floor_kib: u32) {
+    let saved = fx
+        .put_settings(floor_body(InstanceMode::Multi, Some(floor_kib)))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.body["send_floor_kib"], floor_kib);
+}
+
+/// What a body gave the connection before it ended or was cut off.
+struct Drained {
+    /// Bytes the connection took.
+    taken: usize,
+    /// How long the taking lasted.
+    elapsed: Duration,
+    /// The error that cut the body off, if one did.
+    error: Option<String>,
+}
+
+/// Takes `body` a chunk at a time, waiting after each chunk as long as `bytes_per_sec` allows,
+/// until the body ends or fails.
+async fn drain_at(body: &mut Body, bytes_per_sec: u64) -> Drained {
+    let mut drained = Drained {
+        taken: 0,
+        elapsed: Duration::ZERO,
+        error: None,
+    };
+    while let Some(chunk) = next_chunk(body).await {
+        match chunk {
+            Ok(len) => {
+                let wait = Duration::from_millis(len as u64 * 1000 / bytes_per_sec);
+                drained.taken += len;
+                drained.elapsed += wait;
+                pass(wait).await;
+            }
+            Err(error) => {
+                drained.error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    drained
 }
 
 #[tokio::test(start_paused = true)]

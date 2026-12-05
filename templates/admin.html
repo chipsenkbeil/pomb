@@ -106,6 +106,9 @@
       <label>Least free disk space in MiB, 0 for no floor <input type="number" name="min_free_mib" required min="{{ DiskLimits::FLOOR_OFF_MIB }}" max="{{ DiskLimits::MAX_MIB }}" value="{{ disk.min_free_mib }}"></label>
       <label>Largest attachment in MiB, for every account <input type="number" name="max_attachment_mib" required min="{{ DiskLimits::MIN_ATTACHMENT_MIB }}" max="{{ DiskLimits::MAX_ATTACHMENT_MIB }}" value="{{ disk.max_attachment_mib }}"></label>
       <p class="settings-hint" id="attachment-use">Largest attachment right now: {{ usage.file }}.</p>
+      <label>Slowest average send speed in KiB a second <input type="number" name="send_floor_kib" required min="{{ InstanceSettings::MIN_SEND_FLOOR_KIB }}" max="{{ InstanceSettings::MAX_SEND_FLOOR_KIB }}" value="{{ send_floor_kib }}"></label>
+      <p class="settings-hint">A download or export that has run 120 seconds and averages under this speed is cut off.
+        The default is {{ InstanceSettings::DEFAULT_SEND_FLOOR_KIB }}.</p>
       <button type="submit" class="kf-btn kf-btn-success">Save limits</button>
     </form>
     <p class="settings-hint" id="limits-error" role="alert" hidden></p>

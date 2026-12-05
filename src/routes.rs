@@ -8828,6 +8828,10 @@ struct AdminSettingsInput {
     prune: PruneSettings,
     /// Whether first-visit tips are off for every account. The stored value stays when absent.
     disable_tips: Option<bool>,
+    /// KiB a second that a slotted response or a streamed export must average once its first 120
+    /// seconds have passed, from 1 to 1024. The stored value stays when absent, and 64 is the
+    /// default.
+    send_floor_kib: Option<u32>,
 }
 
 /// The instance settings the admin edits.
@@ -8847,6 +8851,9 @@ struct AdminSettingsView {
     prune: PruneSettings,
     /// Whether first-visit tips are off for every account, whatever each account's own setting.
     disable_tips: bool,
+    /// KiB a second that a slotted response or a streamed export must average once its first 120
+    /// seconds have passed.
+    send_floor_kib: u32,
 }
 
 impl From<InstanceSettings> for AdminSettingsView {
@@ -8859,12 +8866,13 @@ impl From<InstanceSettings> for AdminSettingsView {
             disk: settings.disk,
             prune: settings.prune,
             disable_tips: settings.disable_tips,
+            send_floor_kib: settings.send_floor_kib,
         }
     }
 }
 
-/// Request body of `PUT /api/v1/admin/settings` in single mode, where only the rate limits and the
-/// disk limits apply.
+/// Request body of `PUT /api/v1/admin/settings` in single mode, where only the rate limits, the
+/// disk limits and the send floor apply.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SingleSettingsInput {
@@ -8872,6 +8880,8 @@ struct SingleSettingsInput {
     limits: RateLimits,
     /// When writes that grow the database stop.
     disk: DiskLimits,
+    /// KiB a second a send must average, from 1 to 1024. The stored value stays when absent.
+    send_floor_kib: Option<u32>,
 }
 
 /// Replaces the instance settings the admin edits. Invite links keep working in both
@@ -8879,8 +8889,9 @@ struct SingleSettingsInput {
 /// quotas from the next write. A member over a lowered quota keeps what it holds and cannot add
 /// more. The admin's account has no quotas. New prune settings apply from the next daily cleanup,
 /// which never touches the admin's boards and deletes nothing until a full warning period has
-/// passed since the change. In single mode the body holds only `limits` and `disk`, the two
-/// sections that apply there.
+/// passed since the change. A new send floor applies to the next send that starts, with no
+/// restart. In single mode the body holds only `limits`, `disk` and the optional `send_floor_kib`,
+/// the three settings that apply there.
 #[utoipa::path(
     put,
     path = "/api/v1/admin/settings",
@@ -8906,10 +8917,16 @@ async fn update_admin_settings(
         let input: SingleSettingsInput = parse_body(&headers, body).await?;
         input.limits.validate().map_err(AppError::bad_request)?;
         input.disk.validate().map_err(AppError::bad_request)?;
+        if let Some(floor) = input.send_floor_kib {
+            InstanceSettings::validate_send_floor_kib(floor).map_err(AppError::bad_request)?;
+        }
         let stored = state
             .save_settings(&instance, |settings| {
                 settings.limits = input.limits;
                 settings.disk = input.disk;
+                if let Some(floor) = input.send_floor_kib {
+                    settings.send_floor_kib = floor;
+                }
             })
             .map_err(AppError::from)?;
         return Ok(Json(stored.into()));
@@ -8927,6 +8944,9 @@ async fn update_admin_settings(
     input.limits.validate().map_err(AppError::bad_request)?;
     input.disk.validate().map_err(AppError::bad_request)?;
     input.prune.validate().map_err(AppError::bad_request)?;
+    if let Some(floor) = input.send_floor_kib {
+        InstanceSettings::validate_send_floor_kib(floor).map_err(AppError::bad_request)?;
+    }
     let now = Utc::now().timestamp();
     let stored = state
         .save_settings(&instance, |settings| {
@@ -8938,6 +8958,9 @@ async fn update_admin_settings(
             settings.set_prune(input.prune, now);
             if let Some(off) = input.disable_tips {
                 settings.disable_tips = off;
+            }
+            if let Some(floor) = input.send_floor_kib {
+                settings.send_floor_kib = floor;
             }
         })
         .map_err(AppError::from)?;
@@ -8971,6 +8994,8 @@ struct AdminTemplate {
     prune_last_run: String,
     /// Whether first-visit tips are off for every account.
     disable_tips: bool,
+    /// KiB a second a send must average.
+    send_floor_kib: u32,
     /// Every stored setting as `PUT /api/v1/admin/settings` takes it, so each form saves only its
     /// own section.
     settings_json: String,
@@ -9054,6 +9079,8 @@ struct StoragePane {
     rates: RateLimits,
     /// The stored disk limits.
     limits: DiskLimits,
+    /// KiB a second a send must average.
+    send_floor_kib: u32,
     /// How full the database is.
     storage: StorageView,
     /// The largest use beside each limit.
@@ -9120,6 +9147,7 @@ async fn admin_page(
         prune: settings.prune,
         prune_last_run: prune_last_run(&instance)?,
         disable_tips: settings.disable_tips,
+        send_floor_kib: settings.send_floor_kib,
         settings_json: serde_json::to_string(&AdminSettingsView::from(settings))
             .map_err(|error| AppError::internal(error.to_string()))?,
         invites: invite_list(&instance)?,
@@ -17444,7 +17472,8 @@ fn is_raw_upload(headers: &HeaderMap) -> bool {
 /// The server sends 8 downloads at once, 2 from one account's tasks, and one that waits more than
 /// 10 seconds gets 503 `busy`.
 /// A client that reads no bytes of the file for 120 seconds loses the connection, as does one
-/// that averages under 64 KiB a second after the first 120 seconds.
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 #[utoipa::path(
     get,
     path = "/api/tasks/{id}/attachments/{attachment_id}/file",
@@ -21122,8 +21151,9 @@ fn build_board_export_data(
 /// Returns the board export dataset: every task on the board plus the column/swimlane/color/user
 /// lookups, as JSON. The Export report page downloads this and renders the file client-side. The
 /// tasks are sent one at a time as the connection takes them. Once the connection has taken no
-/// bytes for 120 seconds, or has averaged under 64 KiB a second after the first 120 seconds, the
-/// next chunk the server would send ends the export with an error instead. A client that stops
+/// bytes for 120 seconds, or has averaged under the send floor after the first 120 seconds, the
+/// next chunk the server would send ends the export with an error instead. The floor is 64 KiB a
+/// second unless the admin sets another in the settings. A client that stops
 /// reading altogether keeps its connection until it reads again or the connection drops, and the
 /// server holds only the list of task ids for it meanwhile.
 #[utoipa::path(
@@ -21139,6 +21169,7 @@ fn build_board_export_data(
     )
 )]
 async fn board_export_data(
+    State(state): State<AppState>,
     account: AccountDb,
     Extension(_user): Extension<AuthUser>,
     Path(id): Path<String>,
@@ -21162,7 +21193,7 @@ async fn board_export_data(
         &deleted,
         Vec::new(),
     );
-    let body = TaskStream::wrap(&head, account.clone(), ids)
+    let body = TaskStream::wrap(&head, account.clone(), ids, state.send_floor_kib())
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(([(CONTENT_TYPE, "application/json")], body).into_response())
 }
@@ -21367,7 +21398,8 @@ async fn board_history_rows(
 /// The server sends 3 whole-board reads at once, 1 from one account, and one that waits more
 /// than 10 seconds gets 503 `busy`.
 /// A client that reads no bytes of the archive for 120 seconds loses the connection, as does one
-/// that averages under 64 KiB a second after the first 120 seconds.
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 ///
 /// `POST /api/boards/import` takes an archive of at most 256 MiB packed (a board whose
 /// attachments pack to more cannot be imported, unless the admin's attachment limit is larger,
@@ -28418,6 +28450,7 @@ async fn settings_page(
             Some(StoragePane {
                 rates: settings.limits,
                 limits,
+                send_floor_kib: settings.send_floor_kib,
                 storage: StorageView::of(state.disk.latest(), limits),
                 usage: UsageView::of(&instance.largest_use()?),
             })
