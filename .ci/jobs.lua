@@ -87,6 +87,8 @@ tar czf "$root/regress-report.tgz" -C "$out" report -C "$seeders" candidate base
 ]=]
 
 return {
+    name = "jobs",
+    on = { change = true },
     jobs = {
         lint = {
             name = "Lint Rust",
