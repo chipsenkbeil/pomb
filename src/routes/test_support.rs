@@ -22,15 +22,16 @@ use super::{RouteClass, router};
 use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
 use crate::db::{
-    AccountDb, BookmarkAdd, BootstrapToken, Db, FeedAdd, FencedWrite, FieldCreateOutcome,
-    GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook, QuestionGuard,
-    QuestionWrite,
+    AccountDb, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd, FencedWrite,
+    FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
+    QuestionGuard, QuestionWrite,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, FieldDefRow, FieldKind,
-    FieldOwner, InstanceMode, LimitMode, LinkKind, PruneSettings, QuestionChoice, Quotas,
-    RateLimits, ReportBookmark, Seat, SeatSlot, SubtaskTemplate, TaskKind, WebhookEvent,
+    AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, ExportTemplate,
+    FieldDefRow, FieldKind, FieldOwner, InstanceMode, LimitMode, LinkKind, PruneSettings,
+    QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot, SubtaskTemplate, TaskKind,
+    WebhookEvent,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -907,6 +908,8 @@ pub(crate) struct Ids {
     pub(crate) feed: String,
     /// A shared report bookmark of [`Ids::board`].
     pub(crate) bookmark: String,
+    /// An export template of [`Ids::board`].
+    pub(crate) export_template: String,
     /// A limit group on [`Ids::board`].
     pub(crate) limit_group: String,
     /// A custom field on [`Ids::board`].
@@ -931,7 +934,7 @@ pub(crate) struct Ids {
 
 impl Ids {
     /// Returns every id, for blanking them out of an answer.
-    pub(crate) fn all(&self) -> [&str; 26] {
+    pub(crate) fn all(&self) -> [&str; 27] {
         [
             &self.account,
             &self.board,
@@ -949,6 +952,7 @@ impl Ids {
             &self.color,
             &self.feed,
             &self.bookmark,
+            &self.export_template,
             &self.limit_group,
             &self.field,
             &self.webhook,
@@ -1142,6 +1146,20 @@ fn seed_bookmark(db: &Db, board: &str, account: &str) -> String {
     }
 }
 
+/// Adds an export template of `account` to `board` and returns its id.
+fn seed_export_template(db: &Db, board: &str, account: &str) -> String {
+    let template = ExportTemplate {
+        id: uuid::Uuid::new_v4().to_string(),
+        owner_id: account.to_string(),
+        name: "Weekly".to_string(),
+        choices: r#"{"columns":[],"filters":{},"fields":[]}"#.to_string(),
+    };
+    match db.add_export_template(board, template).expect("template") {
+        ExportTemplateAdd::Added(template) => template.id,
+        other => panic!("export template not added: {other:?}"),
+    }
+}
+
 /// Adds a limit group over the first two columns of `board` and returns its id.
 fn seed_limit_group(db: &Db, board: &str, column: &str) -> String {
     let second = db.create_column(board, "Second", None).expect("column");
@@ -1268,6 +1286,7 @@ pub(crate) fn seed(
         color: db.list_colors(&board).expect("colors")[1].id.clone(),
         feed: seed_feed(db, &board, name),
         bookmark: seed_bookmark(db, &board, account.as_str()),
+        export_template: seed_export_template(db, &board, account.as_str()),
         limit_group: seed_limit_group(db, &board, &column),
         field: seed_field(db, &board),
         webhook: seed_webhook(db, &board),
@@ -1584,6 +1603,7 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
         "color_id" => &sub.color,
         "feed_id" => &sub.feed,
         "bookmark_id" => &sub.bookmark,
+        "template_id" => &sub.export_template,
         "group_id" => &sub.limit_group,
         "webhook_id" => &sub.webhook,
         "index" => "0",
@@ -1642,6 +1662,12 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/boards/:id/calendar-feeds") => json!({"label": "Sneak"}),
         (&Method::POST, "/api/boards/:id/report-bookmarks") => {
             json!({"report": "burndown", "name": "Sneak"})
+        }
+        (&Method::POST, "/api/boards/:id/export-templates") => {
+            json!({"name": "Sneak", "choices": {"columns": [], "filters": {}, "fields": []}})
+        }
+        (&Method::PATCH, "/api/boards/:id/export-templates/:template_id") => {
+            json!({"name": "Renamed"})
         }
         (&Method::POST, "/api/boards/:id/limit-groups") => {
             json!({"column_ids": [body_ids.column], "limit": 1})

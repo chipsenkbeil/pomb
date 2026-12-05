@@ -74,22 +74,23 @@ use crate::db::{
     BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal, ClaimOutcome,
     ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch,
     CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DevicePoll,
-    DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, FeedAdd, FencedWrite,
-    FieldCreateOutcome, FirstPasskeyOutcome, GrabRequest, InboundColumnMissing, Incoming,
-    InstanceDb, LabelAdd, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
-    LinkReads, LinkRefusal, LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS,
-    MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome,
-    NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment, NewTaskPlacement, NewTimeEntry,
-    NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
-    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
-    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
-    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
-    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
-    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
-    UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused, carry_fields,
-    clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
-    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
+    DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
+    GrabRequest, InboundColumnMissing, Incoming, InstanceDb, LabelAdd, LabelRename, LargestUse,
+    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
+    MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
+    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard,
+    OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
+    PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
+    QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked,
+    RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused,
+    SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
+    TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch,
+    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
+    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
+    release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -444,6 +445,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/boards/:id/report-bookmarks/:bookmark_id",
             patch(update_report_bookmark).delete(delete_report_bookmark),
+        )
+        .route(
+            "/api/boards/:id/export-templates",
+            get(list_export_templates).post(create_export_template),
+        )
+        .route(
+            "/api/boards/:id/export-templates/:template_id",
+            patch(update_export_template).delete(delete_export_template),
         )
         .route(
             "/api/boards/:id/limit-groups",
@@ -1550,6 +1559,30 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::DELETE,
             "/api/boards/:id/report-bookmarks/:bookmark_id",
+            Rc::Board,
+            Wr::Exempt,
+        ),
+        (
+            Method::GET,
+            "/api/boards/:id/export-templates",
+            Rc::Board,
+            Wr::No,
+        ),
+        (
+            Method::POST,
+            "/api/boards/:id/export-templates",
+            Rc::Board,
+            Wr::Grows,
+        ),
+        (
+            Method::PATCH,
+            "/api/boards/:id/export-templates/:template_id",
+            Rc::Board,
+            Wr::Grows,
+        ),
+        (
+            Method::DELETE,
+            "/api/boards/:id/export-templates/:template_id",
             Rc::Board,
             Wr::Exempt,
         ),
@@ -22031,6 +22064,246 @@ async fn delete_report_bookmark(
     }
 }
 
+/// An export wizard setup that the caller saved for one board.
+#[derive(Serialize, ToSchema)]
+struct ExportTemplateView {
+    /// The template's id.
+    id: String,
+    /// The name the caller gave it.
+    name: String,
+    /// The saved choices, an object holding at least `columns`, `filters` and `fields`.
+    #[schema(value_type = Object)]
+    choices: serde_json::Value,
+}
+
+impl ExportTemplateView {
+    /// Builds the view of `template`.
+    fn new(template: &crate::models::ExportTemplate) -> Self {
+        Self {
+            id: template.id.clone(),
+            name: template.name.clone(),
+            choices: serde_json::from_str(&template.choices).unwrap_or_default(),
+        }
+    }
+}
+
+/// The export templates the caller saved for a board.
+#[derive(Serialize, ToSchema)]
+struct ExportTemplateList {
+    /// Each template the caller saved, oldest first.
+    templates: Vec<ExportTemplateView>,
+}
+
+/// Request body of `POST /api/boards/{id}/export-templates`.
+#[derive(Deserialize, ToSchema)]
+struct ExportTemplateInput {
+    /// The name of the template, 1 to 60 characters.
+    name: String,
+    /// The export choices, an object with the keys `columns`, `filters` and `fields`, at most 4
+    /// KiB as JSON.
+    #[schema(value_type = Object)]
+    choices: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Request body of `PATCH /api/boards/{id}/export-templates/{template_id}`, where a field left
+/// out stays as it is.
+#[derive(Deserialize, ToSchema)]
+struct ExportTemplateChange {
+    /// The new name, 1 to 60 characters.
+    name: Option<String>,
+    /// The new choices, replacing the saved ones.
+    #[schema(value_type = Option<Object>)]
+    choices: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// The keys the choices of an export template must hold.
+const EXPORT_CHOICE_KEYS: [&str; 3] = ["columns", "filters", "fields"];
+
+/// Trims an export template name and checks its length.
+fn export_template_name(raw: &str) -> Result<String, AppError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("template name is required"));
+    }
+    TextCap::EXPORT_TEMPLATE_NAME
+        .check(name)
+        .map_err(|error| AppError::bad_request(error.to_string()))?;
+    Ok(name.to_string())
+}
+
+/// Checks the choices of an export template and returns them as JSON text.
+fn export_template_choices(
+    choices: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, AppError> {
+    if let Some(key) = EXPORT_CHOICE_KEYS
+        .iter()
+        .find(|key| !choices.contains_key(**key))
+    {
+        return Err(AppError::bad_request(format!(
+            "choices must hold the key {key}"
+        )));
+    }
+    let text = serde_json::Value::Object(choices.clone()).to_string();
+    TextCap::EXPORT_TEMPLATE_CHOICES
+        .check(&text)
+        .map_err(|error| AppError::bad_request(error.to_string()))?;
+    Ok(text)
+}
+
+/// Lists the export templates of a board that the caller saved, oldest first. Read-only.
+#[utoipa::path(
+    get,
+    path = "/api/boards/{id}/export-templates",
+    operation_id = "list_export_templates",
+    tag = "Boards",
+    params(("id" = String, Path, description = "Board id")),
+    responses(
+        (status = 200, description = "The caller's export templates", body = ExportTemplateList),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "Board not found"),
+    ),
+)]
+async fn list_export_templates(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<Json<ExportTemplateList>, AppError> {
+    let board = found(account.board(&id), "board not found")?;
+    let me = account.account_id().as_str();
+    Ok(Json(ExportTemplateList {
+        templates: board
+            .row()
+            .export_templates
+            .iter()
+            .filter(|template| template.owner_id == me)
+            .map(ExportTemplateView::new)
+            .collect(),
+    }))
+}
+
+/// Saves the choices of the export wizard as a template of the board, which only the caller
+/// sees. A board holds at most 20 templates.
+#[utoipa::path(
+    post,
+    path = "/api/boards/{id}/export-templates",
+    operation_id = "create_export_template",
+    tag = "Boards",
+    params(("id" = String, Path, description = "Board id")),
+    request_body = ExportTemplateInput,
+    responses(
+        (status = 200, description = "The new template", body = ExportTemplateView),
+        (status = 400, description = "Invalid input: an empty or over-long name, choices without the keys columns, filters and fields or over 4 KiB, or the board holds 20 templates already"),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "Board not found"),
+    ),
+)]
+async fn create_export_template(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ExportTemplateView>, AppError> {
+    let input: ExportTemplateInput = parse_body(&headers, body).await?;
+    let board = found(account.board(&id), "board not found")?;
+    let template = crate::models::ExportTemplate {
+        id: Uuid::new_v4().to_string(),
+        owner_id: account.account_id().as_str().to_string(),
+        name: export_template_name(&input.name)?,
+        choices: export_template_choices(&input.choices)?,
+    };
+    match account
+        .add_export_template(&board, template)
+        .map_err(AppError::from)?
+    {
+        ExportTemplateAdd::Added(saved) => Ok(Json(ExportTemplateView::new(&saved))),
+        ExportTemplateAdd::Full => Err(AppError::bad_request(format!(
+            "a board holds at most {MAX_EXPORT_TEMPLATES} export templates"
+        ))),
+        ExportTemplateAdd::NoBoard => Err(AppError::not_found("board not found")),
+    }
+}
+
+/// Changes an export template the caller saved: its name or its choices.
+#[utoipa::path(
+    patch,
+    path = "/api/boards/{id}/export-templates/{template_id}",
+    operation_id = "update_export_template",
+    tag = "Boards",
+    params(
+        ("id" = String, Path, description = "Board id"),
+        ("template_id" = String, Path, description = "Export template id"),
+    ),
+    request_body = ExportTemplateChange,
+    responses(
+        (status = 200, description = "The changed template", body = ExportTemplateView),
+        (status = 400, description = "Invalid input: an empty or over-long name, or choices without the keys columns, filters and fields or over 4 KiB"),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "Board not found, or the caller saved no such template"),
+    ),
+)]
+async fn update_export_template(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+    Path((id, template_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ExportTemplateView>, AppError> {
+    let input: ExportTemplateChange = parse_body(&headers, body).await?;
+    let board = found(account.board(&id), "board not found")?;
+    let patch = ExportTemplatePatch {
+        name: input
+            .name
+            .as_deref()
+            .map(export_template_name)
+            .transpose()?,
+        choices: input
+            .choices
+            .as_ref()
+            .map(export_template_choices)
+            .transpose()?,
+    };
+    match account
+        .update_export_template(&board, &template_id, patch)
+        .map_err(AppError::from)?
+    {
+        Some(saved) => Ok(Json(ExportTemplateView::new(&saved))),
+        None => Err(AppError::not_found("template not found")),
+    }
+}
+
+/// Deletes an export template the caller saved.
+#[utoipa::path(
+    delete,
+    path = "/api/boards/{id}/export-templates/{template_id}",
+    operation_id = "delete_export_template",
+    tag = "Boards",
+    params(
+        ("id" = String, Path, description = "Board id"),
+        ("template_id" = String, Path, description = "Export template id"),
+    ),
+    responses(
+        (status = 200, description = "Template deleted"),
+        (status = 401, description = "Missing or invalid credentials"),
+        (status = 404, description = "Board not found, or the caller saved no such template"),
+    ),
+)]
+async fn delete_export_template(
+    account: AccountDb,
+    Extension(_user): Extension<AuthUser>,
+    Path((id, template_id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let board = found(account.board(&id), "board not found")?;
+    if account
+        .delete_export_template(&board, &template_id)
+        .map_err(AppError::from)?
+    {
+        Ok(StatusCode::OK)
+    } else {
+        Err(AppError::not_found("template not found"))
+    }
+}
+
 /// Query of `GET /api/calendar-export`.
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -33521,6 +33794,10 @@ them, which the Backups section of the settings page calls after a confirmation.
         create_report_bookmark,
         update_report_bookmark,
         delete_report_bookmark,
+        list_export_templates,
+        create_export_template,
+        update_export_template,
+        delete_export_template,
         limit_groups::create_limit_group,
         limit_groups::update_limit_group,
         limit_groups::delete_limit_group,
@@ -36395,6 +36672,7 @@ mod tests {
             owner_id: "u1".into(),
             config_json: "{}".into(),
             report_bookmarks: Vec::new(),
+            export_templates: Vec::new(),
             seats: Vec::new(),
             limit_groups: Vec::new(),
         };
@@ -36481,6 +36759,7 @@ mod tests {
             owner_id: "u1".into(),
             config_json: "{}".into(),
             report_bookmarks: Vec::new(),
+            export_templates: Vec::new(),
             seats: Vec::new(),
             limit_groups: Vec::new(),
         };

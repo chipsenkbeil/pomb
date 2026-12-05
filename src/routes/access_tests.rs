@@ -16,7 +16,8 @@ use crate::AppState;
 use crate::auth::{PENDING_ROUTES, new_api_token_record, required_permission, required_role};
 use crate::db::{BootstrapToken, Change, Db};
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, RepeatSchedule, TaskKind,
+    AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, ExportTemplate,
+    MAX_EXPORT_TEMPLATES, RepeatSchedule, TaskKind,
 };
 use crate::permissions::Permission;
 
@@ -42,6 +43,7 @@ const SUB_ID_PARAMS: &[&str] = &[
     "color_id",
     "feed_id",
     "bookmark_id",
+    "template_id",
     "group_id",
     "webhook_id",
 ];
@@ -72,6 +74,7 @@ fn missing() -> Ids {
         color: fresh(),
         feed: fresh(),
         bookmark: fresh(),
+        export_template: fresh(),
         limit_group: fresh(),
         field: fresh(),
         webhook: fresh(),
@@ -2362,4 +2365,155 @@ async fn backup_routes_should_open_to_the_admin_token_and_refuse_every_other_cre
         let (status, text) = send(&fx.app, Who::Token(&fx.b_token), &method, uri, payload).await;
         assert_eq!(status, StatusCode::OK, "{method} {uri}: {text}");
     }
+}
+
+/// An export template needs a name of 1 to 60 characters and choices holding columns, filters and
+/// fields within 4 KiB, a board holds at most 20, and a list shows only the caller's own.
+#[tokio::test]
+async fn export_template_routes_should_validate_and_cap() {
+    let fx = accounts().await;
+    let uri = format!("/api/boards/{}/export-templates", fx.a_ids.board);
+    let session = Who::Session(&fx.a_cookie);
+    let choices = json!({"columns": ["todo"], "filters": {}, "fields": ["name"]});
+    let long_name = "x".repeat(61);
+    let big = "y".repeat(4 * 1024);
+
+    // Refuse a bad name, bad choices and a missing field
+    let bad = [
+        json!({"name": "   ", "choices": choices}),
+        json!({"name": long_name, "choices": choices}),
+        json!({"name": "A", "choices": {"columns": [], "filters": {}}}),
+        json!({"name": "A", "choices": {"columns": [], "fields": []}}),
+        json!({"name": "A", "choices": {"filters": {}, "fields": []}}),
+        json!({"name": "A", "choices": ["columns", "filters", "fields"]}),
+        json!({"name": "A", "choices": {"columns": [big], "filters": {}, "fields": []}}),
+        json!({"name": "A"}),
+    ];
+    for body in bad {
+        let attack = Payload::Json(body.clone());
+        let (status, text) = send(&fx.app, session, &Method::POST, &uri, Some(&attack)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
+    }
+
+    // List what the caller saved, starting with the seeded template
+    let own = |text: &str| -> Vec<String> {
+        let listed: Value = serde_json::from_str(text).expect("json");
+        listed["templates"]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_string())
+            .collect()
+    };
+    let (status, text) = send(&fx.app, session, &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(own(&text), vec![fx.a_ids.export_template.clone()]);
+
+    // Save a template, trimming its name
+    let made = Payload::Json(json!({"name": "  Weekly  ", "choices": choices}));
+    let (status, text) = send(&fx.app, session, &Method::POST, &uri, Some(&made)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let saved: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(saved["name"], "Weekly");
+    assert_eq!(saved["choices"], choices);
+    let one = format!("{uri}/{}", saved["id"].as_str().expect("id"));
+
+    // Change the name, then the choices, and refuse bad changes
+    let renamed = Payload::Json(json!({"name": "Monthly"}));
+    let (status, text) = send(&fx.app, session, &Method::PATCH, &one, Some(&renamed)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let edited: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(edited["name"], "Monthly");
+    assert_eq!(edited["choices"], choices);
+    let wider = json!({"columns": ["todo", "done"], "filters": {"a": "b"}, "fields": []});
+    let swapped = Payload::Json(json!({"choices": wider}));
+    let (status, text) = send(&fx.app, session, &Method::PATCH, &one, Some(&swapped)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let edited: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(edited["name"], "Monthly");
+    assert_eq!(edited["choices"], wider);
+    let exact = Payload::Json(json!({"name": "x".repeat(60)}));
+    let (status, text) = send(&fx.app, session, &Method::PATCH, &one, Some(&exact)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    for body in [
+        json!({"name": ""}),
+        json!({"choices": {"columns": [], "filters": {}}}),
+    ] {
+        let attack = Payload::Json(body.clone());
+        let (status, text) = send(&fx.app, session, &Method::PATCH, &one, Some(&attack)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
+    }
+
+    // Show another member of the board only their own template, and let nobody change another's
+    fx.db
+        .set_board_member(&fx.a_ids.board, &fx.b_ids.handle, BoardRole::Viewer)
+        .expect("join");
+    let foreign = ExportTemplate {
+        id: uuid::Uuid::new_v4().to_string(),
+        owner_id: fx.b.as_str().to_string(),
+        name: "Theirs".to_string(),
+        choices: choices.to_string(),
+    };
+    let theirs = foreign.id.clone();
+    fx.db
+        .add_export_template(&fx.a_ids.board, foreign)
+        .expect("add");
+    let (_, text) = send(&fx.app, session, &Method::GET, &uri, None).await;
+    assert!(!own(&text).contains(&theirs), "{text}");
+    let (_, text) = send(
+        &fx.app,
+        Who::Session(&fx.b_cookie),
+        &Method::GET,
+        &uri,
+        None,
+    )
+    .await;
+    assert_eq!(own(&text), vec![theirs.clone()]);
+    let taken = format!("{uri}/{theirs}");
+    let (status, text) = send(&fx.app, session, &Method::PATCH, &taken, Some(&renamed)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    let (status, text) = send(&fx.app, session, &Method::DELETE, &taken, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+    let (_, text) = send(
+        &fx.app,
+        Who::Session(&fx.b_cookie),
+        &Method::GET,
+        &uri,
+        None,
+    )
+    .await;
+    assert_eq!(own(&text), vec![theirs]);
+
+    // Refuse a template past the cap, which the other member's template counts toward
+    let (_, text) = send(&fx.app, session, &Method::GET, &uri, None).await;
+    let mut held = own(&text).len() + 1;
+    assert_eq!(held, 3);
+    while held < MAX_EXPORT_TEMPLATES {
+        let (status, text) = send(&fx.app, session, &Method::POST, &uri, Some(&made)).await;
+        assert_eq!(status, StatusCode::OK, "template {held}: {text}");
+        held += 1;
+    }
+    let (status, text) = send(&fx.app, session, &Method::POST, &uri, Some(&made)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.contains("at most 20"), "{text}");
+
+    // Keep the other account's board out of the list
+    let b_uri = format!("/api/boards/{}/export-templates", fx.b_ids.board);
+    let (_, text) = send(
+        &fx.app,
+        Who::Session(&fx.b_cookie),
+        &Method::GET,
+        &b_uri,
+        None,
+    )
+    .await;
+    assert_eq!(own(&text), vec![fx.b_ids.export_template.clone()]);
+
+    // Delete a template and free its place under the cap
+    let (status, _) = send(&fx.app, session, &Method::DELETE, &one, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&fx.app, session, &Method::DELETE, &one, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, text) = send(&fx.app, session, &Method::POST, &uri, Some(&made)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
 }

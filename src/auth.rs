@@ -1349,6 +1349,26 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::BoardsConfigure,
     ),
     (
+        Method::GET,
+        "/api/boards/:id/export-templates",
+        Permission::BoardsRead,
+    ),
+    (
+        Method::POST,
+        "/api/boards/:id/export-templates",
+        Permission::BoardsConfigure,
+    ),
+    (
+        Method::PATCH,
+        "/api/boards/:id/export-templates/:template_id",
+        Permission::BoardsConfigure,
+    ),
+    (
+        Method::DELETE,
+        "/api/boards/:id/export-templates/:template_id",
+        Permission::BoardsConfigure,
+    ),
+    (
         Method::POST,
         "/api/boards/:id/limit-groups",
         Permission::ColumnsEdit,

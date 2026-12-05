@@ -137,9 +137,10 @@ use crate::models::{
     ApiTokenRecord, AttachmentVersion, AuthScope, BLOCKED_COLUMN_KEY, BLOCKED_KIND, BackupSettings,
     BackupStatus, BinRow, BoardAccess, BoardFeed, BoardRole, BoardRow, BoardTemplateRow, ColorRow,
     ColumnRow, ColumnStage, CommentQuestion, CommentReaction, CoverChange, DeviceAuthRow,
-    DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier, EventChange, FieldDefRow,
-    HistoryKind, Hours, InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LimitMode,
-    LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
+    DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier, EventChange,
+    ExportTemplate, FieldDefRow, HistoryKind, Hours, InboundAddressRow, InstanceMode,
+    InstanceSettings, LaneLimit, LimitMode, LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS,
+    MAX_EXPORT_TEMPLATES, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
     QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
@@ -1346,7 +1347,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 117;
+pub const SCHEMA_VERSION: u64 = 118;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1470,6 +1471,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "931d7a2fd92f1f57751c8696e24d02b9c554e497131e002f51913f1a21996a27",
     "f8ae44e8c54675967339107525f96aca76dae471ca1bb0a352376f36fc188a21",
     "37b980d5a737679a3561da268a2a3353011b08f8e902440170b87e9dfcb57c14",
+    "c18d2925720744a1232af99c08129709dd5baef487e8cb52e29cef1450494997",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -3000,6 +3002,27 @@ pub struct BookmarkPatch {
     /// The new filter values, a JSON object.
     pub filters: Option<String>,
 }
+
+/// What saving an export template on a board did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportTemplateAdd {
+    /// The board holds the template now.
+    Added(ExportTemplate),
+    /// When the board already holds [`MAX_EXPORT_TEMPLATES`].
+    Full,
+    /// When no board has that id.
+    NoBoard,
+}
+
+/// The fields of an export template a change replaces, where a field left `None` stays.
+#[derive(Clone, Debug, Default)]
+pub struct ExportTemplatePatch {
+    /// The new name.
+    pub name: Option<String>,
+    /// The new choices, a JSON object.
+    pub choices: Option<String>,
+}
+
 /// base64url credential id -> id of the passkey that holds it.
 const PASSKEYS_BY_CREDENTIAL: TableDefinition<'_, &str, &str> =
     TableDefinition::new("passkeys_by_credential");
@@ -6733,6 +6756,7 @@ fn txn_insert_board(
         owner_id: owner.as_str().to_string(),
         config_json: "{}".to_string(),
         report_bookmarks: Vec::new(),
+        export_templates: Vec::new(),
         seats: Vec::new(),
         limit_groups: Vec::new(),
     };
@@ -8519,6 +8543,99 @@ impl Db {
         }
         txn_store_board(&txn, &row, OverQuota::Allow)?;
         txn.commit()?;
+        Ok(true)
+    }
+
+    /// Adds an export template to a board in one transaction, unless the board already holds
+    /// [`MAX_EXPORT_TEMPLATES`].
+    pub fn add_export_template(
+        &self,
+        id: &str,
+        template: ExportTemplate,
+    ) -> DbResult<ExportTemplateAdd> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the export template add")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
+            return Ok(ExportTemplateAdd::NoBoard);
+        };
+        if row.export_templates.len() >= MAX_EXPORT_TEMPLATES {
+            return Ok(ExportTemplateAdd::Full);
+        }
+        row.export_templates.push(template.clone());
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit()
+            .context("Failed to commit the export template add")?;
+        Ok(ExportTemplateAdd::Added(template))
+    }
+
+    /// Changes the export template `template_id` of a board, which `account` saved, in one
+    /// transaction. Returns none when the board has no such template of that account.
+    pub fn update_export_template(
+        &self,
+        id: &str,
+        template_id: &str,
+        account: &str,
+        patch: ExportTemplatePatch,
+    ) -> DbResult<Option<ExportTemplate>> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the export template change")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
+            return Ok(None);
+        };
+        let Some(held) = row
+            .export_templates
+            .iter_mut()
+            .find(|held| held.id == template_id && held.owner_id == account)
+        else {
+            return Ok(None);
+        };
+        if let Some(name) = patch.name {
+            held.name = name;
+        }
+        if let Some(choices) = patch.choices {
+            held.choices = choices;
+        }
+        let updated = held.clone();
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit()
+            .context("Failed to commit the export template change")?;
+        Ok(Some(updated))
+    }
+
+    /// Removes the export template `template_id` of a board, which `account` saved, in one
+    /// transaction. Returns false when the board has no such template of that account.
+    pub fn delete_export_template(
+        &self,
+        id: &str,
+        template_id: &str,
+        account: &str,
+    ) -> DbResult<bool> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the export template delete")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
+            return Ok(false);
+        };
+        let before = row.export_templates.len();
+        row.export_templates
+            .retain(|held| !(held.id == template_id && held.owner_id == account));
+        if row.export_templates.len() == before {
+            return Ok(false);
+        }
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to store the board")?;
+        txn.commit()
+            .context("Failed to commit the export template delete")?;
         Ok(true)
     }
 
@@ -15848,6 +15965,88 @@ mod feed_token_tests {
         assert!(row.report_bookmarks.is_empty());
     }
 
+    fn export_template(owner: &str, name: &str) -> ExportTemplate {
+        ExportTemplate {
+            id: uuid::Uuid::new_v4().to_string(),
+            owner_id: owner.to_string(),
+            name: name.to_string(),
+            choices: r#"{"columns":[],"filters":{},"fields":[]}"#.to_string(),
+        }
+    }
+
+    #[test]
+    fn export_templates_should_change_only_for_the_account_that_saved_them() {
+        let (_dir, db) = test_db();
+        let board_id = db
+            .create_board(&AccountId::ownerless(), "Work")
+            .expect("create board");
+        let ExportTemplateAdd::Added(mine) = db
+            .add_export_template(&board_id, export_template("a", "Mine"))
+            .expect("add")
+        else {
+            panic!("not added");
+        };
+        let patch = || ExportTemplatePatch {
+            name: Some("Taken".to_string()),
+            choices: Some(r#"{"columns":["x"],"filters":{},"fields":[]}"#.to_string()),
+        };
+
+        // Refuse a change and a delete from another account
+        assert!(
+            db.update_export_template(&board_id, &mine.id, "b", patch())
+                .expect("update")
+                .is_none()
+        );
+        assert!(
+            !db.delete_export_template(&board_id, &mine.id, "b")
+                .expect("delete")
+        );
+        let row = db.board(&board_id).expect("board").expect("row");
+        assert_eq!(row.export_templates, vec![mine.clone()]);
+
+        // Change the template as its owner
+        let renamed = db
+            .update_export_template(&board_id, &mine.id, "a", patch())
+            .expect("update")
+            .expect("own template");
+        assert_eq!(renamed.name, "Taken");
+        assert_eq!(renamed.choices, patch().choices.expect("choices"));
+        let row = db.board(&board_id).expect("board").expect("row");
+        assert_eq!(row.export_templates, vec![renamed]);
+
+        // Delete the template as its owner
+        assert!(
+            db.delete_export_template(&board_id, &mine.id, "a")
+                .expect("delete")
+        );
+        let row = db.board(&board_id).expect("board").expect("row");
+        assert!(row.export_templates.is_empty());
+    }
+
+    #[test]
+    fn export_templates_should_stop_at_the_cap_and_missing_board() {
+        let (_dir, db) = test_db();
+        let board_id = db
+            .create_board(&AccountId::ownerless(), "Work")
+            .expect("create board");
+        for n in 0..MAX_EXPORT_TEMPLATES {
+            let added = db
+                .add_export_template(&board_id, export_template("a", &format!("T{n}")))
+                .expect("add");
+            assert!(matches!(added, ExportTemplateAdd::Added(_)), "template {n}");
+        }
+        assert_eq!(
+            db.add_export_template(&board_id, export_template("a", "More"))
+                .expect("add"),
+            ExportTemplateAdd::Full
+        );
+        assert_eq!(
+            db.add_export_template("nope", export_template("a", "Lost"))
+                .expect("add"),
+            ExportTemplateAdd::NoBoard
+        );
+    }
+
     #[test]
     fn report_bookmarks_should_show_a_private_one_only_to_its_owner() {
         let private = bookmark("a", "Private", false);
@@ -19771,6 +19970,7 @@ mod schema_fingerprint_tests {
             shape::<StandardKey>("StandardKey"),
             shape::<DeviceAuthRow>("DeviceAuthRow"),
             shape::<DiskLimits>("DiskLimits"),
+            shape::<ExportTemplate>("ExportTemplate"),
             shape::<FieldColumn>("FieldColumn"),
             shape::<FieldDefRow>("FieldDefRow"),
             shape::<AccountStatus>("AccountStatus"),
@@ -20008,6 +20208,7 @@ mod first_board_tests {
                 owner_id: String::new(),
                 config_json: serde_json::json!({ "archived": archived }).to_string(),
                 report_bookmarks: Vec::new(),
+                export_templates: Vec::new(),
                 seats: Vec::new(),
                 limit_groups: Vec::new(),
             };

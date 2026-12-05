@@ -20,19 +20,19 @@ use super::{
     BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
     ChildTokenRefusal, ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome,
     ColumnKind, ColumnMove, ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db,
-    DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd,
-    FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming,
-    IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome,
-    LinkEdit, LinkRefusal, LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment,
-    NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion,
-    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome,
-    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome,
-    RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing,
-    SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
-    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
-    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
-    read_in, redacted_history, role_in, task_role_in,
+    DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
+    GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename,
+    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome, MemberSet,
+    MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook,
+    NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
+    PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
+    Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
+    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
+    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
+    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
+    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -40,11 +40,11 @@ use crate::auth::{
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, Actor, AgentRoleRow, ApiTokenRecord, Avatar, BinRow,
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
-    CoverChange, DashboardRow, DeviceAuthRow, EntryKind, EscalationTier, EventKind, FieldDefRow,
-    Hours, InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE, OwnerHolder,
-    ParentToken, PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark,
-    SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent,
-    TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow, WebhookRow,
+    CoverChange, DashboardRow, DeviceAuthRow, EntryKind, EscalationTier, EventKind, ExportTemplate,
+    FieldDefRow, Hours, InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE,
+    OwnerHolder, ParentToken, PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow,
+    ReportBookmark, SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief, TaskCard,
+    TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow, WebhookRow,
 };
 use crate::permissions::Permission;
 
@@ -1247,6 +1247,34 @@ impl AccountDb {
     pub fn remove_report_bookmark(&self, board: &OwnedBoard, bookmark_id: &str) -> DbResult<bool> {
         self.db
             .remove_report_bookmark(&board.row().id, bookmark_id, self.account.as_str())
+    }
+
+    /// Saves an export template on a board for this account.
+    pub fn add_export_template(
+        &self,
+        board: &OwnedBoard,
+        template: ExportTemplate,
+    ) -> DbResult<ExportTemplateAdd> {
+        self.db.add_export_template(&board.row().id, template)
+    }
+
+    /// Changes an export template this account saved. Returns none when it saved no such template
+    /// on the board.
+    pub fn update_export_template(
+        &self,
+        board: &OwnedBoard,
+        template_id: &str,
+        patch: ExportTemplatePatch,
+    ) -> DbResult<Option<ExportTemplate>> {
+        self.db
+            .update_export_template(&board.row().id, template_id, self.account.as_str(), patch)
+    }
+
+    /// Deletes an export template this account saved. Returns false when it saved no such
+    /// template on the board.
+    pub fn delete_export_template(&self, board: &OwnedBoard, template_id: &str) -> DbResult<bool> {
+        self.db
+            .delete_export_template(&board.row().id, template_id, self.account.as_str())
     }
 
     /// Deletes a board and everything in it, refusing the account's only or last unarchived board.

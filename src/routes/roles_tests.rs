@@ -2239,6 +2239,30 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
     (
         Method::GET,
+        "/api/boards/:id/export-templates",
+        BoardRole::Viewer,
+        [200, 200, 200],
+    ),
+    (
+        Method::POST,
+        "/api/boards/:id/export-templates",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
+        Method::PATCH,
+        "/api/boards/:id/export-templates/:template_id",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
+        Method::DELETE,
+        "/api/boards/:id/export-templates/:template_id",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
+        Method::GET,
         "/b/:board_id/settings/delete",
         BoardRole::Owner,
         [200, 403, 403],

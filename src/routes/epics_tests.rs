@@ -2683,10 +2683,13 @@ async fn a_stop_at_the_bytes_margin_should_leave_the_card_a_task() {
     attach("probe0.bin", 1000, 9);
     let overhead = usage() - before - 1000;
     let fill = CEILING_BYTES - room - usage();
-    for index in 0..3_u8 {
-        let len = (fill / 3 - overhead) as usize;
-        attach(&format!("fill_{index}.bin"), len, index + 1);
-    }
+    let first = (fill / 3 - overhead) as usize;
+    let started = usage();
+    attach("fill_0.bin", first, 1);
+    let big_overhead = usage() - started - first as i64;
+    attach("fill_1.bin", first, 2);
+    let last = (CEILING_BYTES - room - usage() - big_overhead) as usize;
+    attach("fill_2.bin", last, 3);
     fx.db
         .update_instance_settings(|settings| settings.quotas.stored_mib_per_account = 1)
         .expect("quotas");

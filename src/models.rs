@@ -346,6 +346,10 @@ impl TextCap {
     pub const DEVICE_REASON: Self = Self::chars("reason", 200);
     /// A time entry's note.
     pub const ENTRY_NOTE: Self = Self::bytes("note", 4 * 1024);
+    /// An export template's saved choices, as JSON.
+    pub const EXPORT_TEMPLATE_CHOICES: Self = Self::bytes("choices", 4 * 1024);
+    /// An export template's name.
+    pub const EXPORT_TEMPLATE_NAME: Self = Self::chars("name", 60);
     /// A calendar feed's label.
     pub const FEED_LABEL: Self = Self::chars("label", 100);
     /// Most columns of one table field.
@@ -523,6 +527,9 @@ pub struct BoardRow {
     /// The report bookmarks of the board, oldest first.
     #[serde(default)]
     pub report_bookmarks: Vec<ReportBookmark>,
+    /// The export templates of the board, oldest first.
+    #[serde(default)]
+    pub export_templates: Vec<ExportTemplate>,
     /// The seats the board offers, which a new task copies, in the order the board lists them.
     #[serde(default)]
     pub seats: Vec<SeatSlot>,
@@ -644,6 +651,22 @@ impl ReportBookmark {
     pub fn visible_to(&self, account: &str) -> bool {
         self.shared || self.owner_id == account
     }
+}
+
+/// Most export templates one board holds.
+pub const MAX_EXPORT_TEMPLATES: usize = 20;
+
+/// The choices of the export wizard that a member saved under a name, for one board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportTemplate {
+    /// The template's id.
+    pub id: String,
+    /// The account that saved it, the only one that sees or changes it.
+    pub owner_id: String,
+    /// The name the owner gave it.
+    pub name: String,
+    /// The saved choices, a JSON object holding at least `columns`, `filters` and `fields`.
+    pub choices: String,
 }
 
 impl BoardRow {
