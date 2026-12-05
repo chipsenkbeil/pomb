@@ -2119,7 +2119,11 @@ async fn link_add_and_remove_should_log_events_on_the_holding_task() {
         vec![format!("Added link blocked_by \"Blocker\" ({b})")],
         "a blocks link is held, and logged, by the blocked task"
     );
-    assert!(event_details(&fx, &b, HistoryKind::LinkAdded).is_empty());
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded),
+        vec![format!("Added link blocks \"A\" ({a})")],
+        "the other task logs the link as it sees it"
+    );
     link(&fx, &a, "blocked_by", &b).await;
     assert_eq!(
         event_details(&fx, &a, HistoryKind::LinkAdded).len(),
@@ -2139,6 +2143,133 @@ async fn link_add_and_remove_should_log_events_on_the_holding_task() {
     let row = fx.db.task(&a).expect("read").expect("task");
     let actor = &row.history.last().expect("event").actor;
     assert_eq!(actor, "admin", "the caller is the actor");
+}
+
+#[tokio::test]
+async fn link_events_should_land_on_both_tasks() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let epic = create_epic(&fx, "Umbrella").await;
+
+    // A blocking link logs on both tasks
+    link(&fx, &a, "blocked_by", &b).await;
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkAdded),
+        vec![format!("Added link blocked_by \"B\" ({b})")]
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded),
+        vec![format!("Added link blocks \"A\" ({a})")]
+    );
+
+    // A parent link logs a child entry on the umbrella
+    link(&fx, &a, "parent", &epic).await;
+    assert_eq!(
+        event_details(&fx, &epic, HistoryKind::LinkAdded),
+        vec![format!("Added link child \"A\" ({a})")]
+    );
+
+    // A related link logs on both tasks
+    let c = create(&fx, json!({"column_id": fx.col_todo, "name": "C"})).await;
+    link(&fx, &b, "related", &c).await;
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link related \"C\" ({c})"))
+    );
+    assert_eq!(
+        event_details(&fx, &c, HistoryKind::LinkAdded),
+        vec![format!("Added link related \"B\" ({b})")]
+    );
+}
+
+#[tokio::test]
+async fn link_removal_should_log_on_both_tasks() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let (_, created) = link(&fx, &a, "blocked_by", &b).await;
+    let uri = format!(
+        "/api/tasks/{a}/links/{}",
+        created["id"].as_str().expect("id")
+    );
+    let before = updated_at(&fx, &b);
+    tick();
+    let (status, _) = call(&fx, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkRemoved),
+        vec![format!("Removed link blocked_by \"B\" ({b})")]
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkRemoved),
+        vec![format!("Removed link blocks \"A\" ({a})")]
+    );
+    assert_ne!(updated_at(&fx, &b), before, "the other task is touched");
+    let row = fx.db.task(&b).expect("read").expect("task");
+    assert_eq!(row.history.last().expect("event").actor, "admin");
+}
+
+#[tokio::test]
+async fn changing_a_relation_should_log_on_both_tasks() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let (_, created) = link(&fx, &a, "related", &b).await;
+    let uri = format!(
+        "/api/tasks/{b}/links/{}",
+        created["id"].as_str().expect("id")
+    );
+    let (status, _) = call(&fx, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "a link is removed from its target");
+    link(&fx, &b, "blocks", &a).await;
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkRemoved),
+        vec![format!("Removed link related \"B\" ({b})")]
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkRemoved),
+        vec![format!("Removed link related \"A\" ({a})")]
+    );
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link blocked_by \"B\" ({b})"))
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link blocks \"A\" ({a})"))
+    );
+
+    // A bulk edit swaps the type through the same two functions
+    let (status, text) = call(
+        &fx,
+        "POST",
+        &format!("/api/boards/{}/tasks/bulk", fx.board_id),
+        Some(json!({
+            "task_ids": [a],
+            "action": "relations",
+            "remove_links": [{"kind": "blocked_by", "target_id": b}],
+            "add_links": [{"kind": "related", "target_id": b}],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkRemoved).last(),
+        Some(&format!("Removed link blocked_by \"B\" ({b})"))
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkRemoved).last(),
+        Some(&format!("Removed link blocks \"A\" ({a})"))
+    );
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link related \"B\" ({b})"))
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link related \"A\" ({a})"))
+    );
 }
 
 #[tokio::test]
@@ -10137,7 +10268,11 @@ async fn changing_the_umbrella_should_replace_the_parent_link_in_one_call() {
     assert_eq!(detail(&fx, &old).await["children_total"], 0);
     assert_eq!(detail(&fx, &new).await["children_total"], 2);
     assert_eq!(event_details(&fx, &kid, HistoryKind::LinkRemoved).len(), 1);
-    assert_eq!(event_details(&fx, &kid, HistoryKind::LinkAdded).len(), 2);
+    assert_eq!(
+        event_details(&fx, &kid, HistoryKind::LinkAdded).len(),
+        3,
+        "the old umbrella, the new one and the child seen from the umbrella side"
+    );
 
     let (status, same) = change_umbrella(&fx, &kid, &new).await;
     assert_eq!(status, StatusCode::OK, "{same}");

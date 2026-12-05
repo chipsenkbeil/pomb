@@ -4616,6 +4616,33 @@ fn link_event_detail(
     wrap(&format!("{kind} \"{name}\" ({id})"))
 }
 
+/// Records `kind` on the task `link` targets, worded as that task sees the link held by
+/// `holder`, and stores it. A target that is gone is skipped.
+fn txn_log_link_on_target(
+    txn: &WriteTransaction,
+    tasks: &mut redb::Table<'_, &'static str, &'static [u8]>,
+    holder: &TaskRow,
+    link: &TaskLink,
+    kind: HistoryKind,
+    verb: &str,
+    actor: Actor<'_>,
+) -> DbResult<()> {
+    let Some(mut target) = task_in(tasks, &link.target_id)? else {
+        return Ok(());
+    };
+    let seen = TaskLink {
+        kind: link.kind.seen_by_target(),
+        target_id: holder.id.clone(),
+        ..link.clone()
+    };
+    let detail = link_event_detail(&seen, Some(&holder.name), |detail| {
+        format!("{verb} link {detail}")
+    });
+    push_event(&mut target, kind, detail, actor);
+    target.updated_at = Some(Utc::now().to_rfc3339());
+    txn_store_task(txn, tasks, &target, OverQuota::Allow, actor)
+}
+
 /// Returns whether an event of `kind` puts the task in a column.
 fn puts_in_column(kind: HistoryKind) -> bool {
     matches!(
@@ -11239,6 +11266,15 @@ impl Db {
             push_event(&mut holder, HistoryKind::LinkAdded, detail, actor);
             holder.updated_at = Some(now);
             txn_store_task(txn, &mut tbl, &holder, OverQuota::Refuse, actor)?;
+            txn_log_link_on_target(
+                txn,
+                &mut tbl,
+                &holder,
+                &link,
+                HistoryKind::LinkAdded,
+                "Added",
+                actor,
+            )?;
             link
         };
         mmap_insert(txn, LINKS_BY_TARGET, stored_target, holder_id)?;
@@ -11492,6 +11528,15 @@ impl Db {
                     .any(|other| other.target_id == link.target_id);
                 holder.updated_at = Some(Utc::now().to_rfc3339());
                 txn_store_task(txn, &mut tbl, &holder, OverQuota::Allow, actor)?;
+                txn_log_link_on_target(
+                    txn,
+                    &mut tbl,
+                    &holder,
+                    &link,
+                    HistoryKind::LinkRemoved,
+                    "Removed",
+                    actor,
+                )?;
                 if !still_linked {
                     by_target.remove(link.target_id.as_str(), holder_id.as_str())?;
                 }
