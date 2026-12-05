@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "50"
+  version: "51"
 ---
 
 # Pomb
@@ -173,13 +173,13 @@ A reviewer sits in a seat of the task, apart from its owner, and never grabs the
 Never poll a board on a timer. `GET /api/boards/{id}/events/wait` with no `after` replies at once
 with the board's `cursor`. Call it with `after=<cursor>`, optional `kinds=task_moved` and
 `timeout=60` (at most 300): it waits for an event after the cursor and replies with `events`, or none
-after `timeout`. Keep curl's `--max-time` past that (75 for `timeout=60`).
-Each event names `kind`, `task_id`, `column_id`, `actor_kind` (`user`, `api_token` or `system`) and
-`token_name`, so skip your own token's. Send the reply's `cursor` as the next `after`. A board keeps
-its newest 1000 events, so a 410 `cursor_expired` means some were trimmed unseen: list the tasks
-again and resume from `oldest_cursor`. A token may hold 16 open waits and an account 32, and a wait
-past either is a 429 `too_many_waits`. Only task adds, moves, edits and new comments are events:
-read the rest with `?since=` on `GET /api/boards/{id}/tasks`.
+after `timeout`. Keep curl's `--max-time` past that (75 for `timeout=60`). Each event names `kind`,
+`task_id`, `column_id`, `actor_kind` (`user`, `api_token` or `system`) and `token_name`: skip your
+own token's. Send the reply's `cursor` as the next `after`. A board keeps its newest 1000 events, so
+a 410 `cursor_expired` means some were trimmed: list the tasks and resume from `oldest_cursor`.
+Waits cap at 16 per token and 32 per account (429 `too_many_waits`). Events: task adds, moves,
+edits, `task_deleted`, new comments and `comment_edited`. `GET /api/tasks/{id}/events` lists one
+task's, same `after`. Else `?since=` on `GET /api/boards/{id}/tasks`.
 
 ## Logging time
 
