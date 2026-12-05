@@ -92,7 +92,10 @@ CLI prints for a person. Write it as full sentences: capitalized, ending in a
 period, with no semicolon and no program prefix. Split a reason from its
 consequence into two sentences. A usage synopsis line, such as
 `usage: tool <command> ...`, is exempt from this rule and stays lowercase. It names
-a form, not a sentence.
+a form, not a sentence. A message may also end on a bare command introduced by
+a colon, as in `Lift it with: tool drain off`, with no final period and no
+backticks, to keep the command clean for a reader who copies it from the
+terminal.
 
 An error `Display` message stays a lowercase phrase with no period (S-R6).
 Another error wraps it, and the application code at the boundary turns it into

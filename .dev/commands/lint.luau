@@ -6,6 +6,8 @@ local lintset = require("@dev/lintset")
 
 type Lint = lintset.Lint
 
+type State = { lint: Lint, root: string, rs_files: { string } }
+
 local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
 checks. Every failed check is named at the end, and the exit code is non-zero when any failed.]]
@@ -31,18 +33,32 @@ local ALLOWED_UNSAFE = [=[.workspace.metadata.style["allow-unsafe"] // [] | .[]
 
 local ANNOTATION = [[^\s*---@(class|field|alias|enum|type)\b]]
 
-local lint: Lint
-local root: string
-local rs_files: { string }
-
-local function read(file: string): string
-    return fs.read(fs.join(root, file)) or ""
+local function read(state: State, file: string): string
+    return fs.read(fs.join(state.root, file)) or ""
 end
 
-local function directive_problems(text: string): { string }
+local function language_mode(state: State, file: string): string?
+    -- Walk from the file's directory up to the root, nearest .luaurc first
+    local root = state.root
+    local dir = file:match("^(.*)/[^/]*$") or ""
+    while true do
+        local path = if dir == "" then fs.join(root, ".luaurc") else fs.join(root, dir, ".luaurc")
+        local text = (fs.read(path) or ""):gsub("\n%s*//[^\n]*", "\n")
+        local mode = text:match('"languageMode"%s*:%s*"([^"]*)"')
+        if mode then
+            return mode
+        end
+        if dir == "" then
+            return nil
+        end
+        dir = dir:match("^(.*)/[^/]*$") or ""
+    end
+end
+
+local function directive_problems(text: string, mode: string?): { string }
     -- Split the text into lines
     local lines: { string } = {}
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    for line in (`{text}\n`):gmatch("([^\n]*)\n") do
         lines[#lines + 1] = line
     end
     local problems: { string } = {}
@@ -54,7 +70,7 @@ local function directive_problems(text: string): { string }
             problems[#problems + 1] =
                 "1: --!nonstrict has no reason line under it, write one or use --!strict"
         end
-    elseif directive ~= "--!strict" then
+    elseif directive ~= "--!strict" and mode ~= "strict" then
         problems[#problems + 1] =
             "1: no --!strict directive, open the file with --!strict or --!nonstrict and a reason"
     end
@@ -68,126 +84,133 @@ local function directive_problems(text: string): { string }
     return problems
 end
 
-local function check_strict_directive(files: { string })
-    lint:step("strict directive")
+local function check_strict_directive(state: State, files: { string })
+    state.lint:step("strict directive")
     for _, file in ipairs(files) do
         if file:find("%.luau$") then
-            for _, problem in ipairs(directive_problems(read(file))) do
-                lint:fail("strict directive", `{file}:{problem}`)
+            local problems = directive_problems(read(state, file), language_mode(state, file))
+            for _, problem in ipairs(problems) do
+                state.lint:fail("strict directive", `{file}:{problem}`)
             end
         end
     end
 end
 
-local function pattern(name: string, regex: string, message: string)
-    if #rs_files == 0 then
+local function pattern(state: State, name: string, regex: string, message: string)
+    if #state.rs_files == 0 then
         return
     end
-    lint:step(name)
-    for _, hit in ipairs(lint:grep(regex, rs_files)) do
-        lint:fail(name, `{hit.file}:{hit.line}: {message}`)
+    state.lint:step(name)
+    for _, hit in ipairs(state.lint:grep(regex, state.rs_files)) do
+        state.lint:fail(name, `{hit.file}:{hit.line}: {message}`)
     end
 end
 
-local function yq(...: string): string
-    local out = os.capture({ "yq", ... }, { cwd = root })
+local function yq(state: State, ...: string): string
+    local out = os.capture({ "yq", ... }, { cwd = state.root })
     return (out:gsub("\n+$", ""))
 end
 
-local function names(...: string): { string }
+local function names(state: State, ...: string): { string }
     local out: { string } = {}
-    for name in yq(...):gmatch("[^\n]+") do
+    for name in yq(state, ...):gmatch("[^\n]+") do
         out[#out + 1] = (name:gsub('"', ""))
     end
     return out
 end
 
-local function field(file: string, path: string): string
-    return yq("-r", "-p", "toml", "-o", "json", `{path} // ""`, file)
+local function field(state: State, file: string, path: string): string
+    return yq(state, "-r", "-p", "toml", "-o", "json", `{path} // ""`, file)
 end
 
-local function published(manifest: string): boolean
+local function published(state: State, manifest: string): boolean
     local value: string
-    if yq("-p", "toml", "-o", "yaml", ".package.publish | kind", manifest) == "map" then
-        value = yq("-p", "toml", "-o", "json", "-I0", ".workspace.package.publish", "Cargo.toml")
+    if yq(state, "-p", "toml", "-o", "yaml", ".package.publish | kind", manifest) == "map" then
+        value =
+            yq(state, "-p", "toml", "-o", "json", "-I0", ".workspace.package.publish", "Cargo.toml")
     else
-        value = yq("-p", "toml", "-o", "json", "-I0", ".package.publish", manifest)
+        value = yq(state, "-p", "toml", "-o", "json", "-I0", ".package.publish", manifest)
     end
     return value ~= "false" and value ~= "[]"
 end
 
-local function resolve(manifest: string, key: string): string
+local function resolve(state: State, manifest: string, key: string): string
     local path = `.package["{key}"]`
-    if yq("-p", "toml", "-o", "yaml", `{path} | kind`, manifest) == "map" then
-        return field("Cargo.toml", `.workspace.package["{key}"]`)
+    if yq(state, "-p", "toml", "-o", "yaml", `{path} | kind`, manifest) == "map" then
+        return field(state, "Cargo.toml", `.workspace.package["{key}"]`)
     end
-    return field(manifest, path)
+    return field(state, manifest, path)
 end
 
-local function check_edition(manifest: string)
-    local edition = resolve(manifest, "edition")
+local function check_edition(state: State, manifest: string)
+    local edition = resolve(state, manifest, "edition")
     if edition ~= EDITION then
         local shown = if edition == "" then "unset" else edition
-        lint:fail("manifests", `{manifest}: edition is '{shown}', want {EDITION}`)
+        state.lint:fail("manifests", `{manifest}: edition is '{shown}', want {EDITION}`)
     end
 end
 
-local function check_rust_version(manifest: string)
-    local rust_version = resolve(manifest, "rust-version")
-    if not published(manifest) then
-        if fs.is_file(`{root}/rust-toolchain.toml`) and rust_version ~= "" then
-            lint:fail(
+local function check_rust_version(state: State, manifest: string)
+    local rust_version = resolve(state, manifest, "rust-version")
+    if not published(state, manifest) then
+        if fs.is_file(`{state.root}/rust-toolchain.toml`) and rust_version ~= "" then
+            state.lint:fail(
                 "manifests",
-                `{manifest}: declares rust-version {rust_version}, but the crate sets publish = false, so remove it and let rust-toolchain.toml pin the compiler`
+                `{manifest}: declares rust-version {rust_version}, \z
+                but the crate sets publish = false, \z
+                so remove it and let rust-toolchain.toml pin the compiler`
             )
         end
     elseif rust_version == "" then
-        lint:fail(
+        state.lint:fail(
             "manifests",
-            `{manifest}: declares no rust-version, but the crate is published, and it does not set publish = false`
+            `{manifest}: declares no rust-version, but the crate is published, \z
+            and it does not set publish = false`
         )
     end
 end
 
-local function check_manifest(manifest: string)
-    for _, dep in ipairs(names("-p", "toml", "-o", "json", UNPINNED, manifest)) do
-        lint:fail(
+local function check_manifest(state: State, manifest: string)
+    for _, dep in ipairs(names(state, "-p", "toml", "-o", "json", UNPINNED, manifest)) do
+        state.lint:fail(
             "manifests",
-            `{manifest}: path dependency '{dep}' needs an exact version, such as version = "=1.2.3"`
+            `{manifest}: path dependency '{dep}' needs an exact version, \z
+            such as version = "=1.2.3"`
         )
     end
-    for _, dep in ipairs(names("-p", "toml", "-o", "json", BANNED, manifest)) do
+    for _, dep in ipairs(names(state, "-p", "toml", "-o", "json", BANNED, manifest)) do
         if dep == "async-trait" then
-            lint:fail(
+            state.lint:fail(
                 "manifests",
                 `{manifest}: depends on async-trait, write async trait methods as native async fn`
             )
         else
-            lint:fail("manifests", `{manifest}: depends on {dep}, use std::sync::LazyLock`)
+            state.lint:fail("manifests", `{manifest}: depends on {dep}, use std::sync::LazyLock`)
         end
     end
-    local thiserror = #names("-p", "toml", "-o", "json", THISERROR, manifest) > 0
-    local has_lib = fs.is_file(fs.join(root, fs.dirname(manifest), "src/lib.rs"))
-    if thiserror and has_lib and published(manifest) then
-        lint:fail(
+    local thiserror = #names(state, "-p", "toml", "-o", "json", THISERROR, manifest) > 0
+    local has_lib = fs.is_file(fs.join(state.root, fs.dirname(manifest), "src/lib.rs"))
+    if thiserror and has_lib and published(state, manifest) then
+        state.lint:fail(
             "thiserror",
-            `{manifest}: a library crate depends on thiserror, write the error type by hand with Display and Error impls`
+            `{manifest}: a library crate depends on thiserror, \z
+            write the error type by hand with Display and Error impls`
         )
     end
-    if yq("-p", "toml", "-o", "yaml", ".package | kind", manifest) ~= "map" then
-        local edition = field(manifest, ".workspace.package.edition")
+    if yq(state, "-p", "toml", "-o", "yaml", ".package | kind", manifest) ~= "map" then
+        local edition = field(state, manifest, ".workspace.package.edition")
         if edition ~= "" and edition ~= EDITION then
-            lint:fail("manifests", `{manifest}: edition is {edition}, want {EDITION}`)
+            state.lint:fail("manifests", `{manifest}: edition is {edition}, want {EDITION}`)
         end
         return
     end
-    check_edition(manifest)
-    check_rust_version(manifest)
+    check_edition(state, manifest)
+    check_rust_version(state, manifest)
 end
 
-local function mentions_debug_assertions(): boolean
-    for _, file in ipairs(rs_files) do
-        if read(file):find("debug_assertions", 1, true) then
+local function mentions_debug_assertions(state: State): boolean
+    for _, file in ipairs(state.rs_files) do
+        if read(state, file):find("debug_assertions", 1, true) then
             return true
         end
     end
@@ -211,62 +234,66 @@ local function derive_in_order(text: string): boolean
     return true
 end
 
-local function check_derive_order()
-    lint:step("derive order")
-    for _, hit in ipairs(lint:grep([[derive\(]], rs_files)) do
+local function check_derive_order(state: State)
+    state.lint:step("derive order")
+    for _, hit in ipairs(state.lint:grep([[derive\(]], state.rs_files)) do
         if not derive_in_order(hit.text) then
-            lint:fail(
+            state.lint:fail(
                 "derive order",
-                `{hit.file}:{hit.line}: derive list out of order, want Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash:{hit.text}`
+                `{hit.file}:{hit.line}: derive list out of order, \z
+                want Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash:{hit.text}`
             )
         end
     end
 end
 
-local function module_docs_run(file: string, start: number, count: number)
+local function module_docs_run(state: State, file: string, start: number, count: number)
     if count > 0 and count < 4 then
-        lint:fail(
+        state.lint:fail(
             "module docs",
-            `{file}:{start}: //! block is {count} lines, make it a 4+ line essay with a # section for an API module, or replace it with one /// line at the pub mod declaration`
+            `{file}:{start}: //! block is {count} lines, \z
+            make it a 4+ line essay with a # section for an API module, \z
+            or replace it with one /// line at the pub mod declaration`
         )
     end
 end
 
-local function check_module_docs(file: string)
+local function check_module_docs(state: State, file: string)
     local name = fs.basename(file)
     if name == "lib.rs" or name == "main.rs" then
         return
     end
     local start, count, prev = 0, 0, 0
     local number = 0
-    for line in (read(file) .. "\n"):gmatch("([^\n]*)\n") do
+    for line in (`{read(state, file)}\n`):gmatch("([^\n]*)\n") do
         number += 1
         if line:find("^%s*//!") then
             if count > 0 and number == prev + 1 then
                 count += 1
             else
-                module_docs_run(file, start, count)
+                module_docs_run(state, file, start, count)
                 count = 1
                 start = number
             end
             prev = number
         end
     end
-    module_docs_run(file, start, count)
+    module_docs_run(state, file, start, count)
 end
 
-local function check_cfg_imports(file: string)
+local function check_cfg_imports(state: State, file: string)
     local number = 0
     local cfg_line: number? = nil
-    for line in (read(file) .. "\n"):gmatch("([^\n]*)\n") do
+    for line in (`{read(state, file)}\n`):gmatch("([^\n]*)\n") do
         number += 1
         if line:sub(1, 6) == "#[cfg(" then
             cfg_line = cfg_line or number
         elseif line:sub(1, 2) ~= "#[" then
             if cfg_line and line:sub(1, 4) == "use " then
-                lint:fail(
+                state.lint:fail(
                     "cfg imports",
-                    `{file}:{cfg_line}: a #[cfg] use sits at the top level of the file, move it into the mod or function it serves`
+                    `{file}:{cfg_line}: a #[cfg] use sits at the top level of the file, \z
+                    move it into the mod or function it serves`
                 )
             end
             cfg_line = nil
@@ -274,38 +301,42 @@ local function check_cfg_imports(file: string)
     end
 end
 
-local function crate_of(file: string): string
+local function crate_of(state: State, file: string): string
     local crate = fs.dirname(file)
-    while crate ~= "." and not fs.is_file(fs.join(root, crate, "Cargo.toml")) do
+    while crate ~= "." and not fs.is_file(fs.join(state.root, crate, "Cargo.toml")) do
         crate = fs.dirname(crate)
     end
     return crate
 end
 
-local function check_unsafe()
-    lint:step("unsafe")
+local function check_unsafe(state: State)
+    state.lint:step("unsafe")
     local allowed: { [string]: boolean } = {}
-    for _, crate in ipairs(names("-p", "toml", "-o", "json", ALLOWED_UNSAFE, "Cargo.toml")) do
+    local listed = names(state, "-p", "toml", "-o", "json", ALLOWED_UNSAFE, "Cargo.toml")
+    for _, crate in ipairs(listed) do
         allowed[crate] = true
     end
     local regex = [[^\s*#!?\[.*\b(allow|expect)\s*\([^)]*\bunsafe_code\b]]
-    for _, hit in ipairs(lint:grep(regex, rs_files)) do
+    for _, hit in ipairs(state.lint:grep(regex, state.rs_files)) do
         local file = hit.file:gsub("^%./", "")
-        local crate = crate_of(file)
+        local crate = crate_of(state, file)
         if not allowed[crate] then
-            lint:fail(
+            state.lint:fail(
                 "unsafe",
-                `{file}:{hit.line}: allows unsafe_code, but [workspace.metadata.style] allow-unsafe in Cargo.toml does not list the crate at '{crate}', and only the owner adds one`
+                `{file}:{hit.line}: allows unsafe_code, but \z
+                [workspace.metadata.style] allow-unsafe in Cargo.toml \z
+                does not list the crate at '{crate}', and only the owner adds one`
             )
         end
     end
 end
 
-local function check_rust_tools()
+local function check_rust_tools(state: State)
     -- Check formatting with nightly rustfmt, or note that it is missing
+    local lint = state.lint
     local nightly = os.run(
         { "cargo", "+nightly", "fmt", "--version" },
-        { cwd = root, stdout = "null", stderr = "null" }
+        { cwd = state.root, stdout = "null", stderr = "null" }
     )
     if nightly == 0 then
         lint:check("cargo fmt", { "cargo", "+nightly", "fmt", "--check" })
@@ -334,7 +365,7 @@ local function check_rust_tools()
     )
 
     -- Run clippy again on the release build when a source mentions debug assertions
-    if mentions_debug_assertions() then
+    if mentions_debug_assertions(state) then
         lint:check("cargo clippy release", {
             "cargo",
             "clippy",
@@ -349,11 +380,9 @@ local function check_rust_tools()
 
     -- Scan the sources with the ast-grep rules and run the rule tests
     if lint:have("ast-grep", "brew install ast-grep", "ast-grep scan") then
-        if #rs_files > 0 then
-            lint:check(
-                "ast-grep scan",
-                lintset.with_files({ "ast-grep", "scan", "--config", "sgconfig.yml" }, rs_files)
-            )
+        if #state.rs_files > 0 then
+            local scan = { "ast-grep", "scan", "--config", "sgconfig.yml" }
+            lint:check("ast-grep scan", lintset.with_files(scan, state.rs_files))
         end
         lint:check("ast-grep test", { "ast-grep", "test", "--config", "sgconfig.yml" })
     end
@@ -376,34 +405,36 @@ local function check_rust_tools()
     end
 end
 
-local function check_manifests()
+local function check_manifests(state: State)
+    local lint = state.lint
     if lint:have("yq", "brew install yq", "manifests") then
         local manifests = lint:files({ "Cargo.toml" })
         table.sort(manifests)
         lint:step("manifests")
         for _, manifest in ipairs(manifests) do
-            check_manifest(manifest)
+            check_manifest(state, manifest)
         end
     end
 end
 
-local function check_sources()
+local function check_sources(state: State)
+    local lint = state.lint
     if lint:have("rg", "brew install ripgrep", "source patterns") then
-        check_derive_order()
+        check_derive_order(state)
 
         lint:step("module docs")
-        for _, file in ipairs(rs_files) do
-            check_module_docs(file)
+        for _, file in ipairs(state.rs_files) do
+            check_module_docs(state, file)
         end
 
         lint:step("cfg imports")
-        for _, file in ipairs(rs_files) do
-            check_cfg_imports(file)
+        for _, file in ipairs(state.rs_files) do
+            check_cfg_imports(state, file)
         end
 
         lint:step("comment periods")
-        for _, file in ipairs(rs_files) do
-            for _, number in ipairs(lintset.periods(read(file))) do
+        for _, file in ipairs(state.rs_files) do
+            for _, number in ipairs(lintset.periods(read(state, file))) do
                 lint:fail(
                     "comment periods",
                     `{file}:{number}: a // one-liner ends in a period, drop it`
@@ -412,16 +443,18 @@ local function check_sources()
         end
 
         lint:step("comment runs")
-        for _, file in ipairs(rs_files) do
+        for _, file in ipairs(state.rs_files) do
             lint:comment_runs(file, "//")
         end
 
         pattern(
+            state,
             "getters",
             [[^\s*pub(\([^)]*\))?\s+(const\s+|async\s+|unsafe\s+)*fn\s+get_]],
             "pub fn get_ names an accessor with a verb, name it after the noun"
         )
         pattern(
+            state,
             "doc headings",
             [[^\s*//[/!]\s*##+\s]],
             "a doc comment heading below h1, use a single # section"
@@ -443,7 +476,7 @@ local function check_sources()
         lint:have("rg", "brew install ripgrep", "unsafe")
         and lint:have("yq", "brew install yq", "unsafe")
     then
-        check_unsafe()
+        check_unsafe(state)
     end
 end
 
@@ -452,13 +485,12 @@ return command({
     long = LONG,
     group = "Check your work",
     run = function(_: unknown, _: unknown, ctx: lintset.LintCtx): number
-        lint = lintset.new(ctx)
-        root = ctx.root
-        rs_files = lint:files({ "*.rs" })
+        local lint = lintset.new(ctx)
+        local state: State = { lint = lint, root = ctx.root, rs_files = lint:files({ "*.rs" }) }
 
-        check_rust_tools()
-        check_manifests()
-        check_sources()
+        check_rust_tools(state)
+        check_manifests(state)
+        check_sources(state)
 
         lint:step("stanza headers")
         lint.skip_hidden = true
@@ -467,7 +499,7 @@ return command({
         end
         lint.skip_hidden = false
 
-        check_strict_directive(lint:dev_lua())
+        check_strict_directive(state, lint:dev_lua())
 
         if lint:have("rg", "brew install ripgrep", "luau annotations") then
             lint:step("luau annotations")
@@ -485,7 +517,7 @@ return command({
         lint:standalone()
 
         local ok, err = pcall(function()
-            local run_project: lintset.LintProject? = lintset.project_module(root, "lint")
+            local run_project: lintset.LintProject? = lintset.project_module(ctx.root, "lint")
             if run_project then
                 run_project(lint, ctx)
             end
