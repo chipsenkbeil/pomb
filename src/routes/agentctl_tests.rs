@@ -2273,6 +2273,232 @@ async fn changing_a_relation_should_log_on_both_tasks() {
 }
 
 #[tokio::test]
+async fn link_retype_should_change_the_kind() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let (_, created) = link(&fx, &a, "related", &b).await;
+    let old_id = created["id"].as_str().expect("id").to_string();
+
+    // The holder retypes the link
+    let (status, retyped) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{a}/links/{old_id}"),
+        Some(json!({"kind": "blocked_by"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retyped}");
+    assert_eq!(retyped["kind"], "blocked_by");
+    assert_eq!(retyped["target_id"], b.as_str());
+    let new_id = retyped["id"].as_str().expect("id").to_string();
+    assert_ne!(new_id, old_id, "the retyped link gets a new id");
+    assert_eq!(
+        links_of(&fx, &a).await,
+        vec![("blocked_by".to_string(), b.clone())]
+    );
+    assert_eq!(
+        links_of(&fx, &b).await,
+        vec![("blocks".to_string(), a.clone())]
+    );
+    assert!(blocked(&fx, &a).await);
+
+    // The other task retypes it back
+    let from_target = format!("/api/tasks/{b}/links/{new_id}");
+    let (status, retyped) =
+        call(&fx, "PATCH", &from_target, Some(json!({"kind": "related"}))).await;
+    assert_eq!(status, StatusCode::OK, "{retyped}");
+    assert_eq!(retyped["kind"], "related");
+    assert_eq!(retyped["target_id"], a.as_str());
+    assert!(!blocked(&fx, &a).await);
+    let current = retyped["id"].as_str().expect("id").to_string();
+
+    // The same type keeps the link as it is
+    let uri = format!("/api/tasks/{a}/links/{current}");
+    let (status, same) = call(&fx, "PATCH", &uri, Some(json!({"kind": "related"}))).await;
+    assert_eq!(status, StatusCode::OK, "{same}");
+    assert_eq!(
+        same["id"],
+        current.as_str(),
+        "the same type changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn link_retype_should_refuse_an_umbrella_an_unknown_kind_and_a_missing_link() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let epic = create_epic(&fx, "Epic").await;
+    let (_, created) = link(&fx, &a, "related", &b).await;
+    let related = created["id"].as_str().expect("id").to_string();
+    let (_, created) = link(&fx, &a, "parent", &epic).await;
+    let umbrella = created["id"].as_str().expect("id").to_string();
+
+    // A parent, a child and an unknown kind are refused
+    for kind in ["parent", "child", "nonsense"] {
+        let uri = format!("/api/tasks/{a}/links/{related}");
+        let (status, text) = call(&fx, "PATCH", &uri, Some(json!({"kind": kind}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {text}");
+    }
+
+    // An umbrella link does not change type
+    let uri = format!("/api/tasks/{a}/links/{umbrella}");
+    let (status, text) = call(&fx, "PATCH", &uri, Some(json!({"kind": "related"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+    // A missing link answers 404
+    let (status, _) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{a}/links/nope"),
+        Some(json!({"kind": "blocks"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Every refusal left both links in place
+    let mut kept = links_of(&fx, &a).await;
+    kept.sort();
+    assert_eq!(
+        kept,
+        vec![
+            ("parent".to_string(), epic.clone()),
+            ("related".to_string(), b.clone())
+        ],
+        "a refusal changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn link_retype_should_limit_a_token_to_its_own_links_unless_it_holds_links_delete() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let c = create(&fx, json!({"column_id": fx.col_todo, "name": "C"})).await;
+    let mine = token_with(&fx, "agent", AuthScope::Work);
+    let theirs = token_with(&fx, "other", AuthScope::Work);
+    let lead = token_with(&fx, "lead", AuthScope::Provision);
+    let own = link_as(&fx, As::Bearer(&mine), &a, "related", &c).await;
+    let browser = link_as(&fx, As::Admin, &b, "related", &c).await;
+    let patch = json!({"kind": "blocked_by"});
+
+    // Another work token is refused on both links and changes neither
+    for (task, link) in [(&a, &own), (&b, &browser)] {
+        let uri = format!("/api/tasks/{task}/links/{link}");
+        let (status, text) = request(
+            &fx,
+            As::Bearer(&theirs),
+            "PATCH",
+            &uri,
+            Some(patch.clone()),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("json"),
+            permission_denied("links.delete")
+        );
+    }
+    assert_eq!(
+        links_of(&fx, &c).await,
+        vec![
+            ("related".to_string(), a.clone()),
+            ("related".to_string(), b.clone())
+        ],
+        "a refused retype changes nothing"
+    );
+
+    // The creating token and a token holding links.delete both retype
+    let uri = format!("/api/tasks/{a}/links/{own}");
+    let (status, text) = request(
+        &fx,
+        As::Bearer(&mine),
+        "PATCH",
+        &uri,
+        Some(patch.clone()),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let uri = format!("/api/tasks/{b}/links/{browser}");
+    let (status, text) = request(&fx, As::Bearer(&lead), "PATCH", &uri, Some(patch), true).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        links_of(&fx, &c).await,
+        vec![
+            ("blocks".to_string(), a.clone()),
+            ("blocks".to_string(), b.clone())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn link_retype_should_refuse_a_cycle_and_keep_the_old_link() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let c = create(&fx, json!({"column_id": fx.col_todo, "name": "C"})).await;
+    link(&fx, &a, "blocked_by", &b).await;
+    link(&fx, &b, "blocked_by", &c).await;
+    let (_, created) = link(&fx, &c, "related", &a).await;
+    let id = created["id"].as_str().expect("id");
+    let added = event_details(&fx, &c, HistoryKind::LinkAdded);
+
+    let (status, text) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{c}/links/{id}"),
+        Some(json!({"kind": "blocked_by"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(text.to_string().contains("cycle"), "{text}");
+    let (_, listed) = call(&fx, "GET", &format!("/api/tasks/{c}/links"), None).await;
+    let kept = listed
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|link| link["id"] == id)
+        .expect("the old link is still there");
+    assert_eq!(kept["kind"], "related");
+    assert_eq!(event_details(&fx, &c, HistoryKind::LinkAdded), added);
+    assert!(event_details(&fx, &c, HistoryKind::LinkRemoved).is_empty());
+    assert!(event_details(&fx, &a, HistoryKind::LinkRemoved).is_empty());
+}
+
+#[tokio::test]
+async fn link_retype_should_write_history() {
+    let (_dir, fx) = fixture();
+    let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
+    let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
+    let (_, created) = link(&fx, &a, "related", &b).await;
+    let uri = format!(
+        "/api/tasks/{a}/links/{}",
+        created["id"].as_str().expect("id")
+    );
+    let (status, text) = call(&fx, "PATCH", &uri, Some(json!({"kind": "blocked_by"}))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkRemoved),
+        vec![format!("Removed link related \"B\" ({b})")]
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkRemoved),
+        vec![format!("Removed link related \"A\" ({a})")]
+    );
+    assert_eq!(
+        event_details(&fx, &a, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link blocked_by \"B\" ({b})"))
+    );
+    assert_eq!(
+        event_details(&fx, &b, HistoryKind::LinkAdded).last(),
+        Some(&format!("Added link blocks \"A\" ({a})"))
+    );
+}
+
+#[tokio::test]
 async fn deleting_a_linked_task_should_log_link_removed_on_the_other_task() {
     let (_dir, fx) = fixture();
     let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
@@ -8791,6 +9017,16 @@ async fn a_link_that_reaches_outside_the_set_should_stay_hidden_and_refuse_every
         &format!("/api/tasks/{near_task}/links/{link_id}"),
         None,
         true,
+    )
+    .await;
+    assert_board_denied(answer, "links.write", &far).await;
+
+    let answer = bearer_json(
+        &fx,
+        &admin,
+        "PATCH",
+        &format!("/api/tasks/{near_task}/links/{link_id}"),
+        json!({"kind": "related"}),
     )
     .await;
     assert_board_denied(answer, "links.write", &far).await;

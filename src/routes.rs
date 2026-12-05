@@ -77,14 +77,14 @@ use crate::db::{
     DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, FeedAdd, FencedWrite,
     FieldCreateOutcome, FirstPasskeyOutcome, GrabRequest, InboundColumnMissing, Incoming,
     InstanceDb, LabelAdd, LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
-    LinkReads, LinkRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
-    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
-    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted,
-    OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome,
-    PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome,
-    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome,
-    RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb,
-    SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
+    LinkReads, LinkRefusal, LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS,
+    MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome,
+    NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment, NewTaskPlacement, NewTimeEntry,
+    NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
+    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
+    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
+    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
+    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
     SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
     TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
     UmbrellaRef, WebhookColumnMissing, WebhookPatch, WipCheck, WipHeld, WipRefused, carry_fields,
@@ -192,7 +192,10 @@ pub fn router(state: AppState) -> Router {
             "/api/tasks/:id/links",
             post(create_task_link).get(list_task_links),
         )
-        .route("/api/tasks/:id/links/:link_id", delete(delete_task_link))
+        .route(
+            "/api/tasks/:id/links/:link_id",
+            delete(delete_task_link).patch(change_task_link),
+        )
         .route("/api/tasks/:id/umbrella", put(change_task_umbrella))
         .route(
             "/api/tasks/:id/seats",
@@ -1110,6 +1113,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             "/api/tasks/:id/links/:link_id",
             Rc::Task,
             Wr::Exempt,
+        ),
+        (
+            Method::PATCH,
+            "/api/tasks/:id/links/:link_id",
+            Rc::Task,
+            Wr::Grows,
         ),
         (Method::POST, "/api/tasks/:id/close", Rc::Task, Wr::Grows),
         (Method::POST, "/api/tasks/:id/reopen", Rc::Task, Wr::Grows),
@@ -13745,6 +13754,95 @@ async fn delete_task_link(
         LinkDeleteOutcome::Deleted => Ok(StatusCode::OK),
         LinkDeleteOutcome::NotFound => Err(AppError::not_found("link not found")),
         LinkDeleteOutcome::NotOwner => Err(AppError::permission_denied(Permission::LinksDelete)),
+    }
+}
+
+/// Body of a link type change.
+#[derive(Deserialize, ToSchema)]
+struct ChangeLinkInput {
+    /// The new type: `blocked_by`, `blocks` or `related`.
+    #[schema(value_type = LinkKind)]
+    kind: String,
+}
+
+/// Changes the type of a link listed on this task, whichever side holds it, between `blocked_by`,
+/// `blocks` and `related`. The old link is deleted and a new one added in one write, so the link
+/// gets a new id, both tasks log the change, and a refusal leaves the old link in place. A link
+/// to an umbrella or a child changes through `PUT /api/tasks/{id}/umbrella` instead. The other
+/// task's locking label refuses the change when the old or the new type is `blocks`. A token
+/// without `links.delete` may change only a link that same token created, and gets 403
+/// `permission_denied` on any other.
+#[utoipa::path(
+    patch,
+    path = "/api/tasks/{id}/links/{link_id}",
+    operation_id = "change_task_link",
+    tag = "Links",
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("link_id" = String, Path, description = "Link id"),
+    ),
+    request_body = ChangeLinkInput,
+    responses(
+        (status = 200, description = "The new link, as seen from this task", body = TaskLink),
+        (status = 400, description = "unknown link kind, the link or the new kind is a `parent` or a `child`, or the new type would create a cycle"),
+        (status = 403, description = "`permission_denied`: the token lacks `links.write`, or lacks `links.delete` and did not create the link. `card_locked`: the task carries a locking label, or the link is not `blocked_by` or `related` and the other task carries one"),
+        (status = 404, description = "Task or link not found"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn change_task_link(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path((id, link_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<TaskLink>, AppError> {
+    // Read the body and refuse a type that is not a relation
+    let input: ChangeLinkInput = parse_body(&headers, body).await?;
+    let task = writable_task(&account, &user, &id, "link not found")?;
+    let kind =
+        LinkKind::parse(&input.kind).ok_or_else(|| AppError::bad_request("unknown link kind"))?;
+    let umbrella = || AppError::bad_request("a parent or child link changes through the umbrella");
+    if !kind.is_relation() && kind != LinkKind::Blocks {
+        return Err(umbrella());
+    }
+
+    // Check the lane and the lock of the task at the other end
+    let link = account
+        .list_task_links(&id)
+        .map_err(AppError::from)?
+        .unwrap_or_default()
+        .into_iter()
+        .find(|link| link.id == link_id);
+    if let Some(link) = link {
+        ensure_task_id_lane_open(&account, &link.target_id)?;
+        if !link.kind.is_relation() || !kind.is_relation() {
+            ensure_task_id_unlocked(&account, &user, &link.target_id)?;
+        }
+    }
+
+    // Retype the link and answer with the new one
+    match account
+        .retype_task_link(
+            &task,
+            &link_id,
+            kind,
+            user.token_id.as_deref(),
+            token_owner(&user, Permission::LinksDelete),
+            user.actor(),
+        )
+        .map_err(AppError::from)?
+    {
+        LinkRetypeOutcome::Retyped(mut link) => {
+            link.board_id = account
+                .task_board_id(&link.target_id)
+                .map_err(AppError::from)?;
+            Ok(Json(link))
+        }
+        LinkRetypeOutcome::NotFound => Err(AppError::not_found("link not found")),
+        LinkRetypeOutcome::NotOwner => Err(AppError::permission_denied(Permission::LinksDelete)),
+        LinkRetypeOutcome::NotRelation => Err(umbrella()),
+        LinkRetypeOutcome::Refused(refusal) => Err(link_refusal(refusal)),
     }
 }
 
@@ -33298,6 +33396,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         change_task_umbrella,
         list_task_links,
         delete_task_link,
+        change_task_link,
         close_task,
         reopen_task,
         claim_task,
@@ -33613,6 +33712,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             TaskLink,
             LinkKind,
             CreateLinkInput,
+            ChangeLinkInput,
             TaskClaim,
             FieldDef,
             FieldKind,

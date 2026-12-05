@@ -23,16 +23,16 @@ use super::{
     DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, FIELD_DEFS, FeedAdd,
     FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite, INBOUND_ADDRESSES, Incoming,
     IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome,
-    LinkEdit, LinkRefusal, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion, OwnerChange,
-    OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard,
-    QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows,
-    SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
-    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
-    TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
-    TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WipCheck, first_board, index_in,
-    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
-    task_role_in,
+    LinkEdit, LinkRefusal, LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment,
+    NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NotificationPage, OpenQuestion,
+    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome,
+    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome,
+    RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing,
+    SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
+    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
+    read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -2470,6 +2470,29 @@ impl AccountDb {
         }
         self.db
             .delete_task_link(&task.row().id, link_id, owner, actor)
+    }
+
+    /// Changes the type of a link listed on a task, whichever task holds it. With an `owner`, only
+    /// a link that API token created may change. A token with a set must reach both ends of the
+    /// link.
+    pub fn retype_task_link(
+        &self,
+        task: &OwnedTask,
+        link_id: &str,
+        kind: LinkKind,
+        token_id: Option<&str>,
+        owner: Option<&str>,
+        actor: Actor<'_>,
+    ) -> DbResult<LinkRetypeOutcome> {
+        let links = self.db.list_task_links(&task.row().id)?.unwrap_or_default();
+        if let Some(link) = links.iter().find(|link| link.id == link_id) {
+            if self.restricted() {
+                self.check_task_granted(&link.target_id)?;
+            }
+            self.check_linked_role(&link.target_id)?;
+        }
+        self.db
+            .retype_task_link(&task.row().id, link_id, kind, token_id, owner, actor)
     }
 
     /// Returns true when a `blocked_by` target of `task` sits in a column that is not done.

@@ -1039,6 +1039,16 @@ mod locked {
                 Body::Empty,
             ),
             (
+                "PATCH",
+                format!("/api/tasks/{}/links/{}", ids.task, ids.link),
+                Body::Json(json!({"kind": "blocked_by"})),
+            ),
+            (
+                "PATCH",
+                format!("/api/tasks/{}/links/{}", ids.other, ids.link),
+                Body::Json(json!({"kind": "blocks"})),
+            ),
+            (
                 "POST",
                 format!("{task}/claim/heartbeat"),
                 Body::Json(json!({"fence": 1, "ttl_seconds": 60})),
@@ -1206,6 +1216,27 @@ mod locked {
         assert_eq!(status, StatusCode::OK, "{kind}: {text}");
         let link = parse(&text)["id"].as_str().expect("link id").to_string();
         (holder, link)
+    }
+
+    #[tokio::test]
+    async fn token_should_be_refused_retyping_a_blocks_link_to_a_locked_task_and_allowed_a_relation()
+     {
+        let fx = Fixture::new();
+        let locked = fx.locked_task().await;
+        let (holder, link) = link_to(&fx, "blocks", &locked).await;
+        let uri = format!("/api/tasks/{holder}/links/{link}");
+        let (status, text) = fx
+            .json(Who::Token, "PATCH", &uri, json!({"kind": "related"}))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert_eq!(parse(&text)["code"], "card_locked", "{text}");
+
+        let (holder, link) = link_to(&fx, "related", &locked).await;
+        let uri = format!("/api/tasks/{holder}/links/{link}");
+        let (status, text) = fx
+            .json(Who::Token, "PATCH", &uri, json!({"kind": "blocked_by"}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
     }
 
     #[tokio::test]

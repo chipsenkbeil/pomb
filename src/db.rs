@@ -516,6 +516,21 @@ pub enum LinkDeleteOutcome {
     NotOwner,
 }
 
+/// Typed outcome for [`Db::retype_task_link`].
+#[derive(Clone, Debug)]
+pub enum LinkRetypeOutcome {
+    /// The link now held under its new type, as seen from the requesting task.
+    Retyped(TaskLink),
+    /// When the task or the link does not exist.
+    NotFound,
+    /// When the link was not created by the API token the retype is limited to.
+    NotOwner,
+    /// When the link or the new type is a `parent` or a `child`, which move through the umbrella.
+    NotRelation,
+    /// When a [`LinkRefusal`] rule refuses the new type.
+    Refused(LinkRefusal),
+}
+
 /// Returns whether `link` may go for `owner`: always without one, and with one only when that
 /// API token created it.
 fn link_is_by(link: &TaskLink, owner: Option<&str>) -> bool {
@@ -11422,6 +11437,87 @@ impl Db {
             txn.commit()?;
         }
         Ok(outcome)
+    }
+
+    /// Changes the type of a link listed on `task_id` to `kind` in one write transaction, as a
+    /// delete of the link and an add of the same relation under the new type. The new link gets a
+    /// new id and records `token_id`, and a refusal leaves the old link in place. With an
+    /// `owner`, only a link that API token created may change.
+    pub fn retype_task_link(
+        &self,
+        task_id: &str,
+        link_id: &str,
+        kind: LinkKind,
+        token_id: Option<&str>,
+        owner: Option<&str>,
+        actor: Actor<'_>,
+    ) -> DbResult<LinkRetypeOutcome> {
+        // Find the link and refuse what may not change
+        let txn = self.db.begin_write()?;
+        let Some(old) = Self::seen_link_in(&txn, task_id, link_id)? else {
+            return Ok(LinkRetypeOutcome::NotFound);
+        };
+        let is_relation = |kind: LinkKind| kind.is_relation() || kind == LinkKind::Blocks;
+        if !is_relation(old.kind) || !is_relation(kind) {
+            return Ok(LinkRetypeOutcome::NotRelation);
+        }
+        if !link_is_by(&old, owner) {
+            return Ok(LinkRetypeOutcome::NotOwner);
+        }
+        if old.kind == kind {
+            return Ok(LinkRetypeOutcome::Retyped(old));
+        }
+
+        // Delete the old link
+        match Self::delete_link_in(&txn, task_id, link_id, owner, actor)? {
+            LinkDeleteOutcome::Deleted => {}
+            LinkDeleteOutcome::NotFound => return Ok(LinkRetypeOutcome::NotFound),
+            LinkDeleteOutcome::NotOwner => return Ok(LinkRetypeOutcome::NotOwner),
+        }
+
+        // Add the same relation under the new type, and commit only when it is added
+        match Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)? {
+            LinkAddOutcome::Added(link) => {
+                txn.commit()?;
+                Ok(LinkRetypeOutcome::Retyped(link))
+            }
+            LinkAddOutcome::NotFound => Ok(LinkRetypeOutcome::NotFound),
+            LinkAddOutcome::Refused(refusal) => Ok(LinkRetypeOutcome::Refused(refusal)),
+        }
+    }
+
+    /// Returns the link `task_id` shows under `link_id`, held by the task itself or by a task that
+    /// targets it, as `task_id` sees it.
+    fn seen_link_in(
+        txn: &WriteTransaction,
+        task_id: &str,
+        link_id: &str,
+    ) -> DbResult<Option<TaskLink>> {
+        let mut holders = vec![task_id.to_string()];
+        holders.extend(txn_mmap_get(txn, LINKS_BY_TARGET, task_id)?);
+        for holder_id in holders {
+            let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, &holder_id)? else {
+                continue;
+            };
+            let own = holder_id == task_id;
+            let Some(link) = holder
+                .links
+                .iter()
+                .find(|link| link.id == link_id && (own || link.target_id == task_id))
+            else {
+                continue;
+            };
+            return Ok(Some(if own {
+                link.clone()
+            } else {
+                TaskLink {
+                    kind: link.kind.seen_by_target(),
+                    target_id: holder.id.clone(),
+                    ..link.clone()
+                }
+            }));
+        }
+        Ok(None)
     }
 
     /// Edits the links of each of `ids` in one write transaction: first it removes the link each

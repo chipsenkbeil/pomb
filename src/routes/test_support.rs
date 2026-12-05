@@ -1680,6 +1680,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/tasks/:id/links") => {
             json!({"kind": "blocks", "target_id": body_ids.task2})
         }
+        (&Method::PATCH, "/api/tasks/:id/links/:link_id") => json!({"kind": "related"}),
         (&Method::PUT, "/api/tasks/:id/umbrella") => json!({"target_id": body_ids.task2}),
         (&Method::POST, "/api/tasks/:id/seats") => json!({"name": "qa", "role": "reviewer"}),
         (&Method::PUT, "/api/boards/:id/seats") => json!({"seats": []}),

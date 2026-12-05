@@ -1614,6 +1614,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 200, 403],
     ),
     (
+        Method::PATCH,
+        "/api/tasks/:id/links/:link_id",
+        BoardRole::Member,
+        [200, 200, 403],
+    ),
+    (
         Method::POST,
         "/api/tasks/:id/close",
         BoardRole::Member,

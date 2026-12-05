@@ -377,6 +377,20 @@ async fn sub_entity_ids_should_not_cross_accounts() {
     );
 }
 
+/// B cannot retype A's link through A's own task path, and the refusal changes nothing.
+#[tokio::test]
+async fn link_retype_should_hide_another_accounts_link() {
+    let fx = accounts().await;
+    let foreign = format!("/api/tasks/{}/links/{}", fx.a_ids.task, fx.a_ids.link);
+    let attack = Payload::Json(json!({"kind": "blocked_by"}));
+    let before = board_rows(&fx.db, &fx.a_ids);
+    for who in [Who::Token(&fx.b_token), Who::Session(&fx.b_cookie)] {
+        let (status, text) = send(&fx.app, who, &Method::PATCH, &foreign, Some(&attack)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{who:?}: {text}");
+    }
+    assert_eq!(board_rows(&fx.db, &fx.a_ids), before);
+}
+
 /// Method-router builders the route parser reads.
 const PARSED_METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
 

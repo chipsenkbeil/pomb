@@ -249,6 +249,16 @@ async fn every_task_write_route_should_be_refused_in_an_archived_lane() {
         ),
         ("DELETE", format!("{path}/links/{link}"), None),
         (
+            "PATCH",
+            format!("{path}/links/{link}"),
+            Some(json!({"kind": "blocked_by"})),
+        ),
+        (
+            "PATCH",
+            format!("/api/tasks/{other}/links/{link}"),
+            Some(json!({"kind": "blocked_by"})),
+        ),
+        (
             "POST",
             format!("/api/tasks/{other}/links"),
             Some(json!({"kind": "related", "target_id": task})),

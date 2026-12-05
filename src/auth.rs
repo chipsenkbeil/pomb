@@ -1012,6 +1012,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::LinksWrite,
     ),
     (
+        Method::PATCH,
+        "/api/tasks/:id/links/:link_id",
+        Permission::LinksWrite,
+    ),
+    (
         Method::PUT,
         "/api/tasks/:id/umbrella",
         Permission::LinksDelete,
@@ -2479,6 +2484,11 @@ mod tests {
         (Method::POST, "/api/tasks/:id/links", AuthScope::Work),
         (
             Method::DELETE,
+            "/api/tasks/:id/links/:link_id",
+            AuthScope::Work,
+        ),
+        (
+            Method::PATCH,
             "/api/tasks/:id/links/:link_id",
             AuthScope::Work,
         ),
