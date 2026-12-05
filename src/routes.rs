@@ -13239,6 +13239,10 @@ struct TaskDetail {
     due_at: Option<String>,
     /// How the due date repeats, if set.
     due_repeat: Option<RepeatSchedule>,
+    /// The due instant of the latest repeat copy made from this task, as RFC 3339, or null before
+    /// the first copy. A calendar leaves out the repeat instances at or before it, which the copy
+    /// shows.
+    repeat_last_at: Option<String>,
     /// Whether the due date was marked done (KanbanFlow parity: the card
     /// renders "(Done)").
     due_done: bool,
@@ -13465,6 +13469,7 @@ impl TaskDetail {
             labels: task.labels,
             due_at: task.due_at,
             due_repeat: task.due_repeat,
+            repeat_last_at: task.repeat_last_at,
             due_done: task.due_done,
             due_target_column_id: task.due_target_column_id,
             estimate_hours: task.estimate_hours,
@@ -21318,6 +21323,33 @@ fn rrule(schedule: &RepeatSchedule, all_day: bool) -> String {
     rule
 }
 
+/// Returns the instances of `schedule` after `due` up to the latest repeat copy `copied_at`, as
+/// EXDATE values of the same type as the event's start. The copies show those instances, so the
+/// series leaves them out.
+#[must_use]
+fn copied_instances(
+    schedule: &RepeatSchedule,
+    due: DateTime<Utc>,
+    copied_at: Option<&str>,
+    all_day: bool,
+) -> Vec<String> {
+    let Some(copied) = copied_at.and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok()) else {
+        return Vec::new();
+    };
+    let copied_day = copied.with_timezone(&Utc).date_naive();
+    let last = schedule
+        .end_day()
+        .map_or(copied_day, |end| end.min(copied_day));
+    schedule
+        .occurrences(due.fixed_offset(), Some(last))
+        .take_while(|instance| *instance <= copied)
+        .map(|instance| match all_day {
+            true => instance.format("%Y%m%d").to_string(),
+            false => instance.format("%Y%m%dT%H%M%SZ").to_string(),
+        })
+        .collect()
+}
+
 /// Escape iCalendar TEXT values (RFC 5545 §3.3.11).
 fn ical_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -21365,7 +21397,8 @@ fn ical_fold(line: &str) -> String {
 
 /// Builds the iCalendar feed for a board. Only tasks with a parseable RFC3339 due date become
 /// VEVENTs. Date-only dues (midnight) become all-day events and timed dues become UTC date-times
-/// with a 1-hour default duration. A `due_repeat` schedule becomes an RRULE.
+/// with a 1-hour default duration. A `due_repeat` schedule becomes an RRULE, with an EXDATE for
+/// each instance up to `repeat_last_at`, which the repeat job's copies show.
 fn build_ical_feed(
     board_name: &str,
     columns: &[ColumnRow],
@@ -21431,6 +21464,15 @@ fn build_ical_feed(
         if let Some(schedule) = &task.due_repeat {
             let all_day = due.time() == NaiveTime::MIN;
             out.push_str(&ical_fold(&format!("RRULE:{}", rrule(schedule, all_day))));
+            let copied = copied_instances(schedule, due, task.repeat_last_at.as_deref(), all_day);
+            if !copied.is_empty() {
+                let name = if all_day {
+                    "EXDATE;VALUE=DATE"
+                } else {
+                    "EXDATE"
+                };
+                out.push_str(&ical_fold(&format!("{name}:{}", copied.join(","))));
+            }
         }
         out.push_str(&ical_fold("END:VEVENT"));
     }
@@ -36265,8 +36307,73 @@ mod tests {
             swimlane_id: None,
             due_at: due_at.map(Into::into),
             due_repeat: repeat.and_then(RepeatSchedule::from_legacy),
+            repeat_last_at: None,
             kind: TaskKind::Task,
         }
+    }
+
+    /// A repeating task that the repeat job copied up to `copied_at`.
+    fn copied_feed_task(due_at: &str, copied_at: &str) -> FeedTask {
+        FeedTask {
+            repeat_last_at: Some(copied_at.to_string()),
+            ..feed_task("t1", "Gym", Some(due_at), Some("every day"))
+        }
+    }
+
+    /// A copied instance leaves the original's series through EXDATE and shows once as the copy's
+    /// own event, while the original keeps its UID and its first due date.
+    #[test]
+    fn ical_feed_should_list_a_copied_occurrence_once() {
+        let original = copied_feed_task("2026-10-15T14:30:00Z", "2026-10-17T14:30:00Z");
+        let mut copy = feed_task("t2", "Gym", Some("2026-10-17T14:30:00Z"), None);
+        copy.column_id = "c2".into();
+        let feed = build_ical_feed("Work", &[], &[original, copy], Utc::now());
+        assert!(feed.contains("UID:t1@chipflow\r\n"), "{feed}");
+        assert!(feed.contains("DTSTART:20261015T143000Z\r\n"), "{feed}");
+        assert!(
+            feed.contains("EXDATE:20261016T143000Z,20261017T143000Z\r\n"),
+            "{feed}"
+        );
+        assert_eq!(feed.matches("DTSTART:20261017T143000Z\r\n").count(), 1);
+        let all_day = copied_feed_task("2026-10-15T00:00:00Z", "2026-10-16T00:00:00Z");
+        let feed = build_ical_feed("Work", &[], &[all_day], Utc::now());
+        assert!(feed.contains("EXDATE;VALUE=DATE:20261016\r\n"), "{feed}");
+    }
+
+    /// A series stops at its end date even when the latest copy lies past it, and a stamp that is
+    /// not a date leaves the series whole.
+    #[test]
+    fn ical_feed_should_bound_the_copied_instances_by_the_end_date() {
+        let mut ended = copied_feed_task("2026-10-15T14:30:00Z", "2026-10-30T14:30:00Z");
+        ended.due_repeat = Some(RepeatSchedule {
+            end_date: Some("2026-10-17".to_string()),
+            ..RepeatSchedule::every(RepeatKind::Daily, 1)
+        });
+        let garbled = copied_feed_task("2026-10-15T14:30:00Z", "last week");
+        let feed = build_ical_feed("Work", &[], &[ended, garbled], Utc::now());
+        assert!(
+            feed.contains("EXDATE:20261016T143000Z,20261017T143000Z\r\n"),
+            "{feed}"
+        );
+        assert_eq!(feed.matches("EXDATE").count(), 1, "{feed}");
+    }
+
+    /// Only the instances up to the latest copy leave the series, and a task never copied keeps
+    /// every instance.
+    #[test]
+    fn repeat_should_still_expand_after_the_latest_copy() {
+        let original = copied_feed_task("2026-10-15T14:30:00Z", "2026-10-16T14:30:00Z");
+        let uncopied = feed_task(
+            "t2",
+            "Rent",
+            Some("2026-10-15T14:30:00Z"),
+            Some("every day"),
+        );
+        let feed = build_ical_feed("Work", &[], &[original, uncopied], Utc::now());
+        assert_eq!(feed.matches("RRULE:FREQ=DAILY\r\n").count(), 2, "{feed}");
+        assert!(feed.contains("EXDATE:20261016T143000Z\r\n"), "{feed}");
+        assert!(!feed.contains("20261017T143000Z"), "{feed}");
+        assert_eq!(feed.matches("EXDATE").count(), 1, "{feed}");
     }
 
     /// A schedule's interval, weekdays and end date reach the RRULE only when set, and an end

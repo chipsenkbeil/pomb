@@ -1711,6 +1711,30 @@ async fn calendar_feed_should_leave_out_epics() {
     assert!(!ical.contains("Feed epic"), "{ical}");
 }
 
+/// A copied repeat instance reaches the task JSON and leaves the stored task's feed series.
+#[tokio::test]
+async fn calendar_feed_and_task_should_carry_the_latest_repeat_copy() {
+    let fx = accounts().await;
+    due_dates_of_a(&fx);
+    repeat_weekly_for_a(&fx);
+    let owned = fx.db.account(&fx.a);
+    let proof = owned.task(&fx.a_ids.task).expect("read").expect("task");
+    owned
+        .apply_task_change(&proof, Actor::SYSTEM, |row| {
+            row.repeat_last_at = Some("2030-01-17T10:00:00Z".to_string());
+            ((), true)
+        })
+        .expect("copy")
+        .expect("task");
+    let uri = format!("/api/tasks/{}", fx.a_ids.task);
+    let (status, text) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let task: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(task["repeat_last_at"], "2030-01-17T10:00:00Z", "{text}");
+    let ical = read_feed_of_a(&fx).await;
+    assert!(ical.contains("EXDATE:20300117T100000Z\r\n"), "{ical}");
+}
+
 /// The export holds a board's due dates in the range for the chosen due date type, as CSV.
 #[tokio::test]
 async fn calendar_export_should_write_the_due_dates_in_range_for_the_chosen_type() {

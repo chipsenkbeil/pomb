@@ -1891,6 +1891,9 @@ pub struct FeedTask {
     /// How the due date repeats, or null.
     #[serde(default, deserialize_with = "repeat_or_legacy")]
     pub due_repeat: Option<RepeatSchedule>,
+    /// The due instant of the latest repeat copy, or null before the first copy.
+    #[serde(default)]
+    pub repeat_last_at: Option<String>,
     /// The task's kind.
     #[serde(default)]
     pub kind: TaskKind,

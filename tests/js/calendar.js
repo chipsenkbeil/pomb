@@ -270,6 +270,21 @@ const scheduleChecks = async () => {
   await setRepeats(false);
 };
 
+const copiedChecks = async () => {
+  await changeFirstDay('0');
+  await setRepeats(true);
+  const cells = async (extra) => chipCells((await openCalendar([task('s', extra)])).html, 's');
+  const daily = schedule('daily', { end_date: '2026-10-12' });
+  check('copied_occurrence_should_show_once: a daily repeat leaves out the instances up to the latest copy',
+    await cells({ due_repeat: daily, repeat_last_at: '2026-10-09T12:00:00Z' }), [35, [10, 13, 14, 15]]);
+  check('copied_occurrence_should_show_once: a repeat never copied keeps every instance',
+    await cells({ due_repeat: daily, repeat_last_at: null }), [35, [10, 11, 12, 13, 14, 15]]);
+  check('copied_occurrence_should_show_once: a weekday repeat leaves out the instances up to the latest copy',
+    await cells({ due_repeat: schedule('weekly', { weekdays: ['mon', 'thu'] }), repeat_last_at: '2026-10-12T12:00:00Z' }),
+    [35, [10, 18, 22, 25, 29, 32]]);
+  await setRepeats(false);
+};
+
 const offsetChecks = async () => {
   await changeFirstDay('0');
   await setRepeats(true);
@@ -329,7 +344,7 @@ const refusalChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(offsetChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

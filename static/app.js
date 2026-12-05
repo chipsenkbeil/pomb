@@ -16711,16 +16711,21 @@
     }
 
     // Recurrence instances of a due time within [start, end], exclusive of
-    // the original day. Capped so pathological input can't spin forever.
-    function repeatInstances(dueAt, repeat, start, end) {
+    // the original day and of every instance at or before copiedAt, which
+    // the repeat job's copies show. Capped so pathological input can't spin
+    // forever.
+    function repeatInstances(dueAt, repeat, start, end, copiedAt) {
       const schedule = parseRepeat(repeat);
       const due = schedule && dueWall(dueAt);
       if (!due) return [];
+      const copied = copiedAt ? new Date(copiedAt).getTime() : NaN;
       const reach = wallDay(new Date(end.getTime() + 2 * DAY_MS));
       const last = schedule.end !== null && schedule.end < reach ? schedule.end : reach;
       const out = [];
       const place = (wall) => {
-        const day = localDay(wallInstant(wall, due.offset));
+        const instant = wallInstant(wall, due.offset);
+        if (instant.getTime() <= copied) return;
+        const day = localDay(instant);
         if (day >= start) out.push(day);
       };
       if (schedule.weekdays.length) {
@@ -16863,7 +16868,7 @@
         if (!day) return;
         addChip(t, day);
         if (!repeats) return;
-        var instances = repeatInstances(t.due_at, t.due_repeat, start, end);
+        var instances = repeatInstances(t.due_at, t.due_repeat, start, end, t.repeat_last_at);
         for (var i = 0; i < instances.length; i++) addChip(t, instances[i]);
       });
       return { byDay: byDay, shown: shown };
