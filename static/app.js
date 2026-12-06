@@ -5107,12 +5107,6 @@
     syncMdToggle();
   });
 
-  const MD_WRAPS = Object.freeze({
-    bold: ['**', '**'],
-    italic: ['_', '_'],
-    link: ['[', '](https://)'],
-  });
-  const MD_LINE_MARKERS = Object.freeze({ heading: '## ', list: '- ' });
   const MD_LIST_LINE = /^(\s*)(?:([-*])|(\d+)\.) (.*)$/;
   const DESC_TAB = Object.freeze({ WRITE: 'write', PREVIEW: 'preview' });
   const REPEAT_KIND = Object.freeze({
@@ -5166,36 +5160,10 @@
     return every + on + until;
   }
 
-  const mdLineStart = (value, pos) => (pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1);
-
-  function mdToolbarApply(state, action) {
-    const value = state.value;
-    const wrap = MD_WRAPS[action];
-    if (wrap) {
-      const chosen = value.slice(state.start, state.end);
-      const from = state.start + wrap[0].length;
-      return {
-        value: value.slice(0, state.start) + wrap[0] + chosen + wrap[1] + value.slice(state.end),
-        start: from,
-        end: from + chosen.length,
-      };
-    }
-    const marker = MD_LINE_MARKERS[action];
-    if (!marker) return state;
-    const first = mdLineStart(value, state.start);
-    const lines = value.slice(first, state.end).split('\n');
-    const marked = lines.map((line) => marker + line).join('\n');
-    return {
-      value: value.slice(0, first) + marked + value.slice(state.end),
-      start: state.start + marker.length,
-      end: state.end + marker.length * lines.length,
-    };
-  }
-
   function mdContinueList(state) {
     if (state.start !== state.end) return state;
     const value = state.value;
-    const lineStart = mdLineStart(value, state.start);
+    const lineStart = markdownLineStart(value, state.start);
     let lineEnd = value.indexOf('\n', state.start);
     if (lineEnd < 0) lineEnd = value.length;
     const found = MD_LIST_LINE.exec(value.slice(lineStart, lineEnd));
@@ -5232,7 +5200,7 @@
 
   function descEditorTool(action) {
     const input = document.getElementById('desc-editor-input');
-    const next = mdToolbarApply({ value: input.value, start: input.selectionStart, end: input.selectionEnd }, action);
+    const next = markdownToolbarEdit(input.value, input.selectionStart, input.selectionEnd, action);
     input.value = next.value;
     input.focus();
     input.setSelectionRange(next.start, next.end);

@@ -55,26 +55,22 @@ const reset = () => {
   saves = 0;
 };
 
+const { markdownToolbarEdit, markdownLineStart } = require('../../static/pure.js');
+
 const api = eval('(() => {' +
-  slice('  const MD_WRAPS', '  var DESC_SKIP') +
+  slice('  const MD_LIST_LINE', '  var DESC_SKIP') +
   slice('  function swapDescription', '  function saveDescriptionEditor') +
   slice('  function discardModalDrafts', '  // ---------- timer log page') +
-  'return { mdToolbarApply, mdContinueList, openDescriptionEditor, closeDescriptionEditor, descEditorTab, descEditorEnter,' +
+  'return { descEditorTool, mdContinueList, openDescriptionEditor, closeDescriptionEditor, descEditorTab, descEditorEnter,' +
   ' descEditorDraft, descEditorRestore, swapDescription, discardModalDrafts };})()');
 
 const { check, finish } = require('./support/check.js');
 
 const at = (value, start, end) => ({ value, start, end: end === undefined ? start : end });
 
-check('toolbar wraps the selection in bold', api.mdToolbarApply(at('a word b', 2, 6), 'bold'), at('a **word** b', 4, 8));
-check('toolbar wraps the selection in italic', api.mdToolbarApply(at('a word b', 2, 6), 'italic'), at('a _word_ b', 3, 7));
-check('toolbar wraps the selection in a link', api.mdToolbarApply(at('see docs', 4, 8), 'link'), at('see [docs](https://)', 5, 9));
-check('toolbar inserts the pair at the caret', api.mdToolbarApply(at('ab', 1), 'bold'), at('a****b', 3, 3));
-check('toolbar marks the caret line as a heading', api.mdToolbarApply(at('one\ntwo', 5), 'heading'), at('one\n## two', 8, 8));
-check('toolbar marks every selected line as a heading', api.mdToolbarApply(at('a\nb', 0, 3), 'heading'), at('## a\n## b', 3, 9));
-check('toolbar marks the first line at offset zero', api.mdToolbarApply(at('\nx', 0), 'list'), at('- \nx', 2, 2));
-check('toolbar marks every selected line as a list', api.mdToolbarApply(at('a\nb\nc', 0, 3), 'list'), at('- a\n- b\nc', 2, 7));
-check('toolbar ignores an unknown action', api.mdToolbarApply(at('a', 0), 'nope'), at('a', 0));
+els['desc-editor-input'] = field({ value: 'a word b', selectionStart: 2, selectionEnd: 6 });
+api.descEditorTool('bold');
+check('the bold tool edits the field through the shared toolbar', [els['desc-editor-input'].value, els['desc-editor-input'].range], ['a **word** b', [4, 8]]);
 
 check('enter continues a list with a dash', api.mdContinueList(at('- one', 5)), at('- one\n- ', 8));
 check('enter continues a list with a star', api.mdContinueList(at('* one', 5)), at('* one\n* ', 8));

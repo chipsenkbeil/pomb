@@ -3921,6 +3921,137 @@
     });
   };
 
+  const WIDGET_TAB = Object.freeze({ PREVIEW: 'preview' });
+  const WIDGET_TOOL = Object.freeze({ HELP: 'help' });
+
+  const wireWidgetDialog = (menu, setMenu) => {
+    const field = (id) => document.getElementById(id);
+    const typeDialog = field('widget-type-dialog');
+    const widgetDialog = field('widget-dialog');
+    const widgetsUrl = (widgetId) => {
+      const base = `/api/dashboards/${encodeURIComponent(field('dashboard-page').dataset.dashboardId)}/widgets`;
+      return widgetId ? `${base}/${encodeURIComponent(widgetId)}` : base;
+    };
+    const refusal = (text, code) => {
+      let message = text;
+      try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
+      return message || `HTTP ${code}`;
+    };
+    let editing = '';
+    let previewSeq = 0;
+
+    const renderPreview = () => {
+      const shown = field('widget-preview');
+      const text = field('widget-text').value;
+      const seq = ++previewSeq;
+      if (!text.trim()) {
+        shown.textContent = 'Nothing to preview';
+        return;
+      }
+      shown.textContent = '';
+      fetch('/api/markdown/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description: text }),
+      })
+        .then((res) => (res.ok ? res.text() : Promise.reject(res.status)))
+        .then((html) => {
+          if (seq === previewSeq) shown.innerHTML = html;
+        })
+        .catch((status) => {
+          if (seq !== previewSeq) return;
+          shown.textContent = status === 400 ? 'The text is too long to preview' : 'The preview could not be loaded';
+        });
+    };
+    const showTab = (preview) => {
+      field('widget-tab-write').setAttribute('aria-selected', preview ? 'false' : 'true');
+      field('widget-tab-preview').setAttribute('aria-selected', preview ? 'true' : 'false');
+      field('widget-text').hidden = preview;
+      field('widget-tools').hidden = preview;
+      field('widget-help').hidden = true;
+      field('widget-preview').hidden = !preview;
+      if (preview) renderPreview();
+    };
+    const openForm = (widget) => {
+      editing = widget.id;
+      field('widget-dialog-title').textContent = widget.id ? 'Edit markdown widget' : 'Add markdown widget';
+      field('widget-name').value = widget.name;
+      field('widget-text').value = widget.text;
+      field('widget-rows').value = String(widget.rows);
+      field('widget-cols').value = String(widget.cols);
+      field('widget-error').hidden = true;
+      showTab(false);
+      widgetDialog.hidden = false;
+      field('widget-name').focus();
+    };
+
+    menu.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-dash-act="add-widget"]')) return;
+      setMenu(false);
+      typeDialog.hidden = false;
+    });
+    typeDialog.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-widget-kind="markdown"]')) return;
+      typeDialog.hidden = true;
+      openForm({ id: '', name: '', text: '', rows: 2, cols: 2 });
+    });
+    field('dashboard-grid').addEventListener('click', (event) => {
+      if (!event.target.closest('[data-dash-act="edit-widget"]')) return;
+      const tile = event.target.closest('[data-widget-id]').dataset;
+      openForm({
+        id: tile.widgetId,
+        name: tile.widgetName,
+        text: tile.widgetText,
+        rows: tile.widgetRows,
+        cols: tile.widgetCols,
+      });
+    });
+    widgetDialog.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-widget-tab]');
+      if (tab) showTab(tab.dataset.widgetTab === WIDGET_TAB.PREVIEW);
+    });
+    field('widget-tools').addEventListener('click', (event) => {
+      const tool = event.target.closest('[data-widget-tool]');
+      if (!tool) return;
+      if (tool.dataset.widgetTool === WIDGET_TOOL.HELP) {
+        field('widget-help').hidden = !field('widget-help').hidden;
+        return;
+      }
+      const input = field('widget-text');
+      const next = markdownToolbarEdit(input.value, input.selectionStart, input.selectionEnd, tool.dataset.widgetTool);
+      input.value = next.value;
+      input.focus();
+      input.setSelectionRange(next.start, next.end);
+    });
+    field('widget-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const adding = !editing;
+      const body = {
+        name: field('widget-name').value,
+        rows: Number(field('widget-rows').value),
+        cols: Number(field('widget-cols').value),
+        text: field('widget-text').value,
+      };
+      if (adding) body.kind = 'markdown';
+      field('widget-save').disabled = true;
+      fetch(widgetsUrl(editing), {
+        method: adding ? 'POST' : 'PATCH',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+      }).then((res) => {
+        if (res.ok) {
+          window.location.reload();
+          return;
+        }
+        return res.text().then((text) => { throw new Error(refusal(text, res.status)); });
+      }).catch((ex) => {
+        field('widget-error').textContent = `Could not save the widget: ${ex.message}`;
+        field('widget-error').hidden = false;
+        field('widget-save').disabled = false;
+      });
+    });
+  };
+
   pages['dashboard'] = () => {
     const gear = document.getElementById('dashboard-gear-btn');
     const menu = document.getElementById('dashboard-gear-menu');
@@ -3941,6 +4072,7 @@
     document.getElementById('dashboard-edit-done').addEventListener('click', () => {
       bar.hidden = true;
     });
+    wireWidgetDialog(menu, setMenu);
   };
 
   pages['dashboard-settings'] = () => {

@@ -22,6 +22,10 @@ const element = (id) => {
       attributes: {},
       elements: { name: { value: '' } },
       setAttribute: (name, value) => { elements[id].attributes[name] = value; },
+      selectionStart: 0,
+      selectionEnd: 0,
+      focus: () => { elements[id].focused = true; },
+      setSelectionRange: (start, end) => { elements[id].range = [start, end]; },
       addEventListener: (type, fn) => { listeners[`${id}:${type}`] = fn; },
     };
   }
@@ -36,7 +40,9 @@ const document = {
     : []),
   addEventListener: (type, fn) => { listeners[`document:${type}`] = fn; },
 };
-const window = { location: { href: '' }, WipGuard: { run: (send) => send(false), withForce: (p) => p } };
+const { markdownToolbarEdit } = require('../../static/pure.js');
+let reloads = 0;
+const window = { location: { href: '', reload: () => { reloads++; } }, WipGuard: { run: (send) => send(false), withForce: (p) => p } };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let calls = [];
@@ -49,7 +55,7 @@ const confirms = [];
 const confirmThen = (title, message, label, action) => confirms.push({ title, message, label, action });
 
 const pages = {};
-eval(slice("  pages['dashboard'] = ", "  document.querySelectorAll('[data-page]')"));
+eval(slice('  const WIDGET_TAB = ',"  document.querySelectorAll('[data-page]')"));
 eval(slice('  const WIZARD_STEP = ', '  function wireTokenCreatedDialog(')
   + slice('  const NAME_MAX_CHARS = ', "  pages['new-board-templates']"));
 pages['new-board']();
@@ -74,6 +80,93 @@ const event = { stopPropagation: () => {}, preventDefault: () => {}, target: ele
   check('Edit layout opens the bar', element('dashboard-edit-bar').hidden, false);
   listeners['dashboard-edit-done:click']();
   check('Done closes the bar', element('dashboard-edit-bar').hidden, true);
+
+  // Add widget opens the type dialog, and the Markdown widget opens an empty form
+  const hit = (map) => ({ target: { closest: (selector) => map[selector] || null } });
+  element('dashboard-page').dataset = { dashboardId: 'd 1' };
+  element('widget-type-dialog').hidden = true;
+  element('widget-dialog').hidden = true;
+  listeners['dashboard-gear-btn:click'](event);
+  listeners['dashboard-gear-menu:click'](hit({ '[data-dash-act="add-widget"]': {} }));
+  check('Add widget closes the menu', element('dashboard-gear-menu').hidden, true);
+  check('Add widget opens the type dialog', element('widget-type-dialog').hidden, false);
+  listeners['widget-type-dialog:click'](hit({ '[data-widget-kind="markdown"]': {} }));
+  check('the Markdown widget closes the type dialog', element('widget-type-dialog').hidden, true);
+  check('the Markdown widget opens the form', element('widget-dialog').hidden, false);
+  check('a new widget starts empty', [element('widget-name').value, element('widget-text').value], ['', '']);
+  check('a new widget titles the dialog', element('widget-dialog-title').textContent, 'Add markdown widget');
+
+  // The toolbar edits the text through the shared function, and Help toggles the hint
+  element('widget-text').value = 'a word b';
+  element('widget-text').selectionStart = 2;
+  element('widget-text').selectionEnd = 6;
+  listeners['widget-tools:click'](hit({ '[data-widget-tool]': { dataset: { widgetTool: 'bold' } } }));
+  check('the toolbar wraps the selection', [element('widget-text').value, element('widget-text').range], ['a **word** b', [4, 8]]);
+  element('widget-help').hidden = true;
+  listeners['widget-tools:click'](hit({ '[data-widget-tool]': { dataset: { widgetTool: 'help' } } }));
+  check('Help shows the hint', element('widget-help').hidden, false);
+
+  // Preview posts the text and shows the html, or the reason it cannot
+  calls = [];
+  reply = { ok: true, status: 200, text: () => Promise.resolve('<p>shown</p>') };
+  listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'preview' } } }));
+  await settle();
+  check('Preview posts the text', calls, [{ url: '/api/markdown/preview', method: 'POST', body: '{"description":"a **word** b"}' }]);
+  check('Preview shows the html', [element('widget-preview').innerHTML, element('widget-preview').hidden, element('widget-text').hidden], ['<p>shown</p>', false, true]);
+  reply = { ok: false, status: 400, text: () => Promise.resolve('') };
+  listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'preview' } } }));
+  await settle();
+  check('Preview names an over-long text', element('widget-preview').textContent, 'The text is too long to preview');
+  reply = { ok: false, status: 500, text: () => Promise.resolve('') };
+  listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'preview' } } }));
+  await settle();
+  check('Preview names a failed load', element('widget-preview').textContent, 'The preview could not be loaded');
+  element('widget-text').value = '  ';
+  calls = [];
+  listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'preview' } } }));
+  check('Preview of blank text posts nothing', [calls.length, element('widget-preview').textContent], [0, 'Nothing to preview']);
+  element('widget-text').value = 'a **word** b';
+  listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'write' } } }));
+  check('Write shows the field again', [element('widget-text').hidden, element('widget-preview').hidden], [false, true]);
+
+  // Save posts a new widget, reloads, and shows the reason when refused
+  calls = [];
+  element('widget-name').value = 'Links';
+  element('widget-rows').value = '3';
+  element('widget-cols').value = '4';
+  reply = { ok: true, status: 200, text: () => Promise.resolve('{}') };
+  listeners['widget-form:submit'](event);
+  await settle();
+  check('Save posts the new widget', calls, [{
+    url: '/api/dashboards/d%201/widgets',
+    method: 'POST',
+    body: '{"name":"Links","rows":3,"cols":4,"text":"a **word** b","kind":"markdown"}',
+  }]);
+  check('Save reloads the page', reloads, 1);
+  check('Save stays disabled while the page reloads', element('widget-save').disabled, true);
+  reply = { ok: false, status: 409, text: () => Promise.resolve('{"message":"a dashboard holds at most 30 widgets"}') };
+  listeners['widget-form:submit'](event);
+  await settle();
+  check('a refused save shows the reason', element('widget-error').textContent, 'Could not save the widget: a dashboard holds at most 30 widgets');
+  check('a refused save shows the error', [element('widget-error').hidden, reloads], [false, 1]);
+  check('a refused save frees the button', element('widget-save').disabled, false);
+
+  // Edit fills the form from the tile and Save patches that widget
+  listeners['dashboard-grid:click'](hit({
+    '[data-dash-act="edit-widget"]': {},
+    '[data-widget-id]': { dataset: { widgetId: 'w 1', widgetName: 'Notes', widgetText: 'text', widgetRows: '1', widgetCols: '2' } },
+  }));
+  check('Edit fills the form', [element('widget-name').value, element('widget-text').value, element('widget-rows').value, element('widget-cols').value, element('widget-dialog-title').textContent], ['Notes', 'text', '1', '2', 'Edit markdown widget']);
+  calls = [];
+  reply = { ok: true, status: 200, text: () => Promise.resolve('{}') };
+  listeners['widget-form:submit'](event);
+  await settle();
+  check('Save patches the edited widget', calls, [{
+    url: '/api/dashboards/d%201/widgets/w%201',
+    method: 'PATCH',
+    body: '{"name":"Notes","rows":1,"cols":2,"text":"text"}',
+  }]);
+  calls = [];
 
   // Rename saves through PATCH and shows the stored name
   element('dashboard-name-form').elements.name.value = ' Release ';

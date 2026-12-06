@@ -193,6 +193,64 @@ async fn dashboard_page_should_show_the_empty_state_and_the_gear_menu() {
 }
 
 #[tokio::test]
+async fn dashboard_page_should_render_widget_tiles_with_their_html() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let text = "Say \"hi\" **bold** 1 < 2";
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{id}/widgets"),
+            Some(widget_body("Links <i>", text)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let widget_id = made.body["id"].as_str().expect("id").to_string();
+
+    // Show the widget as a tile sized by its rows and columns, with its name escaped
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = html_of(&page);
+    let tile = html
+        .split(r#"<section class="dashboard-tile "#)
+        .nth(1)
+        .and_then(|rest| rest.split("</section>").next())
+        .expect("tile");
+    assert!(
+        tile.starts_with(r#"dashboard-tile-c3 dashboard-tile-r2" data-widget-id=""#),
+        "{tile}"
+    );
+    assert!(tile.contains(&widget_id), "{tile}");
+    assert!(
+        tile.contains(r#"<h2 class="dashboard-tile-name">Links &lt;i&gt;</h2>"#),
+        "{tile}"
+    );
+    assert!(tile.contains(r#"data-dash-act="edit-widget">Edit</button>"#));
+
+    // Show the rendered markdown in the body and the source escaped in the edit attribute
+    let body = tile
+        .split(r#"dashboard-tile-body tm-md">"#)
+        .nth(1)
+        .expect("body");
+    assert!(body.contains("<strong>bold</strong>"), "{body}");
+    assert!(body.contains("1 &lt; 2"), "{body}");
+    let source = tile
+        .split(r#"data-widget-text=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("source");
+    assert!(
+        source.contains("**bold**") && !source.contains('<'),
+        "{source}"
+    );
+
+    // Drop the empty state once a widget exists, and keep the menu entry and the dialog
+    assert!(!html.contains("No widgets yet"), "{html}");
+    assert!(html.contains(r#"data-dash-act="add-widget">Add widget</button>"#));
+    assert!(html.contains(r#"id="widget-dialog""#));
+}
+
+#[tokio::test]
 async fn dashboard_settings_should_offer_rename_and_delete() {
     let fx = Fixture::new();
     let id = made_dashboard(&fx, r#"Release "<b>""#).await;

@@ -165,6 +165,40 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+const MARKDOWN_WRAPS = Object.freeze({
+  bold: ['**', '**', 'bold text'],
+  italic: ['_', '_', 'italic text'],
+  link: ['[', '](https://)', 'link text'],
+});
+const MARKDOWN_LINE_MARKERS = Object.freeze({ heading: '## ', list: '- ' });
+
+function markdownLineStart(text, pos) {
+  return pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
+}
+
+function markdownToolbarEdit(text, start, end, action) {
+  const wrap = MARKDOWN_WRAPS[action];
+  if (wrap) {
+    const chosen = start === end ? wrap[2] : text.slice(start, end);
+    const from = start + wrap[0].length;
+    return {
+      value: text.slice(0, start) + wrap[0] + chosen + wrap[1] + text.slice(end),
+      start: from,
+      end: from + chosen.length,
+    };
+  }
+  const marker = MARKDOWN_LINE_MARKERS[action];
+  if (!marker) return { value: text, start, end };
+  const first = markdownLineStart(text, start);
+  const lines = text.slice(first, end).split('\n');
+  const marked = lines.map((line) => marker + line).join('\n');
+  return {
+    value: text.slice(0, first) + marked + text.slice(end),
+    start: start + marker.length,
+    end: end + marker.length * lines.length,
+  };
+}
+
 function previewCell(value) {
   return value === null ? '(none)' : value;
 }
@@ -706,5 +740,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching };
 }

@@ -27157,6 +27157,8 @@ async fn delete_dashboard_widget(
 struct DashboardTemplate {
     dashboard_id: String,
     dashboard_name: String,
+    /// The widgets in the order they flow on the page, each with its markdown rendered.
+    widgets: Vec<WidgetView>,
     /// The top bar reads the board id, which a dashboard does not have.
     board_id: String,
     /// Top bar data.
@@ -27187,6 +27189,7 @@ async fn dashboard_page(
     Ok(DashboardTemplate {
         dashboard_id: row.id,
         dashboard_name: row.name,
+        widgets: row.widgets.into_iter().map(WidgetView::from).collect(),
         board_id: String::new(),
         chrome,
     })

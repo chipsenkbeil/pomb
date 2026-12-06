@@ -1,7 +1,7 @@
 const { check, finish } = require('./support/check.js');
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const helpersFrom = src.indexOf('  const REPEAT_KIND = Object.freeze(');
-const helpersTo = src.indexOf('\n  const mdLineStart', helpersFrom);
+const helpersTo = src.indexOf('\n  function mdContinueList', helpersFrom);
 const dialogFrom = src.indexOf('  var DueDateDialog = {');
 const dialogTo = src.indexOf('\n  };\n', dialogFrom) + '\n  };\n'.length;
 if (helpersFrom < 0 || helpersTo < 0 || dialogFrom < 0) throw new Error('repeat code not found');

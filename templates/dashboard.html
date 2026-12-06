@@ -10,12 +10,13 @@
 </header>
 {% include "_finder.html" %}
 
-<div class="page board-settings-page dashboard-page" data-dashboard-id="{{ dashboard_id }}">
+<div class="page board-settings-page dashboard-page" id="dashboard-page" data-dashboard-id="{{ dashboard_id }}">
   <div class="dashboard-head">
     <h1 id="dashboard-title">{{ dashboard_name }}</h1>
     <div class="dashboard-gear">
       <button type="button" class="kf-btn" id="dashboard-gear-btn" aria-haspopup="true" aria-expanded="false" aria-label="Dashboard menu">&#9881;</button>
       <div class="menu-pop dashboard-gear-menu" id="dashboard-gear-menu" hidden>
+        <button type="button" data-dash-act="add-widget">Add widget</button>
         <button type="button" id="dashboard-edit-layout">Edit layout</button>
         <a href="/d/{{ dashboard_id }}/settings">Settings</a>
       </div>
@@ -25,8 +26,62 @@
     <strong>Edit layout</strong>
     <button type="button" class="kf-btn kf-btn-success" id="dashboard-edit-done">Done</button>
   </div>
+  <div class="dashboard-grid" id="dashboard-grid">
+{% for widget in widgets %}
+    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}">
+      <header class="dashboard-tile-head">
+        <h2 class="dashboard-tile-name">{{ widget.name }}</h2>
+        <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
+      </header>
+      <div class="dashboard-tile-body tm-md">{{ widget.html|safe }}</div>
+    </section>
+{% endfor %}
+  </div>
+{% if widgets.is_empty() %}
   <p class="settings-hint dashboard-empty" id="dashboard-empty">No widgets yet</p>
+{% endif %}
 </div>
 {% include "_site_footer.html" %}
+<div id="widget-type-dialog" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Add widget">
+    <div class="dlg-title">Add widget<button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
+    <div class="dlg-actions">
+      <button type="button" class="kf-btn" data-widget-kind="markdown">Markdown widget</button>
+    </div>
+  </div>
+</div>
+<div id="widget-dialog" class="dlg-overlay" hidden>
+  <form class="dlg dlg-light dashboard-widget-dlg" id="widget-form" role="dialog" aria-labelledby="widget-dialog-title">
+    <div class="dlg-title"><span id="widget-dialog-title">Add markdown widget</span><button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
+    <p class="dlg-inline-error" id="widget-error" hidden></p>
+    <label class="dlg-field"><span>Name</span><input type="text" id="widget-name" maxlength="100" required></label>
+    <div class="tm-desc-tabs">
+      <button type="button" class="tm-desc-tab" id="widget-tab-write" data-widget-tab="write" aria-selected="true">WRITE</button>
+      <button type="button" class="tm-desc-tab" id="widget-tab-preview" data-widget-tab="preview" aria-selected="false">PREVIEW</button>
+      <span class="tm-desc-tools" id="widget-tools">
+        <button type="button" data-widget-tool="heading" title="Heading" aria-label="Heading">H</button>
+        <button type="button" data-widget-tool="bold" title="Bold" aria-label="Bold"><strong>B</strong></button>
+        <button type="button" data-widget-tool="italic" title="Italic" aria-label="Italic"><em>I</em></button>
+        <button type="button" data-widget-tool="link" title="Link" aria-label="Link">&#128279;</button>
+        <button type="button" data-widget-tool="help" title="Help" aria-label="Help">?</button>
+      </span>
+    </div>
+    <p class="dlg-hint" id="widget-help" hidden>Use ## for a heading, **bold**, _italic_ and [text](https://example.com) for a link. A blank line starts a new paragraph, and a line that starts with - is a list item.</p>
+    <textarea class="tm-desc-input" id="widget-text" rows="8" maxlength="20000" aria-label="Text"></textarea>
+    <div class="tm-md tm-desc-preview" id="widget-preview" hidden></div>
+    <div class="dlg-grid2">
+      <label class="dlg-field"><span>Rows</span>
+        <select id="widget-rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      </label>
+      <label class="dlg-field"><span>Columns</span>
+        <select id="widget-cols"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      </label>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="submit" class="btn btn-primary" id="widget-save">Save</button>
+    </div>
+  </form>
+</div>
 <div hidden data-page="dashboard"></div>
 {% endblock %}
