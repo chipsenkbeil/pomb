@@ -95,3 +95,26 @@ and the finish note just before the terminal signal.
 - Never trust — verify. Read the actual state file, run the actual diff,
   open the actual screenshot. A notification or a summary is never the
   source.
+
+## 8. Mutant runs
+
+This section is the project's ask for a mutant. Write one for each outcome
+decided by a `tests/js` node test, and tick the outcome only with its failing
+run quoted.
+
+- A mutant is only a copy under the session scratchpad (`$SCRATCH`) that
+  removes the behavior. Copy `tests/js`, `static` and `templates` into
+  `$SCRATCH/tree` to let a test that reads a sibling file find it, then edit
+  the copy: `sd PATTERN REPL < static/app.js > $SCRATCH/tree/static/app.js`.
+- Never run `sd PATTERN REPL FILE` with a workspace file as `FILE`, which
+  edits it in-place even when a redirect is present. Never change a workspace
+  file in-place by any other means either.
+- Run from inside the copy: `cd $SCRATCH/tree && node tests/js/NAME.js
+  static/app.js`. Many tests read `static/` and `templates/` relative to the
+  current directory, so never run them from the workspace. A test that takes
+  no path argument runs as `node tests/js/NAME.js`. Quote the failing line
+  and the exit code. A mutant that the test passes means the test does not
+  decide the outcome, so leave it open.
+- A Rust outcome needs no local run. Read the test and say why it fails on a
+  wrong result, and name any Rust mutant for the runner (running it needs ci).
+- A suite outcome quotes the summary line of `ci logs RUN` for the check run.
