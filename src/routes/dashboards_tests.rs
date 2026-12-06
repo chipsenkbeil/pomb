@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::test_support::{Fixture, Payload, Reply, Who, open, seeded, send};
 use crate::db::MAX_DASHBOARDS;
-use crate::models::DashboardRow;
+use crate::models::{DashboardRow, DashboardWidget, WidgetData};
 
 #[tokio::test]
 async fn dashboards_should_create_rename_and_delete() {
@@ -247,4 +247,250 @@ async fn new_board_page_should_offer_the_dashboard_type() {
         html.contains(&format!(r#"<a href="/d/{id}">Sprint &lt;i&gt;</a>"#)),
         "{html}"
     );
+}
+
+fn widget_body(name: &str, text: &str) -> Value {
+    json!({"kind": "markdown", "name": name, "rows": 2, "cols": 3, "text": text})
+}
+
+#[tokio::test]
+async fn widgets_should_be_added_edited_and_removed() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+
+    // Add a widget with a padded name and read back its rendered html
+    let first = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(widget_body("  Notes  ", "# Hi\n\n**bold**")),
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.body["name"], "Notes");
+    assert_eq!(first.body["position"], 0);
+    assert_eq!(first.body["rows"], 2);
+    assert_eq!(first.body["cols"], 3);
+    assert_eq!(first.body["kind"], "markdown");
+    assert_eq!(first.body["text"], "# Hi\n\n**bold**");
+    let html = first.body["html"].as_str().expect("html");
+    assert!(html.contains("<h1>Hi</h1>"), "{html}");
+    assert!(html.contains("<strong>bold</strong>"), "{html}");
+    let first_id = first.body["id"].as_str().expect("id").to_string();
+
+    // Add a second widget, which takes the next position, and list both on the dashboard
+    let second = fx
+        .send("POST", &widgets, Some(widget_body("Links", "plain")))
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert_eq!(second.body["position"], 1);
+    let second_id = second.body["id"].as_str().expect("id").to_string();
+
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    let listed = shown.body["widgets"].as_array().expect("widgets");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["id"], first_id.as_str());
+    assert_eq!(listed[0]["html"], first.body["html"]);
+    assert_eq!(listed[1]["id"], second_id.as_str());
+
+    // Edit the first widget, then a single field, which leaves the others as they were
+    let first_uri = format!("{widgets}/{first_id}");
+    let edited = fx
+        .send(
+            "PATCH",
+            &first_uri,
+            Some(json!({"name": "Renamed", "rows": 4, "text": "*now italic*"})),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["id"], first_id.as_str());
+    assert_eq!(edited.body["name"], "Renamed");
+    assert_eq!(edited.body["rows"], 4);
+    assert_eq!(edited.body["cols"], 3);
+    assert_eq!(edited.body["position"], 0);
+    assert!(
+        edited.body["html"]
+            .as_str()
+            .expect("html")
+            .contains("<em>now italic</em>")
+    );
+
+    let kept = fx.send("PATCH", &first_uri, Some(json!({"cols": 1}))).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.body["name"], "Renamed");
+    assert_eq!(kept.body["text"], "*now italic*");
+    assert_eq!(kept.body["cols"], 1);
+
+    // Remove it, which moves the second widget up, and refuse it again once it is gone
+    let removed = fx.send("DELETE", &first_uri, None).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    let listed = shown.body["widgets"].as_array().expect("widgets");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], second_id.as_str());
+    assert_eq!(listed[0]["position"], 0);
+
+    for method in ["PATCH", "DELETE"] {
+        let gone = fx
+            .send(method, &first_uri, Some(json!({"name": "Late"})))
+            .await;
+        assert_eq!(
+            gone.status,
+            StatusCode::NOT_FOUND,
+            "{method}: {}",
+            gone.body
+        );
+    }
+    let absent = fx
+        .send(
+            "POST",
+            "/api/dashboards/no-such-id/widgets",
+            Some(widget_body("A", "")),
+        )
+        .await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.body);
+}
+
+#[tokio::test]
+async fn markdown_widget_should_strip_script_raw_html_and_javascript_links() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let text = "<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>\n\n[click](javascript:alert(3))\n\nplain";
+
+    // Add a widget whose text holds a script, raw html and a javascript link
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{id}/widgets"),
+            Some(widget_body("Unsafe", text)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+
+    // Show the dashboard with none of it left in the html
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    let html = shown.body["widgets"][0]["html"].as_str().expect("html");
+    for forbidden in ["<script", "alert(1)", "<img", "onerror", "javascript:"] {
+        assert!(!html.contains(forbidden), "{forbidden} in {html}");
+    }
+    assert!(html.contains("plain"), "{html}");
+    assert!(html.contains("click"), "{html}");
+    assert_eq!(shown.body["widgets"][0]["html"], made.body["html"]);
+}
+
+#[tokio::test]
+async fn widgets_should_refuse_bad_sizes_names_and_the_cap() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let longest = "a".repeat(DashboardWidget::MAX_NAME_CHARS);
+    let longest_text = "a".repeat(WidgetData::MAX_TEXT_CHARS);
+
+    // Add a widget with the longest name and text
+    let made = fx
+        .send("POST", &widgets, Some(widget_body(&longest, &longest_text)))
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+
+    // Refuse each bad body on add and on edit
+    let too_long = "a".repeat(DashboardWidget::MAX_NAME_CHARS + 1);
+    let too_much = "a".repeat(WidgetData::MAX_TEXT_CHARS + 1);
+    let bad = [
+        json!({"name": "", "rows": 1, "cols": 1}),
+        json!({"name": "   ", "rows": 1, "cols": 1}),
+        json!({"name": too_long, "rows": 1, "cols": 1}),
+        json!({"name": "A", "rows": 0, "cols": 1}),
+        json!({"name": "A", "rows": 5, "cols": 1}),
+        json!({"name": "A", "rows": 1, "cols": 0}),
+        json!({"name": "A", "rows": 1, "cols": 5}),
+        json!({"name": "A", "rows": -1, "cols": 1}),
+        json!({"name": "A", "rows": 1, "cols": 300}),
+        json!({"name": "A", "rows": 1, "cols": 1, "text": too_much}),
+    ];
+    for mut body in bad {
+        body["kind"] = json!("markdown");
+        let add = fx.send("POST", &widgets, Some(body.clone())).await;
+        assert_eq!(add.status, StatusCode::BAD_REQUEST, "{body}: {}", add.body);
+        body.as_object_mut().expect("object").remove("kind");
+        let edit = fx.send("PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(
+            edit.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            edit.body
+        );
+    }
+
+    // Refuse an unknown or missing kind
+    for kind in [Some("chart"), None] {
+        let mut body = widget_body("A", "");
+        match kind {
+            Some(kind) => body["kind"] = json!(kind),
+            None => {
+                body.as_object_mut().expect("object").remove("kind");
+            }
+        }
+        let add = fx.send("POST", &widgets, Some(body)).await;
+        assert!(add.status.is_client_error(), "{kind:?}: {}", add.body);
+    }
+
+    // Keep the one widget as it was
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    let listed = shown.body["widgets"].as_array().expect("widgets");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], longest.as_str());
+    assert_eq!(listed[0]["rows"], 2);
+
+    // Fill the dashboard to the cap and refuse the next widget
+    for number in 1..DashboardRow::MAX_WIDGETS {
+        let body = widget_body(&format!("Widget {number}"), "");
+        let added = fx.send("POST", &widgets, Some(body)).await;
+        assert_eq!(added.status, StatusCode::OK, "{number}: {}", added.body);
+    }
+    let over = fx
+        .send("POST", &widgets, Some(widget_body("One too many", "")))
+        .await;
+    assert_eq!(over.status, StatusCode::BAD_REQUEST, "{}", over.body);
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(
+        shown.body["widgets"].as_array().expect("widgets").len(),
+        DashboardRow::MAX_WIDGETS
+    );
+}
+
+#[tokio::test]
+async fn widget_routes_should_not_reach_a_widget_through_another_dashboard() {
+    let fx = Fixture::new();
+    let owner = made_dashboard(&fx, "Owner").await;
+    let other = made_dashboard(&fx, "Other").await;
+
+    // Add a widget to the first dashboard
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{owner}/widgets"),
+            Some(widget_body("Mine", "text")),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let through_other = format!(
+        "/api/dashboards/{other}/widgets/{}",
+        made.body["id"].as_str().expect("id")
+    );
+
+    // Edit and remove it through the second dashboard, which answer 404
+    let edit = fx
+        .send("PATCH", &through_other, Some(json!({"name": "Stolen"})))
+        .await;
+    assert_eq!(edit.status, StatusCode::NOT_FOUND, "{}", edit.body);
+    let remove = fx.send("DELETE", &through_other, None).await;
+    assert_eq!(remove.status, StatusCode::NOT_FOUND, "{}", remove.body);
+
+    // The widget is unchanged on the first dashboard
+    let shown = fx
+        .send("GET", &format!("/api/dashboards/{owner}"), None)
+        .await;
+    assert_eq!(shown.body["widgets"][0]["name"], "Mine");
 }

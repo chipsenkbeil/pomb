@@ -42,9 +42,9 @@ use crate::disk::{Clock as GuardClock, DiskGuard, DiskProbe, MIB};
 use crate::limit::Limits;
 use crate::models::{
     AccountId, AccountRole, ActiveTimer, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS,
-    BoardAccess, Cap, DiskLimits, HistoryKind, InstanceMode, InstanceSettings, LinkKind,
-    PruneSettings, Quota, Quotas, RateLimits, SECONDS_PER_DAY, Settings, SubtaskTemplate, TaskCard,
-    TaskClaim, TextCap, TimerMode,
+    BoardAccess, Cap, DashboardRow, DiskLimits, HistoryKind, InstanceMode, InstanceSettings,
+    LinkKind, PruneSettings, Quota, Quotas, RateLimits, SECONDS_PER_DAY, Settings, SubtaskTemplate,
+    TaskCard, TaskClaim, TextCap, TimerMode, WidgetData,
 };
 use crate::passkey::CeremoniesFull;
 use crate::permissions::Permission;
@@ -7308,4 +7308,57 @@ async fn an_avatar_image_should_count_against_the_stored_bytes_quota() {
         .await;
     assert_eq!(text.status, StatusCode::OK, "{}", text.body);
     assert_eq!(usage(), before, "a deleted image frees its bytes");
+}
+
+#[tokio::test]
+async fn quota_should_refuse_a_widget_past_the_stored_bytes_and_still_let_one_go() {
+    let fx = Fixture::multi();
+    fx.set_quotas(Quotas {
+        stored_mib_per_account: 1,
+        ..Quotas::default()
+    })
+    .await;
+    let text = "a".repeat(WidgetData::MAX_TEXT_CHARS);
+    let body = |number: usize| json!({"kind": "markdown", "name": format!("Widget {number}"), "rows": 1, "cols": 1, "text": text});
+    let fx = &fx;
+    let made = |name: &'static str| async move {
+        let made = fx
+            .member("POST", "/api/dashboards", Some(json!({"name": name})))
+            .await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        made.body["id"].as_str().expect("id").to_string()
+    };
+
+    // Fill one dashboard, which stays under the quota
+    let first = made("First").await;
+    let first_widgets = format!("/api/dashboards/{first}/widgets");
+    let mut kept = String::new();
+    for number in 0..DashboardRow::MAX_WIDGETS {
+        let added = fx.member("POST", &first_widgets, Some(body(number))).await;
+        assert_eq!(added.status, StatusCode::OK, "{number}: {}", added.body);
+        kept = added.body["id"].as_str().expect("id").to_string();
+    }
+
+    // Fill a second one until the quota refuses a widget
+    let second = made("Second").await;
+    let second_widgets = format!("/api/dashboards/{second}/widgets");
+    let mut refused = None;
+    for number in 0..DashboardRow::MAX_WIDGETS {
+        let added = fx.member("POST", &second_widgets, Some(body(number))).await;
+        if added.status != StatusCode::OK {
+            refused = Some(added);
+            break;
+        }
+    }
+    assert_quota(
+        &refused.expect("the quota refused a widget"),
+        Quota::StoredMibPerAccount,
+        1,
+    );
+
+    // Remove a widget, which the quota never refuses
+    let removed = fx
+        .member("DELETE", &format!("{first_widgets}/{kept}"), None)
+        .await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
 }

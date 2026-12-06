@@ -2574,11 +2574,72 @@ pub struct DashboardRow {
     pub name: String,
     /// Unix seconds.
     pub created_at: i64,
+    /// The widgets in the order they flow on the page.
+    #[serde(default)]
+    pub widgets: Vec<DashboardWidget>,
+}
+
+/// One widget on a dashboard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardWidget {
+    /// The widget's id, generated once.
+    pub id: String,
+    /// The trimmed name, 1 to [`DashboardWidget::MAX_NAME_CHARS`] characters.
+    pub name: String,
+    /// Where the widget flows among its dashboard's widgets, counting from 0.
+    pub position: u32,
+    /// How many rows tall the widget is, 1 to [`DashboardWidget::MAX_SIZE`].
+    pub rows: u8,
+    /// How many columns wide the widget is, 1 to [`DashboardWidget::MAX_SIZE`].
+    pub cols: u8,
+    /// What the widget shows.
+    pub data: WidgetData,
+}
+
+impl DashboardWidget {
+    /// Most characters a widget's name holds.
+    pub const MAX_NAME_CHARS: usize = 100;
+    /// Most rows tall, and most columns wide, a widget is.
+    pub const MAX_SIZE: u8 = 4;
+
+    /// Returns `name` trimmed when it holds 1 to [`Self::MAX_NAME_CHARS`] characters, otherwise
+    /// [`None`].
+    #[must_use]
+    pub fn clean_name(name: &str) -> Option<&str> {
+        let name = name.trim();
+        (1..=Self::MAX_NAME_CHARS)
+            .contains(&name.chars().count())
+            .then_some(name)
+    }
+
+    /// Returns whether `size` is 1 to [`Self::MAX_SIZE`].
+    #[must_use]
+    pub fn valid_size(size: u8) -> bool {
+        (1..=Self::MAX_SIZE).contains(&size)
+    }
+}
+
+/// What a dashboard widget shows, by kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetData {
+    /// Markdown text, rendered like a description.
+    Markdown {
+        /// The markdown source, at most [`WidgetData::MAX_TEXT_CHARS`] characters.
+        text: String,
+    },
+}
+
+impl WidgetData {
+    /// Most characters a markdown widget's text holds.
+    pub const MAX_TEXT_CHARS: usize = 20_000;
 }
 
 impl DashboardRow {
     /// Most characters a dashboard's name holds.
     pub const MAX_NAME_CHARS: usize = 100;
+    /// Most widgets a dashboard holds.
+    pub const MAX_WIDGETS: usize = 30;
 
     /// Returns `name` trimmed when it holds 1 to [`Self::MAX_NAME_CHARS`] characters, otherwise
     /// [`None`].
@@ -4820,7 +4881,8 @@ pub struct Quotas {
     #[serde(default = "Quotas::default_templates_per_account")]
     pub templates_per_account: u32,
     /// MiB one account stores, from 1 to 65536: its boards and their layout, its task rows, its
-    /// time entries, its saved templates and its attachment files. Absent means 32.
+    /// time entries, its saved templates, its dashboards with their widgets and its attachment
+    /// files. Absent means 32.
     #[serde(default = "Quotas::default_stored_mib_per_account")]
     pub stored_mib_per_account: u32,
     /// MiB one board holds, from 1 to 65536: its task rows and their attachment files, its

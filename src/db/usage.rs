@@ -11,15 +11,17 @@ use super::notifications::txn_record_task_notifications;
 use super::outbox::txn_queue_events;
 use super::{
     ACCOUNT_USAGE, AVATARS, BOARD_USAGE, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD,
-    Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES, MAX_FIELD_DEF_ROW_BYTES,
-    MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES, SWIMLANES_BY_BOARD, Store, TASK_COLORS,
-    TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES, WEBHOOKS, board_use_in, read_in, rows_in,
-    txn_member_quotas, txn_mmap_get, txn_refuse_over_quota,
+    DASHBOARDS, Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES,
+    MAX_FIELD_DEF_ROW_BYTES, MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES,
+    SWIMLANES_BY_BOARD, Store, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES,
+    WEBHOOKS, board_use_in, read_in, rows_in, txn_member_quotas, txn_mmap_get,
+    txn_refuse_over_quota,
 };
 use crate::disk::MIB;
 use crate::models::{
-    Actor, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, FieldDefRow, InboundAddressRow, Quota,
-    Quotas, SwimlaneRow, TaskAttachment, TaskRow, TimeEntryRow, WebhookRow,
+    Actor, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, DashboardRow, FieldDefRow,
+    InboundAddressRow, Quota, Quotas, SwimlaneRow, TaskAttachment, TaskRow, TimeEntryRow,
+    WebhookRow,
 };
 
 /// Whether a write that takes its account past one of its quotas is refused. Writes the server
@@ -102,6 +104,12 @@ counted_by_board!(
     WebhookRow,
     InboundAddressRow
 );
+
+impl Counted for DashboardRow {
+    fn owner(&self, _: &WriteTransaction) -> DbResult<Option<String>> {
+        Ok(Some(self.account_id.clone()))
+    }
+}
 
 impl Counted for FieldDefRow {
     const MAX_ROW: Option<(Bound, usize)> =
@@ -653,8 +661,8 @@ fn count_owned<T: Counted>(
 }
 
 /// Rebuilds what every account stores from its boards with their columns, swimlanes, colors,
-/// field definitions and webhooks, its task rows, time entries, saved templates and attachment
-/// files, inside an open write transaction.
+/// dashboards, field definitions and webhooks, its task rows, time entries, saved templates and
+/// attachment files, inside an open write transaction.
 pub(crate) fn txn_recount_usage(txn: &WriteTransaction) -> DbResult<()> {
     let mut usage: HashMap<String, u64> = HashMap::new();
     count_tasks(txn, &mut usage)?;
@@ -682,6 +690,7 @@ pub(crate) fn txn_recount_usage(txn: &WriteTransaction) -> DbResult<()> {
         *usage.entry(owner.value().to_string()).or_default() += image.value().len() as u64;
     }
     count_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, &mut usage)?;
+    count_owned::<DashboardRow>(txn, DASHBOARDS, &mut usage)?;
     let mut table = txn.open_table(ACCOUNT_USAGE)?;
     table.retain(|_, _| false)?;
     for (owner, bytes) in usage {

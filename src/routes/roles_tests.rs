@@ -2305,6 +2305,24 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 404, 404],
     ),
     (
+        Method::POST,
+        "/api/dashboards/:id/widgets",
+        BoardRole::Owner,
+        [200, 404, 404],
+    ),
+    (
+        Method::PATCH,
+        "/api/dashboards/:id/widgets/:widget_id",
+        BoardRole::Owner,
+        [200, 404, 404],
+    ),
+    (
+        Method::DELETE,
+        "/api/dashboards/:id/widgets/:widget_id",
+        BoardRole::Owner,
+        [200, 404, 404],
+    ),
+    (
         Method::GET,
         "/b/:board_id/settings/colors",
         BoardRole::Owner,

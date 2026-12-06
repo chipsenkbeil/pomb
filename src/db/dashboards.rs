@@ -2,26 +2,58 @@ use chrono::Utc;
 use redb::WriteTransaction;
 use uuid::Uuid;
 
+use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
     Bound, DASHBOARDS, DASHBOARDS_BY_ACCOUNT, Db, DbContext, DbResult, QuotaExceeded, mmap_get,
-    mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one, write_one,
+    mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
 };
-use crate::models::DashboardRow;
+use crate::models::{DashboardRow, DashboardWidget, WidgetData};
 
 /// Most dashboards one account may hold.
 pub const MAX_DASHBOARDS: usize = 50;
 
+/// What adding a widget to a dashboard came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WidgetAdded {
+    /// The widget as stored.
+    Added(DashboardWidget),
+    /// When the dashboard holds [`DashboardRow::MAX_WIDGETS`] already.
+    Full,
+    /// When the dashboard was deleted meanwhile.
+    Gone,
+}
+
+/// A widget to add to a dashboard, already trimmed and checked.
+#[derive(Clone, Debug)]
+pub struct NewWidget {
+    /// The name.
+    pub name: String,
+    /// How many rows tall.
+    pub rows: u8,
+    /// How many columns wide.
+    pub cols: u8,
+    /// What the widget shows.
+    pub data: WidgetData,
+}
+
+/// The fields of a widget a change sets, and the ones it leaves alone.
+#[derive(Clone, Debug, Default)]
+pub struct WidgetEdit {
+    /// The new name, already trimmed and checked.
+    pub name: Option<String>,
+    /// The new height, already checked.
+    pub rows: Option<u8>,
+    /// The new width, already checked.
+    pub cols: Option<u8>,
+    /// The new markdown text, already checked, for a markdown widget.
+    pub text: Option<String>,
+}
+
 /// Removes dashboard `id` and its index entry, inside an open write transaction, and returns
 /// whether it existed.
 fn txn_delete_dashboard(txn: &WriteTransaction, id: &str) -> DbResult<bool> {
-    let removed = txn
-        .open_table(DASHBOARDS)
-        .context("Failed to open the dashboards table")?
-        .remove(id)
-        .context("Failed to remove the dashboard")?
-        .map(|guard| serde_json::from_slice::<DashboardRow>(guard.value()))
-        .transpose()
-        .context("Failed to read the removed dashboard")?;
+    let removed = txn_remove_owned::<DashboardRow>(txn, DASHBOARDS, id)
+        .context("Failed to remove the dashboard")?;
     let Some(row) = removed else {
         return Ok(false);
     };
@@ -72,8 +104,10 @@ impl Db {
             account_id: account.to_string(),
             name: name.to_string(),
             created_at: Utc::now().timestamp(),
+            widgets: Vec::new(),
         };
-        write_one(&txn, DASHBOARDS, &row.id, &row)?;
+        txn_store_owned(&txn, DASHBOARDS, &row.id, &row, OverQuota::Refuse)
+            .context("Failed to store the new dashboard")?;
         mmap_insert(&txn, DASHBOARDS_BY_ACCOUNT, account, &row.id)?;
         txn.commit().context("Failed to commit the new dashboard")?;
         Ok(row)
@@ -85,14 +119,116 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the dashboard write")?;
-        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)? else {
+        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)
+            .context("Failed to read the dashboard")?
+        else {
             return Ok(None);
         };
         row.name = name.to_string();
-        write_one(&txn, DASHBOARDS, id, &row)?;
+        txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)
+            .context("Failed to store the renamed dashboard")?;
         txn.commit()
             .context("Failed to commit the dashboard rename")?;
         Ok(Some(row))
+    }
+
+    /// Adds a widget to dashboard `id` at the next position, with a fresh id, in one write.
+    pub fn add_widget(&self, id: &str, new: NewWidget) -> DbResult<WidgetAdded> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the widget write")?;
+        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)
+            .context("Failed to read the dashboard")?
+        else {
+            return Ok(WidgetAdded::Gone);
+        };
+        if row.widgets.len() >= DashboardRow::MAX_WIDGETS {
+            return Ok(WidgetAdded::Full);
+        }
+        let widget = DashboardWidget {
+            id: Uuid::new_v4().to_string(),
+            name: new.name,
+            position: row
+                .widgets
+                .iter()
+                .map(|widget| widget.position + 1)
+                .max()
+                .unwrap_or(0),
+            rows: new.rows,
+            cols: new.cols,
+            data: new.data,
+        };
+        row.widgets.push(widget.clone());
+        txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)
+            .context("Failed to store the new widget")?;
+        txn.commit().context("Failed to commit the new widget")?;
+        Ok(WidgetAdded::Added(widget))
+    }
+
+    /// Applies `edit` to widget `widget_id` of dashboard `id` and returns it as stored, or
+    /// [`None`] when the dashboard or the widget is gone.
+    pub fn update_widget(
+        &self,
+        id: &str,
+        widget_id: &str,
+        edit: WidgetEdit,
+    ) -> DbResult<Option<DashboardWidget>> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the widget write")?;
+        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)
+            .context("Failed to read the dashboard")?
+        else {
+            return Ok(None);
+        };
+        let Some(widget) = row.widgets.iter_mut().find(|widget| widget.id == widget_id) else {
+            return Ok(None);
+        };
+        if let Some(name) = edit.name {
+            widget.name = name;
+        }
+        if let Some(rows) = edit.rows {
+            widget.rows = rows;
+        }
+        if let Some(cols) = edit.cols {
+            widget.cols = cols;
+        }
+        if let Some(text) = edit.text {
+            let WidgetData::Markdown { text: stored } = &mut widget.data;
+            *stored = text;
+        }
+        let updated = widget.clone();
+        txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)
+            .context("Failed to store the changed widget")?;
+        txn.commit().context("Failed to commit the widget change")?;
+        Ok(Some(updated))
+    }
+
+    /// Removes widget `widget_id` from dashboard `id`, closes the gap in the positions, and
+    /// returns whether the widget existed.
+    pub fn delete_widget(&self, id: &str, widget_id: &str) -> DbResult<bool> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the widget write")?;
+        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)
+            .context("Failed to read the dashboard")?
+        else {
+            return Ok(false);
+        };
+        let Some(index) = row.widgets.iter().position(|widget| widget.id == widget_id) else {
+            return Ok(false);
+        };
+        row.widgets.remove(index);
+        for (widget, position) in row.widgets.iter_mut().zip(0..) {
+            widget.position = position;
+        }
+        txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Allow)
+            .context("Failed to store the dashboard without the widget")?;
+        txn.commit().context("Failed to commit the widget delete")?;
+        Ok(true)
     }
 
     /// Deletes dashboard `id` and returns whether it existed.

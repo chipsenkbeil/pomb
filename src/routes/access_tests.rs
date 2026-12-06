@@ -46,6 +46,7 @@ const SUB_ID_PARAMS: &[&str] = &[
     "template_id",
     "group_id",
     "webhook_id",
+    "widget_id",
 ];
 
 /// Builds the two accounts on a fresh database.
@@ -83,6 +84,7 @@ fn missing() -> Ids {
         template: fresh(),
         subtask_template: fresh(),
         dashboard: fresh(),
+        widget: fresh(),
         token: fresh(),
         passkey: fresh(),
     }

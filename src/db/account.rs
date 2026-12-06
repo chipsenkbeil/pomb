@@ -25,14 +25,14 @@ use super::{
     GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename,
     LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome, MemberSet,
     MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook,
-    NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
+    NewWidget, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
     PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
     Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
     SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
     SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
     TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WipCheck, first_board, index_in, link_event_target, links_blocked_in,
-    no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    WebhookPatch, WidgetAdded, WidgetEdit, WipCheck, first_board, index_in, link_event_target,
+    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -40,11 +40,12 @@ use crate::auth::{
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, Actor, AgentRoleRow, ApiTokenRecord, Avatar, BinRow,
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
-    CoverChange, DashboardRow, DeviceAuthRow, EntryKind, EscalationTier, EventKind, ExportTemplate,
-    FieldDefRow, Hours, InboundAddressRow, LimitGroup, LinkKind, Numbering, OWNER_ADDRESSEE,
-    OwnerHolder, ParentToken, PasskeyRow, PruneNotice, QuestionAnswer, RecoveryCodeRow,
-    ReportBookmark, SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief, TaskCard,
-    TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow, WebhookRow,
+    CoverChange, DashboardRow, DashboardWidget, DeviceAuthRow, EntryKind, EscalationTier,
+    EventKind, ExportTemplate, FieldDefRow, Hours, InboundAddressRow, LimitGroup, LinkKind,
+    Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow, PruneNotice, QuestionAnswer,
+    RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief,
+    TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow,
+    WebhookRow,
 };
 use crate::permissions::Permission;
 
@@ -2909,6 +2910,26 @@ impl AccountDb {
     /// Deletes `dashboard` and returns whether it still existed.
     pub fn delete_dashboard(&self, dashboard: &OwnedDashboard) -> DbResult<bool> {
         self.db.delete_dashboard(&dashboard.row().id)
+    }
+
+    /// Adds a widget to `dashboard`, and refuses it while the dashboard holds the most it may.
+    pub fn add_widget(&self, dashboard: &OwnedDashboard, new: NewWidget) -> DbResult<WidgetAdded> {
+        self.db.add_widget(&dashboard.row().id, new)
+    }
+
+    /// Applies `edit` to a widget of `dashboard`. Returns [`None`] when it was deleted meanwhile.
+    pub fn update_widget(
+        &self,
+        dashboard: &OwnedDashboard,
+        widget_id: &str,
+        edit: WidgetEdit,
+    ) -> DbResult<Option<DashboardWidget>> {
+        self.db.update_widget(&dashboard.row().id, widget_id, edit)
+    }
+
+    /// Removes a widget from `dashboard` and returns whether it still existed.
+    pub fn delete_widget(&self, dashboard: &OwnedDashboard, widget_id: &str) -> DbResult<bool> {
+        self.db.delete_widget(&dashboard.row().id, widget_id)
     }
 
     /// Returns agent role `id` of the account.

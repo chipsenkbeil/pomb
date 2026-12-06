@@ -80,17 +80,17 @@ use crate::db::{
     LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
     MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
     MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NumberingExhausted, OpenQuestion, OwnedBoard,
-    OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome,
-    PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
-    QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked,
-    RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused,
-    SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
-    SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
-    TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch,
-    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
-    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
-    release_for_owner, round_estimate,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NumberingExhausted, OpenQuestion,
+    OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor,
+    PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove,
+    QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome,
+    Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing,
+    SessionRefused, SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
+    SwimlanePatch, SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome,
+    TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing,
+    WebhookPatch, WidgetAdded, WidgetEdit, WipCheck, WipHeld, WipRefused, carry_fields,
+    clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
+    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -484,6 +484,11 @@ pub fn router(state: AppState) -> Router {
             get(get_dashboard)
                 .patch(rename_dashboard)
                 .delete(delete_dashboard),
+        )
+        .route("/api/dashboards/:id/widgets", post(add_dashboard_widget))
+        .route(
+            "/api/dashboards/:id/widgets/:widget_id",
+            patch(update_dashboard_widget).delete(delete_dashboard_widget),
         )
         .route("/b/:board_id/settings/colors", get(board_colors_page));
 
@@ -1615,6 +1620,24 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::DELETE,
             "/api/dashboards/:id",
+            Rc::Entity,
+            Wr::Exempt,
+        ),
+        (
+            Method::POST,
+            "/api/dashboards/:id/widgets",
+            Rc::Entity,
+            Wr::Grows,
+        ),
+        (
+            Method::PATCH,
+            "/api/dashboards/:id/widgets/:widget_id",
+            Rc::Entity,
+            Wr::Grows,
+        ),
+        (
+            Method::DELETE,
+            "/api/dashboards/:id/widgets/:widget_id",
             Rc::Entity,
             Wr::Exempt,
         ),
@@ -26705,6 +26728,138 @@ impl From<DashboardRow> for DashboardView {
     }
 }
 
+/// A dashboard with its widgets.
+#[derive(serde::Serialize, ToSchema)]
+struct DashboardDetailView {
+    /// The dashboard's id, which never changes.
+    id: String,
+    /// The dashboard's name, 1 to 100 characters.
+    name: String,
+    /// Unix seconds.
+    created_at: i64,
+    /// The widgets in the order they flow on the page.
+    widgets: Vec<WidgetView>,
+}
+
+impl From<DashboardRow> for DashboardDetailView {
+    fn from(row: DashboardRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            created_at: row.created_at,
+            widgets: row.widgets.into_iter().map(WidgetView::from).collect(),
+        }
+    }
+}
+
+/// A widget of a dashboard.
+#[derive(serde::Serialize, ToSchema)]
+struct WidgetView {
+    /// The widget's id, which never changes.
+    id: String,
+    /// The widget's name, 1 to 100 characters.
+    name: String,
+    /// Where the widget flows among the dashboard's widgets, counting from 0.
+    position: u32,
+    /// How many rows tall the widget is, 1 to 4.
+    rows: u8,
+    /// How many columns wide the widget is, 1 to 4.
+    cols: u8,
+    /// The kind of widget, `markdown`.
+    kind: WidgetKind,
+    /// The markdown source of a markdown widget.
+    text: String,
+    /// The markdown rendered as sanitized HTML, safe to insert as it is.
+    html: String,
+}
+
+impl From<DashboardWidget> for WidgetView {
+    fn from(widget: DashboardWidget) -> Self {
+        let WidgetData::Markdown { text } = widget.data;
+        Self {
+            id: widget.id,
+            name: widget.name,
+            position: widget.position,
+            rows: widget.rows,
+            cols: widget.cols,
+            kind: WidgetKind::Markdown,
+            html: markdown::render(&text),
+            text,
+        }
+    }
+}
+
+/// The kind of a widget.
+#[derive(serde::Serialize, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum WidgetKind {
+    Markdown,
+}
+
+/// The body of `POST /api/dashboards/{id}/widgets`.
+#[derive(serde::Deserialize, ToSchema)]
+struct WidgetInput {
+    /// The kind of widget.
+    kind: WidgetKind,
+    /// The name, trimmed, 1 to 100 characters.
+    name: String,
+    /// How many rows tall, 1 to 4.
+    rows: i64,
+    /// How many columns wide, 1 to 4.
+    cols: i64,
+    /// The markdown source, at most 20000 characters. Defaults to empty.
+    #[serde(default)]
+    text: String,
+}
+
+/// The body of `PATCH /api/dashboards/{id}/widgets/{widget_id}`. A field left out stays as it
+/// was.
+#[derive(serde::Deserialize, ToSchema)]
+struct WidgetPatchInput {
+    /// The name, trimmed, 1 to 100 characters.
+    name: Option<String>,
+    /// How many rows tall, 1 to 4.
+    rows: Option<i64>,
+    /// How many columns wide, 1 to 4.
+    cols: Option<i64>,
+    /// The markdown source, at most 20000 characters.
+    text: Option<String>,
+}
+
+/// Reads a widget name, refusing a blank one or one over 100 characters.
+fn submitted_widget_name(name: &str) -> Result<&str, AppError> {
+    DashboardWidget::clean_name(name).ok_or_else(|| {
+        AppError::bad_request(format!(
+            "name must be 1 to {} characters",
+            DashboardWidget::MAX_NAME_CHARS
+        ))
+    })
+}
+
+/// Reads a widget's `rows` or `cols`, refusing one outside 1 to 4.
+fn submitted_widget_size(field: &str, size: i64) -> Result<u8, AppError> {
+    u8::try_from(size)
+        .ok()
+        .filter(|size| DashboardWidget::valid_size(*size))
+        .ok_or_else(|| {
+            AppError::bad_request(format!(
+                "{field} must be 1 to {}",
+                DashboardWidget::MAX_SIZE
+            ))
+        })
+}
+
+/// Reads a markdown widget's text, refusing one over 20000 characters.
+fn submitted_widget_text(text: &str) -> Result<&str, AppError> {
+    if text.chars().count() > WidgetData::MAX_TEXT_CHARS {
+        return Err(AppError::bad_request(format!(
+            "text must be at most {} characters",
+            WidgetData::MAX_TEXT_CHARS
+        )));
+    }
+    Ok(text)
+}
+
 /// The body of `POST /api/dashboards` and `PATCH /api/dashboards/{id}`.
 #[derive(serde::Deserialize, ToSchema)]
 struct DashboardInput {
@@ -26749,7 +26904,7 @@ async fn list_dashboards(account: AccountDb) -> Result<Json<Vec<DashboardView>>,
         (status = 200, description = "The new dashboard", body = DashboardView),
         (status = 400, description = "A blank name or one over 100 characters"),
         (status = 403, description = "`permission_denied`: a token limited to a set of boards creates no dashboard"),
-        (status = 409, description = format!("`quota_exceeded`: the account holds {} dashboards already", MAX_DASHBOARDS)),
+        (status = 409, description = format!("`quota_exceeded`: the account holds {} dashboards already or has used its stored bytes", MAX_DASHBOARDS)),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -26767,7 +26922,8 @@ async fn create_dashboard(
     Ok(Json(row.into()))
 }
 
-/// Shows one dashboard of the account. Needs `boards.read`.
+/// Shows one dashboard of the account with its widgets, each with its markdown rendered. Needs
+/// `boards.read`.
 #[utoipa::path(
     get,
     path = "/api/dashboards/{id}",
@@ -26775,7 +26931,7 @@ async fn create_dashboard(
     tag = "Dashboards",
     params(("id" = String, Path, description = "Dashboard id")),
     responses(
-        (status = 200, description = "The dashboard", body = DashboardView),
+        (status = 200, description = "The dashboard", body = DashboardDetailView),
         (status = 404, description = "The account has no such dashboard"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -26783,7 +26939,7 @@ async fn create_dashboard(
 async fn get_dashboard(
     account: AccountDb,
     Path(id): Path<String>,
-) -> Result<Json<DashboardView>, AppError> {
+) -> Result<Json<DashboardDetailView>, AppError> {
     let dashboard = found(account.dashboard(&id), "dashboard not found")?;
     Ok(Json(dashboard.into_row().into()))
 }
@@ -26800,6 +26956,7 @@ async fn get_dashboard(
         (status = 200, description = "The dashboard as stored", body = DashboardView),
         (status = 400, description = "A blank name or one over 100 characters"),
         (status = 404, description = "The account has no such dashboard"),
+        (status = 409, description = "`quota_exceeded`: the account has used its stored bytes"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -26844,6 +27001,153 @@ async fn delete_dashboard(
         Ok(StatusCode::OK)
     } else {
         Err(AppError::not_found("dashboard not found"))
+    }
+}
+
+/// Adds a widget to a dashboard, at the end. Needs `boards.create`.
+#[utoipa::path(
+    post,
+    path = "/api/dashboards/{id}/widgets",
+    operation_id = "add_dashboard_widget",
+    tag = "Dashboards",
+    params(("id" = String, Path, description = "Dashboard id")),
+    request_body = WidgetInput,
+    responses(
+        (status = 200, description = "The new widget", body = WidgetView),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, or a dashboard that holds 30 widgets already"),
+        (status = 409, description = "`quota_exceeded`: the account has used its stored bytes"),
+        (status = 404, description = "The account has no such dashboard"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn add_dashboard_widget(
+    account: AccountDb,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<WidgetView>, AppError> {
+    let input: WidgetInput = parse_body(&headers, body).await?;
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    let name = submitted_widget_name(&input.name)?;
+    let rows = submitted_widget_size("rows", input.rows)?;
+    let cols = submitted_widget_size("cols", input.cols)?;
+    let text = submitted_widget_text(&input.text)?;
+    let data = match input.kind {
+        WidgetKind::Markdown => WidgetData::Markdown {
+            text: text.to_string(),
+        },
+    };
+    let new = NewWidget {
+        name: name.to_string(),
+        rows,
+        cols,
+        data,
+    };
+    match account
+        .add_widget(&dashboard, new)
+        .map_err(AppError::from)?
+    {
+        WidgetAdded::Added(widget) => Ok(Json(widget.into())),
+        WidgetAdded::Full => Err(AppError::bad_request(format!(
+            "a dashboard holds at most {} widgets",
+            DashboardRow::MAX_WIDGETS
+        ))),
+        WidgetAdded::Gone => Err(AppError::not_found("dashboard not found")),
+    }
+}
+
+/// Changes the name, size or text of a widget. Needs `boards.create`.
+#[utoipa::path(
+    patch,
+    path = "/api/dashboards/{id}/widgets/{widget_id}",
+    operation_id = "update_dashboard_widget",
+    tag = "Dashboards",
+    params(
+        ("id" = String, Path, description = "Dashboard id"),
+        ("widget_id" = String, Path, description = "Widget id"),
+    ),
+    request_body = WidgetPatchInput,
+    responses(
+        (status = 200, description = "The widget as stored", body = WidgetView),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, or text over 20000 characters"),
+        (status = 409, description = "`quota_exceeded`: the change grows the widget and the account has used its stored bytes"),
+        (status = 404, description = "The account has no such dashboard, or the dashboard no such widget"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn update_dashboard_widget(
+    account: AccountDb,
+    Path((id, widget_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<WidgetView>, AppError> {
+    let input: WidgetPatchInput = parse_body(&headers, body).await?;
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    if !dashboard
+        .row()
+        .widgets
+        .iter()
+        .any(|widget| widget.id == widget_id)
+    {
+        return Err(AppError::not_found("widget not found"));
+    }
+    let edit = WidgetEdit {
+        name: input
+            .name
+            .as_deref()
+            .map(submitted_widget_name)
+            .transpose()?
+            .map(str::to_string),
+        rows: input
+            .rows
+            .map(|rows| submitted_widget_size("rows", rows))
+            .transpose()?,
+        cols: input
+            .cols
+            .map(|cols| submitted_widget_size("cols", cols))
+            .transpose()?,
+        text: input
+            .text
+            .as_deref()
+            .map(submitted_widget_text)
+            .transpose()?
+            .map(str::to_string),
+    };
+    let widget = found(
+        account.update_widget(&dashboard, &widget_id, edit),
+        "widget not found",
+    )?;
+    Ok(Json(widget.into()))
+}
+
+/// Removes a widget from a dashboard. Needs `boards.create`.
+#[utoipa::path(
+    delete,
+    path = "/api/dashboards/{id}/widgets/{widget_id}",
+    operation_id = "delete_dashboard_widget",
+    tag = "Dashboards",
+    params(
+        ("id" = String, Path, description = "Dashboard id"),
+        ("widget_id" = String, Path, description = "Widget id"),
+    ),
+    responses(
+        (status = 200, description = "Widget removed"),
+        (status = 404, description = "The account has no such dashboard, or the dashboard no such widget"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn delete_dashboard_widget(
+    account: AccountDb,
+    Path((id, widget_id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    if account
+        .delete_widget(&dashboard, &widget_id)
+        .map_err(AppError::from)?
+    {
+        Ok(StatusCode::OK)
+    } else {
+        Err(AppError::not_found("widget not found"))
     }
 }
 
@@ -33995,6 +34299,9 @@ them, which the Backups section of the settings page calls after a confirmation.
         get_dashboard,
         rename_dashboard,
         delete_dashboard,
+        add_dashboard_widget,
+        update_dashboard_widget,
+        delete_dashboard_widget,
         list_board_colors,
         create_board_color,
         update_board_color,

@@ -24,14 +24,14 @@ use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_toke
 use crate::db::{
     AccountDb, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd, FencedWrite,
     FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
-    QuestionGuard, QuestionWrite,
+    NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, ExportTemplate,
     FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode, LinkKind,
     PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
-    SubtaskTemplate, TaskKind, WebhookEvent,
+    SubtaskTemplate, TaskKind, WebhookEvent, WidgetData,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -927,6 +927,8 @@ pub(crate) struct Ids {
     pub(crate) subtask_template: String,
     /// A dashboard of the account.
     pub(crate) dashboard: String,
+    /// A markdown widget on [`Ids::dashboard`].
+    pub(crate) widget: String,
     /// The account's API token.
     pub(crate) token: String,
     /// The account's passkey.
@@ -935,7 +937,7 @@ pub(crate) struct Ids {
 
 impl Ids {
     /// Returns every id, for blanking them out of an answer.
-    pub(crate) fn all(&self) -> [&str; 27] {
+    pub(crate) fn all(&self) -> [&str; 28] {
         [
             &self.account,
             &self.board,
@@ -962,6 +964,7 @@ impl Ids {
             &self.template,
             &self.subtask_template,
             &self.dashboard,
+            &self.widget,
             &self.token,
             &self.passkey,
         ]
@@ -1210,6 +1213,24 @@ fn seed_webhook(db: &Db, board: &str) -> String {
     db.create_webhook(hook).expect("webhook").id
 }
 
+fn seed_dashboard(db: &Db, account: &AccountId, name: &str) -> (String, String) {
+    let dashboard = db
+        .create_dashboard(account.as_str(), &format!("{name} dashboard"))
+        .expect("dashboard");
+    let new = NewWidget {
+        name: "Notes".to_string(),
+        rows: 1,
+        cols: 1,
+        data: WidgetData::Markdown {
+            text: "secret **note**".to_string(),
+        },
+    };
+    let WidgetAdded::Added(widget) = db.add_widget(&dashboard.id, new).expect("widget") else {
+        panic!("the seeded dashboard refused its widget");
+    };
+    (dashboard.id, widget.id)
+}
+
 /// Seeds one of everything for `account`, on two boards, beside its `token` and `passkey`.
 pub(crate) fn seed(
     db: &Db,
@@ -1277,6 +1298,7 @@ pub(crate) fn seed(
     });
     db.update_settings(account, &settings).expect("settings");
     let (attachment, version) = seed_attachment(&owned, &task);
+    let (dashboard, widget) = seed_dashboard(db, account, name);
     Ids {
         account: account.as_str().to_string(),
         handle: name.to_ascii_lowercase(),
@@ -1293,10 +1315,8 @@ pub(crate) fn seed(
         webhook: seed_webhook(db, &board),
         inbound: seed_inbound(db, &board, &column),
         entry: db.create_entry(&task, 5, "secret note").expect("entry"),
-        dashboard: owned
-            .create_dashboard(&format!("{name} dashboard"))
-            .expect("dashboard")
-            .id,
+        dashboard,
+        widget,
         board,
         board2,
         column,
@@ -1607,6 +1627,7 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
         "template_id" => &sub.export_template,
         "group_id" => &sub.limit_group,
         "webhook_id" => &sub.webhook,
+        "widget_id" => &sub.widget,
         "index" => "0",
         "label" => SEEDED_LABEL,
         "report" => "task-count",
@@ -1770,6 +1791,10 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::PATCH, "/api/fields/:id") => json!({"label": "Renamed"}),
         (&Method::POST, "/api/dashboards") => json!({"name": "New"}),
         (&Method::PATCH, "/api/dashboards/:id") => json!({"name": "Renamed"}),
+        (&Method::POST, "/api/dashboards/:id/widgets") => {
+            json!({"kind": "markdown", "name": "New", "rows": 1, "cols": 1, "text": "hello"})
+        }
+        (&Method::PATCH, "/api/dashboards/:id/widgets/:widget_id") => json!({"name": "Renamed"}),
         (&Method::GET | &Method::DELETE, _) => return None,
         _ => json!({}),
     };

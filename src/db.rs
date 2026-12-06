@@ -83,7 +83,7 @@ pub use self::bin::{PurgeOutcome, RestoreOutcome};
 use self::bin::{
     txn_bin_labels, txn_remove_bin_label, txn_remove_board_bin, txn_rename_bin_labels,
 };
-pub use self::dashboards::MAX_DASHBOARDS;
+pub use self::dashboards::{MAX_DASHBOARDS, NewWidget, WidgetAdded, WidgetEdit};
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;
@@ -1347,7 +1347,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 119;
+pub const SCHEMA_VERSION: u64 = 120;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1473,6 +1473,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "37b980d5a737679a3561da268a2a3353011b08f8e902440170b87e9dfcb57c14",
     "c18d2925720744a1232af99c08129709dd5baef487e8cb52e29cef1450494997",
     "6578ce10eff738375d8525f7f8d506273e26baa905eaf154c9a157226d31afcf",
+    "f7de77c3d7ac74afc996fe8f244110f694b668accbb2253f882b6e178062e3e1",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1713,6 +1714,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 113) {
         txn_reindex_token_names(txn).context("Failed to rebuild the token name index")?;
+    }
+    if from.is_none_or(|version| version < 120) {
+        txn_recount_usage(txn).context("Failed to count the dashboards")?;
     }
     Ok(())
 }
@@ -19654,18 +19658,19 @@ mod schema_fingerprint_tests {
     use redb::{Key, MultimapTableHandle, Value};
     use serde::de::value::{Error as ShapeError, StrDeserializer};
     use serde::de::{
-        DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+        DeserializeSeed, Deserializer, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
+        VariantAccess, Visitor,
     };
     use sha2::{Digest, Sha256};
 
     use super::*;
     use crate::models::{
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
-        BoardMemberRow, BoardRole, BreakActivity, DashboardRow, DiskLimits, FieldColumn, InviteRow,
-        LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings,
-        PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind,
-        RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat,
-        TimerMode, WebhookEvent, WeekStart,
+        BoardMemberRow, BoardRole, BreakActivity, DashboardRow, DashboardWidget, DiskLimits,
+        FieldColumn, InviteRow, LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken,
+        PruneSettings, PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode,
+        RepeatKind, RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate,
+        TimeFormat, TimerMode, WebhookEvent, WeekStart, WidgetData,
     };
     use crate::permissions::StandardKey;
 
@@ -19832,8 +19837,60 @@ mod schema_fingerprint_tests {
             let mut sorted = variants.to_vec();
             sorted.sort_unstable();
             self.push(&format!("enum({})", sorted.join("|")));
-            let first: StrDeserializer<'_, ShapeError> = variants[0].into_deserializer();
-            visitor.visit_enum(first)
+            visitor.visit_enum(FirstVariant {
+                shape: self,
+                name: variants[0],
+            })
+        }
+    }
+
+    /// The first variant of an enum, whose payload is recorded in the shape.
+    struct FirstVariant<'a> {
+        shape: Shape<'a>,
+        name: &'static str,
+    }
+
+    impl<'de, 'a> EnumAccess<'de> for FirstVariant<'a> {
+        type Error = ShapeError;
+        type Variant = Shape<'a>;
+
+        fn variant_seed<V: DeserializeSeed<'de>>(
+            self,
+            seed: V,
+        ) -> Result<(V::Value, Shape<'a>), ShapeError> {
+            let name: StrDeserializer<'_, ShapeError> = self.name.into_deserializer();
+            Ok((seed.deserialize(name)?, self.shape))
+        }
+    }
+
+    impl<'de> VariantAccess<'de> for Shape<'_> {
+        type Error = ShapeError;
+
+        fn unit_variant(self) -> Result<(), ShapeError> {
+            Ok(())
+        }
+
+        fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+            self,
+            seed: T,
+        ) -> Result<T::Value, ShapeError> {
+            seed.deserialize(self)
+        }
+
+        fn tuple_variant<V: Visitor<'de>>(
+            self,
+            len: usize,
+            visitor: V,
+        ) -> Result<V::Value, ShapeError> {
+            self.deserialize_tuple(len, visitor)
+        }
+
+        fn struct_variant<V: Visitor<'de>>(
+            self,
+            fields: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, ShapeError> {
+            self.deserialize_struct("", fields, visitor)
         }
     }
 
@@ -19983,6 +20040,7 @@ mod schema_fingerprint_tests {
             shape::<ColumnRow>("ColumnRow"),
             shape::<ColumnStage>("ColumnStage"),
             shape::<DashboardRow>("DashboardRow"),
+            shape::<DashboardWidget>("DashboardWidget"),
             shape::<StandardKey>("StandardKey"),
             shape::<DeviceAuthRow>("DeviceAuthRow"),
             shape::<DiskLimits>("DiskLimits"),
@@ -20039,6 +20097,7 @@ mod schema_fingerprint_tests {
             shape::<UserRow>("UserRow"),
             shape::<WebhookEvent>("WebhookEvent"),
             shape::<WebhookRow>("WebhookRow"),
+            shape::<WidgetData>("WidgetData"),
         ];
 
         let mut tables = vec![
