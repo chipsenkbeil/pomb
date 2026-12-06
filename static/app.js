@@ -13375,14 +13375,88 @@
       if (el) el.textContent = msg;
     }
 
+    const COLUMNS = Object.freeze([
+      { key: 'number', label: 'Number' },
+      { key: 'name', label: 'Task' },
+      { key: 'description', label: 'Description' },
+      { key: 'column', label: 'Column' },
+      { key: 'swimlane', label: 'Swimlane' },
+      { key: 'color', label: 'Color' },
+      { key: 'labels', label: 'Labels' },
+      { key: 'members', label: 'Members' },
+      { key: 'timeline_start', label: 'Timeline start' },
+      { key: 'timeline_end', label: 'Timeline end' },
+      { key: 'due_at', label: 'Due date' },
+      { key: 'due_done', label: 'Due done' },
+      { key: 'estimate_hours', label: 'Estimate (h)' },
+      { key: 'points', label: 'Points' },
+      { key: 'size', label: 'Size (pomodori)' },
+      { key: 'total_minutes', label: 'Time spent (min)' },
+      { key: 'pomodori_completed', label: 'Pomodoros' },
+      { key: 'interruptions', label: 'Interruptions' },
+      { key: 'created_at', label: 'Created at' },
+      { key: 'completed_at', label: 'Completed at' },
+      { key: 'column_entered_at', label: 'Added to column at' },
+      { key: 'subtasks', label: 'Subtasks' },
+      { key: 'comments', label: 'Comments' },
+      { key: 'responsible', label: 'Responsible' },
+      { key: 'attachments', label: 'Attachments' },
+      { key: 'relations', label: 'Relations' },
+      { key: 'grouping_date', label: 'Grouping date' },
+      { key: 'url', label: 'Task URL' },
+    ]);
+
+    const CUSTOM_FIELDS = 'fields';
+
+    const FIELD_GROUPS = Object.freeze([
+      { id: 'name', label: 'Name', keys: ['number', 'name'] },
+      { id: 'column', label: 'Column', keys: ['column', 'swimlane', 'column_entered_at'] },
+      { id: 'estimate', label: 'Time estimate', keys: ['estimate_hours', 'points'] },
+      { id: 'description', label: 'Description', keys: ['description'] },
+      { id: 'color', label: 'Color', keys: ['color', 'size'] },
+      { id: 'responsible', label: 'Responsible', keys: ['responsible'] },
+      { id: 'members', label: 'Members', keys: ['members'] },
+      { id: 'spent', label: 'Time spent', keys: ['total_minutes', 'pomodori_completed', 'interruptions'] },
+      { id: 'labels', label: 'Labels', keys: ['labels'] },
+      { id: 'timeline', label: 'Timeline', keys: ['timeline_start', 'timeline_end'] },
+      { id: 'due', label: 'Due dates', keys: ['due_at', 'due_done'] },
+      { id: 'subtasks', label: 'Subtasks', keys: ['subtasks'] },
+      { id: 'comments', label: 'Comments', keys: ['comments'] },
+      { id: 'attachments', label: 'Attachments', keys: ['attachments'] },
+      { id: 'relations', label: 'Relations', keys: ['relations'] },
+      { id: 'grouping', label: 'Grouping date', keys: ['grouping_date'] },
+      { id: 'created', label: 'Created timestamp', keys: ['created_at', 'completed_at'] },
+      { id: 'url', label: 'Task URL', keys: ['url'] },
+      { id: CUSTOM_FIELDS, label: 'Custom fields', keys: [CUSTOM_FIELDS] },
+    ]);
+
+    const groupsFor = (tableFields) => FIELD_GROUPS.filter(
+      (group) => group.id !== CUSTOM_FIELDS || tableFields.length,
+    );
+
+    const keysOf = (ids) => {
+      const keys = [];
+      FIELD_GROUPS.forEach((group) => {
+        if (ids.indexOf(group.id) !== -1) group.keys.forEach((key) => keys.push(key));
+      });
+      return keys;
+    };
+
+    const projectRecord = (record, ids) => {
+      const keys = keysOf(ids);
+      const kept = {};
+      Object.keys(record).forEach((key) => {
+        if (keys.indexOf(key) !== -1) kept[key] = record[key];
+      });
+      return kept;
+    };
+
     // Column set for the tabular formats (Excel/CSV).
-    function exportColumns(tableFields) {
-      return ['Number', 'Task', 'Description', 'Column', 'Swimlane', 'Color', 'Labels',
-        'Members', 'Timeline start', 'Timeline end', 'Due date', 'Due done', 'Estimate (h)',
-        'Points', 'Size (pomodori)',
-        'Time spent (min)', 'Pomodoros', 'Interruptions', 'Created at',
-        'Completed at', 'Added to column at', 'Subtasks', 'Comments']
-        .concat(tableFields.map(function (def) { return def.label; }));
+    function exportColumns(tableFields, ids) {
+      const keys = keysOf(ids);
+      const labels = COLUMNS.filter((c) => keys.indexOf(c.key) !== -1).map((c) => c.label);
+      if (keys.indexOf(CUSTOM_FIELDS) === -1) return labels;
+      return labels.concat(tableFields.map((def) => def.label));
     }
 
     // Table fields are the only custom fields the export carries: one
@@ -13405,6 +13479,13 @@
       var m = {};
       (list || []).forEach(function (e) { m[e.id] = e; });
       return m;
+    }
+
+    function responsibleName(responsible, users) {
+      if (!responsible) return '';
+      if (responsible.kind === 'session') return responsible.name || '';
+      const u = users[responsible.id];
+      return u ? u.username : responsible.id || '';
     }
 
     // Resolve one task row to display strings using the lookup tables.
@@ -13441,6 +13522,14 @@
         column_entered_at: t.column_entered_at || '',
         subtasks: doneSub + '/' + (t.subtasks || []).length,
         comments: String((t.comments || []).length),
+        responsible: responsibleName(t.responsible, lookups.users),
+        attachments: (t.attachments || []).map((a) => a.name).join(', '),
+        relations: (t.links || []).map((l) => {
+          const other = lookups.tasks[l.target_id];
+          return l.kind + ': ' + (other ? other.name : l.target_id);
+        }).join('; '),
+        grouping_date: t.grouping_date || '',
+        url: lookups.origin + lookups.urlTemplate.replace('{id}', t.id),
       };
       if (lookups.tableFields.length) {
         record.fields = {};
@@ -13452,15 +13541,14 @@
       return record;
     }
 
-    function recordToRow(r, tableFields) {
-      return [r.number, r.name, r.description, r.column, r.swimlane, r.color, r.labels,
-        r.members, r.timeline_start, r.timeline_end, r.due_at, r.due_done, r.estimate_hours, r.points, r.size,
-        r.total_minutes, r.pomodori_completed, r.interruptions, r.created_at,
-        r.completed_at, r.column_entered_at, r.subtasks, r.comments]
-        .concat(tableFields.map(function (def) {
-          var rows = r.fields && r.fields[def.key];
-          return rows ? JSON.stringify(rows) : '';
-        }));
+    function recordToRow(r, tableFields, ids) {
+      const keys = keysOf(ids);
+      const cells = COLUMNS.filter((c) => keys.indexOf(c.key) !== -1).map((c) => r[c.key]);
+      if (keys.indexOf(CUSTOM_FIELDS) === -1) return cells;
+      return cells.concat(tableFields.map((def) => {
+        const rows = r.fields && r.fields[def.key];
+        return rows ? JSON.stringify(rows) : '';
+      }));
     }
 
     function download(filename, content, mime) {
@@ -13553,27 +13641,35 @@
         'application/json;charset=utf-8');
     }
 
-    const WIZARD_STEP = Object.freeze({ COLUMNS: 'columns', FILTERS: 'filters' });
+    const WIZARD_STEP = Object.freeze({ COLUMNS: 'columns', FILTERS: 'filters', FIELDS: 'fields' });
+    const WIZARD_ORDER = [WIZARD_STEP.COLUMNS, WIZARD_STEP.FILTERS, WIZARD_STEP.FIELDS];
     const PERIOD_CUSTOM = 'custom';
 
     const createWizard = (defaults) => {
       const wizard = {
         step: WIZARD_STEP.COLUMNS,
         open: false,
-        choices: Object.assign({}, defaults, { columns: (defaults.columns || []).slice() }),
+        choices: Object.assign({}, defaults, {
+          columns: (defaults.columns || []).slice(),
+          fields: (defaults.fields || FIELD_GROUPS.map((group) => group.id)).slice(),
+        }),
         show: () => {
           wizard.step = WIZARD_STEP.COLUMNS;
           wizard.open = true;
         },
         next: () => {
-          if (wizard.step !== WIZARD_STEP.COLUMNS) return '';
-          if (!wizard.choices.columns.length) return 'Pick at least one column.';
-          wizard.step = WIZARD_STEP.FILTERS;
+          if (wizard.step === WIZARD_STEP.COLUMNS && !wizard.choices.columns.length) {
+            return 'Pick at least one column.';
+          }
+          const at = WIZARD_ORDER.indexOf(wizard.step);
+          if (at < WIZARD_ORDER.length - 1) wizard.step = WIZARD_ORDER[at + 1];
           return '';
         },
         previous: () => {
-          wizard.step = WIZARD_STEP.COLUMNS;
+          const at = WIZARD_ORDER.indexOf(wizard.step);
+          if (at > 0) wizard.step = WIZARD_ORDER[at - 1];
         },
+        finish: () => (wizard.choices.fields.length ? '' : 'Pick at least one field.'),
         cancel: () => {
           wizard.open = false;
         },
@@ -13608,20 +13704,25 @@
       });
     };
 
-    const recordsFor = (data, choices, tableFields) => {
+    const recordsFor = (data, choices, tableFields, origin) => {
       const lookups = {
+        origin: origin,
+        urlTemplate: data.task_url_template,
+        tasks: lookupMap(data.tasks),
         tableFields: tableFields,
         columns: lookupMap(data.columns),
         swimlanes: lookupMap(data.swimlanes),
         colors: lookupMap(data.colors),
         users: lookupMap(data.users),
       };
-      return selectTasks(data, choices, new Date()).map((t) => taskRecord(t, lookups));
+      return selectTasks(data, choices, new Date())
+        .map((t) => projectRecord(taskRecord(t, lookups), choices.fields));
     };
 
-    const writeFile = (format, data, records, tableFields) => {
+    const writeFile = (format, data, records, tableFields, ids) => {
       const base = sanitizeFilename(data.board && data.board.name) + '-export';
-      const rowsOf = () => [exportColumns(tableFields)].concat(records.map((r) => recordToRow(r, tableFields)));
+      const rowsOf = () => [exportColumns(tableFields, ids)]
+        .concat(records.map((r) => recordToRow(r, tableFields, ids)));
       if (format === 'excel') {
         downloadExcel(base + '.xls', rowsOf());
       } else if (format === 'csv') {
@@ -13656,11 +13757,14 @@
       };
 
       const columnBoxes = () => qs('ex-columns').querySelectorAll('input[type="checkbox"]');
+      const fieldBoxes = () => qs('ex-fields').querySelectorAll('input[type="checkbox"]');
 
       const readChoices = () => {
         const c = wizard.choices;
         c.columns = [];
         columnBoxes().forEach((box) => { if (box.checked) c.columns.push(box.value); });
+        c.fields = [];
+        fieldBoxes().forEach((box) => { if (box.checked) c.fields.push(box.value); });
         c.period = qs('ex-period').value;
         c.from = qs('ex-from').value;
         c.to = qs('ex-to').value;
@@ -13672,6 +13776,7 @@
       const writeChoices = () => {
         const c = wizard.choices;
         columnBoxes().forEach((box) => { box.checked = c.columns.indexOf(box.value) !== -1; });
+        fieldBoxes().forEach((box) => { box.checked = c.fields.indexOf(box.value) !== -1; });
         qs('ex-period').value = c.period;
         qs('ex-from').value = c.from;
         qs('ex-to').value = c.to;
@@ -13682,40 +13787,47 @@
       };
 
       const render = () => {
-        const filters = wizard.step === WIZARD_STEP.FILTERS;
+        const step = wizard.step;
+        const last = step === WIZARD_STEP.FIELDS;
         qs('ex-wizard').hidden = !wizard.open;
-        qs('ex-step-columns').hidden = filters;
-        qs('ex-step-filters').hidden = !filters;
-        qs('ex-back').hidden = !filters;
-        qs('ex-next').hidden = filters;
-        qs('ex-download').hidden = !filters;
-        qs('ex-title').textContent = 'Export tasks (' + (filters ? 'filters' : 'columns') + ')';
+        qs('ex-step-columns').hidden = step !== WIZARD_STEP.COLUMNS;
+        qs('ex-step-filters').hidden = step !== WIZARD_STEP.FILTERS;
+        qs('ex-step-fields').hidden = !last;
+        qs('ex-back').hidden = step === WIZARD_STEP.COLUMNS;
+        qs('ex-next').hidden = last;
+        qs('ex-download').hidden = !last;
+        qs('ex-title').textContent = 'Export tasks (' + step + ')';
+      };
+
+      const addCheckbox = (list, value, text) => {
+        const label = document.createElement('label');
+        label.className = 'check-label';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = value;
+        label.appendChild(box);
+        label.appendChild(document.createTextNode(' ' + text));
+        list.appendChild(label);
       };
 
       const buildWizard = (loaded) => {
         const data = loaded.data;
         const list = qs('ex-columns');
         const columns = data.columns || [];
-        columns.forEach((col) => {
-          const label = document.createElement('label');
-          label.className = 'check-label';
-          const box = document.createElement('input');
-          box.type = 'checkbox';
-          box.value = col.id;
-          label.appendChild(box);
-          label.appendChild(document.createTextNode(' ' + col.name));
-          list.appendChild(label);
-        });
+        columns.forEach((col) => addCheckbox(list, col.id, col.name));
+        const groups = groupsFor(loaded.tableFields);
+        groups.forEach((group) => addCheckbox(qs('ex-fields'), group.id, group.label));
         ReportBreakdown.fillFilters(data, 'ex-');
         wizard = createWizard({
           columns: columns.map((c) => c.id),
+          fields: groups.map((group) => group.id),
           period: '', from: '', to: '', user: '', color: '', label: '',
         });
         return loaded;
       };
 
-      const setAll = (on) => {
-        columnBoxes().forEach((box) => { box.checked = on; });
+      const setAll = (boxes, on) => {
+        boxes().forEach((box) => { box.checked = on; });
       };
 
       const openWizard = (fmt) => {
@@ -13735,9 +13847,12 @@
 
       const download = () => {
         readChoices();
+        const refusal = wizard.finish();
+        showError(refusal);
+        if (refusal) return;
         loadExportData(boardId).then((loaded) => {
-          const records = recordsFor(loaded.data, wizard.choices, loaded.tableFields);
-          writeFile(format, loaded.data, records, loaded.tableFields);
+          const records = recordsFor(loaded.data, wizard.choices, loaded.tableFields, window.location.origin);
+          writeFile(format, loaded.data, records, loaded.tableFields, wizard.choices.fields);
           wizard.cancel();
           render();
           setStatus('Exported ' + records.length + ' task' + (records.length === 1 ? '' : 's') + '.');
@@ -13747,8 +13862,10 @@
       document.querySelectorAll('[data-export-format]').forEach((btn) => {
         btn.addEventListener('click', () => openWizard(btn.getAttribute('data-export-format')));
       });
-      qs('ex-select-all').addEventListener('click', () => setAll(true));
-      qs('ex-clear-all').addEventListener('click', () => setAll(false));
+      qs('ex-select-all').addEventListener('click', () => setAll(columnBoxes, true));
+      qs('ex-clear-all').addEventListener('click', () => setAll(columnBoxes, false));
+      qs('ex-fields-select-all').addEventListener('click', () => setAll(fieldBoxes, true));
+      qs('ex-fields-clear-all').addEventListener('click', () => setAll(fieldBoxes, false));
       qs('ex-period').addEventListener('change', () => {
         qs('ex-custom').hidden = qs('ex-period').value !== PERIOD_CUSTOM;
       });
@@ -13773,6 +13890,7 @@
 
     return {
       init: init, createWizard: createWizard, selectTasks: selectTasks, recordsFor: recordsFor,
+      projectRecord: projectRecord, FIELD_GROUPS: FIELD_GROUPS, COLUMNS: COLUMNS,
     };
   })();
 

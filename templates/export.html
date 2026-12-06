@@ -4,7 +4,7 @@
 {% block shell_class %} bshell-nonav bshell-report{% endblock %}
 {% block shell_title %}Export{% endblock %}
 {% block shell_body %}
-<p class="settings-hint">Download the tasks on <strong>{{ board_name }}</strong> as a file. A wizard asks which columns and filters to use. The export includes each task's name, description, column, swimlane, color, labels, members, due date, timeline, time estimate, time spent, subtasks, and timestamps.</p>
+<p class="settings-hint">Download the tasks on <strong>{{ board_name }}</strong> as a file. A wizard asks which columns, filters and task information to use. The information you can include covers each task's name, description, column, swimlane, color, responsible, labels, members, due date, timeline, time estimate, time spent, subtasks, comments, attachments, relations, grouping date, timestamps and address.</p>
 <div class="kf-btn-row" role="group" aria-label="Export format">
   <button type="button" class="kf-btn" data-export-format="excel">Excel (.xls)</button>
   <button type="button" class="kf-btn" data-export-format="csv">CSV (.csv)</button>
@@ -45,6 +45,14 @@
         <select id="ex-color"><option value="">Any color</option></select></label>
       <label class="dlg-field"><span>Label</span>
         <select id="ex-label"><option value="">Any label</option></select></label>
+    </div>
+    <div id="ex-step-fields" hidden>
+      <p class="settings-hint">Task information to include</p>
+      <div class="kf-btn-row">
+        <button type="button" class="btn" id="ex-fields-select-all">Select all</button>
+        <button type="button" class="btn" id="ex-fields-clear-all">Clear all</button>
+      </div>
+      <div id="ex-fields"></div>
     </div>
     <div id="ex-error" class="form-error" hidden></div>
     <div class="dlg-actions">

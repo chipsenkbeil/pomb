@@ -21116,6 +21116,8 @@ struct BoardExportData {
     /// The server's clock when the dataset was built, as RFC3339. Reports that end an open
     /// interval at "now" align the browser's clock to it.
     generated_at: String,
+    /// The path that opens a task in the browser, with `{id}` where the task id goes.
+    task_url_template: String,
     tasks: Vec<TaskRow>,
 }
 
@@ -21231,6 +21233,7 @@ fn build_board_export_data(
             })
             .collect(),
         generated_at: rfc3339_of(Utc::now().timestamp()),
+        task_url_template: task_url("{id}"),
         tasks,
     }
 }
@@ -36913,6 +36916,7 @@ mod tests {
         assert_eq!(data.colors[0].label, "1 Pomodoro");
         assert_eq!(data.users[0].username, "chip");
         assert!(data.tasks.is_empty());
+        assert_eq!(data.task_url_template, "/t/{id}");
 
         // The dataset serializes with the keys the Export page consumes
         let v = serde_json::to_value(&data).unwrap();
@@ -36923,6 +36927,7 @@ mod tests {
             "colors",
             "users",
             "generated_at",
+            "task_url_template",
             "tasks",
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
