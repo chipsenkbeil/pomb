@@ -3394,7 +3394,7 @@
   var LINK_PICKER_DEBOUNCE_MS = 150;
   var EPICS_REFRESH_DEBOUNCE_MS = 150;
   var HIDE_DONE_CHILDREN_FOLD = 'children-done';
-  var LinkKind = { CHILD: 'child', PARENT: 'parent' };
+  var LinkKind = { CHILD: 'child', PARENT: 'parent', BLOCKED_BY: 'blocked_by', RELATED: 'related' };
   var linkPicker = { mode: null, onPick: null, timer: null, seq: 0, opener: null, board: null };
 
   function linkError(message) {
@@ -13387,11 +13387,10 @@
       { key: 'timeline_start', label: 'Timeline start' },
       { key: 'timeline_end', label: 'Timeline end' },
       { key: 'due_at', label: 'Due date' },
-      { key: 'due_done', label: 'Due done' },
       { key: 'estimate_hours', label: 'Estimate (h)' },
       { key: 'points', label: 'Points' },
       { key: 'size', label: 'Size (pomodori)' },
-      { key: 'total_minutes', label: 'Time spent (min)' },
+      { key: 'time_spent_hours', label: 'Time spent (h)' },
       { key: 'pomodori_completed', label: 'Pomodoros' },
       { key: 'interruptions', label: 'Interruptions' },
       { key: 'created_at', label: 'Created at' },
@@ -13416,10 +13415,10 @@
       { id: 'color', label: 'Color', keys: ['color', 'size'] },
       { id: 'responsible', label: 'Responsible', keys: ['responsible'] },
       { id: 'members', label: 'Members', keys: ['members'] },
-      { id: 'spent', label: 'Time spent', keys: ['total_minutes', 'pomodori_completed', 'interruptions'] },
+      { id: 'spent', label: 'Time spent', keys: ['time_spent_hours', 'pomodori_completed', 'interruptions'] },
       { id: 'labels', label: 'Labels', keys: ['labels'] },
       { id: 'timeline', label: 'Timeline', keys: ['timeline_start', 'timeline_end'] },
-      { id: 'due', label: 'Due dates', keys: ['due_at', 'due_done'] },
+      { id: 'due', label: 'Due dates', keys: ['due_at'] },
       { id: 'subtasks', label: 'Subtasks', keys: ['subtasks'] },
       { id: 'comments', label: 'Comments', keys: ['comments'] },
       { id: 'attachments', label: 'Attachments', keys: ['attachments'] },
@@ -13488,6 +13487,23 @@
       return u ? u.username : responsible.id || '';
     }
 
+    const RELATION_LABELS = Object.freeze({
+      [LinkKind.BLOCKED_BY]: 'Blocked by',
+      [LinkKind.RELATED]: 'Related to',
+      [LinkKind.PARENT]: 'Parent',
+    });
+
+    const dueText = (t) => {
+      if (!t.due_at) return '';
+      const due = parseDueAt(t.due_at);
+      if (isNaN(due.getTime())) return t.due_at;
+      const two = (n) => String(n).padStart(2, '0');
+      const hour = due.getHours() % 12 || 12;
+      const text = due.getFullYear() + '-' + two(due.getMonth() + 1) + '-' + two(due.getDate()) + ' '
+        + two(hour) + ':' + two(due.getMinutes()) + ' ' + (due.getHours() < 12 ? 'AM' : 'PM');
+      return t.due_done ? text + ' (Done)' : text;
+    };
+
     // Resolve one task row to display strings using the lookup tables.
     function taskRecord(t, lookups) {
       var col = lookups.columns[t.column_id];
@@ -13497,7 +13513,6 @@
         var u = lookups.users[id];
         return u ? u.username : id;
       });
-      var doneSub = (t.subtasks || []).filter(function (s) { return s.done; }).length;
       var record = {
         number: t.number || '',
         name: t.name || '',
@@ -13509,25 +13524,24 @@
         members: members.join(', '),
         timeline_start: t.timeline_start || '',
         timeline_end: t.timeline_end || '',
-        due_at: t.due_at || '',
-        due_done: t.due_done ? 'yes' : '',
+        due_at: dueText(t),
         estimate_hours: t.estimate_hours == null ? '' : String(t.estimate_hours),
         points: t.points == null ? '' : String(t.points),
         size: t.size == null ? '' : String(t.size),
-        total_minutes: String(t.total_minutes || 0),
+        time_spent_hours: String(Math.round((t.total_minutes || 0) / 60 * 100) / 100),
         pomodori_completed: String(t.pomodori_completed || 0),
         interruptions: String(t.interruptions || 0),
         created_at: t.created_at || '',
         completed_at: t.completed_at || '',
         column_entered_at: t.column_entered_at || '',
-        subtasks: doneSub + '/' + (t.subtasks || []).length,
+        subtasks: (t.subtasks || []).map((s) => (s.done ? '[X] ' : '[  ] ') + s.name).join('\n'),
         comments: String((t.comments || []).length),
         responsible: responsibleName(t.responsible, lookups.users),
         attachments: (t.attachments || []).map((a) => a.name).join(', '),
         relations: (t.links || []).map((l) => {
           const other = lookups.tasks[l.target_id];
-          return l.kind + ': ' + (other ? other.name : l.target_id);
-        }).join('; '),
+          return (RELATION_LABELS[l.kind] || l.kind) + ' ' + (other ? other.name : l.target_id);
+        }).join('\n'),
         grouping_date: t.grouping_date || '',
         url: lookups.origin + lookups.urlTemplate.replace('{id}', t.id),
       };
@@ -13575,7 +13589,9 @@
       rows.forEach(function (r) {
         html += '<tr>';
         r.forEach(function (c) {
-          html += '<td>' + escapeHtml(String(c == null ? '' : c)) + '</td>';
+          html += '<td>' + escapeHtml(String(c == null ? '' : c))
+            .replace(/ {2}/g, ' &nbsp;')
+            .replace(/\n/g, '<br style="mso-data-placement:same-cell">') + '</td>';
         });
         html += '</tr>';
       });
@@ -14029,7 +14045,7 @@
 
     return {
       init: init, createWizard: createWizard, selectTasks: selectTasks, recordsFor: recordsFor,
-      projectRecord: projectRecord, FIELD_GROUPS: FIELD_GROUPS, COLUMNS: COLUMNS,
+      projectRecord: projectRecord, recordToRow: recordToRow, FIELD_GROUPS: FIELD_GROUPS, COLUMNS: COLUMNS,
       templateChoices: templateChoices, applyTemplate: applyTemplate, loadTemplates: loadTemplates,
       saveTemplate: saveTemplate, renameTemplate: renameTemplate, deleteTemplate: deleteTemplate,
     };

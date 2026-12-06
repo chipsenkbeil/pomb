@@ -1,9 +1,9 @@
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const block = (start) => {
+const block = (start, close = '\n  })();') => {
   const from = src.indexOf(start);
   if (from < 0) throw new Error(start + ' not found');
-  const to = src.indexOf('\n  })();', from) + '\n  })();'.length;
+  const to = src.indexOf(close, from) + close.length;
   return src.slice(from, to);
 };
 
@@ -95,6 +95,8 @@ const apiJson = (path, method, data) => {
 };
 
 const { ReportLanes, isoDate } = require('../../static/pure.js');
+eval(block('  var LinkKind = ').replace(/\n[\s\S]*/, ''));
+eval(block('  function parseDueAt(s) {', '\n  }'));
 eval(block('  var ExportPage = (function () {'));
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var BoardHistoryPage = (function () {'));
@@ -168,15 +170,15 @@ const rich = ExportPage.recordsFor(dataset, choose({ columns: ['todo', 'doing'] 
 check('a member is responsible by name and a session by its own name', rich.map((r) => r.responsible), ['ann', 'agent-1']);
 check('attachments join their file names', [rich[0].attachments, rich[1].attachments], ['a.png, b.pdf', '']);
 check('relations name the other task, or its id when it is not on the board',
-  [rich[0].relations, rich[1].relations], ['blocked_by: Build; related: gone-9', '']);
+  [rich[0].relations, rich[1].relations], ['Blocked by Build\nRelated to gone-9', '']);
 check('the grouping date and the task address come through',
   [rich[0].grouping_date, rich[1].grouping_date, rich[0].url], ['2026-06-01', '', 'https://pomb.test/open/t1']);
 check('a task with no responsible actor has an empty one',
   ExportPage.recordsFor(dataset, choose({ columns: ['done'] }), [], '').map((r) => r.responsible), ['', '', '']);
 
-const sample = { number: 'A-1', name: 'Plan', column: 'To do', total_minutes: '9', pomodori_completed: '1', fields: { t: [] }, url: 'u' };
+const sample = { number: 'A-1', name: 'Plan', column: 'To do', time_spent_hours: '9', pomodori_completed: '1', fields: { t: [] }, url: 'u' };
 check('projectRecord keeps the keys of the chosen groups in record order',
-  Object.keys(ExportPage.projectRecord(sample, ['spent', 'name'])), ['number', 'name', 'total_minutes', 'pomodori_completed']);
+  Object.keys(ExportPage.projectRecord(sample, ['spent', 'name'])), ['number', 'name', 'time_spent_hours', 'pomodori_completed']);
 check('projectRecord keeps custom fields only for the custom group',
   [Object.keys(ExportPage.projectRecord(sample, ['fields'])), Object.keys(ExportPage.projectRecord(sample, ['url']))], [['fields'], ['url']]);
 check('projectRecord with no group keeps nothing', ExportPage.projectRecord(sample, []), {});
@@ -440,16 +442,16 @@ const runFormat = async (format, columns, label, fields) => {
   check('download after a field is ticked saves the file and clears the message', [saved.length, el('ex-error').hidden], [1, true]);
 
   const chosen = ['name', 'spent'];
-  const keys = ['number', 'name', 'total_minutes', 'pomodori_completed', 'interruptions'];
-  const labels = ['Number', 'Task', 'Time spent (min)', 'Pomodoros', 'Interruptions'];
+  const keys = ['number', 'name', 'time_spent_hours', 'pomodori_completed', 'interruptions'];
+  const labels = ['Number', 'Task', 'Time spent (h)', 'Pomodoros', 'Interruptions'];
   const only = {};
   for (const format of ['excel', 'csv', 'xml', 'json']) only[format] = (await runFormat(format, ALL, '', chosen))[0].text;
   check('json holds only the chosen fields', JSON.parse(only.json).tasks.map((t) => Object.keys(t)), [keys, keys, keys, keys, keys]);
   const csvLines = only.csv.replace(/^﻿/, '').split('\r\n');
-  check('csv holds only the chosen fields', [csvLines[0].split(','), csvLines[1].split(',')], [labels, ['A-1', 'Plan', '90', '3', '1']]);
+  check('csv holds only the chosen fields', [csvLines[0].split(','), csvLines[1].split(',')], [labels, ['A-1', 'Plan', '1.5', '3', '1']]);
   const cells = (row) => (row.match(/<td>[^<]*<\/td>/g) || []).map((m) => m.replace(/<\/?td>/g, ''));
   const excelRows = only.excel.match(/<tr>.*?<\/tr>/g);
-  check('excel holds only the chosen fields', [cells(excelRows[0]), cells(excelRows[1])], [labels, ['A-1', 'Plan', '90', '3', '1']]);
+  check('excel holds only the chosen fields', [cells(excelRows[0]), cells(excelRows[1])], [labels, ['A-1', 'Plan', '1.5', '3', '1']]);
   check('xml holds only the chosen fields',
     only.xml.match(/<task>[\s\S]*?<\/task>/)[0].match(/<(\w+)>/g).slice(1).map((m) => m.replace(/[<>]/g, '')), keys);
 
@@ -458,7 +460,30 @@ const runFormat = async (format, columns, label, fields) => {
   const people = JSON.parse((await runFormat('json', ['todo', 'doing'], '', ['responsible', 'relations', 'attachments', 'grouping']))[0].text).tasks;
   check('the new groups reach the file',
     people.map((t) => [t.responsible, t.relations, t.attachments, t.grouping_date]),
-    [['ann', 'blocked_by: Build; related: gone-9', 'a.png, b.pdf', '2026-06-01'], ['agent-1', '', '', '']]);
+    [['ann', 'Blocked by Build\nRelated to gone-9', 'a.png, b.pdf', '2026-06-01'], ['agent-1', '', '', '']]);
+
+  dataset.tasks[0].subtasks = [{ name: 'Write', done: true }, { name: 'Test', done: false }];
+  dataset.tasks[0].due_at = new Date(2026, 9, 30, 17, 0, 0).toISOString();
+  dataset.tasks[0].due_done = true;
+  const multi = ['subtasks', 'relations', 'spent', 'due'];
+  const wire = {};
+  for (const format of ['excel', 'csv', 'xml', 'json']) wire[format] = (await runFormat(format, ['todo'], '', multi))[0].text;
+  const subtasksCell = '[X] Write\n[  ] Test';
+  const br = '<br style="mso-data-placement:same-cell">';
+  const dueCell ='2026-10-30 05:00 PM (Done)';
+  check('formats_agree: json carries the multi-line, hours and due values',
+    JSON.parse(wire.json).tasks.map((t) => [t.subtasks, t.relations, t.time_spent_hours, t.due_at]),
+    [[subtasksCell, 'Blocked by Build\nRelated to gone-9', '1.5', dueCell]]);
+  check('formats_agree: csv quotes the multi-line cells',
+    wire.csv.split('\r\n')[1], dueCell + ',1.5,3,1,"[X] Write\n[  ] Test","Blocked by Build\nRelated to gone-9"');
+  check('formats_agree: excel breaks the lines inside the cell',
+    wire.excel.match(/<tr>.*?<\/tr>/gs)[1],
+    '<tr><td>' + dueCell + '</td><td>1.5</td><td>3</td><td>1</td><td>[X] Write' + br + '[ &nbsp;] Test</td><td>Blocked by Build' + br
+      + 'Related to gone-9</td></tr>');
+  check('formats_agree: xml carries the same values',
+    [wire.xml.includes('<subtasks>' + subtasksCell + '</subtasks>'), wire.xml.includes('<time_spent_hours>1.5</time_spent_hours>'),
+      wire.xml.includes('<due_at>' + dueCell + '</due_at>')], [true, true, true]);
+  dataset.tasks = baseTasks();
 
   fieldDefs = [{ kind: 'table', key: 'k', label: 'Specs' }, { kind: 'text', key: 'x', label: 'Other' }];
   dataset.tasks = baseTasks();
