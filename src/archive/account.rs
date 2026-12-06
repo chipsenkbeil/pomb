@@ -41,10 +41,10 @@ pub(crate) struct TemplateInfo {
 /// An account's `account.json`: its handle and role, its settings, its saved templates and the
 /// time entries it logged on no task.
 ///
-/// The settings leave out `favorite_boards`, and each saved time spent report drops its
-/// `spent-board` and `spent-color` filters, which name board ids and colors that mean nothing
-/// after an import. Every other settings key stays as stored. The file holds no token,
-/// passkey, session or recovery code, and no hash of one.
+/// The settings leave out `favorite_boards` and `remembered_filters`, and each saved time spent
+/// report drops its `spent-board` and `spent-color` filters, which name board ids and colors that
+/// mean nothing after an import. Every other settings key stays as stored. The file holds no
+/// token, passkey, session or recovery code, and no hash of one.
 #[derive(Serialize)]
 pub struct AccountDocument {
     /// Always [`ACCOUNT_FORMAT`].
@@ -77,6 +77,7 @@ fn portable_settings(mut settings: Settings) -> Result<Value, ArchiveError> {
         .map_err(|error| ArchiveError::new(format!("settings: {error}")))?;
     if let Value::Object(map) = &mut json {
         map.remove("favorite_boards");
+        map.remove("remembered_filters");
     }
     Ok(json)
 }
@@ -193,6 +194,9 @@ mod tests {
         settings.full_name = "Chip".to_string();
         settings.dark = true;
         settings.favorite_boards = vec![board.clone()];
+        settings
+            .remembered_filters
+            .insert(board.clone(), "{\"user\":\"all\"}".to_string());
         settings.break_activities = vec![BreakActivity {
             id: "walk".to_string(),
             name: "Walk".to_string(),
@@ -266,6 +270,7 @@ mod tests {
         assert_eq!(doc["settings"]["full_name"], "Chip");
         assert_eq!(doc["settings"]["dark"], true);
         assert!(doc["settings"].get("favorite_boards").is_none());
+        assert!(doc["settings"].get("remembered_filters").is_none());
         let bookmark = &doc["settings"]["spent_bookmarks"][0];
         assert_eq!(bookmark["name"], "Weekly");
         assert_eq!(bookmark["filters"], json!({"spent-period": "week"}));

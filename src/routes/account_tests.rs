@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 
 use axum::Router;
@@ -1399,6 +1399,9 @@ async fn account_import_should_restore_settings_templates_and_time() {
     fx.db
         .update_settings_with(&ann, |settings| {
             settings.favorite_boards = vec![ann_board.clone()];
+            settings
+                .remembered_filters
+                .insert(ann_board.clone(), "{\"user\":\"timer\"}".to_string());
         })
         .expect("favorites");
     let avatar = call(
@@ -1447,7 +1450,12 @@ async fn account_import_should_restore_settings_templates_and_time() {
     assert_eq!(settings.full_name, "Admin Person");
     assert!(settings.dark);
     assert_eq!(settings.break_activities[0].id, "walk");
-    assert_eq!(settings.favorite_boards, vec![ann_board]);
+    assert_eq!(settings.favorite_boards, vec![ann_board.clone()]);
+    assert_eq!(
+        settings.remembered_filters,
+        BTreeMap::from([(ann_board, "{\"user\":\"timer\"}".to_string())]),
+        "the import keeps the filters she remembered"
+    );
     assert_eq!(settings.avatar.text, "AN");
     assert_eq!(settings.spent_bookmarks.len(), 1);
     assert_eq!(
@@ -1575,7 +1583,7 @@ async fn account_import_should_refuse_a_foreign_document() {
     let file = seeded_export(&fx).await;
     let before = fx.db.settings(&ann).expect("settings");
     type Spoil = fn(&mut Value);
-    let cases: [(&str, Spoil); 13] = [
+    let cases: [(&str, Spoil); 14] = [
         ("a board archive", |file| {
             file["format"] = json!("pomb-board-archive")
         }),
@@ -1600,6 +1608,10 @@ async fn account_import_should_refuse_a_foreign_document() {
         }),
         ("pinned favorite boards", |file| {
             file["settings"]["favorite_boards"] = json!(["somebody-elses-board"]);
+        }),
+        ("remembered filters of another instance", |file| {
+            file["settings"]["remembered_filters"] =
+                json!({"somebody-elses-board": "{\"user\":\"all\"}"});
         }),
         ("a ticking mode no one has", |file| {
             file["settings"]["ticking_mode"] = json!("loud")

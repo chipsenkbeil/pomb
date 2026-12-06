@@ -132,12 +132,13 @@ impl Db {
             .context("Failed to check that the account is not stranded")?;
         let owner = account.as_str();
 
-        // Settings never take a favorite board or an avatar from the file
+        // Settings never take a favorite board, a remembered filter or an avatar from the file
         let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, owner)
             .context("Failed to read the stored settings")?;
         let held = settings_or_default(stored.clone());
         let mut settings = import.settings;
         settings.favorite_boards = held.favorite_boards;
+        settings.remembered_filters = held.remembered_filters;
         settings.avatar = held.avatar;
         settings
             .check_caps(stored.as_ref())

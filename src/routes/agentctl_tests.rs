@@ -13553,6 +13553,166 @@ async fn a_restricted_token_should_keep_favourites_it_cannot_see() {
 }
 
 #[tokio::test]
+async fn remembered_filter_should_follow_its_own_board() {
+    let (_dir, fx) = fixture();
+    let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let other = board["id"].as_str().expect("board id").to_string();
+    let put = |board_id: &str, filter: Value| {
+        let update = json!({"board_id": board_id, "filter": filter});
+        json!({"remembered_filter": update})
+    };
+    let remembered = |settings: &Value| settings["remembered_filters"].clone();
+    let own_state = json!({"user": "timer"}).to_string();
+    let other_state = json!({"color": "red"}).to_string();
+
+    // Remember a filter on each board
+    let (status, saved) = call(
+        &fx,
+        "PUT",
+        "/api/settings",
+        Some(put(&fx.board_id, json!(own_state))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, saved) = call(
+        &fx,
+        "PUT",
+        "/api/settings",
+        Some(put(&other, json!(other_state))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        remembered(&saved),
+        json!({fx.board_id.clone(): own_state, other.clone(): other_state})
+    );
+
+    // Each board page prints only its own state
+    let own_page = format!("/b/{}", fx.board_id);
+    let (_, html) = request(&fx, As::Admin, "GET", &own_page, None, false).await;
+    assert!(
+        html.contains("data-remembered=\"{&quot;user&quot;:&quot;timer&quot;}\""),
+        "the board prints its own state"
+    );
+    assert!(!html.contains("&quot;color&quot;"), "not the other board's");
+    let other_page = format!("/b/{other}");
+    let (_, html) = request(&fx, As::Admin, "GET", &other_page, None, false).await;
+    assert!(html.contains("data-remembered=\"{&quot;color&quot;:&quot;red&quot;}\""));
+
+    // Forgetting one board keeps the other
+    let (_, forgotten) = call(
+        &fx,
+        "PUT",
+        "/api/settings",
+        Some(put(&fx.board_id, Value::Null)),
+    )
+    .await;
+    assert_eq!(
+        remembered(&forgotten),
+        json!({other.clone(): other_state}),
+        "forgetting one board keeps the other"
+    );
+
+    // Refuse a board that is not there and a state that is not a small JSON object
+    let (status, missing) = call(
+        &fx,
+        "PUT",
+        "/api/settings",
+        Some(put("no-such-board", json!(own_state))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    let too_long = json!({"user": "x".repeat(5000)}).to_string();
+    for bad in [json!("not json"), json!("[1]"), json!(too_long)] {
+        let (status, refused) =
+            call(&fx, "PUT", "/api/settings", Some(put(&fx.board_id, bad))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let (_, kept) = call(&fx, "GET", "/api/settings", None).await;
+    assert_eq!(remembered(&kept), json!({other.clone(): other_state}));
+
+    // A token limited to one board neither reads nor sets the other board's state
+    let (mut record, limited) =
+        new_api_token_record(&fx.user_id, "limited", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = |body: Option<Value>| {
+        let limited = limited.clone();
+        let fx = &fx;
+        async move {
+            let method = if body.is_some() { "PUT" } else { "GET" };
+            let (status, text) = request(
+                fx,
+                As::Bearer(&limited),
+                method,
+                "/api/settings",
+                body,
+                true,
+            )
+            .await;
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+            )
+        }
+    };
+    let (status, read) = bearer(None).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(
+        remembered(&read),
+        json!({}),
+        "the token cannot read the other board's state"
+    );
+    let (status, refused) = bearer(Some(put(&other, json!(own_state)))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = bearer(Some(put(&other, Value::Null))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, saved) = bearer(Some(put(&fx.board_id, json!(own_state)))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(remembered(&saved), json!({fx.board_id.clone(): own_state}));
+    let (_, owner) = call(&fx, "GET", "/api/settings", None).await;
+    assert_eq!(
+        remembered(&owner),
+        json!({fx.board_id.clone(): own_state, other.clone(): other_state}),
+        "the other board's state is untouched by the token"
+    );
+}
+
+#[tokio::test]
+async fn remembered_filter_should_reach_a_joined_board_and_hide_it_from_a_token_without_it() {
+    let (_dir, fx) = fixture();
+    let host = fx.db.create_user("host").expect("user");
+    let joined = fx.db.create_board(&host, "Joined").expect("board");
+    fx.db
+        .set_board_member(&joined, "admin", BoardRole::Viewer)
+        .expect("join");
+    let state = json!({"user": "timer"}).to_string();
+    let update = json!({"remembered_filter": {"board_id": joined, "filter": state}});
+
+    // A viewer of a shared board remembers a filter there
+    let (status, saved) = call(&fx, "PUT", "/api/settings", Some(update)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["remembered_filters"], json!({joined.clone(): state}));
+
+    // A token that holds only the account's own board cannot see it
+    let (mut record, limited) =
+        new_api_token_record(&fx.user_id, "limited", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let (status, text) = request(
+        &fx,
+        As::Bearer(&limited),
+        "GET",
+        "/api/settings",
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(!text.contains(&joined), "{text}");
+}
+
+#[tokio::test]
 async fn a_restricted_token_should_not_read_the_board_a_task_was_binned_and_restored_on() {
     let (_dir, fx) = fixture();
     let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;

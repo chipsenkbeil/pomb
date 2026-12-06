@@ -77,12 +77,12 @@ function funnel(id, row) {
   };
 }
 
-function load(sessionStorage, localStorage) {
+function load(sessionStorage, account) {
   var cards = [card('1', 'e1'), card('2', 'e2'), card('3', null), card('4', 'e1')];
   var rows = [{ classList: classes() }, { classList: classes() }];
   var funnels = [funnel('e1', rows[0]), funnel('e2', rows[1])];
   var btn = { classList: classes(), addEventListener: function () {} };
-  var panel = { hidden: true, listeners: {}, addEventListener: function (t, fn) { panel.listeners[t] = fn; } };
+  var panel = { hidden: true, dataset: { remembered: account.getItem('b1') || '' }, listeners: {}, addEventListener: function (t, fn) { panel.listeners[t] = fn; } };
   var epicsPanel = { hidden: false };
   var els = {
     'f-user': select('all'),
@@ -104,8 +104,13 @@ function load(sessionStorage, localStorage) {
     },
     createElement: node,
   };
-  var window = { sessionStorage: sessionStorage, localStorage: localStorage, addEventListener: function () {} };
+  var window = { sessionStorage: sessionStorage, addEventListener: function () {} };
   var boardId = function () { return 'b1'; };
+  const api = (path, method, body) => {
+    const sent = body.remembered_filter;
+    if (sent.filter) account.setItem(sent.board_id, sent.filter); else account.removeItem(sent.board_id);
+    return Promise.resolve({ ok: true });
+  };
   var chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
   chrome.syncLegendFilter = function () {};
   chrome.loadFilterLabels = function () {};

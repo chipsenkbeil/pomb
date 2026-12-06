@@ -410,6 +410,11 @@ fn read_settings(map: Map<String, Value>) -> Result<Settings, ImportError> {
             "the settings pin favorite boards, which are boards of another instance",
         ));
     }
+    if !settings.remembered_filters.is_empty() {
+        return Err(ImportError::invalid(
+            "the settings remember filters, which belong to boards of another instance",
+        ));
+    }
 
     // The timer, the sounds and the hints must hold what the settings page offers
     for (minutes, what) in [

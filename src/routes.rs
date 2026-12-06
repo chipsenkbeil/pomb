@@ -5735,6 +5735,8 @@ struct BoardTemplate {
     /// The choices of the Owner filter: the signed-in account, the other members, each agent
     /// role and No owner.
     owner_choices: Vec<OwnerChoice>,
+    /// The filter state the account remembers for this board, as JSON, or empty.
+    remembered_filter: String,
 }
 
 /// Names the owners a board's cards can have, by the key its Owner filter matches.
@@ -6922,7 +6924,13 @@ fn board_template(
         .filter_map(|task| task.owner_key.strip_prefix(OwnerKeys::AGENT))
         .collect();
     let owner_choices = owner_choices(db, &board, &members, &agents)?;
+    let remembered_filter = profile
+        .remembered_filters
+        .get(&board_id)
+        .cloned()
+        .unwrap_or_default();
     Ok(BoardTemplate {
+        remembered_filter,
         board_id: board.row().id.clone(),
         board_name: board.row().name.clone(),
         prune_warning: notice.map(PruneWarning::from),
@@ -29075,8 +29083,9 @@ async fn account_archive(
 /// answers how many settings keys, saved templates and time entries it restored. The body is the
 /// JSON file itself, at most 32 MiB.
 ///
-/// The settings in the file replace yours, and the favorite boards and the avatar stay as they
-/// are. A file that pins favorite boards is refused. Each saved time spent report loses its
+/// The settings in the file replace yours, and the favorite boards, the remembered board filters
+/// and the avatar stay as they are. A file that pins favorite boards or holds remembered board
+/// filters is refused. Each saved time spent report loses its
 /// `spent-board` and `spent-color` filters. Each template is saved as a new one, so importing a
 /// file twice saves its templates twice, and the members and the responsible actors of a
 /// template's tasks are left out. Each time entry is logged on no task, as new, by your handle.
@@ -29140,17 +29149,39 @@ fn without_hidden_favorites(account: &AccountDb, settings: Settings) -> Result<S
     Ok(retain_visible_favorites(settings, &hidden))
 }
 
-/// Returns the favourite boards of `settings` outside the token's set.
+/// Returns the favourite boards of `settings` outside the token's set, and the boards with a
+/// remembered filter that a token holding a set cannot reach, whether the account owns or joined
+/// them.
 fn hidden_favorites(account: &AccountDb, settings: &Settings) -> Result<Vec<String>, AppError> {
-    account
+    let mut hidden = account
         .boards_outside_set(&settings.favorite_boards)
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    if account.restricted() && !settings.remembered_filters.is_empty() {
+        let reachable: HashSet<String> = account
+            .list_reachable_boards()
+            .map_err(AppError::from)?
+            .into_iter()
+            .map(|(board, _)| board.id)
+            .collect();
+        hidden.extend(
+            settings
+                .remembered_filters
+                .keys()
+                .filter(|id| !reachable.contains(*id))
+                .cloned(),
+        );
+    }
+    Ok(hidden)
 }
 
-/// Returns `settings` without the favourite boards in `hidden`.
+/// Returns `settings` without the favourite boards and remembered filters of the boards in
+/// `hidden`.
 #[must_use]
 fn retain_visible_favorites(mut settings: Settings, hidden: &[String]) -> Settings {
     settings.favorite_boards.retain(|id| !hidden.contains(id));
+    settings
+        .remembered_filters
+        .retain(|id, _| !hidden.contains(id));
     settings
 }
 
@@ -29238,6 +29269,20 @@ struct SettingsUpdate {
     large_names: Option<bool>,
     /// Whether the calendar shows repeating tasks on every day they recur.
     calendar_show_repeats: Option<bool>,
+    /// The filter one board remembers for the account, set or forgotten by board id. A board the
+    /// account neither owns nor joined is refused with 404, and one outside a token's boards with
+    /// 403. A state that is not a JSON object or is past 4 KiB, or a 51st board, is refused with
+    /// 400. A token that holds every board may forget the filter of a board that is gone.
+    remembered_filter: Option<RememberedFilter>,
+}
+
+/// The filter state one board remembers for the account.
+#[derive(Debug, Deserialize, ToSchema)]
+struct RememberedFilter {
+    /// The board the state belongs to.
+    board_id: String,
+    /// The filter panel's state as a JSON object, or null to forget it.
+    filter: Option<String>,
 }
 
 /// An avatar of text on colours.
@@ -29263,8 +29308,10 @@ struct TextAvatar {
     request_body = SettingsUpdate,
     responses(
         (status = 200, description = "Updated app settings", body = Settings),
-        (status = 400, description = "Invalid value"),
+        (status = 400, description = "Invalid value, including a remembered filter that is not a JSON object, is past 4 KiB, or would be the 51st board's"),
         (status = 401, description = "Missing or invalid credentials"),
+        (status = 403, description = "`permission_denied`: the board of a remembered filter is outside the token's boards"),
+        (status = 404, description = "The board of a remembered filter does not exist, or the account neither owns nor joined it"),
     ),
 )]
 async fn api_update_settings(
@@ -29487,6 +29534,33 @@ fn apply_settings_patch(
     }
     if let Some(repeats) = patch.calendar_show_repeats {
         settings.calendar_show_repeats = repeats;
+    }
+    if let Some(update) = patch.remembered_filter {
+        if (update.filter.is_some() || account.restricted())
+            && account
+                .clone()
+                .needing(BoardRole::Viewer)
+                .board(&update.board_id)
+                .map_err(AppError::from)?
+                .is_none()
+        {
+            return Err(AppError::not_found("board not found"));
+        }
+        match update.filter {
+            Some(state) => {
+                if !serde_json::from_str::<serde_json::Value>(&state)
+                    .is_ok_and(|value| value.is_object())
+                {
+                    return Err(AppError::bad_request(
+                        "remembered_filter.filter must be a JSON object",
+                    ));
+                }
+                settings.remembered_filters.insert(update.board_id, state);
+            }
+            None => {
+                settings.remembered_filters.remove(&update.board_id);
+            }
+        }
     }
     if let Some(show) = patch.show_tips {
         settings.show_tips = show;
@@ -37799,6 +37873,7 @@ mod tests {
             role,
             filter_fields: Vec::new(),
             owner_choices: Vec::new(),
+            remembered_filter: String::new(),
         }
         .render()
         .expect("render board");

@@ -20593,18 +20593,22 @@
         fold: this.panelFoldMode(),
       });
       try { window.sessionStorage.setItem(this.sessionFilterKey(), state); } catch (e) {}
-      try {
-        if (remember && remember.checked) {
-          window.localStorage.setItem('pomb-filter', state);
-        } else {
-          window.localStorage.removeItem('pomb-filter');
-        }
-      } catch (e) { /* storage unavailable */ }
+      const panel = document.getElementById('filter-panel');
+      const held = panel && panel.dataset ? panel.dataset.remembered || '' : '';
+      const wanted = remember && remember.checked ? state : '';
+      if (wanted === held) return;
+      const refused = () => toast('The filter was not remembered', 'Try changing it again.');
+      api('/api/settings', 'PUT', {
+        remembered_filter: { board_id: boardId(), filter: wanted || null },
+      }).then((res) => {
+        if (!res.ok) return refused();
+        if (panel && panel.dataset) panel.dataset.remembered = wanted;
+      }, refused);
     },
     restoreFilter: function () {
-      var raw = null;
+      const panel = document.getElementById('filter-panel');
+      const raw = panel && panel.dataset ? panel.dataset.remembered || null : null;
       var kept = null;
-      try { raw = window.localStorage.getItem('pomb-filter'); } catch (e) { /* ignore */ }
       try { kept = window.sessionStorage.getItem(this.sessionFilterKey()); } catch (e) {}
       if (!raw && !kept) return;
       try {

@@ -28,7 +28,7 @@ function store() {
   };
 }
 
-function load(sessionStorage, localStorage) {
+function load(sessionStorage, account) {
   let cards = [card('e1', 'epic'), card('e2', 'epic'), card('1', '', 'e1'), card('2', '', 'e2'), card('3', '')];
   let els = {
     'f-user': select('all'),
@@ -41,7 +41,7 @@ function load(sessionStorage, localStorage) {
     'filter-btn': { classList: { toggle: function () {} } },
     'filter-reset': { hidden: true },
     'filter-reset-panel': { hidden: true },
-    'filter-panel': { hidden: true },
+    'filter-panel': { hidden: true, dataset: { remembered: account.getItem('b1') || '' } },
   };
   let document = {
     getElementById: function (id) { return els[id] || null; },
@@ -49,8 +49,13 @@ function load(sessionStorage, localStorage) {
     querySelector: function () { return null; },
     querySelectorAll: function (sel) { return sel === '.task-card' ? cards : []; },
   };
-  let window = { sessionStorage: sessionStorage, localStorage: localStorage };
+  let window = { sessionStorage: sessionStorage };
   let boardId = function () { return 'b1'; };
+  const api = (path, method, body) => {
+    const sent = body.remembered_filter;
+    if (sent.filter) account.setItem(sent.board_id, sent.filter); else account.removeItem(sent.board_id);
+    return Promise.resolve({ ok: true });
+  };
   let preamble = 'let cssEscape = function (s) { return s; }; let cardEstimateMinutes = function () { return 0; };' +
     'let setSumBadge = function () {}; let syncWarningLine = function () {}; let toast = function () {};';
   let chrome = eval('(function () {' + preamble + src.slice(start, end) + '\n return BoardChrome; })()');

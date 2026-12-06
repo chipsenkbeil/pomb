@@ -385,6 +385,10 @@ impl TextCap {
     pub const MEMBERS: Self = Self::items("member_ids", 50);
     /// The role label an owner grab sends.
     pub const OWNER_ROLE: Self = Self::chars("role", 40);
+    /// The filter state one board remembers, as JSON, in the account settings.
+    pub const REMEMBERED_FILTER: Self = Self::bytes("remembered_filter.filter", 4 * 1024);
+    /// Most boards that remember a filter, in the account settings.
+    pub const REMEMBERED_FILTERS: Self = Self::items("remembered_filters", 50);
     /// The name of the agent session a task is the responsibility of.
     pub const RESPONSIBLE_SESSION: Self = Self::chars("responsible.name", 200);
     /// The change a reviewer suggests with a seat verdict.
@@ -5571,6 +5575,10 @@ pub struct Settings {
     /// Whether the calendar shows repeating tasks on every day they recur.
     #[serde(default = "default_true")]
     pub calendar_show_repeats: bool,
+    /// The board filter each board remembers for the account, by board id, as the JSON the filter
+    /// panel saves. Empty for rows written before the field existed.
+    #[serde(default)]
+    pub remembered_filters: BTreeMap<String, String>,
 }
 
 tokio::task_local! {
@@ -5756,6 +5764,16 @@ impl Settings {
                 TextCap::FOLDED_GROUP.check(group)?;
             }
         }
+        let held_filters = before.map(|held| &held.remembered_filters);
+        if self.remembered_filters.len() > held_filters.map_or(0, BTreeMap::len) {
+            TextCap::REMEMBERED_FILTERS
+                .check_count(&self.remembered_filters.keys().collect::<Vec<_>>())?;
+        }
+        for (board, state) in &self.remembered_filters {
+            if held_filters.and_then(|held| held.get(board)) != Some(state) {
+                TextCap::REMEMBERED_FILTER.check(state)?;
+            }
+        }
         let held_bookmarks = before.map_or(&[][..], |held| held.spent_bookmarks.as_slice());
         if self.spent_bookmarks.len() > held_bookmarks.len() {
             TextCap::SPENT_BOOKMARKS.check_count(&self.spent_bookmarks)?;
@@ -5865,6 +5883,7 @@ impl Default for Settings {
             dark: false,
             large_names: false,
             calendar_show_repeats: true,
+            remembered_filters: BTreeMap::new(),
             interrupt_reasons: vec![
                 "Boss interrupted",
                 "Colleague interrupted",
@@ -6877,6 +6896,53 @@ mod responsible_tests {
         );
         row.member_ids = members(50);
         assert_eq!(row.check_caps(None), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod settings_cap_tests {
+    use super::*;
+
+    fn remembering(boards: usize, state: &str) -> Settings {
+        Settings {
+            remembered_filters: (0..boards)
+                .map(|n| (format!("board-{n}"), state.to_string()))
+                .collect(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn remembered_filters_should_hold_50_boards_and_refuse_a_51st() {
+        assert_eq!(remembering(50, "{}").check_caps(None), Ok(()));
+        assert_eq!(
+            remembering(51, "{}").check_caps(None),
+            Err(TooLong {
+                field: "remembered_filters",
+                cap: Cap::Items(50),
+            })
+        );
+    }
+
+    #[test]
+    fn remembered_filters_should_hold_4_kib_a_state_and_refuse_a_byte_more() {
+        assert_eq!(
+            remembering(1, &"x".repeat(4 * 1024)).check_caps(None),
+            Ok(())
+        );
+        assert_eq!(
+            remembering(1, &"x".repeat(4 * 1024 + 1)).check_caps(None),
+            Err(TooLong {
+                field: "remembered_filter.filter",
+                cap: Cap::Bytes(4 * 1024),
+            })
+        );
+    }
+
+    #[test]
+    fn remembered_filters_should_let_a_row_past_the_caps_be_saved_unchanged() {
+        let held = remembering(51, &"x".repeat(4 * 1024 + 1));
+        assert_eq!(held.check_caps(Some(&held)), Ok(()));
     }
 }
 
