@@ -9140,6 +9140,30 @@ body.dark .task-modal .tm-child-done .tm-child-column {
 
 #relation-dialog .dlg.relation-dlg { width: 250px; padding: 0.6rem 0.75rem; }
 #relation-dialog .rel-results { max-height: 220px; overflow-y: auto; }
+#relation-dialog #rel-select-board { margin-bottom: 0.5rem; }
+
+.relation-pick-banner {
+  position: fixed;
+  top: 39px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  padding: 0 14px 0 20px;
+  background: var(--on-color);
+  border-radius: 4px;
+  box-shadow: 0 1px 6px var(--shadow-heavy);
+  color: var(--text-charcoal);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 20px;
+  z-index: 210;
+}
+
+.relation-pick-banner[hidden] { display: none; }
+
+body.dark .relation-pick-banner { background: #3e3e3e; color: #eeeeee; }
 
 .tm-relations {
   margin-top: 18px;

@@ -2231,6 +2231,7 @@
     });
     document.getElementById('est-add').addEventListener('click', doAddEstimate);
     initRelationDialog();
+    initRelationPick();
     // a click outside the estimate popover closes it.
     document.getElementById('estimate-dialog').addEventListener('click', function (e) {
       if (e.target === e.currentTarget) e.currentTarget.hidden = true;
@@ -3288,7 +3289,7 @@
   }
 
   function openModal(taskId, keepDirty, commentId) {
-    fetch('/api/tasks/' + encodeURIComponent(taskId) + '/modal', {
+    return fetch('/api/tasks/' + encodeURIComponent(taskId) + '/modal', {
       headers: { 'Accept': 'text/html' },
     })
       .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
@@ -4124,6 +4125,88 @@
         toast('Relation added.');
       })
       .catch(function (err) { toast(linkFailure(err, 'Could not add the relation.')); });
+  }
+
+  let relationPick = { active: false, taskId: null, kind: null, dirty: false, tab: null, draft: null };
+
+  function setRelationPickBanner(shown) {
+    const banner = document.getElementById('relation-pick-banner');
+    if (banner) banner.hidden = !shown;
+  }
+
+  function startRelationPick() {
+    const id = modalTaskId();
+    if (!id) return;
+    relationPick = {
+      active: true,
+      taskId: id,
+      kind: document.getElementById('rel-kind').value,
+      dirty: modalDirty,
+      tab: modalTab,
+      draft: descEditorDraft(),
+    };
+    document.getElementById('relation-dialog').hidden = true;
+    modalDirty = false;
+    closeModal();
+    setRelationPickBanner(true);
+  }
+
+  function endRelationPick() {
+    const picked = relationPick;
+    relationPick = { active: false, taskId: null, kind: null, dirty: false, tab: null, draft: null };
+    setRelationPickBanner(false);
+    return picked;
+  }
+
+  function reopenPickedTask(picked, dirty) {
+    return openModal(picked.taskId, dirty).then(() => {
+      if (modalTaskId() !== picked.taskId) return false;
+      descEditorRestore(picked.draft);
+      selectModalTab(picked.tab);
+      return true;
+    });
+  }
+
+  function cancelRelationPick() {
+    if (!relationPick.active) return;
+    const picked = endRelationPick();
+    return reopenPickedTask(picked, picked.dirty).then((reopened) => {
+      if (!reopened) return;
+      openRelationDialog();
+      document.getElementById('rel-kind').value = picked.kind;
+    });
+  }
+
+  function pickRelationCard(cardId) {
+    if (!relationPick.active || !cardId) return;
+    const picked = endRelationPick();
+    return addTaskLink(picked.taskId, picked.kind, cardId)
+      .then(() => {
+        toast('Relation added.');
+        return true;
+      }, (err) => {
+        toast(linkFailure(err, 'Could not add the relation.'));
+        return false;
+      })
+      .then((added) => reopenPickedTask(picked, added || picked.dirty));
+  }
+
+  function initRelationPick() {
+    const button = document.getElementById('rel-select-board');
+    if (!document.getElementById('relation-pick-banner')) {
+      button.hidden = true;
+      return;
+    }
+    button.addEventListener('click', startRelationPick);
+    document.getElementById('relation-pick-cancel').addEventListener('click', cancelRelationPick);
+    document.addEventListener('click', (e) => {
+      if (!relationPick.active) return;
+      const card = e.target.closest('.task-card');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pickRelationCard(card.dataset.taskId);
+    }, true);
   }
 
   function initRelationDialog() {
@@ -12004,6 +12087,7 @@
     if (closeLinkPicker(true)) return;
     if (closeAllTmMenus()) return;
     if (hideFloatingMenus()) return;
+    if (relationPick.active) { cancelRelationPick(); return; }
     // Escape leaves the timer's "Select task" mode.
     if (TimerUI.selecting) { TimerUI.endSelect(); return; }
     // the topmost open overlay closes alone (highest z-index, the
