@@ -38055,8 +38055,45 @@ mod tests {
         assert!(!input.contains("maxlength"), "{input}");
         assert!(html.contains("data-page=\"new-board\""));
         let script = include_str!("../static/pages.js");
-        assert!(script.contains("Array.from(name).length > 100"));
+        assert!(script.contains("const NAME_MAX_CHARS = 100;"));
+        assert!(script.contains("Array.from(name).length > NAME_MAX_CHARS"));
         assert!(script.contains("Board name must be 1-100 characters."));
+    }
+
+    #[tokio::test]
+    async fn new_board_page_should_offer_the_four_wizard_steps() {
+        let (_dir, fx) = kf221_fixture();
+        let (status, html) = send(&fx, "GET", "/boards/new", None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Find each step's panel once, in wizard order
+        let steps = [
+            ("type", r#"name="nb-type""#),
+            ("name", r#"id="nb-name""#),
+            ("layout", "data-nb-chip="),
+            ("columns", r#"id="nb-columns""#),
+        ];
+        let starts: Vec<usize> = steps
+            .iter()
+            .map(|(step, _)| {
+                let marker = format!(r#"<div data-nb-step="{step}""#);
+                assert_eq!(html.matches(&marker).count(), 1, "{step}");
+                html.find(&marker).expect("step")
+            })
+            .collect();
+        assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+
+        // Each panel holds the part its step names
+        for (index, (step, holds)) in steps.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(html.len());
+            assert!(html[starts[index]..end].contains(holds), "{step}");
+        }
+
+        // Back, Next and Create sit beside a step indicator
+        for control in [r#"id="nb-back""#, r#"id="nb-next""#, r#"id="nb-create""#] {
+            assert!(html.contains(control), "{control}");
+        }
+        assert!(html.contains(r#"data-nb-indicator="columns""#));
     }
 
     #[tokio::test]

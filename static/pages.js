@@ -362,6 +362,8 @@
     });
   };
 
+  const NAME_MAX_CHARS = 100;
+
   const copyLeftOutText = (count) => {
     if (!count) return '';
     return `${count} ${count === 1 ? 'task was' : 'tasks were'} left out of the copy`;
@@ -390,7 +392,9 @@
       Array.prototype.forEach.call(radios, function (radio) {
         radio.addEventListener('change', function () {
           copyFields.hidden = !copyRadio.checked;
-          if (copyRadio.checked && !copyName.value) copyName.value = copyNameFor();
+          if (copyRadio.checked && !copyName.value) {
+            copyName.value = document.getElementById('nb-name').value.trim() || copyNameFor();
+          }
         });
       });
       copyBoard.addEventListener('change', function () { copyName.value = copyNameFor(); });
@@ -423,13 +427,15 @@
     });
     const makingDashboard = () => {
       const picked = document.querySelector('input[name="nb-type"]:checked');
-      return !!picked && picked.value === 'dashboard';
+      return !!picked && picked.value === WIZARD_TYPE.DASHBOARD;
     };
+    const wizard = wireCreateWizard({ makingDashboard, copyRadio, copyName, showError });
     const showType = () => {
       const dashboard = makingDashboard();
       document.getElementById('nb-board-options').hidden = dashboard;
       document.getElementById('nb-name-label').textContent = dashboard ? 'Dashboard name' : 'Board name';
       document.getElementById('nb-create').textContent = dashboard ? 'Create dashboard' : 'Create board';
+      wizard.show();
     };
     document.querySelectorAll('input[name="nb-type"]').forEach((radio) => {
       radio.addEventListener('change', showType);
@@ -438,7 +444,7 @@
     const createDashboard = () => {
       const name = document.getElementById('nb-name').value.trim();
       if (!name) { showError('Dashboard name is required.'); return; }
-      if (Array.from(name).length > 100) { showError('Dashboard name must be 1-100 characters.'); return; }
+      if (Array.from(name).length > NAME_MAX_CHARS) { showError('Dashboard name must be 1-100 characters.'); return; }
       fetch('/api/dashboards', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -462,7 +468,7 @@
       if (!name) { showError(copying ? 'Name of copy is required.' : 'Board name is required.'); return; }
 
       // Count characters as the server does, not UTF-16 units.
-      if (Array.from(name).length > 100) { showError('Board name must be 1-100 characters.'); return; }
+      if (Array.from(name).length > NAME_MAX_CHARS) { showError('Board name must be 1-100 characters.'); return; }
       var picked = document.querySelector('input[name="template_id"]:checked');
       var templateId = picked && picked.value ? picked.value : null;
       var payload = { name: name, template_id: templateId };
@@ -500,7 +506,8 @@
       }).catch(function () { showError(CREATE_FAILED); });
     });
     document.getElementById('nb-name').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') document.getElementById('nb-create').click();
+      if (e.key !== 'Enter') return;
+      wizard.advance();
     });
 
     var importButton = document.getElementById('nb-import');
@@ -1612,6 +1619,92 @@
       });
     },
   };
+
+  const WIZARD_STEP = Object.freeze({ TYPE: 'type', NAME: 'name', LAYOUT: 'layout', COLUMNS: 'columns' });
+  const WIZARD_TYPE = Object.freeze({ BOARD: 'board', DASHBOARD: 'dashboard' });
+
+  function wizardSteps(type) {
+    if (type === WIZARD_TYPE.DASHBOARD) return [WIZARD_STEP.TYPE, WIZARD_STEP.NAME];
+    return [WIZARD_STEP.TYPE, WIZARD_STEP.NAME, WIZARD_STEP.LAYOUT, WIZARD_STEP.COLUMNS];
+  }
+
+  function wizardNext(steps, current) {
+    return steps[Math.min(steps.indexOf(current) + 1, steps.length - 1)];
+  }
+
+  function wizardBack(steps, current) {
+    return steps[Math.max(steps.indexOf(current) - 1, 0)];
+  }
+
+  function wireCreateWizard({ makingDashboard, copyRadio, copyName, showError }) {
+    let current = WIZARD_STEP.TYPE;
+    const panels = document.querySelectorAll('[data-nb-step]');
+    const marks = document.querySelectorAll('[data-nb-indicator]');
+    const back = document.getElementById('nb-back');
+    const next = document.getElementById('nb-next');
+    const create = document.getElementById('nb-create');
+    const flow = () => wizardSteps(makingDashboard() ? WIZARD_TYPE.DASHBOARD : WIZARD_TYPE.BOARD);
+    const copying = () => !!copyRadio && copyRadio.checked;
+    const showColumns = () => {
+      const box = document.getElementById('nb-columns');
+      box.textContent = '';
+      const picked = document.querySelector('input[name="template_id"]:checked');
+      const card = picked && picked.closest('.nb-card');
+      const preview = card && card.querySelector('.nb-preview');
+      if (copying()) {
+        box.textContent = 'The copy keeps the columns of the board you picked.';
+      } else if (preview) {
+        box.appendChild(preview.cloneNode(true));
+      } else {
+        box.textContent = 'This layout starts with no columns.';
+      }
+    };
+    const show = () => {
+      const steps = flow();
+      if (steps.indexOf(current) < 0) current = steps[0];
+      Array.prototype.forEach.call(panels, (panel) => {
+        panel.hidden = panel.getAttribute('data-nb-step') !== current;
+      });
+      Array.prototype.forEach.call(marks, (mark) => {
+        const step = mark.getAttribute('data-nb-indicator');
+        mark.hidden = steps.indexOf(step) < 0;
+        mark.classList.toggle('nb-step-on', step === current);
+      });
+      const last = current === steps[steps.length - 1];
+      back.hidden = current === steps[0];
+      next.hidden = last;
+      create.hidden = !last;
+      if (current === WIZARD_STEP.NAME) document.getElementById('nb-name').focus();
+      if (current === WIZARD_STEP.COLUMNS) showColumns();
+    };
+    const refusal = () => {
+      const label = makingDashboard() ? 'Dashboard' : 'Board';
+      if (current === WIZARD_STEP.NAME) {
+        const name = document.getElementById('nb-name').value.trim();
+        if (!name) return `${label} name is required.`;
+        if (Array.from(name).length > NAME_MAX_CHARS) return `${label} name must be 1-100 characters.`;
+      }
+      if (current === WIZARD_STEP.LAYOUT && copying()) {
+        const name = copyName.value.trim();
+        if (!name) return 'Name of copy is required.';
+        if (Array.from(name).length > NAME_MAX_CHARS) return 'Board name must be 1-100 characters.';
+      }
+      return '';
+    };
+    next.addEventListener('click', () => {
+      const problem = refusal();
+      if (problem) { showError(problem); return; }
+      document.getElementById('nb-error').hidden = true;
+      current = wizardNext(flow(), current);
+      show();
+    });
+    back.addEventListener('click', () => {
+      document.getElementById('nb-error').hidden = true;
+      current = wizardBack(flow(), current);
+      show();
+    });
+    return { show, advance: () => (next.hidden ? create : next).click() };
+  }
 
   function wireTokenCreatedDialog() {
     const overlay = document.getElementById('token-created-dialog');

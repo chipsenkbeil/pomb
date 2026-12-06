@@ -1,5 +1,5 @@
 const src = require('fs').readFileSync(process.argv[2].replace(/app\.js$/, 'pages.js'), 'utf8');
-const start = src.indexOf('  const copyLeftOutText = ');
+const start = src.indexOf('  const NAME_MAX_CHARS = ');
 const end = src.indexOf("  pages['new-board-templates']", start);
 if (start < 0 || end < start) throw new Error('new board code not found');
 
@@ -39,8 +39,10 @@ let reply = {};
 global.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(reply) });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const copyLeftOutText = eval(`${src.slice(start, end)}; copyLeftOutText`);
-eval(src.slice(start, end));
+const helpersAt = src.indexOf('  const WIZARD_STEP = ');
+const code = src.slice(helpersAt, src.indexOf('  function wireTokenCreatedDialog(', helpersAt)) + src.slice(start, end);
+const copyLeftOutText = eval(`${code}; copyLeftOutText`);
+eval(code);
 pages['new-board']();
 
 check('copy_left_out_text is empty when nothing was left out', copyLeftOutText(0), '');

@@ -22,16 +22,27 @@
 
   <section class="settings-section">
     <h2>New board</h2>
+    <ol class="nb-steps" id="nb-steps" aria-label="Steps">
+      <li class="nb-step-on" data-nb-indicator="type">Type</li>
+      <li data-nb-indicator="name">Name</li>
+      <li data-nb-indicator="layout">Layout</li>
+      <li data-nb-indicator="columns">Columns</li>
+    </ol>
+    <div data-nb-step="type">
     <div class="nb-chips" role="radiogroup" aria-label="Type">
       <label class="check-label"><input type="radio" name="nb-type" value="board" checked> Board</label>
       <label class="check-label"><input type="radio" name="nb-type" value="dashboard"> Dashboard</label>
     </div>
+    </div>
+    <div data-nb-step="name" hidden>
     <div class="settings-form">
       <label><span id="nb-name-label">Board name</span>
         <input type="text" id="nb-name" placeholder="My board" autofocus>
       </label>
     </div>
+    </div>
     <div id="nb-board-options">
+    <div data-nb-step="layout" hidden>
     <h3>Start from</h3>
     <div class="nb-chips" role="group" aria-label="Layout categories">
       <button type="button" class="nb-chip nb-chip-on" data-nb-chip="">All</button>
@@ -87,10 +98,17 @@
     </div>
     <p class="settings-hint" id="nb-selected"></p>
     </div>
+    <div data-nb-step="columns" hidden>
+      <h3>Columns</h3>
+      <div id="nb-columns"></div>
+    </div>
+    </div>
     <div id="nb-error" class="form-error" hidden></div>
     <p id="nb-notice" class="settings-hint" role="status" hidden><span id="nb-notice-text"></span><a id="nb-notice-link" href="#">Open the new board</a></p>
     <div class="kf-btn-row">
-      <button type="button" class="kf-btn kf-btn-success kf-btn-large" id="nb-create">Create board</button>
+      <button type="button" class="kf-btn kf-btn-large" id="nb-back" hidden>Back</button>
+      <button type="button" class="kf-btn kf-btn-large" id="nb-next">Next</button>
+      <button type="button" class="kf-btn kf-btn-success kf-btn-large" id="nb-create" hidden>Create board</button>
     </div>
   </section>
 

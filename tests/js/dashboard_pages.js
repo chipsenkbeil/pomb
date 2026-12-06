@@ -50,7 +50,8 @@ const confirmThen = (title, message, label, action) => confirms.push({ title, me
 
 const pages = {};
 eval(slice("  pages['dashboard'] = ", "  document.querySelectorAll('[data-page]')"));
-eval(slice('  const copyLeftOutText = ', "  pages['new-board-templates']"));
+eval(slice('  const WIZARD_STEP = ', '  function wireTokenCreatedDialog(')
+  + slice('  const NAME_MAX_CHARS = ', "  pages['new-board-templates']"));
 pages['new-board']();
 pages['dashboard']();
 element('dashboard-settings').dataset = { dashboardId: 'd 1', dashboardName: 'Sprint' };

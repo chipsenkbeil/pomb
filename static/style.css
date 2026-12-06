@@ -10243,6 +10243,15 @@ body.dark .tm-mention-pop button:hover, body.dark .tm-mention-pop button[aria-se
   border: 1px solid var(--divider); border-radius: 6px; cursor: pointer;
 }
 .nb-card:has(input[type="radio"]:checked) { border-color: var(--link-ink); box-shadow: 0 0 0 1px var(--link-ink); }
+.nb-steps { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0 1rem; padding: 0; list-style: none; counter-reset: nb-step; }
+.nb-steps li {
+  counter-increment: nb-step; padding: 0.2rem 0.7rem; border-bottom: 2px solid var(--divider);
+  color: var(--muted); font-size: 0.85rem;
+}
+.nb-steps li::before { content: counter(nb-step) ". "; }
+.nb-steps li[hidden], [data-nb-step][hidden], #nb-create[hidden], #nb-back[hidden], #nb-next[hidden] { display: none; }
+.nb-steps .nb-step-on { border-bottom-color: var(--link-ink); color: var(--text-slate); font-weight: 600; }
+body.dark .nb-steps .nb-step-on { color: var(--ink-strong); }
 .nb-card-wide { grid-column: 1 / -1; }
 .nb-card .tpl-desc { margin: 0; }
 .nb-preview { display: flex; gap: 2px; margin-top: auto; }
