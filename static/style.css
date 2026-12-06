@@ -5453,6 +5453,7 @@ body.dark .mc-pop { background: #2b2b2b; border-color: #4a4a4a; }
 
 .filter-bookmarks {
   flex: 0 0 auto;
+  padding: 10px;
   background: var(--black-03);
   color: var(--text-strong);
 }
@@ -5471,21 +5472,9 @@ body.dark .mc-pop { background: #2b2b2b; border-color: #4a4a4a; }
   cursor: pointer;
   text-align: left;
 }
-/* Chevron points up while collapsed, down while open (board/11). */
-.filter-bookmarks-chevron {
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  border-left: 2px solid var(--kf-ink-dim);
-  border-top: 2px solid var(--kf-ink-dim);
-  transform: translateY(2px) rotate(45deg);
-}
-.filter-bookmarks-head[aria-expanded="true"] .filter-bookmarks-chevron { transform: translateY(-3px) rotate(225deg); }
-.filter-bookmarks-body { padding: 8px 10px 0; font-size: 13px; }
 .filter-bookmarks-list { list-style: none; margin: 0 0 6px; padding: 0; }
 .filter-bookmarks-list li { display: flex; align-items: center; justify-content: space-between; }
 .filter-bookmark-apply { background: none; border: none; padding: 2px 0; color: var(--kf-primary); cursor: pointer; text-align: left; }
-.filter-bookmark-delete { background: none; border: none; color: var(--kf-ink-dim); cursor: pointer; font-size: 15px; }
 .filter-bookmarks-add { display: flex; gap: 4px; }
 .filter-bookmarks-add button { flex: none; white-space: nowrap; }
 .filter-bookmarks-add input { flex: 1 1 auto; min-width: 0; border: 1px solid var(--kf-input-border); padding: 3px 4px; font-size: 12px; }

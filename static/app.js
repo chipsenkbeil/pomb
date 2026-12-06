@@ -14519,7 +14519,8 @@
     }
 
     function pagePath(boardId, report) {
-      return '/b/' + encodeURIComponent(boardId) + '/' + report;
+      const board = '/b/' + encodeURIComponent(boardId);
+      return report === 'board' ? board : board + '/' + report;
     }
 
     function bookmarkPath(boardId, report, id) {
@@ -14652,40 +14653,54 @@
       return html + '</div></li>';
     }
 
+    function barHtml(config) {
+      const exportHtml = config.chartId
+        ? '<span class="rt-export"><button type="button" class="kf-btn" data-rt="export" aria-haspopup="menu" aria-expanded="false">Export</button>' +
+          '<div class="menu-pop rt-export-menu" role="menu" hidden>' +
+          EXPORTS.map((e) => '<button type="button" role="menuitem" data-export="' + e.kind + '">' + e.label + '</button>').join('') +
+          '</div></span>'
+        : '';
+      return '<div class="rt-bar">' +
+        '<button type="button" class="kf-btn" data-rt="toggle" aria-expanded="false">Bookmarks (<span data-rt="count">0</span>)</button>' +
+        exportHtml + '</div>';
+    }
+
+    function formHtml(config) {
+      const shortcutHtml = config.shortcuts === false
+        ? ''
+        : '<label class="check-label"><input type="checkbox" data-rt="shortcut"> Show shortcut in report list</label>';
+      return '<form class="rt-form" data-rt="form">' +
+        '<input type="text" data-rt="name" maxlength="' + NAME_MAX + '" placeholder="Bookmark name" aria-label="Bookmark name" autocomplete="off">' +
+        '<label class="check-label"><input type="checkbox" data-rt="shared"> Share with board members</label>' +
+        shortcutHtml +
+        '<div class="rt-form-actions"><button type="submit" class="kf-btn kf-btn-primary" data-rt="submit">Add bookmark</button>' +
+        '<button type="button" class="kf-btn" data-rt="cancel" hidden>Cancel</button></div></form>';
+    }
+
     function mount(config) {
-      var host = document.getElementById('report-tools');
+      var host = document.getElementById(config.hostId || 'report-tools');
       if (!host) return;
       var list = [];
       var editing = '';
-      host.innerHTML =
-        '<div class="rt-bar">' +
-        '<button type="button" class="kf-btn" data-rt="toggle" aria-expanded="false">Bookmarks (<span data-rt="count">0</span>)</button>' +
-        '<span class="rt-export"><button type="button" class="kf-btn" data-rt="export" aria-haspopup="menu" aria-expanded="false">Export</button>' +
-        '<div class="menu-pop rt-export-menu" role="menu" hidden>' +
-        EXPORTS.map(function (e) {
-          return '<button type="button" role="menuitem" data-export="' + e.kind + '">' + e.label + '</button>';
-        }).join('') + '</div></span></div>' +
+      host.innerHTML = barHtml(config) +
         '<div class="rt-drawer settings-form" data-rt="drawer" hidden>' +
-        '<ul class="rt-list" data-rt="list"></ul>' +
-        '<form class="rt-form" data-rt="form">' +
-        '<input type="text" data-rt="name" maxlength="' + NAME_MAX + '" placeholder="Bookmark name" aria-label="Bookmark name" autocomplete="off">' +
-        '<label class="check-label"><input type="checkbox" data-rt="shared"> Share with board members</label>' +
-        '<label class="check-label"><input type="checkbox" data-rt="shortcut"> Show shortcut in report list</label>' +
-        '<div class="rt-form-actions"><button type="submit" class="kf-btn kf-btn-primary" data-rt="submit">Add bookmark</button>' +
-        '<button type="button" class="kf-btn" data-rt="cancel" hidden>Cancel</button></div></form>' +
+        '<ul class="rt-list" data-rt="list"></ul>' + formHtml(config) +
         '<p class="rt-status settings-hint" data-rt="status" role="status"></p></div>';
 
       function part(name) { return host.querySelector('[data-rt="' + name + '"]'); }
       var drawer = part('drawer');
       var status = part('status');
       var exportMenu = host.querySelector('.rt-export-menu');
+      const shortcutBox = part('shortcut');
 
       function say(message) { status.textContent = message; }
       function fail(err) { say(err.message); }
 
       function closeMenus() {
-        exportMenu.hidden = true;
-        part('export').setAttribute('aria-expanded', 'false');
+        if (exportMenu) {
+          exportMenu.hidden = true;
+          part('export').setAttribute('aria-expanded', 'false');
+        }
         Array.prototype.forEach.call(host.querySelectorAll('.rt-row-menu'), function (m) { m.hidden = true; });
       }
 
@@ -14702,7 +14717,7 @@
         editing = '';
         part('name').value = '';
         part('shared').checked = false;
-        part('shortcut').checked = false;
+        if (shortcutBox) shortcutBox.checked = false;
         part('submit').textContent = 'Add bookmark';
         part('cancel').hidden = true;
       }
@@ -14720,7 +14735,8 @@
       function submit() {
         var name = part('name').value.trim();
         if (!name) { say('Give the bookmark a name.'); return; }
-        var flags = { name: name, shared: part('shared').checked, shortcut: part('shortcut').checked };
+        var flags = { name: name, shared: part('shared').checked };
+        if (shortcutBox) flags.shortcut = shortcutBox.checked;
         if (editing) {
           send('PATCH', endpoint(config.boardId, editing), flags).then(function (saved) {
             replace(saved);
@@ -14758,7 +14774,7 @@
           editing = b.id;
           part('name').value = b.name;
           part('shared').checked = b.shared;
-          part('shortcut').checked = b.shortcut;
+          if (shortcutBox) shortcutBox.checked = b.shortcut;
           part('submit').textContent = 'Save changes';
           part('cancel').hidden = false;
           part('name').focus();
@@ -14844,7 +14860,7 @@
 
     return {
       mount: mount, bookmarkPath: bookmarkPath, bookmarkIdOf: bookmarkIdOf,
-      endpoint: endpoint, send: send,
+      endpoint: endpoint, send: send, rowHtml: rowHtml, barHtml: barHtml, formHtml: formHtml,
     };
   })();
 
@@ -19097,7 +19113,6 @@
     // browser key only feeds the one-time import.
     BOOKMARK_REPORT: 'board',
     BOOKMARK_FIELD_PREFIX: 'field:',
-    filterBookmarks: [],
     filterBookmarksKey: function () { return 'pomb-filter-bookmarks:' + boardId(); },
     // the server takes only strings and lists of strings
     flattenFilters(state) {
@@ -19166,90 +19181,41 @@
       });
       return bodies;
     },
-    loadFilterBookmarks() {
-      return ReportTools.send('GET', ReportTools.endpoint(boardId())).then((data) => {
-        this.filterBookmarks = (data.bookmarks || []).filter((b) => b.report === this.BOOKMARK_REPORT);
-        this.renderFilterBookmarks();
-        return true;
-      }).catch(() => {
-        toast('Could not load the bookmarks.');
-        return false;
-      });
-    },
-    createFilterBookmark(body) {
-      return ReportTools.send('POST', ReportTools.endpoint(boardId()), body)
-        .then(() => this.loadFilterBookmarks())
-        .catch((err) => { toast(err.message || 'Could not save the bookmark.'); });
-    },
-    deleteFilterBookmark(id) {
-      return ReportTools.send('DELETE', ReportTools.endpoint(boardId(), id))
-        .then(() => this.loadFilterBookmarks())
-        .catch((err) => { toast(err.message || 'Could not delete the bookmark.'); });
-    },
-    importLegacyFilterBookmarks() {
+    importLegacyFilterBookmarks(names) {
       return BoardHistoryPage.importLegacyBookmarks(
         this.filterBookmarksKey(),
         (body) => ReportTools.send('POST', ReportTools.endpoint(boardId()), body),
         window.localStorage,
         toast,
-        () => this.filterBookmarks.map((b) => b.name),
+        () => names,
         window.navigator.locks,
         (raw) => this.legacyFilterBookmarkBodies(raw)
       );
     },
-    renderFilterBookmarks: function () {
-      var self = this;
-      var list = this.filterBookmarks;
-      document.getElementById('filter-bookmarks-count').textContent = String(list.length);
-      var ul = document.getElementById('filter-bookmarks-list');
-      ul.innerHTML = '';
-      list.forEach(function (b) {
-        var li = document.createElement('li');
-        var apply = document.createElement('button');
-        apply.type = 'button';
-        apply.className = 'filter-bookmark-apply';
-        apply.textContent = b.name;
-        apply.addEventListener('click', function () { self.applyBookmarkFilters(b.filters); });
-        li.appendChild(apply);
-        if (b.own) {
-          var del = document.createElement('button');
-          del.type = 'button';
-          del.className = 'filter-bookmark-delete';
-          del.setAttribute('aria-label', 'Delete bookmark ' + b.name);
-          del.textContent = '×';
-          del.addEventListener('click', function () { self.deleteFilterBookmark(b.id); });
-          li.appendChild(del);
-        }
-        ul.appendChild(li);
+    hasLegacyFilterBookmarks() {
+      try { return window.localStorage.getItem(this.filterBookmarksKey()) !== null; } catch (e) { return false; }
+    },
+    mountFilterBookmarks() {
+      ReportTools.mount({
+        report: this.BOOKMARK_REPORT,
+        boardId: boardId(),
+        hostId: 'filter-bookmarks',
+        shortcuts: false,
+        getFilters: () => this.bookmarkFilters(),
+        applyFilters: (filters) => this.applyBookmarkFilters(filters),
       });
     },
-    initFilterBookmarks: function () {
-      var self = this;
-      var toggle = document.getElementById('filter-bookmarks-toggle');
-      if (!toggle) return;
-      toggle.addEventListener('click', function () {
-        var body = document.getElementById('filter-bookmarks-body');
-        body.hidden = !body.hidden;
-        toggle.setAttribute('aria-expanded', String(!body.hidden));
-      });
-      var name = document.getElementById('filter-bookmark-name');
-      var save = function () {
-        var label = name.value.trim();
-        if (!label) { name.focus(); return; }
-        var body = { report: self.BOOKMARK_REPORT, name: label, filters: self.bookmarkFilters() };
-        name.value = '';
-        self.createFilterBookmark(body);
-      };
-      document.getElementById('filter-bookmark-save').addEventListener('click', save);
-      name.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); save(); }
-      });
-      this.loadFilterBookmarks()
-        .then(function (loaded) {
-          if (!loaded) return null;
-          return Promise.resolve(self.importLegacyFilterBookmarks())
-            .then(function () { return self.loadFilterBookmarks(); });
-        });
+    initFilterBookmarks() {
+      if (!document.getElementById('filter-bookmarks')) return Promise.resolve();
+      const mount = () => this.mountFilterBookmarks();
+      if (!this.hasLegacyFilterBookmarks()) {
+        mount();
+        return Promise.resolve();
+      }
+      return ReportTools.send('GET', ReportTools.endpoint(boardId())).then((data) => {
+        const names = (data.bookmarks || []).filter((b) => b.report === this.BOOKMARK_REPORT).map((b) => b.name);
+        return this.importLegacyFilterBookmarks(names);
+      }, () => { toast('Could not load the bookmarks.'); }).then(mount, mount);
     },
 
     // KanbanFlow docks the panel directly under the top bar.

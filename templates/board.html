@@ -168,21 +168,7 @@
     <label class="filter-remember">Remember filter
       <input type="checkbox" id="filter-remember" class="filter-switch" role="switch"></label>
   </div>
-  <!-- KanbanFlow's collapsible Bookmarks footer; bookmarks are
-       saved in this browser, per board. -->
-  <div class="filter-bookmarks">
-    <div id="filter-bookmarks-body" class="filter-bookmarks-body" hidden>
-      <ul id="filter-bookmarks-list" class="filter-bookmarks-list"></ul>
-      <div class="filter-bookmarks-add">
-        <input type="text" id="filter-bookmark-name" placeholder="Bookmark name" maxlength="60" autocomplete="off">
-        <button type="button" id="filter-bookmark-save" class="btn btn-sm">Bookmark filter</button>
-      </div>
-    </div>
-    <button type="button" id="filter-bookmarks-toggle" class="filter-bookmarks-head" aria-expanded="false">
-      <span>Bookmarks (<span id="filter-bookmarks-count">0</span>)</span>
-      <span class="filter-bookmarks-chevron" aria-hidden="true"></span>
-    </button>
-  </div>
+  <div id="filter-bookmarks" class="filter-bookmarks"></div>
 </aside>
 
 <!-- KanbanFlow's Pomodoro panel (10-05 capture): 260 px
