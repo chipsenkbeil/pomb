@@ -133,6 +133,8 @@ dataset = {
 };
 const ALL = ['todo', 'doing', 'done'];
 const GROUP_IDS = ExportPage.FIELD_GROUPS.map((g) => g.id);
+const OPTIONAL_IDS = ['responsible', 'timeline', 'comments', 'attachments', 'created', 'url'];
+const OTHER_IDS = GROUP_IDS.filter((id) => id !== 'fields' && OPTIONAL_IDS.indexOf(id) === -1);
 const choose = (extra) => Object.assign(
   { columns: ALL, fields: GROUP_IDS, period: '', from: '', to: '', user: '', color: '', label: '' }, extra);
 const ids = (choices) => ExportPage.selectTasks(dataset, choices, NOW).map((t) => t.id);
@@ -222,7 +224,10 @@ const fresh = ExportPage.createWizard(defaults);
 fresh.choices.columns.pop();
 fresh.choices.fields.pop();
 check('the wizard does not change the defaults it was given', [defaults.columns, defaults.fields], [ALL, GROUP_IDS]);
-check('a wizard given no fields defaults to every group', ExportPage.createWizard({ columns: ALL }).choices.fields, GROUP_IDS);
+check('default_leaves_optional_out: a wizard given no fields defaults to the groups that are not optional',
+  ExportPage.createWizard({ columns: ALL }).choices.fields, OTHER_IDS.concat('fields'));
+check('the six optional groups are the ones marked optional',
+  ExportPage.FIELD_GROUPS.filter((g) => g.optional).map((g) => g.id), OPTIONAL_IDS);
 
 const shaped = ExportPage.createWizard(choose({
   columns: ['todo', 'doing'], fields: ['name', 'url'], period: '30', user: 'u1', color: 'red', label: 'ui',
@@ -416,8 +421,9 @@ const runFormat = async (format, columns, label, fields) => {
   tick(ALL);
   await press('ex-next');
   await press('ex-next');
-  check('the fields step lists every group but custom fields, all ticked',
-    [fieldBoxes().map((b) => b.value), fieldBoxes().every((b) => b.checked)], [GROUP_IDS.filter((id) => id !== 'fields'), true]);
+  check('optional_groups_listed: the fields step lists the six optional groups after the others, unticked',
+    [fieldBoxes().map((b) => b.value), fieldBoxes().map((b) => b.checked)],
+    [OTHER_IDS.concat(OPTIONAL_IDS), OTHER_IDS.map(() => true).concat(OPTIONAL_IDS.map(() => false))]);
   check('the fields step shows its panel with Previous and Next',
     [el('ex-step-fields').hidden, el('ex-step-filters').hidden, el('ex-back').hidden, el('ex-download').hidden, el('ex-next').hidden],
     [false, true, false, true, false]);
@@ -462,6 +468,30 @@ const runFormat = async (format, columns, label, fields) => {
     people.map((t) => [t.responsible, t.relations, t.attachments, t.grouping_date]),
     [['ann', 'Blocked by Build\nRelated to gone-9', 'a.png, b.pdf', '2026-06-01'], ['agent-1', '', '', '']]);
 
+  dataset.tasks[0].comments = [{ author: 'ann', body: 'Looks good' }, { author: 'bob', body: 'Ship it\nnow' }];
+  dataset.tasks[0].timeline_start = '2026-06-01';
+  dataset.tasks[0].created_at = '2026-05-30T09:00:00Z';
+  const optionalKeys = ['responsible', 'timeline_start', 'timeline_end', 'comments', 'attachments', 'created_at', 'completed_at', 'url'];
+  const defaultTask = JSON.parse((await runFormat('json', ['todo'], ''))[0].text).tasks[0];
+  check('default_leaves_optional_out: the default export holds none of the six',
+    [defaultTask.name, optionalKeys.filter((key) => key in defaultTask)], ['Plan', []]);
+  const optionalTask = JSON.parse((await runFormat('json', ['todo'], '', OPTIONAL_IDS))[0].text).tasks[0];
+  check('comments_as_text: every optional group reaches the export when ticked, with its value',
+    [Object.keys(optionalTask).sort(), optionalTask.timeline_start, optionalTask.created_at, optionalTask.responsible, optionalTask.attachments],
+    [optionalKeys.slice().sort(), '2026-06-01', '2026-05-30T09:00:00Z', 'ann', 'a.png, b.pdf']);
+  const commentCell = 'ann: Looks good\nbob: Ship it\nnow';
+  check('comments_as_text: json writes each comment as author and body on its own line',
+    JSON.parse((await runFormat('json', ['todo'], '', ['comments']))[0].text).tasks.map((t) => t.comments), [commentCell]);
+  check('comments_as_text: csv quotes the comment lines',
+    (await runFormat('csv', ['todo'], '', ['comments']))[0].text.replace(/^﻿/, '').split('\r\n').slice(0, 2).join('|'),
+    'Comments|"' + commentCell + '"');
+  check('comments_as_text: a task with no comment has an empty cell',
+    JSON.parse((await runFormat('json', ['doing'], '', ['comments']))[0].text).tasks.map((t) => t.comments), ['']);
+  dataset.tasks[1].comments = [{ author: 'bob', body: '' }];
+  check('comments_as_text: a comment with an empty body keeps its author',
+    JSON.parse((await runFormat('json', ['doing'], '', ['comments']))[0].text).tasks.map((t) => t.comments), ['bob: ']);
+  dataset.tasks = baseTasks();
+
   dataset.tasks[0].subtasks = [{ name: 'Write', done: true }, { name: 'Test', done: false }];
   dataset.tasks[0].due_at = new Date(2026, 9, 30, 17, 0, 0).toISOString();
   dataset.tasks[0].due_done = true;
@@ -492,8 +522,9 @@ const runFormat = async (format, columns, label, fields) => {
   tick(ALL);
   await press('ex-next');
   await press('ex-next');
-  check('a board with table fields lists the custom fields group last',
-    [fieldBoxes().map((b) => b.value).pop(), fieldBoxes().every((b) => b.checked)], ['fields', true]);
+  check('a board with table fields lists the custom fields group last of the groups that are not optional',
+    [fieldBoxes().map((b) => b.value).slice(OTHER_IDS.length, OTHER_IDS.length + 1), fieldBoxes().slice(0, OTHER_IDS.length + 1).every((b) => b.checked)],
+    [['fields'], true]);
   tickFields(['fields']);
   await press('ex-next');
   await press('ex-download');

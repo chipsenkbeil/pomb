@@ -13381,25 +13381,28 @@
       { id: 'estimate', label: 'Time estimate', keys: ['estimate_hours', 'points'] },
       { id: 'description', label: 'Description', keys: ['description'] },
       { id: 'color', label: 'Color', keys: ['color', 'size'] },
-      { id: 'responsible', label: 'Responsible', keys: ['responsible'] },
+      { id: 'responsible', label: 'Responsible', keys: ['responsible'], optional: true },
       { id: 'members', label: 'Members', keys: ['members'] },
       { id: 'spent', label: 'Time spent', keys: ['time_spent_hours', 'pomodori_completed', 'interruptions'] },
       { id: 'labels', label: 'Labels', keys: ['labels'] },
-      { id: 'timeline', label: 'Timeline', keys: ['timeline_start', 'timeline_end'] },
+      { id: 'timeline', label: 'Timeline', keys: ['timeline_start', 'timeline_end'], optional: true },
       { id: 'due', label: 'Due dates', keys: ['due_at'] },
       { id: 'subtasks', label: 'Subtasks', keys: ['subtasks'] },
-      { id: 'comments', label: 'Comments', keys: ['comments'] },
-      { id: 'attachments', label: 'Attachments', keys: ['attachments'] },
+      { id: 'comments', label: 'Comments', keys: ['comments'], optional: true },
+      { id: 'attachments', label: 'Attachments', keys: ['attachments'], optional: true },
       { id: 'relations', label: 'Relations', keys: ['relations'] },
       { id: 'grouping', label: 'Grouping date', keys: ['grouping_date'] },
-      { id: 'created', label: 'Created timestamp', keys: ['created_at', 'completed_at'] },
-      { id: 'url', label: 'Task URL', keys: ['url'] },
+      { id: 'created', label: 'Created timestamp', keys: ['created_at', 'completed_at'], optional: true },
+      { id: 'url', label: 'Task URL', keys: ['url'], optional: true },
       { id: CUSTOM_FIELDS, label: 'Custom fields', keys: [CUSTOM_FIELDS] },
     ]);
 
-    const groupsFor = (tableFields) => FIELD_GROUPS.filter(
-      (group) => group.id !== CUSTOM_FIELDS || tableFields.length,
-    );
+    const groupsFor = (tableFields) => {
+      const shown = FIELD_GROUPS.filter((group) => group.id !== CUSTOM_FIELDS || tableFields.length);
+      return shown.filter((group) => !group.optional).concat(shown.filter((group) => group.optional));
+    };
+
+    const defaultFields = (groups) => groups.filter((group) => !group.optional).map((group) => group.id);
 
     const keysOf = (ids) => {
       const keys = [];
@@ -13503,7 +13506,7 @@
         completed_at: t.completed_at || '',
         column_entered_at: t.column_entered_at || '',
         subtasks: (t.subtasks || []).map((s) => (s.done ? '[X] ' : '[  ] ') + s.name).join('\n'),
-        comments: String((t.comments || []).length),
+        comments: (t.comments || []).map((c) => c.author + ': ' + c.body).join('\n'),
         responsible: responsibleName(t.responsible, lookups.users),
         attachments: (t.attachments || []).map((a) => a.name).join(', '),
         relations: (t.links || []).map((l) => {
@@ -13639,7 +13642,7 @@
         columnIds: (defaults.columns || []).slice(),
         choices: Object.assign({}, defaults, {
           columns: (defaults.columns || []).slice(),
-          fields: (defaults.fields || FIELD_GROUPS.map((group) => group.id)).slice(),
+          fields: (defaults.fields || defaultFields(FIELD_GROUPS)).slice(),
         }),
         show: () => {
           wizard.step = WIZARD_STEP.COLUMNS;
@@ -13859,7 +13862,7 @@
         ReportBreakdown.fillFilters(data, 'ex-');
         wizard = createWizard({
           columns: columns.map((c) => c.id),
-          fields: groups.map((group) => group.id),
+          fields: defaultFields(groups),
           period: '', from: '', to: '', user: '', color: '', label: '',
         });
         return loaded;
