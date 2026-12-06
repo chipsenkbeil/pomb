@@ -6,12 +6,15 @@
 {% block shell_body %}
   <section class="settings-section">
     <h2>Open a board</h2>
-    {% if chrome.boards.is_empty() %}
+    {% if chrome.boards.is_empty() && dashboards.is_empty() %}
     <p class="settings-hint">No boards yet: create one below.</p>
     {% else %}
     <ul class="bshell-list">
       {% for b in chrome.boards %}
       <li><a href="/b/{{ b.id }}">{{ b.name }}</a></li>
+      {% endfor %}
+      {% for d in dashboards %}
+      <li><a href="/d/{{ d.id }}">{{ d.name }}</a> <span class="settings-hint">Dashboard</span></li>
       {% endfor %}
     </ul>
     {% endif %}
@@ -19,11 +22,16 @@
 
   <section class="settings-section">
     <h2>New board</h2>
+    <div class="nb-chips" role="radiogroup" aria-label="Type">
+      <label class="check-label"><input type="radio" name="nb-type" value="board" checked> Board</label>
+      <label class="check-label"><input type="radio" name="nb-type" value="dashboard"> Dashboard</label>
+    </div>
     <div class="settings-form">
-      <label>Board name
+      <label><span id="nb-name-label">Board name</span>
         <input type="text" id="nb-name" placeholder="My board" autofocus>
       </label>
     </div>
+    <div id="nb-board-options">
     <h3>Start from</h3>
     <div class="nb-chips" role="group" aria-label="Layout categories">
       <button type="button" class="nb-chip nb-chip-on" data-nb-chip="">All</button>
@@ -78,6 +86,7 @@
       {% endfor %}
     </div>
     <p class="settings-hint" id="nb-selected"></p>
+    </div>
     <div id="nb-error" class="form-error" hidden></div>
     <p id="nb-notice" class="settings-hint" role="status" hidden><span id="nb-notice-text"></span><a id="nb-notice-link" href="#">Open the new board</a></p>
     <div class="kf-btn-row">

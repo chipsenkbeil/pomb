@@ -1,7 +1,7 @@
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::test_support::{Fixture, Payload, Who, open, seeded, send};
+use super::test_support::{Fixture, Payload, Reply, Who, open, seeded, send};
 use crate::db::MAX_DASHBOARDS;
 use crate::models::DashboardRow;
 
@@ -143,4 +143,108 @@ async fn dashboard_routes_should_answer_404_across_accounts() {
     let (status, text) = send(&fx.app, Who::Token(&fx.a_token), &Method::GET, &uri, None).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(text, before);
+}
+
+async fn made_dashboard(fx: &Fixture, name: &str) -> String {
+    let made = fx
+        .send("POST", "/api/dashboards", Some(json!({ "name": name })))
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    made.body["id"].as_str().expect("id").to_string()
+}
+
+fn html_of(reply: &Reply) -> &str {
+    reply.body.as_str().expect("html")
+}
+
+#[tokio::test]
+async fn dashboard_page_should_show_the_empty_state_and_the_gear_menu() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint <b>").await;
+
+    // Show the name escaped, the empty state and the gear menu
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = html_of(&page);
+    assert!(html.contains("Sprint &lt;b&gt;</h1>"), "{html}");
+    assert!(!html.contains("<b>"), "{html}");
+    assert!(html.contains("No widgets yet"));
+    assert!(html.contains(r#"id="dashboard-edit-layout">Edit layout</button>"#));
+    assert!(html.contains(&format!(r#"<a href="/d/{id}/settings">Settings</a>"#)));
+
+    // Edit layout opens a bar with Done and nothing else, and it starts closed
+    let bar = html
+        .split(r#"id="dashboard-edit-bar""#)
+        .nth(1)
+        .and_then(|rest| rest.split("</div>").next())
+        .expect("edit bar");
+    assert!(bar.starts_with(" hidden>"), "{bar}");
+    assert!(bar.contains("Edit layout"), "{bar}");
+    assert!(
+        bar.contains(r#"id="dashboard-edit-done">Done</button>"#),
+        "{bar}"
+    );
+    assert_eq!(bar.matches("<button").count(), 1, "{bar}");
+    assert!(html.contains(r#"data-page="dashboard""#));
+
+    // An id the account lacks answers 404
+    let missing = fx.send("GET", "/d/no-such-id", None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+}
+
+#[tokio::test]
+async fn dashboard_settings_should_offer_rename_and_delete() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, r#"Release "<b>""#).await;
+
+    // Offer the name field and the name the confirm dialog reads, both escaped, the delete button
+    // and the confirm dialog it uses
+    let page = fx.send("GET", &format!("/d/{id}/settings"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = html_of(&page);
+    let escaped = "Release &quot;&lt;b&gt;&quot;";
+    assert!(
+        html.contains(&format!(r#"id="dashboard-name" value="{escaped}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"data-dashboard-name="{escaped}""#)),
+        "{html}"
+    );
+    assert!(!html.contains("<b>"), "{html}");
+    assert!(html.contains(&format!(r#"data-dashboard-id="{id}""#)));
+    assert!(html.contains(r#"id="dashboard-delete">Delete dashboard</button>"#));
+    assert!(html.contains(r#"id="confirm-dialog""#));
+    assert!(html.contains(r#"data-page="dashboard-settings""#));
+
+    // An id the account lacks answers 404
+    let missing = fx.send("GET", "/d/no-such-id/settings", None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+}
+
+#[tokio::test]
+async fn new_board_page_should_offer_the_dashboard_type() {
+    let fx = Fixture::new();
+
+    // Offer the type choice above the name field, with the template cards in a part Dashboard hides
+    let page = fx.send("GET", "/boards/new", None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = html_of(&page);
+    let type_at = html
+        .find(r#"name="nb-type" value="dashboard""#)
+        .expect("type");
+    let name_at = html.find(r#"id="nb-name""#).expect("name field");
+    let options_at = html.find(r#"id="nb-board-options""#).expect("options");
+    let cards_at = html.find("nb-cards").expect("template cards");
+    assert!(type_at < name_at && name_at < options_at && options_at < cards_at);
+    assert!(!html.contains(r#"href="/d/"#));
+
+    // List the account's dashboards beside its boards
+    let id = made_dashboard(&fx, "Sprint <i>").await;
+    let page = fx.send("GET", "/boards/new", None).await;
+    let html = html_of(&page);
+    assert!(
+        html.contains(&format!(r#"<a href="/d/{id}">Sprint &lt;i&gt;</a>"#)),
+        "{html}"
+    );
 }

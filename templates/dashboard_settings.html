@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Dashboard settings — Pomb{% endblock %}
+{% block body_attrs %}{% if chrome.dark %} class="dark"{% endif %}{% endblock %}
+{% block content %}
+<header class="topbar">
+{% include "_topbar_left.html" %}
+  <div class="topbar-right">
+{% include "_topbar_account.html" %}
+  </div>
+</header>
+{% include "_finder.html" %}
+
+<div class="page board-settings-page dashboard-settings-page">
+  <div class="bshell bshell-narrow">
+    <div class="bshell-header">
+      <a href="/d/{{ dashboard_id }}" class="bshell-back">Back to dashboard</a>
+      <h1>Dashboard settings</h1>
+    </div>
+    <section class="bshell-dialog-body" id="dashboard-settings" data-dashboard-id="{{ dashboard_id }}" data-dashboard-name="{{ dashboard_name }}">
+      <form class="settings-form" id="dashboard-name-form">
+        <label>Name
+          <input type="text" name="name" id="dashboard-name" value="{{ dashboard_name }}" autocomplete="off">
+        </label>
+        <div class="kf-btn-row">
+          <button type="submit" class="kf-btn kf-btn-success">Save</button>
+        </div>
+      </form>
+      <p class="settings-hint" id="dashboard-status" role="status" hidden></p>
+      <p class="form-error" id="dashboard-error" role="alert" hidden></p>
+      <hr class="kf-hr">
+      <div class="kf-btn-row">
+        <button type="button" class="kf-btn kf-btn-danger" id="dashboard-delete">Delete dashboard</button>
+      </div>
+    </section>
+  </div>
+</div>
+{% include "_site_footer.html" %}
+<div id="confirm-dialog" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Confirm">
+    <div class="dlg-title" id="confirm-title">Confirm</div>
+    <p class="dlg-text" id="confirm-message"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok">Delete</button>
+    </div>
+  </div>
+</div>
+<div hidden data-page="dashboard-settings"></div>
+{% endblock %}

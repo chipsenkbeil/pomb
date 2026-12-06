@@ -1247,8 +1247,9 @@ async fn board_matrix_should_refuse_every_owned_route_outside_the_token_set() {
         let before = std::fs::read(&fx.path).expect("read db file");
         let (status, text) = send(&fx.app, who, method, &refused, attack.as_ref()).await;
         let what = format!("{method} {path}");
-        let account_level =
-            path.starts_with("/api/templates/") || path.starts_with("/api/dashboards/");
+        let account_level = path.starts_with("/api/templates/")
+            || path.starts_with("/api/dashboards/")
+            || path.starts_with("/d/");
         if account_level {
             assert_eq!(status, StatusCode::NOT_FOUND, "{what}: {text}");
         } else {

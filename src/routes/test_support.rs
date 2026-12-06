@@ -1621,7 +1621,11 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
             RouteClass::Entity if path.starts_with("/api/inbound-addresses/") => &main.inbound,
             RouteClass::Entity if path.starts_with("/api/time/entries/") => &main.entry,
             RouteClass::Entity if path.starts_with("/api/templates/") => &main.template,
-            RouteClass::Entity if path.starts_with("/api/dashboards/") => &main.dashboard,
+            RouteClass::Entity
+                if path.starts_with("/api/dashboards/") || path.starts_with("/d/") =>
+            {
+                &main.dashboard
+            }
             _ => panic!("{path}: no id for :id on a {class:?} route"),
         },
         _ => panic!("{path}: no id for :{name}"),

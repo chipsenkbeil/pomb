@@ -10737,3 +10737,12 @@ body.dark .tlp-panel-bar { background: #333; }
 .tm-seats-circles { display: inline-flex; flex: none; }
 .tm-seats-circles .card-circle + .card-circle { margin-left: -6px; }
 .tm-seats-summary { display: flex; flex-direction: column; min-width: 0; }
+.dashboard-page { padding: 16px 24px; }
+.dashboard-head { display: flex; align-items: center; gap: 12px; }
+.dashboard-head h1 { margin: 0; }
+.dashboard-gear { position: relative; }
+.dashboard-gear-menu { position: absolute; top: 100%; left: 0; margin-top: 4px; }
+.dashboard-gear-menu[hidden] { display: none; }
+.dashboard-edit-bar { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; padding: 8px 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--divider-soft); }
+.dashboard-edit-bar[hidden] { display: none; }
+.dashboard-empty { margin-top: 24px; }

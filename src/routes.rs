@@ -465,6 +465,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/calendar-export", get(export_calendar))
         .route("/b/:board_id/settings/delete", get(board_delete_page))
         .route("/boards/new", get(new_board_page))
+        .route("/d/:id", get(dashboard_page))
+        .route("/d/:id/settings", get(dashboard_settings_page))
         .route("/boards/archived", get(archived_boards_page))
         .route("/questions", get(questions_page))
         .route(
@@ -1594,6 +1596,8 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::No,
         ),
         (Method::GET, "/boards/new", Rc::Account, Wr::No),
+        (Method::GET, "/d/:id", Rc::Entity, Wr::No),
+        (Method::GET, "/d/:id/settings", Rc::Entity, Wr::No),
         (Method::GET, "/boards/archived", Rc::Account, Wr::No),
         (Method::GET, "/questions", Rc::Account, Wr::No),
         (
@@ -5808,6 +5812,8 @@ struct NewBoardTemplate {
     chrome: ShellChrome,
     /// The layout categories in the order the filter chips list them.
     panels: Vec<LayoutPanel>,
+    /// The account's dashboards, listed beside its boards.
+    dashboards: Vec<DashboardRow>,
     board_id: String,
 }
 
@@ -26395,9 +26401,11 @@ async fn new_board_page(
             is_yours: category.is_none(),
         })
         .collect();
+    let dashboards = account.list_dashboards().map_err(AppError::from)?;
     Ok(NewBoardTemplate {
         chrome,
         panels,
+        dashboards,
         board_id: String::new(),
     })
 }
@@ -26753,6 +26761,64 @@ async fn delete_dashboard(
     } else {
         Err(AppError::not_found("dashboard not found"))
     }
+}
+
+/// The dashboard page.
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardTemplate {
+    dashboard_id: String,
+    dashboard_name: String,
+    /// The top bar reads the board id, which a dashboard does not have.
+    board_id: String,
+    /// Top bar data.
+    chrome: ShellChrome,
+}
+
+/// The settings page of a dashboard.
+#[derive(Template)]
+#[template(path = "dashboard_settings.html")]
+struct DashboardSettingsTemplate {
+    dashboard_id: String,
+    dashboard_name: String,
+    /// The top bar reads the board id, which a dashboard does not have.
+    board_id: String,
+    /// Top bar data.
+    chrome: ShellChrome,
+}
+
+/// Shows a dashboard with its name, the empty state and the gear menu.
+async fn dashboard_page(
+    State(state): State<AppState>,
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<DashboardTemplate, AppError> {
+    let row = found(account.dashboard(&id), "dashboard not found")?.into_row();
+    let chrome = shell_chrome(&state, &account, &user.username)?;
+    Ok(DashboardTemplate {
+        dashboard_id: row.id,
+        dashboard_name: row.name,
+        board_id: String::new(),
+        chrome,
+    })
+}
+
+/// Shows the settings of a dashboard, where it is renamed and deleted.
+async fn dashboard_settings_page(
+    State(state): State<AppState>,
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<DashboardSettingsTemplate, AppError> {
+    let row = found(account.dashboard(&id), "dashboard not found")?.into_row();
+    let chrome = shell_chrome(&state, &account, &user.username)?;
+    Ok(DashboardSettingsTemplate {
+        dashboard_id: row.id,
+        dashboard_name: row.name,
+        board_id: String::new(),
+        chrome,
+    })
 }
 
 // ---- Board settings shell ----

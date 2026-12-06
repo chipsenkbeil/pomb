@@ -421,7 +421,42 @@
         });
       });
     });
+    const makingDashboard = () => {
+      const picked = document.querySelector('input[name="nb-type"]:checked');
+      return !!picked && picked.value === 'dashboard';
+    };
+    const showType = () => {
+      const dashboard = makingDashboard();
+      document.getElementById('nb-board-options').hidden = dashboard;
+      document.getElementById('nb-name-label').textContent = dashboard ? 'Dashboard name' : 'Board name';
+      document.getElementById('nb-create').textContent = dashboard ? 'Create dashboard' : 'Create board';
+    };
+    document.querySelectorAll('input[name="nb-type"]').forEach((radio) => {
+      radio.addEventListener('change', showType);
+    });
+    showType();
+    const createDashboard = () => {
+      const name = document.getElementById('nb-name').value.trim();
+      if (!name) { showError('Dashboard name is required.'); return; }
+      if (Array.from(name).length > 100) { showError('Dashboard name must be 1-100 characters.'); return; }
+      fetch('/api/dashboards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ name }),
+      }).then((res) => {
+        if (res.ok) return res.json();
+        return res.text().then((text) => {
+          let message = '';
+          try { message = JSON.parse(text).message || ''; } catch (ignored) { message = ''; }
+          showError(message || 'Could not create the dashboard.');
+          return null;
+        });
+      }).then((data) => {
+        if (data && data.id) window.location.href = `/d/${encodeURIComponent(data.id)}`;
+      }).catch(() => { showError('Could not create the dashboard.'); });
+    };
     document.getElementById('nb-create').addEventListener('click', function () {
+      if (makingDashboard()) { createDashboard(); return; }
       var copying = !!copyRadio && copyRadio.checked;
       var name = (copying ? copyName : document.getElementById('nb-name')).value.trim();
       if (!name) { showError(copying ? 'Name of copy is required.' : 'Board name is required.'); return; }
@@ -3790,6 +3825,80 @@
       } else if (event.target.closest('[data-group-unlink]')) {
         send('DELETE', url);
       }
+    });
+  };
+
+  pages['dashboard'] = () => {
+    const gear = document.getElementById('dashboard-gear-btn');
+    const menu = document.getElementById('dashboard-gear-menu');
+    const bar = document.getElementById('dashboard-edit-bar');
+    const setMenu = (open) => {
+      menu.hidden = !open;
+      gear.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    gear.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setMenu(menu.hidden);
+    });
+    document.addEventListener('click', () => setMenu(false));
+    document.getElementById('dashboard-edit-layout').addEventListener('click', () => {
+      setMenu(false);
+      bar.hidden = false;
+    });
+    document.getElementById('dashboard-edit-done').addEventListener('click', () => {
+      bar.hidden = true;
+    });
+  };
+
+  pages['dashboard-settings'] = () => {
+    const section = document.getElementById('dashboard-settings');
+    const url = `/api/dashboards/${encodeURIComponent(section.dataset.dashboardId)}`;
+    const status = document.getElementById('dashboard-status');
+    const error = document.getElementById('dashboard-error');
+    const deleteButton = document.getElementById('dashboard-delete');
+    const refusal = (text, code) => {
+      let message = text;
+      try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
+      return message || `HTTP ${code}`;
+    };
+    const request = (method, body) => {
+      status.hidden = true;
+      error.hidden = true;
+      return fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }).then((res) => {
+        if (res.ok) return res;
+        return res.text().then((text) => { throw new Error(refusal(text, res.status)); });
+      });
+    };
+    const fail = (prefix) => (ex) => {
+      error.textContent = prefix + ex.message;
+      error.hidden = false;
+      deleteButton.disabled = false;
+    };
+    document.getElementById('dashboard-name-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      request('PATCH', { name: event.target.elements.name.value })
+        .then((res) => res.json())
+        .then((data) => {
+          section.dataset.dashboardName = data.name;
+          document.getElementById('dashboard-name').value = data.name;
+          status.textContent = 'Saved.';
+          status.hidden = false;
+        })
+        .catch(fail('Could not rename the dashboard: '));
+    });
+    deleteButton.addEventListener('click', () => {
+      confirmThen('Delete dashboard',
+        `Delete the dashboard "${section.dataset.dashboardName}"? This cannot be undone.`,
+        'Delete', () => {
+          deleteButton.disabled = true;
+          request('DELETE').then(() => {
+            window.location.href = '/boards/new';
+          }).catch(fail('Could not delete the dashboard: '));
+        });
     });
   };
 

@@ -893,6 +893,8 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::InboundManage,
     ),
     (Method::GET, "/boards/new", Permission::BoardsRead),
+    (Method::GET, "/d/:id", Permission::BoardsRead),
+    (Method::GET, "/d/:id/settings", Permission::BoardsRead),
     (Method::GET, "/boards/archived", Permission::BoardsRead),
     (Method::GET, "/questions", Permission::TasksRead),
     (Method::GET, "/timer/log", Permission::TimeRead),

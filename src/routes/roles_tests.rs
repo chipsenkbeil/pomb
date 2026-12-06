@@ -2285,6 +2285,13 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         BoardRole::Viewer,
         [200, 404, 404],
     ),
+    (Method::GET, "/d/:id", BoardRole::Viewer, [200, 404, 404]),
+    (
+        Method::GET,
+        "/d/:id/settings",
+        BoardRole::Viewer,
+        [200, 404, 404],
+    ),
     (
         Method::PATCH,
         "/api/dashboards/:id",

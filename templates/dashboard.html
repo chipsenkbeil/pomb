@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ dashboard_name }} — Pomb{% endblock %}
+{% block body_attrs %}{% if chrome.dark %} class="dark"{% endif %}{% endblock %}
+{% block content %}
+<header class="topbar">
+{% include "_topbar_left.html" %}
+  <div class="topbar-right">
+{% include "_topbar_account.html" %}
+  </div>
+</header>
+{% include "_finder.html" %}
+
+<div class="page board-settings-page dashboard-page" data-dashboard-id="{{ dashboard_id }}">
+  <div class="dashboard-head">
+    <h1 id="dashboard-title">{{ dashboard_name }}</h1>
+    <div class="dashboard-gear">
+      <button type="button" class="kf-btn" id="dashboard-gear-btn" aria-haspopup="true" aria-expanded="false" aria-label="Dashboard menu">&#9881;</button>
+      <div class="menu-pop dashboard-gear-menu" id="dashboard-gear-menu" hidden>
+        <button type="button" id="dashboard-edit-layout">Edit layout</button>
+        <a href="/d/{{ dashboard_id }}/settings">Settings</a>
+      </div>
+    </div>
+  </div>
+  <div class="dashboard-edit-bar" id="dashboard-edit-bar" hidden>
+    <strong>Edit layout</strong>
+    <button type="button" class="kf-btn kf-btn-success" id="dashboard-edit-done">Done</button>
+  </div>
+  <p class="settings-hint dashboard-empty" id="dashboard-empty">No widgets yet</p>
+</div>
+{% include "_site_footer.html" %}
+<div hidden data-page="dashboard"></div>
+{% endblock %}
