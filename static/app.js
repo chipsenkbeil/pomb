@@ -13529,62 +13529,227 @@
         'application/json;charset=utf-8');
     }
 
-    function doExport(boardId, format) {
-      setStatus('Preparing export…');
-      Promise.all([
-        apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET')
-          .then(function (resp) {
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            return resp.json();
-          }),
-        loadTableFields(boardId),
-      ])
-        .then(function (loaded) {
-          var data = loaded[0];
-          var tableFields = loaded[1];
-          var lookups = {
-            tableFields: tableFields,
-            columns: lookupMap(data.columns),
-            swimlanes: lookupMap(data.swimlanes),
-            colors: lookupMap(data.colors),
-            users: lookupMap(data.users),
-          };
-          var records = (data.tasks || []).map(function (t) { return taskRecord(t, lookups); });
-          var base = sanitizeFilename(data.board && data.board.name) + '-export';
-          var rows;
-          if (format === 'excel') {
-            rows = [exportColumns(tableFields)];
-            records.forEach(function (r) { rows.push(recordToRow(r, tableFields)); });
-            downloadExcel(base + '.xls', rows);
-          } else if (format === 'csv') {
-            rows = [exportColumns(tableFields)];
-            records.forEach(function (r) { rows.push(recordToRow(r, tableFields)); });
-            downloadCsv(base + '.csv', rows);
-          } else if (format === 'xml') {
-            downloadXml(base + '.xml', records, data.board && data.board.name);
-          } else {
-            downloadJson(base + '.json', records, data.board && data.board.name);
-          }
-          setStatus('Exported ' + records.length +
-            ' task' + (records.length === 1 ? '' : 's') + '.');
-        })
-        .catch(function (err) {
-          setStatus('Export failed: ' + (err && err.message ? err.message : err));
-        });
-    }
+    const WIZARD_STEP = Object.freeze({ COLUMNS: 'columns', FILTERS: 'filters' });
+    const PERIOD_CUSTOM = 'custom';
+
+    const createWizard = (defaults) => {
+      const wizard = {
+        step: WIZARD_STEP.COLUMNS,
+        open: false,
+        choices: Object.assign({}, defaults, { columns: (defaults.columns || []).slice() }),
+        show: () => {
+          wizard.step = WIZARD_STEP.COLUMNS;
+          wizard.open = true;
+        },
+        next: () => {
+          if (wizard.step !== WIZARD_STEP.COLUMNS) return '';
+          if (!wizard.choices.columns.length) return 'Pick at least one column.';
+          wizard.step = WIZARD_STEP.FILTERS;
+          return '';
+        },
+        previous: () => {
+          wizard.step = WIZARD_STEP.COLUMNS;
+        },
+        cancel: () => {
+          wizard.open = false;
+        },
+      };
+      return wizard;
+    };
+
+    const daysRange = (days, now) => ({
+      from: new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)),
+      to: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+    });
+
+    const rangeFor = (choices, now) => {
+      const period = choices.period || '';
+      if (/^\d+$/.test(period)) return daysRange(+period, now);
+      return BoardHistoryPage.periodRange(period, now, choices.from, choices.to);
+    };
+
+    const inRange = (stamp, range) => {
+      const at = new Date(stamp).getTime();
+      if (range.from && at < range.from.getTime()) return false;
+      if (range.to && at >= range.to.getTime()) return false;
+      return true;
+    };
+
+    const selectTasks = (data, choices, now) => {
+      const range = rangeFor(choices, now);
+      return (data.tasks || []).filter((t) => {
+        if (choices.columns.indexOf(t.column_id) === -1) return false;
+        if (t.completed_at && !inRange(t.completed_at, range)) return false;
+        return ReportBreakdown.matches(t, choices);
+      });
+    };
+
+    const recordsFor = (data, choices, tableFields) => {
+      const lookups = {
+        tableFields: tableFields,
+        columns: lookupMap(data.columns),
+        swimlanes: lookupMap(data.swimlanes),
+        colors: lookupMap(data.colors),
+        users: lookupMap(data.users),
+      };
+      return selectTasks(data, choices, new Date()).map((t) => taskRecord(t, lookups));
+    };
+
+    const writeFile = (format, data, records, tableFields) => {
+      const base = sanitizeFilename(data.board && data.board.name) + '-export';
+      const rowsOf = () => [exportColumns(tableFields)].concat(records.map((r) => recordToRow(r, tableFields)));
+      if (format === 'excel') {
+        downloadExcel(base + '.xls', rowsOf());
+      } else if (format === 'csv') {
+        downloadCsv(base + '.csv', rowsOf());
+      } else if (format === 'xml') {
+        downloadXml(base + '.xml', records, data.board && data.board.name);
+      } else {
+        downloadJson(base + '.json', records, data.board && data.board.name);
+      }
+    };
+
+    const loadExportData = (boardId) => Promise.all([
+      apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET')
+        .then((resp) => {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        }),
+      loadTableFields(boardId),
+    ]).then(([data, tableFields]) => ({ data: data, tableFields: tableFields }));
 
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      var buttons = document.querySelectorAll('[data-export-format]');
-      buttons.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          doExport(boardId, btn.getAttribute('data-export-format'));
+      let loading = null;
+      let wizard = null;
+      let format = '';
+      const failure = (err) => setStatus('Export failed: ' + (err && err.message ? err.message : err));
+
+      const showError = (msg) => {
+        qs('ex-error').textContent = msg;
+        qs('ex-error').hidden = !msg;
+      };
+
+      const columnBoxes = () => qs('ex-columns').querySelectorAll('input[type="checkbox"]');
+
+      const readChoices = () => {
+        const c = wizard.choices;
+        c.columns = [];
+        columnBoxes().forEach((box) => { if (box.checked) c.columns.push(box.value); });
+        c.period = qs('ex-period').value;
+        c.from = qs('ex-from').value;
+        c.to = qs('ex-to').value;
+        c.user = qs('ex-user').value;
+        c.color = qs('ex-color').value;
+        c.label = qs('ex-label').value;
+      };
+
+      const writeChoices = () => {
+        const c = wizard.choices;
+        columnBoxes().forEach((box) => { box.checked = c.columns.indexOf(box.value) !== -1; });
+        qs('ex-period').value = c.period;
+        qs('ex-from').value = c.from;
+        qs('ex-to').value = c.to;
+        qs('ex-user').value = c.user;
+        qs('ex-color').value = c.color;
+        qs('ex-label').value = c.label;
+        qs('ex-custom').hidden = c.period !== PERIOD_CUSTOM;
+      };
+
+      const render = () => {
+        const filters = wizard.step === WIZARD_STEP.FILTERS;
+        qs('ex-wizard').hidden = !wizard.open;
+        qs('ex-step-columns').hidden = filters;
+        qs('ex-step-filters').hidden = !filters;
+        qs('ex-back').hidden = !filters;
+        qs('ex-next').hidden = filters;
+        qs('ex-download').hidden = !filters;
+        qs('ex-title').textContent = 'Export tasks (' + (filters ? 'filters' : 'columns') + ')';
+      };
+
+      const buildWizard = (loaded) => {
+        const data = loaded.data;
+        const list = qs('ex-columns');
+        const columns = data.columns || [];
+        columns.forEach((col) => {
+          const label = document.createElement('label');
+          label.className = 'check-label';
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.value = col.id;
+          label.appendChild(box);
+          label.appendChild(document.createTextNode(' ' + col.name));
+          list.appendChild(label);
         });
+        ReportBreakdown.fillFilters(data, 'ex-');
+        wizard = createWizard({
+          columns: columns.map((c) => c.id),
+          period: '', from: '', to: '', user: '', color: '', label: '',
+        });
+        return loaded;
+      };
+
+      const setAll = (on) => {
+        columnBoxes().forEach((box) => { box.checked = on; });
+      };
+
+      const openWizard = (fmt) => {
+        format = fmt;
+        setStatus('');
+        if (!loading) loading = loadExportData(boardId).then(buildWizard);
+        loading.then(() => {
+          showError('');
+          wizard.show();
+          writeChoices();
+          render();
+        }).catch((err) => {
+          loading = null;
+          failure(err);
+        });
+      };
+
+      const download = () => {
+        readChoices();
+        loadExportData(boardId).then((loaded) => {
+          const records = recordsFor(loaded.data, wizard.choices, loaded.tableFields);
+          writeFile(format, loaded.data, records, loaded.tableFields);
+          wizard.cancel();
+          render();
+          setStatus('Exported ' + records.length + ' task' + (records.length === 1 ? '' : 's') + '.');
+        }).catch(failure);
+      };
+
+      document.querySelectorAll('[data-export-format]').forEach((btn) => {
+        btn.addEventListener('click', () => openWizard(btn.getAttribute('data-export-format')));
       });
+      qs('ex-select-all').addEventListener('click', () => setAll(true));
+      qs('ex-clear-all').addEventListener('click', () => setAll(false));
+      qs('ex-period').addEventListener('change', () => {
+        qs('ex-custom').hidden = qs('ex-period').value !== PERIOD_CUSTOM;
+      });
+      qs('ex-next').addEventListener('click', () => {
+        readChoices();
+        showError(wizard.next());
+        render();
+      });
+      qs('ex-back').addEventListener('click', () => {
+        readChoices();
+        wizard.previous();
+        showError('');
+        render();
+      });
+      qs('ex-cancel').addEventListener('click', () => {
+        readChoices();
+        wizard.cancel();
+        render();
+      });
+      qs('ex-download').addEventListener('click', download);
     }
 
-    return { init: init };
+    return {
+      init: init, createWizard: createWizard, selectTasks: selectTasks, recordsFor: recordsFor,
+    };
   })();
 
   var ReportBreakdown = (function () {

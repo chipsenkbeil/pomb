@@ -4,7 +4,7 @@
 {% block shell_class %} bshell-nonav bshell-report{% endblock %}
 {% block shell_title %}Export{% endblock %}
 {% block shell_body %}
-<p class="settings-hint">Download every task on <strong>{{ board_name }}</strong> as a file. The export includes each task's name, description, column, swimlane, color, labels, members, due date, timeline, time estimate, time spent, subtasks, and timestamps.</p>
+<p class="settings-hint">Download the tasks on <strong>{{ board_name }}</strong> as a file. A wizard asks which columns and filters to use. The export includes each task's name, description, column, swimlane, color, labels, members, due date, timeline, time estimate, time spent, subtasks, and timestamps.</p>
 <div class="kf-btn-row" role="group" aria-label="Export format">
   <button type="button" class="kf-btn" data-export-format="excel">Excel (.xls)</button>
   <button type="button" class="kf-btn" data-export-format="csv">CSV (.csv)</button>
@@ -12,5 +12,48 @@
   <button type="button" class="kf-btn" data-export-format="json">JSON (.json)</button>
 </div>
 <p id="export-status" class="settings-hint" role="status"></p>
+<div id="ex-wizard" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Export tasks">
+    <div class="dlg-title" id="ex-title">Export tasks</div>
+    <div id="ex-step-columns">
+      <p class="settings-hint">Columns to export</p>
+      <div class="kf-btn-row">
+        <button type="button" class="btn" id="ex-select-all">Select all</button>
+        <button type="button" class="btn" id="ex-clear-all">Clear all</button>
+      </div>
+      <div id="ex-columns"></div>
+    </div>
+    <div id="ex-step-filters" hidden>
+      <label class="dlg-field"><span>Period for Done</span>
+        <select id="ex-period">
+          <option value="">All time</option>
+          <option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="this-month">This month</option>
+          <option value="last-month">Last month</option>
+          <option value="custom">Custom</option>
+        </select></label>
+      <div id="ex-custom" hidden>
+        <label class="dlg-field"><span>From</span><input type="date" id="ex-from"></label>
+        <label class="dlg-field"><span>To</span><input type="date" id="ex-to"></label>
+      </div>
+      <label class="dlg-field"><span>User</span>
+        <select id="ex-user"><option value="">Any user</option></select></label>
+      <label class="dlg-field"><span>Color</span>
+        <select id="ex-color"><option value="">Any color</option></select></label>
+      <label class="dlg-field"><span>Label</span>
+        <select id="ex-label"><option value="">Any label</option></select></label>
+    </div>
+    <div id="ex-error" class="form-error" hidden></div>
+    <div class="dlg-actions">
+      <button type="button" class="btn" id="ex-cancel">Cancel</button>
+      <button type="button" class="btn" id="ex-back" hidden>Previous</button>
+      <button type="button" class="btn btn-success" id="ex-next">Next</button>
+      <button type="button" class="btn btn-success" id="ex-download" hidden>Download</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 {% block shell_scripts %}<div hidden data-page-init="ExportPage" data-board-id="{{ board_id }}"></div>{% endblock %}

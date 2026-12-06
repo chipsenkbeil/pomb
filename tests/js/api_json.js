@@ -66,7 +66,7 @@ const groupTwo = [
   "return apiJson('/api/settings', 'PUT', { spent_bookmarks: list })",
   "return apiJson(url, method, data).then((res) => {",
   "return apiJson('/api/boards/' + encodeURIComponent(boardId) + '/fields', 'GET')",
-  "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET')\n          .then(function (resp) {",
+  "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET')\n        .then((resp) => {",
   "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        fillFilters(data, 'rb-');",
   "apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {\n        if (!r.ok) throw new Error('HTTP ' + r.status);\n        return r.json();\n      }).then(function (data) {\n        var state = ReportFilter.open(qs('report-filter'), controls(data, new Date())",
   "return apiJson(url, method, body).then(function (r) {",
