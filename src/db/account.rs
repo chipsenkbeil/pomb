@@ -245,6 +245,10 @@ pub struct RelationRef {
     pub board_id: Option<String>,
     /// The name of the column the other task sits in.
     pub column_name: String,
+    /// The id of that column.
+    pub column_id: String,
+    /// The position of that column on its board.
+    pub column_position: i64,
     /// The other task's color id.
     pub color_id: Option<String>,
     /// The other task's legacy size.
@@ -501,6 +505,8 @@ impl LinkReads {
                 name: head.name,
                 board_id: link.board_id.clone(),
                 column_name: column.name,
+                column_id: column.id,
+                column_position: column.position,
                 color_id: head.color_id,
                 size: head.size,
             });

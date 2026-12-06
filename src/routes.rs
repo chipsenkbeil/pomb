@@ -4187,20 +4187,24 @@ fn relation_groups(
         let mut rows = Vec::new();
         for relation in relations.iter().filter(|relation| relation.kind == *kind) {
             let other = relation.board_id.clone().unwrap_or_default();
-            let other_board = if other == board_id {
-                None
-            } else {
-                reads.board_name(&other).map_err(AppError::from)?
-            };
+            let board_name = reads
+                .board_name(&other)
+                .map_err(AppError::from)?
+                .unwrap_or_default();
+            let other_board = (other != board_id).then(|| board_name.clone());
             let (color, _) =
                 task_color_view(db, &other, relation.color_id.as_deref(), relation.size)?;
             rows.push(RelationRow {
                 link_id: relation.link_id.clone(),
+                kind: kind.as_str(),
                 id: relation.id.clone(),
                 name: relation.name.clone(),
                 board_id: other,
+                board_name,
                 other_board,
                 column_name: relation.column_name.clone(),
+                column_id: relation.column_id.clone(),
+                column_position: relation.column_position,
                 color_bg: color.bg,
                 color_border: color.border,
             });
@@ -4214,6 +4218,49 @@ fn relation_groups(
         }
     }
     Ok(groups)
+}
+
+/// Returns the related tasks of `groups` as one mini board per board they sit on, in the order
+/// the boards first appear, each with its columns in board order.
+fn relation_boards(groups: &[RelationGroup]) -> Vec<RelationBoard> {
+    let mut boards: Vec<RelationBoard> = Vec::new();
+    for row in groups.iter().flat_map(|group| &group.rows) {
+        // Find the row's board, adding it on first sight
+        let board = match boards.iter().position(|b| b.board_id == row.board_id) {
+            Some(at) => &mut boards[at],
+            None => {
+                boards.push(RelationBoard {
+                    board_id: row.board_id.clone(),
+                    name: row.board_name.clone(),
+                    columns: Vec::new(),
+                });
+                boards.last_mut().expect("a board was just pushed")
+            }
+        };
+
+        // Find the row's column on that board, adding it on first sight
+        let column = match board.columns.iter().position(|c| c.id == row.column_id) {
+            Some(at) => &mut board.columns[at],
+            None => {
+                board.columns.push(RelationColumn {
+                    id: row.column_id.clone(),
+                    position: row.column_position,
+                    name: row.column_name.clone(),
+                    cards: Vec::new(),
+                });
+                board.columns.last_mut().expect("a column was just pushed")
+            }
+        };
+        column.cards.push(row.clone());
+    }
+
+    // Put each board's columns in board order, a tie falling back to the id
+    for board in &mut boards {
+        board
+            .columns
+            .sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+    }
+    boards
 }
 
 /// Clears the board name of each of `children` that sits on board `board_id`.
@@ -6076,6 +6123,8 @@ struct ModalTemplate {
     hide_done_children: bool,
     /// The task's relations grouped by type, empty when it has none.
     relation_groups: Vec<RelationGroup>,
+    /// The same relations as one mini board per related board.
+    relation_boards: Vec<RelationBoard>,
     /// How many relations the groups hold.
     relation_count: usize,
     /// The relation types a relation can be changed to, as the stored kind and its label.
@@ -6143,23 +6192,54 @@ struct RelationGroup {
 }
 
 /// One related task in the Relations section.
+#[derive(Clone)]
 struct RelationRow {
     /// The link that relates the two tasks.
     link_id: String,
+    /// The stored relation kind.
+    kind: &'static str,
     /// The other task's id.
     id: String,
     /// The other task's name.
     name: String,
     /// The board the other task sits on.
     board_id: String,
+    /// The name of the board the other task sits on.
+    board_name: String,
     /// The other task's board name, set only when it sits on another board than this task.
     other_board: Option<String>,
     /// The name of the column the other task sits in.
     column_name: String,
+    /// The id of that column.
+    column_id: String,
+    /// The position of that column on its board.
+    column_position: i64,
     /// The fill of the other task's color dot.
     color_bg: String,
     /// The border of the other task's color dot.
     color_border: String,
+}
+
+/// One board that holds related tasks, as the board view of the Relations section shows it.
+struct RelationBoard {
+    /// The board's id.
+    board_id: String,
+    /// The board's name.
+    name: String,
+    /// The columns that hold a related task, in board order.
+    columns: Vec<RelationColumn>,
+}
+
+/// One column of a [`RelationBoard`] with the related tasks in it.
+struct RelationColumn {
+    /// The column's id.
+    id: String,
+    /// The column's position on its board.
+    position: i64,
+    /// The column's name.
+    name: String,
+    /// The related tasks in the column.
+    cards: Vec<RelationRow>,
 }
 
 /// The relation types in the order the Relations section lists them, as the stored kind and its
@@ -18624,6 +18704,7 @@ async fn task_modal(
         board_id,
         board_name,
         relation_count: groups.iter().map(|group| group.rows.len()).sum(),
+        relation_boards: relation_boards(&groups),
         relation_groups: groups,
         relation_kinds: RELATION_KINDS,
         subtask_chips,

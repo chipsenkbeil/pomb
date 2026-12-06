@@ -11041,8 +11041,136 @@ async fn the_modal_should_list_relations_by_type_and_name_another_boards() {
 
     let html = modal_html(&fx, &plain).await;
     assert!(!html.contains(r#"id="tm-relations""#), "{html}");
+    assert!(!html.contains("tm-relations-board"), "{html}");
+    assert!(!html.contains("data-relation-view"), "{html}");
     assert!(html.contains("Relations &middot; 0</button>"), "{html}");
     assert!(html.contains("Add relation</button>"), "{html}");
+}
+
+/// Returns the part of the modal's Relations panel that holds the board view.
+fn relation_board_view(html: &str) -> &str {
+    let start = html
+        .find(r#"id="tm-relations-board""#)
+        .expect("the board view");
+    let rest = &html[start..];
+    &rest[..rest.find("</section>").expect("panel end")]
+}
+
+#[tokio::test]
+async fn modal_relations_board_view_should_group_cards_by_board_and_column() {
+    let (_dir, fx) = fixture();
+    let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let other_board = board["id"].as_str().expect("board id").to_string();
+    let (_, columns) = call(
+        &fx,
+        "GET",
+        &format!("/api/boards/{other_board}/columns"),
+        None,
+    )
+    .await;
+    let first = columns[0]["id"].as_str().expect("column").to_string();
+    let first_name = columns[0]["name"].as_str().expect("name").to_string();
+    let last = columns.as_array().expect("columns").last().expect("last")["id"]
+        .as_str()
+        .expect("column")
+        .to_string();
+    let last_name = columns.as_array().expect("columns").last().expect("last")["name"]
+        .as_str()
+        .expect("name")
+        .to_string();
+    assert_ne!(first, last);
+
+    // One card on this board and two on Ops, the later column linked first
+    let local = create(&fx, json!({"column_id": fx.col_todo, "name": "Local"})).await;
+    let neighbor = create(&fx, json!({"column_id": fx.col_todo, "name": "Neighbor"})).await;
+    let late = create(&fx, json!({"column_id": last, "name": "Late"})).await;
+    let early = create(&fx, json!({"column_id": first, "name": "Early"})).await;
+    link(&fx, &local, "blocked_by", &late).await;
+    link(&fx, &local, "related", &neighbor).await;
+    link(&fx, &local, "related", &early).await;
+
+    // The toggle renders and the boards follow their first relation
+    let html = modal_html(&fx, &local).await;
+    assert!(
+        html.contains(r#"data-relation-view="list" aria-pressed="true""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"data-relation-view="board" aria-pressed="false""#),
+        "{html}"
+    );
+    let view = relation_board_view(&html);
+    assert_eq!(view.matches("data-relation-board=").count(), 2, "{view}");
+    let at = |needle: &str| {
+        view.find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing: {view}"))
+    };
+    let ops = at(&format!(r#"data-relation-board="{other_board}""#));
+    let here = at(&format!(r#"data-relation-board="{}""#, fx.board_id));
+    assert!(ops < here, "boards follow their first relation: {view}");
+    assert!(view[ops..here].contains(r#"<h4 class="tm-rboard-name">Ops</h4>"#));
+    assert!(view[here..].contains(r#"<h4 class="tm-rboard-name">Agentctl</h4>"#));
+
+    // The columns follow board order and each card sits under its own column
+    let early_column = at(&format!(
+        r#"<h5 class="tm-rboard-column-name">{first_name}</h5>"#
+    ));
+    let late_column = at(&format!(
+        r#"<h5 class="tm-rboard-column-name">{last_name}</h5>"#
+    ));
+    let early_card = at(&format!(r#"data-open-task="{early}""#));
+    let late_card = at(&format!(r#"data-open-task="{late}""#));
+    assert!(
+        ops < early_column && early_column < early_card && early_card < late_column,
+        "columns follow board order, not link order: {view}"
+    );
+    assert!(late_column < late_card && late_card < here, "{view}");
+    assert!(
+        at(&format!(r#"data-open-task="{neighbor}""#)) > here,
+        "{view}"
+    );
+}
+
+#[tokio::test]
+async fn modal_relations_board_view_should_carry_the_relation_menu() {
+    let (_dir, fx) = fixture();
+    let local = create(&fx, json!({"column_id": fx.col_todo, "name": "Local"})).await;
+    let neighbor = create(&fx, json!({"column_id": fx.col_todo, "name": "Neighbor"})).await;
+    let (status, made) = link(&fx, &local, "blocked_by", &neighbor).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+
+    let html = modal_html(&fx, &local).await;
+    let view = relation_board_view(&html);
+    let link_id = view
+        .split(r#"data-link-id=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the card's link id");
+    for needle in [
+        format!(r#"data-tm-menu="tm-relboardmenu-{link_id}""#),
+        format!(r#"id="tm-relboardmenu-{link_id}""#),
+        format!(r#"data-relation-edit="{link_id}">Edit relation type</button>"#),
+        format!(r#"data-relation-delete="{link_id}">Delete</button>"#),
+        format!(r#"data-relation-save="{link_id}" data-relation-target="{neighbor}""#),
+    ] {
+        assert!(view.contains(&needle), "{needle} missing: {view}");
+    }
+    assert!(
+        view.contains(r#"data-relation-kind="blocked_by""#),
+        "{view}"
+    );
+    assert_eq!(
+        html.matches(&format!(r#"id="tm-relmenu-{link_id}""#))
+            .count(),
+        1,
+        "the list keeps its own menu id: {html}"
+    );
+    assert_eq!(
+        html.matches(&format!(r#"id="tm-relboardmenu-{link_id}""#))
+            .count(),
+        1,
+        "{html}"
+    );
 }
 
 #[tokio::test]

@@ -3969,7 +3969,30 @@
     });
   }
 
+  const RELATION_VIEW = Object.freeze({ LIST: 'list', BOARD: 'board' });
+  let relationView = RELATION_VIEW.LIST;
+
+  function paintRelationView(view) {
+    const list = document.getElementById('tm-relations');
+    const board = document.getElementById('tm-relations-board');
+    if (!list || !board) return;
+    const onBoard = view === RELATION_VIEW.BOARD;
+    list.hidden = onBoard;
+    board.hidden = !onBoard;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-relation-view]'), (btn) => {
+      const on = btn.getAttribute('data-relation-view') === (onBoard ? RELATION_VIEW.BOARD : RELATION_VIEW.LIST);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
   function wireRelations(overlay) {
+    Array.prototype.forEach.call(overlay.querySelectorAll('[data-relation-view]'), (btn) => {
+      btn.addEventListener('click', () => {
+        relationView = btn.getAttribute('data-relation-view');
+        paintRelationView(relationView);
+      });
+    });
+    paintRelationView(relationView);
     Array.prototype.forEach.call(overlay.querySelectorAll('[data-relation-delete]'), function (btn) {
       btn.addEventListener('click', function () { deleteRelation(btn.getAttribute('data-relation-delete')); });
     });
@@ -4316,6 +4339,7 @@
     root.innerHTML = '';
     modalSubviewOpen = false;
     modalTab = 'description';
+    relationView = RELATION_VIEW.LIST;
     document.body.classList.remove('modal-open'); // release the board scroll lock.
     clearTaskHash();
     if (modalDirty) window.location.reload();

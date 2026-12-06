@@ -38,6 +38,8 @@ const openModal = (taskId) => {
 };
 let modalSubviewOpen = false;
 let modalTab = 'description';
+const RELATION_VIEW = Object.freeze({ LIST: 'list', BOARD: 'board' });
+let relationView = RELATION_VIEW.LIST;
 let modalDirty = false;
 eval(slice('  function modalTaskId() {', '  var TASK_HASH'));
 const parseTaskHash = eval('(() => {' + slice('  const parseTaskHash', '  const revealComment') + 'return parseTaskHash;})()');

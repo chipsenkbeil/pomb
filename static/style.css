@@ -9233,6 +9233,57 @@ body.dark .relation-pick-banner { background: #3e3e3e; color: #eeeeee; }
 .tm-relation-edit[hidden] {
   display: none;
 }
+.tm-relation-views {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.tm-relation-views .tm-side-btn[aria-pressed="true"] {
+  background: var(--tm-soft);
+  border-color: var(--accent);
+}
+.tm-relations-board {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 18px;
+}
+.tm-relations-board[hidden] {
+  display: none;
+}
+.tm-rboard-name {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tm-rboard-columns {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  overflow-x: auto;
+}
+.tm-rboard-column {
+  flex: 0 0 200px;
+  padding: 6px 8px;
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  background: var(--tm-soft);
+}
+.tm-rboard-column-name {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.tm-rboard-cards .tm-relation {
+  margin-bottom: 4px;
+  padding: 3px 6px;
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  background: var(--tm-surface);
+}
 .br-column,
 .br-label-move,
 .br-role {
