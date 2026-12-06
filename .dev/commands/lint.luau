@@ -6,7 +6,14 @@ local lintset = require("@dev/lintset")
 
 type Lint = lintset.Lint
 
-type State = { lint: Lint, root: string, rs_files: { string } }
+type State = {
+    --- the dev lint module that reports findings
+    lint: Lint,
+    --- absolute path of the checked repo
+    root: string,
+    --- repo-relative paths of the Rust files the lint set sees
+    rs_files: { string },
+}
 
 local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source

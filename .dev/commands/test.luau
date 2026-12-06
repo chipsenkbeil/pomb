@@ -144,7 +144,8 @@ return command({
         end
 
         clear_pending_snapshots(root)
-        local code = os.run(argv, { cwd = root, env = { INSTA_UPDATE = "new" } }) or 1
+        local env: { [string]: string | number } = { INSTA_UPDATE = "new" }
+        local code = os.run(argv, { cwd = root, env = env }) or 1
         if code ~= 0 then
             print_pending_snapshots(root)
             return code
