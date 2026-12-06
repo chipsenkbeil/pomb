@@ -613,15 +613,16 @@ impl LimitGroup {
     }
 }
 
-/// The chart reports and the history page that keep bookmarks, by the last segment of their page
-/// path.
-pub const BOOKMARK_REPORTS: [&str; 6] = [
+/// The chart reports, the history page and the board's filter panel that keep bookmarks, by the
+/// last segment of their page path.
+pub const BOOKMARK_REPORTS: [&str; 7] = [
     "burndown",
     "cumulative-flow",
     "cycle-lead",
     "throughput",
     "monte-carlo",
     "history",
+    "board",
 ];
 
 /// Most report bookmarks one board holds.

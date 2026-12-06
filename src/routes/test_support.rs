@@ -1666,7 +1666,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/boards/:id/colors") => json!({"value": "yellow"}),
         (&Method::POST, "/api/boards/:id/calendar-feeds") => json!({"label": "Sneak"}),
         (&Method::POST, "/api/boards/:id/report-bookmarks") => {
-            json!({"report": "burndown", "name": "Sneak"})
+            json!({"report": "board", "name": "Sneak"})
         }
         (&Method::POST, "/api/boards/:id/export-templates") => {
             json!({"name": "Sneak", "choices": {"columns": [], "filters": {}, "fields": []}})

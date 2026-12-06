@@ -336,6 +336,46 @@ async fn report_bookmarks_should_show_a_shared_one_to_members_and_neither_to_a_s
     );
 }
 
+#[tokio::test]
+async fn board_report_bookmark_should_hide_from_a_stranger() {
+    // The owner shares a board bookmark
+    let fx = Fixture::new();
+    let uri = format!("/api/boards/{}/report-bookmarks", fx.board);
+    let saved = fx
+        .send(
+            &fx.owner,
+            "POST",
+            &uri,
+            Some(json!({"report": "board", "name": "Open", "shared": true})),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    // A stranger cannot list it
+    let listed = fx.send(&fx.stranger, "GET", &uri, None).await;
+    assert_eq!(listed.status, StatusCode::NOT_FOUND, "{}", listed.body);
+    assert!(!listed.body.to_string().contains("Open"), "{}", listed.body);
+
+    // A stranger cannot add one
+    let created = fx
+        .send(
+            &fx.stranger,
+            "POST",
+            &uri,
+            Some(json!({"report": "board", "name": "Sneak"})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::NOT_FOUND, "{}", created.body);
+
+    // A stranger cannot delete it, and the owner still has it
+    let bookmark = saved.body["id"].as_str().expect("id");
+    let one = format!("{uri}/{bookmark}");
+    let deleted = fx.send(&fx.stranger, "DELETE", &one, None).await;
+    assert_eq!(deleted.status, StatusCode::NOT_FOUND, "{}", deleted.body);
+    let kept = fx.send(&fx.owner, "GET", &uri, None).await;
+    assert_eq!(kept.body["bookmarks"].as_array().expect("array").len(), 1);
+}
+
 impl Fixture {
     fn task_with_time_from_both(&self) -> String {
         let column = self

@@ -16573,7 +16573,7 @@
 
     const RETRYABLE_STATUSES = [401, 403, 408, 429];
     const isRefusal = (err) => !!err && err.status >= 400 && err.status < 500 && !RETRYABLE_STATUSES.includes(err.status);
-    const importLegacyBookmarks = (key, post, storage, toast, have = () => [], locks) => {
+    const importLegacyBookmarks = (key, post, storage, toast, have = () => [], locks, toBodies = legacyBookmarkBodies) => {
       let refused = 0;
       const saveRemaining = (rest) => {
         try {
@@ -16608,7 +16608,7 @@
       };
       const locked = () => {
         let pending;
-        try { pending = legacyBookmarkBodies(storage.getItem(key)); } catch (e) { return Promise.resolve(); }
+        try { pending = toBodies(storage.getItem(key)); } catch (e) { return Promise.resolve(); }
         return run(pending, 0);
       };
       return locks ? locks.request(key, locked) : locked();
@@ -18964,57 +18964,134 @@
       window.addEventListener('resize', function () { self.positionFilterPanel(); });
     },
 
-    // filter bookmarks in the panel footer, saved in this browser
-    // per board.
+    // filter bookmarks in the panel footer, kept on the server per
+    // board as report bookmarks of the report "board". The old
+    // browser key only feeds the one-time import.
+    BOOKMARK_REPORT: 'board',
+    BOOKMARK_FIELD_PREFIX: 'field:',
+    filterBookmarks: [],
     filterBookmarksKey: function () { return 'pomb-filter-bookmarks:' + boardId(); },
-    readFilterBookmarks: function () {
-      try { return JSON.parse(window.localStorage.getItem(this.filterBookmarksKey()) || '[]') || []; } catch (e) { return []; }
+    // the server takes only strings and lists of strings
+    flattenFilters(state) {
+      const filters = {};
+      const cut = (text) => text.slice(0, 200);
+      ['user', 'owner', 'color', 'date', 'labelMode', 'epic', 'fold'].forEach((key) => {
+        if (typeof state[key] === 'string') filters[key] = cut(state[key]);
+      });
+      if (Array.isArray(state.labels)) {
+        filters.labels = state.labels.filter((label) => typeof label === 'string').map(cut);
+      }
+      filters.hideEpics = state.hideEpics === true ? 'true' : 'false';
+      const fields = state.fields || {};
+      Object.keys(fields).forEach((key) => {
+        if (typeof fields[key] === 'string') filters[this.BOOKMARK_FIELD_PREFIX + key] = cut(fields[key]);
+      });
+      return filters;
     },
-    storeFilterBookmarks: function (list) {
-      try { window.localStorage.setItem(this.filterBookmarksKey(), JSON.stringify(list)); } catch (e) { toast('Could not save the bookmark.'); }
-      this.renderFilterBookmarks();
+    bookmarkFilters() {
+      return this.flattenFilters({
+        user: this.filterValue('f-user'),
+        owner: this.ownerValue(),
+        color: this.filterValue('f-color'),
+        date: this.filterValue('f-date'),
+        labels: this.filterLabels(),
+        labelMode: this.filterLabelMode(),
+        fields: this.filterFields(),
+        hideEpics: this.hideEpics(),
+        epic: this.epicFilter,
+        fold: this.panelFoldMode(),
+      });
+    },
+    applyBookmarkFilters(saved) {
+      const filters = saved || {};
+      const prefix = this.BOOKMARK_FIELD_PREFIX;
+      const fields = {};
+      Object.keys(filters).forEach((key) => {
+        if (key.startsWith(prefix) && typeof filters[key] === 'string') fields[key.slice(prefix.length)] = filters[key];
+      });
+      const labels = Array.isArray(filters.labels) ? filters.labels : [];
+      this.setRadio('f-user', filters.user);
+      this.setOwner(filters.owner);
+      this.setRadio('f-color', filters.color);
+      this.setRadio('f-date', filters.date);
+      this.setLabelMode(filters.labelMode);
+      this.setFilterFields(fields);
+      this.setHideEpics(filters.hideEpics === 'true');
+      this.setEpicFilter(typeof filters.epic === 'string' ? filters.epic : '');
+      this.fillEpicSelect();
+      this.setRadio('f-fold', filters.fold === this.FOLD_MODE.COLLAPSE ? this.FOLD_MODE.COLLAPSE : this.FOLD_MODE.HIDE);
+      document.querySelectorAll('input[name="f-label"]').forEach((box) => {
+        box.checked = labels.includes(box.value);
+      });
+      this.applyFilter();
+      this.maybeSaveFilter();
+    },
+    legacyFilterBookmarkBodies(raw) {
+      let list;
+      try { list = JSON.parse(raw || '[]'); } catch (e) { return []; }
+      if (!Array.isArray(list)) return [];
+      const bodies = [];
+      list.forEach((b) => {
+        const name = b && typeof b.name === 'string' ? b.name.trim().slice(0, 60) : '';
+        if (!name) return;
+        bodies.push({ report: this.BOOKMARK_REPORT, name: name, filters: this.flattenFilters(b) });
+      });
+      return bodies;
+    },
+    loadFilterBookmarks() {
+      return ReportTools.send('GET', ReportTools.endpoint(boardId())).then((data) => {
+        this.filterBookmarks = (data.bookmarks || []).filter((b) => b.report === this.BOOKMARK_REPORT);
+        this.renderFilterBookmarks();
+        return true;
+      }).catch(() => {
+        toast('Could not load the bookmarks.');
+        return false;
+      });
+    },
+    createFilterBookmark(body) {
+      return ReportTools.send('POST', ReportTools.endpoint(boardId()), body)
+        .then(() => this.loadFilterBookmarks())
+        .catch((err) => { toast(err.message || 'Could not save the bookmark.'); });
+    },
+    deleteFilterBookmark(id) {
+      return ReportTools.send('DELETE', ReportTools.endpoint(boardId(), id))
+        .then(() => this.loadFilterBookmarks())
+        .catch((err) => { toast(err.message || 'Could not delete the bookmark.'); });
+    },
+    importLegacyFilterBookmarks() {
+      return BoardHistoryPage.importLegacyBookmarks(
+        this.filterBookmarksKey(),
+        (body) => ReportTools.send('POST', ReportTools.endpoint(boardId()), body),
+        window.localStorage,
+        toast,
+        () => this.filterBookmarks.map((b) => b.name),
+        window.navigator.locks,
+        (raw) => this.legacyFilterBookmarkBodies(raw)
+      );
     },
     renderFilterBookmarks: function () {
       var self = this;
-      var list = this.readFilterBookmarks();
+      var list = this.filterBookmarks;
       document.getElementById('filter-bookmarks-count').textContent = String(list.length);
       var ul = document.getElementById('filter-bookmarks-list');
       ul.innerHTML = '';
-      list.forEach(function (b, i) {
+      list.forEach(function (b) {
         var li = document.createElement('li');
         var apply = document.createElement('button');
         apply.type = 'button';
         apply.className = 'filter-bookmark-apply';
         apply.textContent = b.name;
-        apply.addEventListener('click', function () {
-          self.setRadio('f-user', b.user);
-          self.setOwner(b.owner);
-          self.setRadio('f-color', b.color);
-          self.setRadio('f-date', b.date);
-          self.setLabelMode(b.labelMode);
-          self.setFilterFields(b.fields);
-          self.setHideEpics(b.hideEpics);
-          self.setEpicFilter(typeof b.epic === 'string' ? b.epic : '');
-          self.fillEpicSelect();
-          self.setRadio('f-fold', b.fold === self.FOLD_MODE.COLLAPSE ? self.FOLD_MODE.COLLAPSE : self.FOLD_MODE.HIDE);
-          document.querySelectorAll('input[name="f-label"]').forEach(function (box) {
-            box.checked = (b.labels || []).indexOf(box.value) !== -1;
-          });
-          self.applyFilter();
-          self.maybeSaveFilter();
-        });
-        var del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'filter-bookmark-delete';
-        del.setAttribute('aria-label', 'Delete bookmark ' + b.name);
-        del.textContent = '×';
-        del.addEventListener('click', function () {
-          var next = self.readFilterBookmarks();
-          next.splice(i, 1);
-          self.storeFilterBookmarks(next);
-        });
+        apply.addEventListener('click', function () { self.applyBookmarkFilters(b.filters); });
         li.appendChild(apply);
-        li.appendChild(del);
+        if (b.own) {
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'filter-bookmark-delete';
+          del.setAttribute('aria-label', 'Delete bookmark ' + b.name);
+          del.textContent = '×';
+          del.addEventListener('click', function () { self.deleteFilterBookmark(b.id); });
+          li.appendChild(del);
+        }
         ul.appendChild(li);
       });
     },
@@ -19031,28 +19108,20 @@
       var save = function () {
         var label = name.value.trim();
         if (!label) { name.focus(); return; }
-        var list = self.readFilterBookmarks();
-        list.push({
-          name: label,
-          user: self.filterValue('f-user'),
-          owner: self.ownerValue(),
-          color: self.filterValue('f-color'),
-          date: self.filterValue('f-date'),
-          labels: self.filterLabels(),
-          labelMode: self.filterLabelMode(),
-          fields: self.filterFields(),
-          hideEpics: self.hideEpics(),
-          epic: self.epicFilter,
-          fold: self.panelFoldMode(),
-        });
+        var body = { report: self.BOOKMARK_REPORT, name: label, filters: self.bookmarkFilters() };
         name.value = '';
-        self.storeFilterBookmarks(list);
+        self.createFilterBookmark(body);
       };
       document.getElementById('filter-bookmark-save').addEventListener('click', save);
       name.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); save(); }
       });
-      this.renderFilterBookmarks();
+      this.loadFilterBookmarks()
+        .then(function (loaded) {
+          if (!loaded) return null;
+          return Promise.resolve(self.importLegacyFilterBookmarks())
+            .then(function () { return self.loadFilterBookmarks(); });
+        });
     },
 
     // KanbanFlow docks the panel directly under the top bar.

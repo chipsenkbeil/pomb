@@ -21907,7 +21907,7 @@ struct ReportBookmarkView {
     /// The bookmark's id.
     id: String,
     /// The report it belongs to: `burndown`, `cumulative-flow`, `cycle-lead`, `throughput`,
-    /// `monte-carlo` or `history`.
+    /// `monte-carlo`, `history` or `board`, the filter panel of the board.
     report: String,
     /// The name the owner gave it.
     name: String,
@@ -21948,7 +21948,7 @@ struct ReportBookmarkList {
 #[derive(Deserialize, ToSchema)]
 struct ReportBookmarkInput {
     /// The report the filters belong to: `burndown`, `cumulative-flow`, `cycle-lead`,
-    /// `throughput`, `monte-carlo` or `history`.
+    /// `throughput`, `monte-carlo`, `history` or `board`, the filter panel of the board.
     report: String,
     /// The name of the bookmark, 1 to 60 characters.
     name: String,
@@ -21981,8 +21981,8 @@ struct ReportBookmarkChange {
 
 /// Most keys a bookmark's filter object holds.
 const MAX_BOOKMARK_FILTER_KEYS: usize = 30;
-/// Most characters in a filter key.
-const MAX_BOOKMARK_FILTER_KEY_CHARS: usize = 50;
+/// Most characters in a filter key: the `field:` prefix and the longest custom field key.
+const MAX_BOOKMARK_FILTER_KEY_CHARS: usize = "field:".len() + MAX_FIELD_KEY_LEN;
 /// Most characters in one filter value.
 const MAX_BOOKMARK_FILTER_VALUE_CHARS: usize = 200;
 /// Most values in a list filter.
@@ -22061,8 +22061,8 @@ async fn list_report_bookmarks(
     }))
 }
 
-/// Saves the filter values of a chart report or the history page as a bookmark of the board. A
-/// board holds at most 50 bookmarks.
+/// Saves the filter values of a chart report, the history page or the board's filter panel as a
+/// bookmark of the board. A board holds at most 50 bookmarks.
 #[utoipa::path(
     post,
     path = "/api/boards/{id}/report-bookmarks",
@@ -34560,9 +34560,9 @@ mod tests {
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
         AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnRow, EntryKind, FeedTask,
         FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit, MAX_BOARD_FEEDS,
-        MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule, RepeatWeekday, SECONDS_PER_DAY, Subtask,
-        SwimlaneRow, TaskEvent, TaskKind, TaskRow, TimeFormat, TimerMode, UserRow, WebhookEvent,
-        WebhookRow, WeekStart,
+        MAX_FIELD_KEY_LEN, MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule, RepeatWeekday,
+        SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow, TimeFormat, TimerMode,
+        UserRow, WebhookEvent, WebhookRow, WeekStart,
     };
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
 
@@ -36403,6 +36403,49 @@ mod tests {
         );
     }
 
+    /// The board's filter panel keeps its filter bookmarks through the report bookmark routes.
+    #[tokio::test]
+    async fn board_report_bookmark_should_store_and_list() {
+        let fx = kf420_fixture();
+        let uri = format!("/api/boards/{}/report-bookmarks", fx.board_id);
+        let long_field = format!("field:{}", "k".repeat(MAX_FIELD_KEY_LEN));
+        let body = serde_json::json!({
+            "report": "board",
+            "name": "Mine open",
+            "filters": {
+                "user": "me",
+                "labels": ["a", "b"],
+                "hideEpics": "true",
+                "field:team": "red",
+                (long_field): "blue",
+            },
+        });
+
+        // Save it, with the longest custom field key a filter can name
+        let response = fx.post_json(&uri, &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = json_body(response).await;
+        assert_eq!(saved["report"], "board");
+        assert_eq!(saved["filters"], body["filters"]);
+
+        // List it
+        let response = fx.send("GET", &uri, "same-origin").await;
+        assert_eq!(
+            json_body(response).await["bookmarks"],
+            serde_json::json!([saved])
+        );
+
+        // Delete it
+        let one = format!("{uri}/{}", saved["id"].as_str().expect("id"));
+        let response = fx.send("DELETE", &one, "same-origin").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = fx.send("GET", &uri, "same-origin").await;
+        assert_eq!(
+            json_body(response).await["bookmarks"],
+            serde_json::json!([])
+        );
+    }
+
     /// A bookmark needs a known report, a name of 1 to 60 characters and filters of strings, and
     /// a board holds at most 50.
     #[tokio::test]
@@ -36411,6 +36454,7 @@ mod tests {
         let uri = format!("/api/boards/{}/report-bookmarks", fx.board_id);
         let long = "x".repeat(61);
         let long_value = "y".repeat(201);
+        let long_key = "z".repeat("field:".len() + MAX_FIELD_KEY_LEN + 1);
         let bad = [
             serde_json::json!({"report": "nope", "name": "A"}),
             serde_json::json!({"report": "burndown", "name": "   "}),
@@ -36418,6 +36462,7 @@ mod tests {
             serde_json::json!({"report": "burndown", "name": "A", "filters": {"n": 1}}),
             serde_json::json!({"report": "burndown", "name": "A", "filters": {"l": [1]}}),
             serde_json::json!({"report": "burndown", "name": "A", "filters": {"s": long_value}}),
+            serde_json::json!({"report": "board", "name": "A", "filters": {(long_key): "x"}}),
         ];
         for body in bad {
             let response = fx.post_json(&uri, &body.to_string()).await;
