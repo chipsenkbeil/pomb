@@ -16,6 +16,14 @@
   <div class="dlg dlg-light" role="dialog" aria-label="Export tasks">
     <div class="dlg-title" id="ex-title">Export tasks</div>
     <div id="ex-step-columns">
+      <label class="dlg-field"><span>Template</span>
+        <select id="ex-template"><option value="">No template</option></select></label>
+      <label class="dlg-field"><span>Template name</span>
+        <input type="text" id="ex-template-name" maxlength="60"></label>
+      <div class="kf-btn-row">
+        <button type="button" class="btn" id="ex-template-rename" hidden>Rename</button>
+        <button type="button" class="btn" id="ex-template-delete" hidden>Delete</button>
+      </div>
       <p class="settings-hint">Columns to export</p>
       <div class="kf-btn-row">
         <button type="button" class="btn" id="ex-select-all">Select all</button>
@@ -54,12 +62,19 @@
       </div>
       <div id="ex-fields"></div>
     </div>
+    <div id="ex-step-finish" hidden>
+      <p class="settings-hint">Download the file, or save these choices as a template to reuse them.</p>
+      <label class="dlg-field"><span>Template name</span>
+        <input type="text" id="ex-save-name" maxlength="60"></label>
+    </div>
+    <p id="ex-template-note" class="settings-hint" role="status"></p>
     <div id="ex-error" class="form-error" hidden></div>
     <div class="dlg-actions">
       <button type="button" class="btn" id="ex-cancel">Cancel</button>
       <button type="button" class="btn" id="ex-back" hidden>Previous</button>
       <button type="button" class="btn btn-success" id="ex-next">Next</button>
-      <button type="button" class="btn btn-success" id="ex-download" hidden>Download</button>
+      <button type="button" class="btn btn-success" id="ex-download" hidden>Download file</button>
+      <button type="button" class="btn btn-success" id="ex-save-template" hidden>Save as template</button>
     </div>
   </div>
 </div>

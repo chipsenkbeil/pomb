@@ -21,6 +21,7 @@ const makeElement = (id) => {
     id, hidden: false, value: '', checked: false, textContent: '', children: [], handlers: {},
     addEventListener: (type, fn) => { el.handlers[type] = fn; },
     appendChild: (child) => { el.children.push(child); return child; },
+    replaceChildren: (...nodes) => { el.children = nodes; },
     querySelectorAll: () => {
       const found = [];
       const walk = (node) => node.children.forEach((c) => {
@@ -61,7 +62,31 @@ const URL = {
   createObjectURL: (blob) => { lastBlob = blob; return 'blob:x'; },
   revokeObjectURL: () => {},
 };
-const apiJson = (path) => {
+let templates = [];
+let templateCalls = [];
+let templateFailure = null;
+const templateReply = (path, method, data) => {
+  const encoded = (/export-templates\/([^/]+)$/.exec(path) || [])[1];
+  const id = encoded && decodeURIComponent(encoded);
+  templateCalls.push({ path, method, data });
+  if (templateFailure) return Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ message: templateFailure }) });
+  let body;
+  if (method === 'POST') {
+    templates.push({ id: 'tpl' + (templates.length + 1), name: data.name, choices: JSON.parse(JSON.stringify(data.choices)) });
+    body = templates[templates.length - 1];
+  } else if (method === 'PATCH') {
+    templates.filter((t) => t.id === id)[0].name = data.name;
+    body = templates.filter((t) => t.id === id)[0];
+  } else if (method === 'DELETE') {
+    templates = templates.filter((t) => t.id !== id);
+  } else {
+    body = { templates: templates.slice() };
+  }
+  const wire = body === undefined ? undefined : JSON.stringify(body);
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(wire && JSON.parse(wire)) });
+};
+const apiJson = (path, method, data) => {
+  if (/export-templates/.test(path)) return templateReply(path, method, data);
   const isData = /export-data/.test(path);
   const status = isData ? exportStatus : 200;
   return Promise.resolve({
@@ -169,9 +194,11 @@ wizard.choices.columns = ['doing'];
 wizard.choices.label = 'ui';
 check('next moves to the filters step', [wizard.next(), wizard.step], ['', 'filters']);
 check('next moves to the fields step', [wizard.next(), wizard.step], ['', 'fields']);
-check('next on the last step stays there', [wizard.next(), wizard.step], ['', 'fields']);
+check('next moves to the finish step', [wizard.next(), wizard.step], ['', 'finish']);
+check('next on the last step stays there', [wizard.next(), wizard.step], ['', 'finish']);
 wizard.previous();
-check('previous goes back one step', wizard.step, 'filters');
+check('previous goes back one step', wizard.step, 'fields');
+wizard.previous();
 wizard.previous();
 check('previous keeps the choices', [wizard.step, wizard.choices.columns, wizard.choices.label], ['columns', ['doing'], 'ui']);
 wizard.previous();
@@ -194,6 +221,36 @@ fresh.choices.columns.pop();
 fresh.choices.fields.pop();
 check('the wizard does not change the defaults it was given', [defaults.columns, defaults.fields], [ALL, GROUP_IDS]);
 check('a wizard given no fields defaults to every group', ExportPage.createWizard({ columns: ALL }).choices.fields, GROUP_IDS);
+
+const shaped = ExportPage.createWizard(choose({
+  columns: ['todo', 'doing'], fields: ['name', 'url'], period: '30', user: 'u1', color: 'red', label: 'ui',
+}));
+const stored = ExportPage.templateChoices(shaped);
+check('ExportPage.templateChoices holds the columns, filters and fields the wizard shows', stored, {
+  columns: ['todo', 'doing'],
+  filters: { period: '30', from: '', to: '', user: 'u1', color: 'red', label: 'ui' },
+  fields: ['name', 'url'],
+});
+stored.columns.pop();
+stored.fields.pop();
+check('ExportPage.templateChoices hands out copies of the lists', [shaped.choices.columns, shaped.choices.fields], [['todo', 'doing'], ['name', 'url']]);
+
+const target = ExportPage.createWizard(choose({}));
+ExportPage.applyTemplate(target, {
+  columns: ['done', 'gone', 'todo'],
+  filters: { period: 'custom', from: '2026-06-01', to: '2026-06-30', user: 'u2', color: 'red', label: 'api' },
+  fields: ['spent', 'name', 'removed'],
+});
+check('ExportPage.applyTemplate sets every choice and drops a column the board no longer has', [
+  target.choices.columns, target.choices.fields, target.choices.period, target.choices.from, target.choices.to,
+  target.choices.user, target.choices.color, target.choices.label,
+], [['done', 'todo'], ['spent', 'name'], 'custom', '2026-06-01', '2026-06-30', 'u2', 'red', 'api']);
+ExportPage.applyTemplate(target, { columns: ['doing'], fields: ['url'] });
+check('ExportPage.applyTemplate clears a filter the template does not hold',
+  [target.choices.columns, target.choices.period, target.choices.user, target.choices.label], [['doing'], '', '', '']);
+ExportPage.applyTemplate(target, null);
+check('ExportPage.applyTemplate on an unreadable template keeps no choice',
+  [target.choices.columns, target.choices.fields, target.choices.period], [[], [], '']);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const el = (id) => elements[id];
@@ -227,6 +284,7 @@ const runFormat = async (format, columns, label, fields) => {
   el('ex-label').value = label;
   await press('ex-next');
   if (fields) tickFields(fields);
+  await press('ex-next');
   await press('ex-download');
   return saved.map((s) => ({ name: s.name, text: s.blob.text }));
 };
@@ -298,6 +356,7 @@ const runFormat = async (format, columns, label, fields) => {
     await press('ex-next');
     Object.keys(fields).forEach((id) => { el(id).value = fields[id]; });
     await press('ex-next');
+    await press('ex-next');
     await press('ex-download');
     return JSON.parse(saved[0].blob.text).tasks.map((t) => t.number);
   };
@@ -324,6 +383,7 @@ const runFormat = async (format, columns, label, fields) => {
   tick(ALL);
   await press('ex-next');
   await press('ex-next');
+  await press('ex-next');
   dataset.tasks = baseTasks().concat([{ id: 't6', number: 'A-6', name: 'Late', column_id: 'todo' }]);
   await press('ex-download');
   check('download reads the board again', JSON.parse(saved[0].blob.text).tasks.map((t) => t.number),
@@ -344,6 +404,7 @@ const runFormat = async (format, columns, label, fields) => {
   tick(ALL);
   await press('ex-next');
   await press('ex-next');
+  await press('ex-next');
   exportStatus = 500;
   await press('ex-download');
   check('a failed download shows the status and saves nothing', [el('export-status').textContent, saved.length], ['Export failed: HTTP 500', 0]);
@@ -355,20 +416,26 @@ const runFormat = async (format, columns, label, fields) => {
   await press('ex-next');
   check('the fields step lists every group but custom fields, all ticked',
     [fieldBoxes().map((b) => b.value), fieldBoxes().every((b) => b.checked)], [GROUP_IDS.filter((id) => id !== 'fields'), true]);
-  check('the fields step shows its panel with Previous and Download',
+  check('the fields step shows its panel with Previous and Next',
     [el('ex-step-fields').hidden, el('ex-step-filters').hidden, el('ex-back').hidden, el('ex-download').hidden, el('ex-next').hidden],
-    [false, true, false, false, true]);
+    [false, true, false, true, false]);
   await press('ex-fields-clear-all');
   check('clear all unticks every field', fieldBoxes().some((b) => b.checked), false);
+  await press('ex-next');
   await press('ex-download');
   check('download with no field shows the message and saves nothing',
     [el('ex-error').textContent, el('ex-error').hidden, saved.length, el('ex-wizard').hidden], ['Pick at least one field.', false, 0, false]);
+  await press('ex-back');
   await press('ex-fields-select-all');
   check('select all ticks every field', fieldBoxes().every((b) => b.checked), true);
   tickFields(['name']);
+  await press('ex-next');
   await press('ex-back');
   await press('ex-next');
   check('going back and forward keeps the fields', fieldBoxes().filter((b) => b.checked).map((b) => b.value), ['name']);
+  check('the finish step shows Download file and Save as template',
+    [el('ex-step-finish').hidden, el('ex-step-fields').hidden, el('ex-download').hidden, el('ex-save-template').hidden, el('ex-next').hidden],
+    [false, true, false, false, true]);
   await press('ex-download');
   check('download after a field is ticked saves the file and clears the message', [saved.length, el('ex-error').hidden], [1, true]);
 
@@ -403,6 +470,7 @@ const runFormat = async (format, columns, label, fields) => {
   check('a board with table fields lists the custom fields group last',
     [fieldBoxes().map((b) => b.value).pop(), fieldBoxes().every((b) => b.checked)], ['fields', true]);
   tickFields(['fields']);
+  await press('ex-next');
   await press('ex-download');
   const custom = saved[0].blob.text.replace(/^﻿/, '').split('\r\n');
   check('only the custom fields group leaves the table field columns', [custom[0], custom[1]], ['Specs', '"[{""a"":""1""}]"']);
@@ -414,5 +482,117 @@ const runFormat = async (format, columns, label, fields) => {
     [cells(plainExcel[0]), cells(plainExcel[1])], [['Number', 'Task'], ['A-1', 'Plan']]);
   fieldDefs = [];
   dataset.tasks = baseTasks();
+
+  const made = await ExportPage.saveTemplate('b1', 'Weekly', stored);
+  const lastCall = () => templateCalls[templateCalls.length - 1];
+  check('ExportPage.saveTemplate posts the name and choices to the board',
+    [lastCall().method, lastCall().path, lastCall().data], ['POST', '/api/boards/b1/export-templates', { name: 'Weekly', choices: stored }]);
+  check('ExportPage.saveTemplate answers the stored template', [made.id, made.name], ['tpl1', 'Weekly']);
+  const renamed = await ExportPage.renameTemplate('b1', made.id, 'Monthly');
+  check('ExportPage.renameTemplate patches only the name of that template',
+    [lastCall().method, lastCall().path, lastCall().data], ['PATCH', '/api/boards/b1/export-templates/tpl1', { name: 'Monthly' }]);
+  check('ExportPage.renameTemplate answers the renamed template', renamed.name, 'Monthly');
+  check('ExportPage.loadTemplates lists the saved templates', (await ExportPage.loadTemplates('b1')).map((t) => t.name), ['Monthly']);
+  await ExportPage.deleteTemplate('b1', made.id);
+  check('ExportPage.deleteTemplate deletes that template',
+    [lastCall().method, lastCall().path], ['DELETE', '/api/boards/b1/export-templates/tpl1']);
+  check('ExportPage.loadTemplates lists none after the delete', await ExportPage.loadTemplates('b1'), []);
+  templateFailure = 'Name is required';
+  const outcomes = [];
+  for (const call of [
+    () => ExportPage.saveTemplate('b1', '', stored),
+    () => ExportPage.renameTemplate('b1', 'tpl9', ''),
+    () => ExportPage.deleteTemplate('b1', 'tpl9'),
+    () => ExportPage.loadTemplates('b1'),
+  ]) outcomes.push(await call().then(() => 'ok', (err) => err.message));
+  check('ExportPage.saveTemplate and the other calls reject with the server message', outcomes, Array(4).fill('Name is required'));
+  templateFailure = null;
+
+  templates = [{ id: 'old', name: 'Old', choices: { columns: ['todo', 'gone'], filters: { period: '7' }, fields: ['name', 'removed'] } }];
+  templateCalls = [];
+  await session('json');
+  const options = () => el('ex-template').children.map((o) => [o.value, o.textContent]);
+  check('the Template select lists the saved templates after No template',
+    [options(), el('ex-template-rename').hidden, el('ex-template-delete').hidden], [[['', 'No template'], ['old', 'Old']], true, true]);
+  tick(['doing', 'done']);
+  await press('ex-next');
+  el('ex-period').value = '30';
+  el('ex-user').value = 'u2';
+  el('ex-label').value = 'ui';
+  await press('ex-next');
+  tickFields(['name', 'url']);
+  await press('ex-next');
+  document.getElementById('ex-save-name').value = 'Weekly';
+  await press('ex-save-template');
+  check('ExportPage.saveTemplate from Save as template posts the choices the wizard shows',
+    templateCalls.filter((c) => c.method === 'POST').map((c) => c.data), [{
+      name: 'Weekly',
+      choices: {
+        columns: ['doing', 'done'],
+        filters: { period: '30', from: '', to: '', user: 'u2', color: '', label: 'ui' },
+        fields: ['name', 'url'],
+      },
+    }]);
+  check('the saved template joins the select and is chosen',
+    [options(), el('ex-template').value, el('ex-template-rename').hidden, el('ex-save-name').value, el('export-status').textContent],
+    [[['', 'No template'], ['old', 'Old'], ['tpl2', 'Weekly']], 'tpl2', false, '', 'Saved template Weekly.']);
+  check('the dialog confirms the save', el('ex-template-note').textContent, 'Saved template Weekly.');
+
+  templateFailure = 'Name is required';
+  await press('ex-save-template');
+  check('a failed save shows its message in the status and the dialog',
+    [el('export-status').textContent, el('ex-error').textContent, el('ex-error').hidden, el('ex-template-note').textContent],
+    ['Template failed: Name is required', 'Name is required', false, '']);
+  templateFailure = null;
+  const posts = () => templateCalls.filter((c) => c.method === 'POST').length;
+  const before = posts();
+  tickFields([]);
+  await press('ex-save-template');
+  check('Save as template with no field shows the message and posts nothing',
+    [el('ex-error').textContent, posts() - before], ['Pick at least one field.', 0]);
+
+  await press('ex-cancel');
+  formatButtons[0].handlers.click();
+  await settle();
+  tick([]);
+  el('ex-template').value = 'tpl2';
+  el('ex-template').handlers.change();
+  check('choosing a template fills the columns and the filters',
+    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-user').value, el('ex-label').value, el('ex-template-name').value],
+    [[false, true, true], '30', 'u2', 'ui', 'Weekly']);
+  await press('ex-next');
+  await press('ex-next');
+  check('choosing a template fills the fields', fieldBoxes().filter((b) => b.checked).map((b) => b.value), ['name', 'url']);
+  await press('ex-back');
+  await press('ex-back');
+  el('ex-template').value = 'old';
+  el('ex-template').handlers.change();
+  check('a column the board no longer has is dropped and an absent filter is cleared',
+    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-user').value, el('ex-label').value], [[true, false, false], '7', '', '']);
+
+  el('ex-template').value = 'tpl2';
+  el('ex-template').handlers.change();
+  el('ex-template-name').value = 'Monthly';
+  await press('ex-template-rename');
+  check('Rename patches the chosen template and the select shows the new name',
+    [templateCalls.filter((c) => c.method === 'PATCH').map((c) => [c.path, c.data]), options()[2], el('ex-template').value, el('export-status').textContent],
+    [[['/api/boards/b1/export-templates/tpl2', { name: 'Monthly' }]], ['tpl2', 'Monthly'], 'tpl2', 'Renamed template Monthly.']);
+  await press('ex-template-delete');
+  check('Delete removes the chosen template and clears the choice',
+    [templateCalls.filter((c) => c.method === 'DELETE').map((c) => c.path), options(), el('ex-template').value, el('ex-template-delete').hidden, el('ex-template-name').value],
+    [['/api/boards/b1/export-templates/tpl2'], [['', 'No template'], ['old', 'Old']], '', true, '']);
+  templateFailure = 'Not yours';
+  el('ex-template').value = 'old';
+  el('ex-template').handlers.change();
+  await press('ex-template-delete');
+  check('a failed delete keeps the template and shows its message',
+    [options().length, el('export-status').textContent, el('ex-error').textContent, el('ex-error').hidden],
+    [2, 'Template failed: Not yours', 'Not yours', false]);
+  templateFailure = null;
+  templates = [{ id: 'x y/z', name: 'Spaced', choices: {} }];
+  await ExportPage.renameTemplate('b1', 'x y/z', 'Spaced 2');
+  await ExportPage.deleteTemplate('b1', 'x y/z');
+  check('ExportPage.renameTemplate and deleteTemplate encode the template id in the path',
+    templateCalls.slice(-2).map((c) => c.path), Array(2).fill('/api/boards/b1/export-templates/x%20y%2Fz'));
   finish();
 })();

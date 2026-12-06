@@ -13641,14 +13641,18 @@
         'application/json;charset=utf-8');
     }
 
-    const WIZARD_STEP = Object.freeze({ COLUMNS: 'columns', FILTERS: 'filters', FIELDS: 'fields' });
-    const WIZARD_ORDER = [WIZARD_STEP.COLUMNS, WIZARD_STEP.FILTERS, WIZARD_STEP.FIELDS];
+    const WIZARD_STEP = Object.freeze({
+      COLUMNS: 'columns', FILTERS: 'filters', FIELDS: 'fields', FINISH: 'finish',
+    });
+    const WIZARD_ORDER = [WIZARD_STEP.COLUMNS, WIZARD_STEP.FILTERS, WIZARD_STEP.FIELDS, WIZARD_STEP.FINISH];
     const PERIOD_CUSTOM = 'custom';
+    const FILTER_KEYS = Object.freeze(['period', 'from', 'to', 'user', 'color', 'label']);
 
     const createWizard = (defaults) => {
       const wizard = {
         step: WIZARD_STEP.COLUMNS,
         open: false,
+        columnIds: (defaults.columns || []).slice(),
         choices: Object.assign({}, defaults, {
           columns: (defaults.columns || []).slice(),
           fields: (defaults.fields || FIELD_GROUPS.map((group) => group.id)).slice(),
@@ -13676,6 +13680,54 @@
       };
       return wizard;
     };
+
+    const templateChoices = (wizard) => {
+      const filters = {};
+      FILTER_KEYS.forEach((key) => { filters[key] = wizard.choices[key]; });
+      return {
+        columns: wizard.choices.columns.slice(),
+        filters: filters,
+        fields: wizard.choices.fields.slice(),
+      };
+    };
+
+    const applyTemplate = (wizard, stored) => {
+      const ids = (list) => (Array.isArray(list) ? list : []);
+      const groupIds = FIELD_GROUPS.map((group) => group.id);
+      const source = stored || {};
+      const filters = source.filters || {};
+      wizard.choices.columns = ids(source.columns).filter((id) => wizard.columnIds.indexOf(id) !== -1);
+      wizard.choices.fields = ids(source.fields).filter((id) => groupIds.indexOf(id) !== -1);
+      FILTER_KEYS.forEach((key) => {
+        wizard.choices[key] = typeof filters[key] === 'string' ? filters[key] : '';
+      });
+    };
+
+    const expectOk = (resp) => {
+      if (resp.ok) return resp;
+      return resp.json().catch(() => ({})).then((body) => {
+        throw new Error(body.message || 'HTTP ' + resp.status);
+      });
+    };
+
+    const templatesPath = (boardId) => '/api/boards/' + encodeURIComponent(boardId) + '/export-templates';
+
+    const loadTemplates = (boardId) => apiJson(templatesPath(boardId), 'GET')
+      .then(expectOk)
+      .then((resp) => resp.json())
+      .then((body) => body.templates);
+
+    const saveTemplate = (boardId, name, choices) => apiJson(templatesPath(boardId), 'POST', { name: name, choices: choices })
+      .then(expectOk)
+      .then((resp) => resp.json());
+
+    const renameTemplate = (boardId, id, name) => apiJson(templatesPath(boardId) + '/' + encodeURIComponent(id), 'PATCH', { name: name })
+      .then(expectOk)
+      .then((resp) => resp.json());
+
+    const deleteTemplate = (boardId, id) => apiJson(templatesPath(boardId) + '/' + encodeURIComponent(id), 'DELETE')
+      .then(expectOk)
+      .then(() => undefined);
 
     const daysRange = (days, now) => ({
       from: new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)),
@@ -13749,6 +13801,7 @@
       let loading = null;
       let wizard = null;
       let format = '';
+      let templates = [];
       const failure = (err) => setStatus('Export failed: ' + (err && err.message ? err.message : err));
 
       const showError = (msg) => {
@@ -13788,14 +13841,16 @@
 
       const render = () => {
         const step = wizard.step;
-        const last = step === WIZARD_STEP.FIELDS;
+        const last = step === WIZARD_STEP.FINISH;
         qs('ex-wizard').hidden = !wizard.open;
         qs('ex-step-columns').hidden = step !== WIZARD_STEP.COLUMNS;
         qs('ex-step-filters').hidden = step !== WIZARD_STEP.FILTERS;
-        qs('ex-step-fields').hidden = !last;
+        qs('ex-step-fields').hidden = step !== WIZARD_STEP.FIELDS;
+        qs('ex-step-finish').hidden = !last;
         qs('ex-back').hidden = step === WIZARD_STEP.COLUMNS;
         qs('ex-next').hidden = last;
         qs('ex-download').hidden = !last;
+        qs('ex-save-template').hidden = !last;
         qs('ex-title').textContent = 'Export tasks (' + step + ')';
       };
 
@@ -13830,19 +13885,99 @@
         boxes().forEach((box) => { box.checked = on; });
       };
 
+      const templateFailure = (err) => {
+        const message = err && err.message ? err.message : err;
+        setStatus('Template failed: ' + message);
+        qs('ex-template-note').textContent = '';
+        showError(message);
+      };
+
+      const templateDone = (message) => {
+        setStatus(message);
+        qs('ex-template-note').textContent = message;
+        showError('');
+      };
+
+      const chosenTemplate = () => templates.filter((t) => t.id === qs('ex-template').value)[0];
+
+      const showTemplates = (selectedId) => {
+        const select = qs('ex-template');
+        const none = document.createElement('option');
+        none.value = '';
+        none.textContent = 'No template';
+        select.replaceChildren(none, ...templates.map((t) => {
+          const option = document.createElement('option');
+          option.value = t.id;
+          option.textContent = t.name;
+          return option;
+        }));
+        select.value = templates.some((t) => t.id === selectedId) ? selectedId : '';
+        const picked = chosenTemplate();
+        qs('ex-template-name').value = picked ? picked.name : '';
+        qs('ex-template-rename').hidden = !picked;
+        qs('ex-template-delete').hidden = !picked;
+      };
+
       const openWizard = (fmt) => {
         format = fmt;
         setStatus('');
         if (!loading) loading = loadExportData(boardId).then(buildWizard);
         loading.then(() => {
           showError('');
+          qs('ex-template-note').textContent = '';
           wizard.show();
           writeChoices();
           render();
+          return loadTemplates(boardId).then((list) => {
+            templates = list;
+            showTemplates(qs('ex-template').value);
+          }).catch(templateFailure);
         }).catch((err) => {
           loading = null;
           failure(err);
         });
+      };
+
+      const saveAsTemplate = () => {
+        readChoices();
+        const refusal = wizard.finish();
+        showError(refusal);
+        if (refusal) return;
+        saveTemplate(boardId, qs('ex-save-name').value, templateChoices(wizard)).then((saved) => {
+          templates.push(saved);
+          showTemplates(saved.id);
+          qs('ex-save-name').value = '';
+          templateDone('Saved template ' + saved.name + '.');
+        }).catch(templateFailure);
+      };
+
+      const renameChosen = () => {
+        const picked = chosenTemplate();
+        if (!picked) return;
+        renameTemplate(boardId, picked.id, qs('ex-template-name').value).then((renamed) => {
+          templates = templates.map((t) => (t.id === renamed.id ? renamed : t));
+          showTemplates(renamed.id);
+          templateDone('Renamed template ' + renamed.name + '.');
+        }).catch(templateFailure);
+      };
+
+      const deleteChosen = () => {
+        const picked = chosenTemplate();
+        if (!picked) return;
+        deleteTemplate(boardId, picked.id).then(() => {
+          templates = templates.filter((t) => t.id !== picked.id);
+          showTemplates('');
+          templateDone('Deleted template ' + picked.name + '.');
+        }).catch(templateFailure);
+      };
+
+      const loadChosen = () => {
+        const picked = chosenTemplate();
+        showTemplates(picked ? picked.id : '');
+        if (!picked) return;
+        applyTemplate(wizard, picked.choices);
+        writeChoices();
+        showError('');
       };
 
       const download = () => {
@@ -13886,11 +14021,17 @@
         render();
       });
       qs('ex-download').addEventListener('click', download);
+      qs('ex-save-template').addEventListener('click', saveAsTemplate);
+      qs('ex-template').addEventListener('change', loadChosen);
+      qs('ex-template-rename').addEventListener('click', renameChosen);
+      qs('ex-template-delete').addEventListener('click', deleteChosen);
     }
 
     return {
       init: init, createWizard: createWizard, selectTasks: selectTasks, recordsFor: recordsFor,
       projectRecord: projectRecord, FIELD_GROUPS: FIELD_GROUPS, COLUMNS: COLUMNS,
+      templateChoices: templateChoices, applyTemplate: applyTemplate, loadTemplates: loadTemplates,
+      saveTemplate: saveTemplate, renameTemplate: renameTemplate, deleteTemplate: deleteTemplate,
     };
   })();
 
