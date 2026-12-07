@@ -649,6 +649,272 @@ async fn layout_should_refuse_a_list_that_is_not_the_widgets() {
     assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.body);
 }
 
+fn board_widget_body(board: &str, columns: &[&str], lane: &str) -> Value {
+    json!({
+        "kind": "board",
+        "name": "Sprint board",
+        "rows": 2,
+        "cols": 3,
+        "board_id": board,
+        "column_ids": columns,
+        "swimlane_id": lane,
+    })
+}
+
+#[tokio::test]
+async fn board_widget_should_store_its_board_columns_and_swimlane() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing", "Done"]);
+    let lane = fx.lane(&board);
+
+    // Add a board widget naming two columns, one of them twice
+    let picked = [
+        columns[2].as_str(),
+        columns[0].as_str(),
+        columns[2].as_str(),
+    ];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+
+    // Read back the board, the columns in the order picked without the repeat, and the swimlane
+    assert_eq!(made.body["kind"], "board");
+    assert_eq!(made.body["board_id"], board.as_str());
+    assert_eq!(made.body["column_ids"], json!([columns[2], columns[0]]));
+    assert_eq!(made.body["swimlane_id"], lane.as_str());
+    assert_eq!(made.body["text"], "");
+    assert_eq!(made.body["html"], "");
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(shown.body["widgets"][0], made.body);
+
+    // Rename it, which leaves the board data alone
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+    let renamed = fx
+        .send("PATCH", &uri, Some(json!({"name": "Renamed", "rows": 1})))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(renamed.body["name"], "Renamed");
+    assert_eq!(renamed.body["column_ids"], made.body["column_ids"]);
+    assert_eq!(renamed.body["swimlane_id"], lane.as_str());
+
+    // Show it as a tile with its name, an empty body and no Edit button
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let tile = html_of(&page)
+        .split(r#"<section class="dashboard-tile "#)
+        .nth(1)
+        .and_then(|rest| rest.split("</section>").next())
+        .expect("tile");
+    assert!(
+        tile.contains(r#"<h2 class="dashboard-tile-name">Renamed</h2>"#),
+        "{tile}"
+    );
+    assert!(
+        tile.contains(r#"dashboard-tile-body tm-md"></div>"#),
+        "{tile}"
+    );
+    assert!(!tile.contains("edit-widget"), "{tile}");
+}
+
+#[tokio::test]
+async fn board_widget_should_refuse_text_on_update() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do"]);
+    let lane = fx.lane(&board);
+
+    // Add a board widget, then send it text
+    let picked = [columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+    let texted = fx.send("PATCH", &uri, Some(json!({"text": "hi"}))).await;
+    assert_eq!(texted.status, StatusCode::BAD_REQUEST, "{}", texted.body);
+    assert_eq!(
+        texted.body["message"],
+        "Text applies to markdown widgets only"
+    );
+
+    // The widget is as it was
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(shown.body["widgets"][0], made.body);
+}
+
+#[tokio::test]
+async fn board_widget_should_refuse_empty_columns_and_a_missing_swimlane() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let (other, other_columns) = fx.board("Other", &["Backlog"]);
+    let lane = fx.lane(&board);
+    let other_lane = fx.lane(&other);
+    let picked = [columns[0].as_str()];
+
+    // Refuse no column and a missing, blank or unknown swimlane, each with its message
+    let no_columns = board_widget_body(&board, &[], &lane);
+    let mut no_swimlane = board_widget_body(&board, &picked, &lane);
+    no_swimlane
+        .as_object_mut()
+        .expect("object")
+        .remove("swimlane_id");
+    let mut no_columns_key = board_widget_body(&board, &picked, &lane);
+    no_columns_key
+        .as_object_mut()
+        .expect("object")
+        .remove("column_ids");
+    let refused = [
+        (no_columns, "You must select at least one column"),
+        (no_columns_key, "You must select at least one column"),
+        (no_swimlane, "You must select a swimlane"),
+        (
+            board_widget_body(&board, &picked, ""),
+            "You must select a swimlane",
+        ),
+    ];
+    for (body, message) in refused {
+        let reply = fx.send("POST", &widgets, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["message"], message, "{body}");
+    }
+
+    // Refuse a column or a swimlane that sits on another board, or on none
+    let strays = [
+        (
+            board_widget_body(&board, &[other_columns[0].as_str()], &lane),
+            "A column is not on the board",
+        ),
+        (
+            board_widget_body(&board, &[columns[0].as_str(), "no-such-column"], &lane),
+            "A column is not on the board",
+        ),
+        (
+            board_widget_body(&board, &picked, &other_lane),
+            "The swimlane is not on the board",
+        ),
+        (
+            board_widget_body(&board, &picked, "no-such-lane"),
+            "The swimlane is not on the board",
+        ),
+    ];
+    for (body, message) in strays {
+        let reply = fx.send("POST", &widgets, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["message"], message, "{body}");
+    }
+
+    // Refuse a missing or blank board, and answer 404 for a board that does not exist, whatever
+    // else the body lacks
+    let mut no_board = board_widget_body(&board, &picked, &lane);
+    no_board.as_object_mut().expect("object").remove("board_id");
+    let absent = [
+        board_widget_body("", &picked, &lane),
+        board_widget_body("no-such-board", &picked, &lane),
+        board_widget_body("no-such-board", &[], ""),
+    ];
+    let reply = fx.send("POST", &widgets, Some(no_board)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(reply.body["message"], "You must select a board");
+    for (body, status) in absent.into_iter().zip([
+        StatusCode::BAD_REQUEST,
+        StatusCode::NOT_FOUND,
+        StatusCode::NOT_FOUND,
+    ]) {
+        let reply = fx.send("POST", &widgets, Some(body.clone())).await;
+        assert_eq!(reply.status, status, "{body}: {}", reply.body);
+    }
+
+    // Save nothing, and accept the same widget once it names a column and the swimlane
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert!(
+        shown.body["widgets"]
+            .as_array()
+            .expect("widgets")
+            .is_empty()
+    );
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+}
+
+#[tokio::test]
+async fn board_widget_should_answer_not_found_for_another_accounts_board() {
+    let fx = open(&seeded().await);
+    let a = &fx.a_ids;
+    let b = &fx.b_ids;
+    let uri = format!("/api/dashboards/{}/widgets", b.dashboard);
+    let theirs = Payload::Json(board_widget_body(&a.board, &[a.column.as_str()], &a.lane));
+    let ours = Payload::Json(board_widget_body(&b.board, &[b.column.as_str()], &b.lane));
+    let stored = || async {
+        (
+            widget_count(&fx.app, &fx.a_token, &a.dashboard).await,
+            widget_count(&fx.app, &fx.b_token, &b.dashboard).await,
+        )
+    };
+    let before = stored().await;
+
+    // B names A's board, column and swimlane with its token and its session, which answer 404
+    let bare = Payload::Json(board_widget_body(&a.board, &[], ""));
+    for who in [Who::Token(&fx.b_token), Who::Session(&fx.b_cookie)] {
+        for attack in [&theirs, &bare] {
+            let (status, text) = send(&fx.app, who, &Method::POST, &uri, Some(attack)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{who:?}: {text}");
+        }
+    }
+
+    // Nothing was saved on either dashboard
+    assert_eq!(stored().await, before);
+
+    // B names its own board, column and swimlane, which are saved
+    let (status, text) = send(
+        &fx.app,
+        Who::Token(&fx.b_token),
+        &Method::POST,
+        &uri,
+        Some(&ours),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(stored().await, (before.0, before.1 + 1));
+}
+
+async fn widget_count(app: &axum::Router, token: &str, dashboard: &str) -> usize {
+    let uri = format!("/api/dashboards/{dashboard}");
+    let (status, text) = send(app, Who::Token(token), &Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let shown: Value = serde_json::from_str(&text).expect("json");
+    shown["widgets"].as_array().expect("widgets").len()
+}
+
 #[tokio::test]
 async fn widget_routes_should_not_reach_a_widget_through_another_dashboard() {
     let fx = Fixture::new();

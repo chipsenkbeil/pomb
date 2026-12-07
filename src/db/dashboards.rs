@@ -56,7 +56,7 @@ pub struct WidgetEdit {
     pub rows: Option<u8>,
     /// The new width, already checked.
     pub cols: Option<u8>,
-    /// The new markdown text, already checked, for a markdown widget.
+    /// The new markdown text, already checked, which a board widget ignores.
     pub text: Option<String>,
 }
 
@@ -206,8 +206,7 @@ impl Db {
         if let Some(cols) = edit.cols {
             widget.cols = cols;
         }
-        if let Some(text) = edit.text {
-            let WidgetData::Markdown { text: stored } = &mut widget.data;
+        if let (Some(text), WidgetData::Markdown { text: stored }) = (edit.text, &mut widget.data) {
             *stored = text;
         }
         let updated = widget.clone();

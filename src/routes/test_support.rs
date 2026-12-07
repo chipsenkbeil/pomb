@@ -438,6 +438,12 @@ impl Fixture {
         (board, ids)
     }
 
+    /// Returns the id of the first swimlane of `board`.
+    pub(crate) fn lane(&self, board: &str) -> String {
+        let lanes = self.db.list_swimlanes(board).expect("lanes");
+        lanes.first().expect("lane").id.clone()
+    }
+
     #[must_use]
     pub(crate) fn token(&self) -> &str {
         &self.token

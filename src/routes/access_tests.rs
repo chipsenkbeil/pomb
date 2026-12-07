@@ -900,6 +900,21 @@ fn body_id_cases(b: &Ids) -> Vec<(Method, String, BodyOf)> {
         ),
         (
             Method::POST,
+            format!("/api/dashboards/{}/widgets", b.dashboard),
+            Box::new(|ids: &Ids| {
+                json!({
+                    "kind": "board",
+                    "name": "Sneak",
+                    "rows": 1,
+                    "cols": 1,
+                    "board_id": ids.board,
+                    "column_ids": [ids.column],
+                    "swimlane_id": ids.lane,
+                })
+            }),
+        ),
+        (
+            Method::POST,
             "/api/markdown/preview".to_string(),
             Box::new(|ids: &Ids| json!({"description": "text", "task_id": ids.task})),
         ),
@@ -1148,6 +1163,8 @@ async fn body_ids_should_not_cross_accounts() {
             owned.list_boards().expect("boards").len(),
             (b_task.swimlane_id, b_task.member_ids),
             db.board_tasks(&b.board).expect("tasks").len(),
+            serde_json::to_string(&db.dashboard(&b.account, &b.dashboard).expect("dashboard"))
+                .expect("json"),
         )
     };
     let before = snapshot(&fx.db);
@@ -1345,6 +1362,11 @@ async fn body_ids_should_not_reach_a_board_outside_the_token_set() {
         let what = format!("{method} {uri} {body}");
         if body.get("template_id").is_some() {
             assert_eq!(status, StatusCode::NOT_FOUND, "{what}: {text}");
+            continue;
+        }
+        if uri.starts_with("/api/dashboards/") {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{what}: {text}");
+            assert!(text.contains("dashboard not found"), "{what}: {text}");
             continue;
         }
         let permission = required_permission(method, route_of(uri)).expect("listed route");

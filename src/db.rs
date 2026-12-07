@@ -1347,7 +1347,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 121;
+pub const SCHEMA_VERSION: u64 = 122;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1475,6 +1475,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "6578ce10eff738375d8525f7f8d506273e26baa905eaf154c9a157226d31afcf",
     "f7de77c3d7ac74afc996fe8f244110f694b668accbb2253f882b6e178062e3e1",
     "54fea42d1edaa0614474ddd752aa9917038a43777a193e02b1588dd8ca819a6f",
+    "192a42681a385d77e68a5ec30d01cd992122d2da77a88ac5e1739d893d1d64f8",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -19667,11 +19668,11 @@ mod schema_fingerprint_tests {
     use super::*;
     use crate::models::{
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
-        BoardMemberRow, BoardRole, BreakActivity, DashboardRow, DashboardWidget, DiskLimits,
-        FieldColumn, InviteRow, LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken,
-        PruneSettings, PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode,
-        RepeatKind, RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate,
-        TimeFormat, TimerMode, WebhookEvent, WeekStart, WidgetData,
+        BoardMemberRow, BoardRole, BoardWidgetData, BreakActivity, DashboardRow, DashboardWidget,
+        DiskLimits, FieldColumn, InviteRow, LimitGroup, NotificationRow, OutboxRow, OwnerHolder,
+        ParentToken, PruneSettings, PruneStatus, QuestionChoice, Quotas, RateLimits,
+        RegistrationMode, RepeatKind, RepeatWeekday, Responsible, SeatVerdict, SpentBookmark,
+        SubtaskTemplate, TimeFormat, TimerMode, WebhookEvent, WeekStart, WidgetData,
     };
     use crate::permissions::StandardKey;
 
@@ -20036,6 +20037,7 @@ mod schema_fingerprint_tests {
             shape::<BoardFeed>("BoardFeed"),
             shape::<BoardRow>("BoardRow"),
             shape::<BoardTemplateRow>("BoardTemplateRow"),
+            shape::<BoardWidgetData>("BoardWidgetData"),
             shape::<BreakActivity>("BreakActivity"),
             shape::<ColorRow>("ColorRow"),
             shape::<ColumnRow>("ColumnRow"),

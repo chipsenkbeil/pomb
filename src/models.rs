@@ -2632,11 +2632,24 @@ pub enum WidgetData {
         /// The markdown source, at most [`WidgetData::MAX_TEXT_CHARS`] characters.
         text: String,
     },
+    /// A board with the columns and the swimlane to show of it.
+    Board(BoardWidgetData),
 }
 
 impl WidgetData {
     /// Most characters a markdown widget's text holds.
     pub const MAX_TEXT_CHARS: usize = 20_000;
+}
+
+/// The board a board widget shows, and which of its columns and swimlanes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardWidgetData {
+    /// The board the widget shows.
+    pub board_id: String,
+    /// The columns of that board the widget shows, in the order they were picked, none twice.
+    pub column_ids: Vec<String>,
+    /// The one swimlane of that board the widget shows.
+    pub swimlane_id: String,
 }
 
 impl DashboardRow {

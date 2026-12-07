@@ -26780,27 +26780,56 @@ struct WidgetView {
     rows: u8,
     /// How many columns wide the widget is, 1 to 4.
     cols: u8,
-    /// The kind of widget, `markdown`.
+    /// The kind of widget, `markdown` or `board`.
     kind: WidgetKind,
-    /// The markdown source of a markdown widget.
+    /// The markdown source of a markdown widget, empty for a board widget.
     text: String,
-    /// The markdown rendered as sanitized HTML, safe to insert as it is.
+    /// The markdown rendered as sanitized HTML, safe to insert as it is. Empty for a board
+    /// widget.
     html: String,
+    /// The board a board widget shows, absent for a markdown widget.
+    board_id: Option<String>,
+    /// The columns of that board a board widget shows, empty for a markdown widget.
+    column_ids: Vec<String>,
+    /// The swimlane of that board a board widget shows, absent for a markdown widget.
+    swimlane_id: Option<String>,
+}
+
+impl WidgetView {
+    /// Returns whether the widget is a markdown widget, the one kind the edit dialog changes.
+    fn is_markdown(&self) -> bool {
+        matches!(self.kind, WidgetKind::Markdown)
+    }
 }
 
 impl From<DashboardWidget> for WidgetView {
     fn from(widget: DashboardWidget) -> Self {
-        let WidgetData::Markdown { text } = widget.data;
-        Self {
+        let mut view = Self {
             id: widget.id,
             name: widget.name,
             position: widget.position,
             rows: widget.rows,
             cols: widget.cols,
             kind: WidgetKind::Markdown,
-            html: markdown::render(&text),
-            text,
+            text: String::new(),
+            html: String::new(),
+            board_id: None,
+            column_ids: Vec::new(),
+            swimlane_id: None,
+        };
+        match widget.data {
+            WidgetData::Markdown { text } => {
+                view.html = markdown::render(&text);
+                view.text = text;
+            }
+            WidgetData::Board(board) => {
+                view.kind = WidgetKind::Board;
+                view.board_id = Some(board.board_id);
+                view.column_ids = board.column_ids;
+                view.swimlane_id = Some(board.swimlane_id);
+            }
         }
+        view
     }
 }
 
@@ -26809,6 +26838,7 @@ impl From<DashboardWidget> for WidgetView {
 #[serde(rename_all = "snake_case")]
 enum WidgetKind {
     Markdown,
+    Board,
 }
 
 /// The body of `POST /api/dashboards/{id}/widgets`.
@@ -26825,6 +26855,13 @@ struct WidgetInput {
     /// The markdown source, at most 20000 characters. Defaults to empty.
     #[serde(default)]
     text: String,
+    /// The board a board widget shows. A board widget needs it.
+    board_id: Option<String>,
+    /// The columns of that board a board widget shows, at least one.
+    #[serde(default)]
+    column_ids: Vec<String>,
+    /// The swimlane of that board a board widget shows. A board widget needs it.
+    swimlane_id: Option<String>,
 }
 
 /// The body of `PATCH /api/dashboards/{id}/widgets/{widget_id}`. A field left out stays as it
@@ -26880,6 +26917,49 @@ fn submitted_widget_text(text: &str) -> Result<&str, AppError> {
         )));
     }
     Ok(text)
+}
+
+/// Reads the board, columns and swimlane of a board widget. A board the account does not reach
+/// answers 404, a body that names no column or no swimlane answers 400, and so does a column or
+/// swimlane that is not on that board.
+fn submitted_board_widget(
+    account: &AccountDb,
+    input: &WidgetInput,
+) -> Result<BoardWidgetData, AppError> {
+    let board_id = input
+        .board_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("You must select a board"))?;
+    let board = found(account.board(board_id), "board not found")?;
+    let board_id = board.row().id.as_str();
+    if input.column_ids.is_empty() {
+        return Err(AppError::bad_request("You must select at least one column"));
+    }
+    let swimlane_id = input
+        .swimlane_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("You must select a swimlane"))?;
+    let columns = account.list_columns(board_id).map_err(AppError::from)?;
+    let mut column_ids: Vec<String> = Vec::new();
+    for id in &input.column_ids {
+        if !columns.iter().any(|column| column.id == *id) {
+            return Err(AppError::bad_request("A column is not on the board"));
+        }
+        if !column_ids.contains(id) {
+            column_ids.push(id.clone());
+        }
+    }
+    let swimlanes = account.list_swimlanes(board_id).map_err(AppError::from)?;
+    if !swimlanes.iter().any(|lane| lane.id == swimlane_id) {
+        return Err(AppError::bad_request("The swimlane is not on the board"));
+    }
+    Ok(BoardWidgetData {
+        board_id: board_id.to_string(),
+        column_ids,
+        swimlane_id: swimlane_id.to_string(),
+    })
 }
 
 /// The body of `POST /api/dashboards` and `PATCH /api/dashboards/{id}`.
@@ -27036,9 +27116,9 @@ async fn delete_dashboard(
     request_body = WidgetInput,
     responses(
         (status = 200, description = "The new widget", body = WidgetView),
-        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, or a dashboard that holds 30 widgets already"),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, a dashboard that holds 30 widgets already, or a board widget with no board, no column or no swimlane, or with a column or swimlane that is not on its board"),
         (status = 409, description = "`quota_exceeded`: the account has used its stored bytes"),
-        (status = 404, description = "The account has no such dashboard"),
+        (status = 404, description = "The account has no such dashboard, or a board widget names a board the account does not reach"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -27053,11 +27133,11 @@ async fn add_dashboard_widget(
     let name = submitted_widget_name(&input.name)?;
     let rows = submitted_widget_size("rows", input.rows)?;
     let cols = submitted_widget_size("cols", input.cols)?;
-    let text = submitted_widget_text(&input.text)?;
     let data = match input.kind {
         WidgetKind::Markdown => WidgetData::Markdown {
-            text: text.to_string(),
+            text: submitted_widget_text(&input.text)?.to_string(),
         },
+        WidgetKind::Board => WidgetData::Board(submitted_board_widget(&account, &input)?),
     };
     let new = NewWidget {
         name: name.to_string(),
@@ -27091,7 +27171,7 @@ async fn add_dashboard_widget(
     request_body = WidgetPatchInput,
     responses(
         (status = 200, description = "The widget as stored", body = WidgetView),
-        (status = 400, description = "A blank or long name, a size outside 1 to 4, or text over 20000 characters"),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, or text sent for a board widget"),
         (status = 409, description = "`quota_exceeded`: the change grows the widget and the account has used its stored bytes"),
         (status = 404, description = "The account has no such dashboard, or the dashboard no such widget"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -27105,13 +27185,18 @@ async fn update_dashboard_widget(
 ) -> Result<Json<WidgetView>, AppError> {
     let input: WidgetPatchInput = parse_body(&headers, body).await?;
     let dashboard = found(account.dashboard(&id), "dashboard not found")?;
-    if !dashboard
+    let Some(stored) = dashboard
         .row()
         .widgets
         .iter()
-        .any(|widget| widget.id == widget_id)
-    {
+        .find(|widget| widget.id == widget_id)
+    else {
         return Err(AppError::not_found("widget not found"));
+    };
+    if input.text.is_some() && !matches!(stored.data, WidgetData::Markdown { .. }) {
+        return Err(AppError::bad_request(
+            "Text applies to markdown widgets only",
+        ));
     }
     let edit = WidgetEdit {
         name: input

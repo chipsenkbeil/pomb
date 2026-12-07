@@ -33,7 +33,9 @@
     <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}">
       <header class="dashboard-tile-head" data-dash-handle>
         <h2 class="dashboard-tile-name">{{ widget.name }}</h2>
+{% if widget.is_markdown() %}
         <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
+{% endif %}
         <span class="dashboard-tile-controls">
           <select data-dash-size="rows" aria-label="Rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
           <select data-dash-size="cols" aria-label="Columns"><option>1</option><option>2</option><option>3</option><option>4</option></select>
