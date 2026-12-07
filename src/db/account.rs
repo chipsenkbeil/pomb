@@ -1910,6 +1910,25 @@ impl AccountDb {
         self.db.insert_task_checked(row, placement, actor, wip)
     }
 
+    /// Stores prepared task rows, each in the column it is paired with, in one write transaction
+    /// that writes none of them when the board's task quota refuses one. WIP limits are not
+    /// checked.
+    pub fn insert_tasks_checked(
+        &self,
+        entries: Vec<(&OwnedColumn, TaskRow)>,
+        placement: NewTaskPlacement,
+        actor: Actor<'_>,
+    ) -> DbResult<Result<Vec<TaskCreated>, String>> {
+        let rows = entries
+            .into_iter()
+            .map(|(column, row)| TaskRow {
+                column_id: column.row().id.clone(),
+                ..row
+            })
+            .collect();
+        self.db.insert_tasks_checked(rows, placement, actor)
+    }
+
     /// Runs `f` on a task in one write transaction, storing the row when `f` reports a change. Any
     /// board event the change makes is `actor`'s.
     pub fn apply_task_change<R, F>(

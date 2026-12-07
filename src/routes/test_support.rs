@@ -1721,6 +1721,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/boards/:id/tasks/bulk") => {
             json!({"task_ids": [body_ids.task], "action": "move", "column_id": body_ids.column})
         }
+        (&Method::POST, "/api/boards/:id/import") => json!({"rows": [{"name": "Imported"}]}),
         (&Method::POST, "/api/tasks/:id/checklist/:index") => {
             json!({"checked": true, "description_hash": "x"})
         }

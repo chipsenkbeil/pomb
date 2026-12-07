@@ -10649,6 +10649,32 @@ impl Db {
         Ok(created)
     }
 
+    /// Stores every row of `rows` in one write transaction, each as [`Db::insert_task_checked`]
+    /// does with [`WipCheck::Force`], and returns the new tasks in the order of `rows`. A refusal,
+    /// such as the board's task quota, or an `Err` for one row writes none of them.
+    pub fn insert_tasks_checked(
+        &self,
+        rows: Vec<TaskRow>,
+        placement: NewTaskPlacement,
+        actor: Actor<'_>,
+    ) -> DbResult<Result<Vec<TaskCreated>, String>> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to start the import write")?;
+        let mut created = Vec::with_capacity(rows.len());
+        for row in rows {
+            match Self::txn_insert_task(&txn, row, placement, actor, WipCheck::Force)
+                .context("Failed to store an imported task")?
+            {
+                Ok(task) => created.push(task),
+                Err(message) => return Ok(Err(message)),
+            }
+        }
+        txn.commit().context("Failed to commit the import")?;
+        Ok(Ok(created))
+    }
+
     /// Stores a new task in `txn` as [`Db::insert_task_checked`] does, leaving the commit to the
     /// caller. Nothing is stored when the result is `Err`.
     fn txn_insert_task(

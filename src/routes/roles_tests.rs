@@ -1507,6 +1507,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
     (
         Method::POST,
+        "/api/boards/:id/import",
+        BoardRole::Member,
+        [200, 200, 403],
+    ),
+    (
+        Method::POST,
         "/api/tasks/:id/watch",
         BoardRole::Member,
         [200, 200, 403],

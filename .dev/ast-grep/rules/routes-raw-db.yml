@@ -43,6 +43,7 @@ ignores:
   - src/routes/reauth_tests.rs
   - src/routes/reports_tests.rs
   - src/routes/search_tests.rs
+  - src/routes/rows_import_tests.rs
   - src/routes/rules_tests.rs
   - src/routes/seat_api_tests.rs
   - src/routes/seats_tests.rs

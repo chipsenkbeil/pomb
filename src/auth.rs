@@ -947,6 +947,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         "/api/boards/:id/tasks/bulk",
         Permission::TasksEdit,
     ),
+    (
+        Method::POST,
+        "/api/boards/:id/import",
+        Permission::TasksCreate,
+    ),
     (Method::POST, "/api/tasks/:id/watch", Permission::TasksClaim),
     (
         Method::POST,
@@ -1943,7 +1948,8 @@ pub fn required_role(method: &Method, matched_path: &str) -> BoardRole {
         .any(|prefix| pattern.starts_with(prefix))
         || pattern == "/api/bin/:id/restore"
         || pattern == "/api/boards/:id/bin"
-        || pattern == "/api/boards/:id/tasks/bulk";
+        || pattern == "/api/boards/:id/tasks/bulk"
+        || pattern == "/api/boards/:id/import";
     if member_write {
         BoardRole::Member
     } else {
@@ -2474,6 +2480,7 @@ mod tests {
         (Method::POST, "/api/bin/:id/restore", AuthScope::Work),
         (Method::POST, "/api/tasks/:id/move", AuthScope::Work),
         (Method::POST, "/api/boards/:id/tasks/bulk", AuthScope::Work),
+        (Method::POST, "/api/boards/:id/import", AuthScope::Work),
         (Method::POST, "/api/tasks/:id/watch", AuthScope::Work),
         (
             Method::POST,

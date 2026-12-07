@@ -166,6 +166,7 @@ pub fn router(state: AppState) -> Router {
         .route("/t/:id", get(task_link_page))
         .route("/api/tasks/:id/move", post(move_task))
         .route("/api/boards/:id/tasks/bulk", post(bulk_tasks))
+        .route("/api/boards/:id/import", post(import_rows))
         .route("/api/tasks/:id/watch", post(watch_task))
         .route("/api/markdown/preview", post(markdown_preview))
         .route("/api/tasks/:id/checklist/:index", post(set_checklist_item))
@@ -1066,6 +1067,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Rc::Board,
             Wr::Grows,
         ),
+        (Method::POST, "/api/boards/:id/import", Rc::Board, Wr::Grows),
         (Method::POST, "/api/tasks/:id/watch", Rc::Task, Wr::Grows),
         (Method::POST, "/api/markdown/preview", Rc::Account, Wr::No),
         (
@@ -10295,7 +10297,10 @@ async fn create_task(
     if let Some(hours) = estimate {
         row.estimate_hours = hours.map(round_estimate);
         if let (None, Some(hours)) = (input.size, hours) {
-            let pomodoro_minutes = db.settings().map(|s| s.pomodoro_minutes).unwrap_or(25);
+            let pomodoro_minutes = db
+                .settings()
+                .map(|s| s.pomodoro_minutes)
+                .unwrap_or(DEFAULT_POMODORO_MINUTES);
             row.size = estimate_hours_to_size(hours, pomodoro_minutes);
         }
     }
@@ -11895,6 +11900,343 @@ async fn move_task(
     }
     let view = TaskView::from_row_in_board(db, task.board_id(), task.row(), &user.handle)?;
     Ok(TaskCardTemplate { task: view }.into_response())
+}
+
+/// The most rows one import request creates tasks from.
+const MAX_IMPORT_ROWS: usize = 500;
+
+/// One task of an import, as the browser read it from a row of a Pomb export.
+#[derive(Deserialize, ToSchema)]
+struct ImportRow {
+    /// The task name. A blank name skips the row.
+    name: String,
+    /// The task description.
+    description: Option<String>,
+    /// The name of the column, ignoring case. Absent or blank means the board's first column, and
+    /// a name no column has skips the row.
+    column: Option<String>,
+    /// The name of the swimlane, ignoring case. Absent or blank means the board's first
+    /// unarchived swimlane, and a name no unarchived swimlane has skips the row.
+    swimlane: Option<String>,
+    /// The label or value of a color on the board, ignoring case. Absent or blank means the
+    /// board's default color, and one the board lacks skips the row.
+    color: Option<String>,
+    /// The task's labels.
+    labels: Option<Vec<String>>,
+    /// The due date, read as the `due_at` of `POST /api/tasks` reads it. A bare date takes the
+    /// board's due time, and one that does not parse skips the row.
+    due_at: Option<String>,
+    /// The estimate in hours, which `POST /api/tasks` would refuse for a negative number and which
+    /// skips the row.
+    estimate_hours: Option<f64>,
+    /// The points estimate, which `POST /api/tasks` would refuse for a negative number and which
+    /// skips the row.
+    points: Option<f64>,
+}
+
+/// The body of an import request.
+#[derive(Deserialize, ToSchema)]
+struct ImportRowsInput {
+    /// The rows to create tasks from, in the order of the file. At least one.
+    rows: Vec<ImportRow>,
+}
+
+/// One row an import did not create a task from.
+#[derive(serde::Serialize, ToSchema)]
+struct ImportSkippedRow {
+    /// The 1-based position of the row in `rows`.
+    row: usize,
+    /// Why the row was skipped.
+    reason: String,
+}
+
+/// The outcome of an import request.
+#[derive(serde::Serialize, ToSchema)]
+struct ImportRowsResult {
+    /// How many tasks the import created.
+    created: usize,
+    /// The rows that created no task, in row order.
+    skipped: Vec<ImportSkippedRow>,
+}
+
+/// What [`import_rows`] resolves each row against, read once from the board.
+struct ImportBook {
+    /// The board in the path.
+    board_id: String,
+    /// The board's columns in board order.
+    columns: Vec<OwnedColumn>,
+    /// The board's swimlanes in board order.
+    lanes: Vec<SwimlaneRow>,
+    /// The board's colors.
+    colors: Vec<ColorRow>,
+    /// The time of day a bare due date takes.
+    due_time: NaiveTime,
+    /// The pomodoro length a size derived from an estimate counts in.
+    pomodoro_minutes: u32,
+}
+
+/// The pomodoro length in minutes an estimate counts in when the settings cannot be read.
+const DEFAULT_POMODORO_MINUTES: u32 = 25;
+
+/// What an import row names on the board, checked and resolved to ids.
+struct ResolvedRow<'book, 'row> {
+    /// The trimmed task name.
+    name: &'row str,
+    /// The column the task goes in.
+    column: &'book OwnedColumn,
+    /// The swimlane the task goes in.
+    swimlane_id: Option<String>,
+    /// The id of the color the row names.
+    color_id: Option<&'book str>,
+    /// The normalized due date.
+    due_at: Option<String>,
+    /// The estimate in hours, where an inner none clears it.
+    estimate: Option<Option<f64>>,
+    /// The points, none when the row gives none.
+    points: Option<f64>,
+}
+
+/// Returns `text` trimmed, or none when it is absent or blank.
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// Returns whether `name` and `wanted` are the same text ignoring case.
+fn same_name(name: &str, wanted: &str) -> bool {
+    name.trim().to_lowercase() == wanted.to_lowercase()
+}
+
+impl ImportBook {
+    /// Reads what rows of `board` resolve against.
+    fn load(db: &AccountDb, board: &OwnedBoard) -> Result<Self, AppError> {
+        let board_id = board.row().id.clone();
+        let columns = db
+            .list_columns(&board_id)
+            .map_err(AppError::from)?
+            .iter()
+            .filter_map(|column| db.column(&column.id).transpose())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from)?;
+        Ok(Self {
+            columns,
+            lanes: db.list_swimlanes(&board_id).map_err(AppError::from)?,
+            colors: db.list_colors(&board_id).map_err(AppError::from)?,
+            due_time: board.row().due_time(),
+            pomodoro_minutes: db
+                .settings()
+                .map(|s| s.pomodoro_minutes)
+                .unwrap_or(DEFAULT_POMODORO_MINUTES),
+            board_id,
+        })
+    }
+
+    /// Returns what `row` names on the board, or the reason the row is skipped.
+    fn resolve<'book, 'row>(
+        &'book self,
+        row: &'row ImportRow,
+    ) -> Result<ResolvedRow<'book, 'row>, String> {
+        // The task needs a name
+        let name = row.name.trim();
+        if name.is_empty() {
+            return Err("the task name is empty".to_string());
+        }
+
+        // The column, which is the first one when the row names none
+        let column = match filled(row.column.as_deref()) {
+            Some(wanted) => self
+                .columns
+                .iter()
+                .find(|column| same_name(&column.row().name, wanted)),
+            None => self.columns.first(),
+        };
+        let Some(column) = column else {
+            return Err(match filled(row.column.as_deref()) {
+                Some(wanted) => format!("unknown column \"{wanted}\""),
+                None => "the board has no column".to_string(),
+            });
+        };
+
+        // The swimlane, which is the first unarchived one when the row names none
+        let swimlane_id = match filled(row.swimlane.as_deref()) {
+            Some(wanted) => match self.lanes.iter().find(|lane| same_name(&lane.name, wanted)) {
+                Some(lane) if lane.archived => {
+                    return Err(format!("swimlane \"{wanted}\" is archived"));
+                }
+                Some(lane) => Some(lane.id.clone()),
+                None => return Err(format!("unknown swimlane \"{wanted}\"")),
+            },
+            None => first_unarchived_lane_id(&self.lanes),
+        };
+
+        // The color by label, else by value
+        let color_id = match filled(row.color.as_deref()) {
+            Some(wanted) => {
+                let by_label = self.colors.iter().find(|c| same_name(&c.label, wanted));
+                let matched =
+                    by_label.or_else(|| self.colors.iter().find(|c| same_name(&c.value, wanted)));
+                match matched {
+                    Some(color) => Some(color.id.as_str()),
+                    None => return Err(format!("unknown color \"{wanted}\"")),
+                }
+            }
+            None => None,
+        };
+
+        // The due date, the estimate and the points, checked as a single task create checks them
+        let due_at = filled(row.due_at.as_deref())
+            .map(|raw| normalize_due_input(raw, self.due_time))
+            .transpose()?;
+        let estimate = row
+            .estimate_hours
+            .map(normalize_estimate_hours)
+            .transpose()
+            .map_err(|why| why.to_string())?;
+        let points = row
+            .points
+            .map(normalize_points)
+            .transpose()
+            .map_err(|why| why.to_string())?
+            .flatten();
+        Ok(ResolvedRow {
+            name,
+            column,
+            swimlane_id,
+            color_id,
+            due_at,
+            estimate,
+            points,
+        })
+    }
+
+    /// Returns the column and the task row `row` makes, or the reason the row is skipped.
+    fn task_row<'book>(
+        &'book self,
+        db: &AccountDb,
+        row: &ImportRow,
+        actor: Actor<'_>,
+    ) -> Result<Result<(&'book OwnedColumn, TaskRow), String>, AppError> {
+        let resolved = match self.resolve(row) {
+            Ok(resolved) => resolved,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let column = resolved.column;
+
+        // Start from the size and color a new task takes
+        let (size, color_id) = new_task_color(db, &self.board_id, resolved.color_id, None)?;
+        let mut task = AccountDb::new_task_row(
+            column,
+            resolved.swimlane_id.as_deref(),
+            resolved.name,
+            size,
+            color_id.as_deref(),
+        );
+
+        // Carry the numbers, the due date and the text of the row
+        if let Some(hours) = resolved.estimate {
+            task.estimate_hours = hours.map(round_estimate);
+            if let Some(hours) = hours {
+                task.size = estimate_hours_to_size(hours, self.pomodoro_minutes);
+            }
+        }
+        task.points = resolved.points.map(round_estimate);
+        task.due_at = resolved.due_at;
+        if let Some(description) = &row.description {
+            task.description.clone_from(description);
+        }
+        if let Some(labels) = &row.labels {
+            task.labels = clean_labels(labels);
+        }
+        apply_default_members(db, &self.board_id, &mut task)?;
+
+        // Skip a task the column's entry rules refuse
+        match ensure_entry_allowed(db, column.row(), &self.board_id, &task) {
+            Ok(()) => {}
+            Err(refusal) if refusal.status == StatusCode::UNPROCESSABLE_ENTITY => {
+                return Ok(Err(refusal.message));
+            }
+            Err(error) => return Err(error),
+        }
+
+        // Log the creation as a single task create does
+        push_column_event(
+            &mut task,
+            HistoryKind::Created,
+            format!("Task created in {}", column.row().name),
+            actor,
+            Some(&column.row().id),
+        );
+        Ok(Ok((column, task)))
+    }
+}
+
+/// Creates one task per row of `rows`, which the import dialog read from a CSV export, in the
+/// column and swimlane each row names. A row whose name is blank, whose column, swimlane or color
+/// the board lacks, whose due date does not parse, whose estimate or points are refused, or whose
+/// column's rules refuse the task is skipped with its 1-based `row` number and a `reason`, and the
+/// other rows still import. Rows past 500 are skipped with the reason `over the row limit`. The
+/// tasks are made in one write that follows the board's task quota and writes none of them when it
+/// refuses. An import ignores WIP limits and puts every task at the bottom of its cell, so the
+/// order of the file holds.
+#[utoipa::path(
+    post,
+    path = "/api/boards/{id}/import",
+    operation_id = "import_rows",
+    tag = "Tasks",
+    params(("id" = String, Path, description = "Board id")),
+    request_body = ImportRowsInput,
+    responses(
+        (status = 200, description = "How many tasks were created, and the rows that were skipped", body = ImportRowsResult),
+        (status = 400, description = "Invalid input: an empty `rows` list"),
+        (status = 404, description = "Board not found"),
+        (status = 409, description = "`quota_exceeded`: the import would pass the board's task quota, and no task is created"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn import_rows(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ImportRowsResult>, AppError> {
+    let db = &account;
+
+    // Load the board and refuse an empty import
+    let board = found(db.board(&id), "board not found")?;
+    let input: ImportRowsInput = parse_body(&headers, body).await?;
+    if input.rows.is_empty() {
+        return Err(AppError::bad_request("rows needs at least one row"));
+    }
+    let book = ImportBook::load(db, &board)?;
+
+    // Resolve each row, skipping those past the cap and those the board refuses
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    for (index, row) in input.rows.iter().enumerate() {
+        let number = index + 1;
+        if index >= MAX_IMPORT_ROWS {
+            skipped.push(ImportSkippedRow {
+                row: number,
+                reason: "over the row limit".to_string(),
+            });
+            continue;
+        }
+        match book.task_row(db, row, user.actor())? {
+            Ok(entry) => entries.push(entry),
+            Err(reason) => skipped.push(ImportSkippedRow {
+                row: number,
+                reason,
+            }),
+        }
+    }
+
+    // Create the kept rows in one write
+    let created = db
+        .insert_tasks_checked(entries, NewTaskPlacement::Bottom, user.actor())
+        .map_err(AppError::from)?
+        .map_err(AppError::bad_request)?
+        .len();
+    Ok(Json(ImportRowsResult { created, skipped }))
 }
 
 /// The most tasks one bulk request names.
@@ -34516,6 +34858,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         delete_task,
         move_task,
         bulk_tasks,
+        import_rows,
         get_task_time,
         delete_task_time,
         log_time,
@@ -34806,6 +35149,10 @@ them, which the Backups section of the settings page calls after a confirmation.
             BulkLink,
             BulkTasksResult,
             BulkWipWarning,
+            ImportRow,
+            ImportRowsInput,
+            ImportRowsResult,
+            ImportSkippedRow,
             WatchTaskInput,
             WatchTaskResponse,
             ChecklistInput,
@@ -35040,6 +35387,9 @@ mod boards_tests;
 
 #[cfg(test)]
 mod bulk_tests;
+
+#[cfg(test)]
+mod rows_import_tests;
 
 #[cfg(test)]
 mod dashboards_tests;
