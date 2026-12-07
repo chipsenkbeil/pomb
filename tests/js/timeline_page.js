@@ -29,7 +29,10 @@ const fakeNode = (value) => {
     hidden: false,
     classes,
     listeners,
-    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+    style: {},
+    dataset: {},
+    replaceChildren: () => {},
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), add: (name) => classes.add(name) },
     addEventListener: (type, handler) => { listeners[type] = handler; },
   };
 };
@@ -42,7 +45,9 @@ const nodes = {
   'tlp-filter-btn': fakeNode(''),
   'tlp-filter-reset': fakeNode(''),
 };
+const documentListeners = {};
 var document = {
+  addEventListener: (type, handler) => { documentListeners[type] = handler; },
   getElementById: (id) => nodes[id] || null,
   querySelectorAll: (selector) => (selector === '#tlp-f-labels input' ? boxes : swatches),
 };
@@ -158,7 +163,20 @@ if (endpointFrom < 0) throw new Error('ReportTools.endpoint not found');
 const realEndpoint = eval('(' + src.slice(endpointFrom, src.indexOf('\n    }\n', endpointFrom) + '\n    }'.length) + ')');
 const toast = (message) => { toasts.push(message); };
 const ReportBreakdown = { zoneName: () => 'UTC' };
-const apiJson = () => Promise.resolve({ ok: false, status: 500 });
+const localToday = new Date();
+const todayDay = TimelinePage.isoDay([
+  localToday.getFullYear(),
+  String(localToday.getMonth() + 1).padStart(2, '0'),
+  String(localToday.getDate()).padStart(2, '0'),
+].join('-'));
+const FRAME_RADIUS_DAYS = 20;
+const apiJson = (url) => Promise.resolve({
+  ok: true,
+  status: 200,
+  json: () => Promise.resolve(url.includes('/reports/timeline')
+    ? { bars: [], first: TimelinePage.isoOf(todayDay - FRAME_RADIUS_DAYS), last: TimelinePage.isoOf(todayDay + FRAME_RADIUS_DAYS) }
+    : { columns: [], tasks: [] }),
+});
 const ReportTools = {
   endpoint: realEndpoint,
   send: (method, url, body) => {
@@ -176,13 +194,19 @@ const fakeElement = () => {
   element.append = (...added) => { element.children.push(...added); };
   element.replaceChildren = (...added) => { element.children = added; };
   element.setAttribute = (name, value) => { element[name] = value; };
+  element.focus = () => { element.focused = true; };
   return element;
 };
 document.createElement = fakeElement;
 [
-  'tlp-canvas', 'tlp-zoom', 'tlp-centre', 'tlp-filter-panel', 'tlp-status',
+  'tlp-canvas', 'tlp-zoom', 'tlp-centre', 'tlp-filter-panel', 'tlp-status', 'tlp-f-labels', 'tlp-empty',
+  'tlp-scroll', 'tlp-centre-menu', 'tlp-centre-today', 'tlp-centre-select', 'tlp-centre-date',
   'tlp-bookmarks-toggle', 'tlp-bookmark-save', 'tlp-bookmarks-count', 'tlp-bookmarks-list',
 ].forEach((id) => { nodes[id] = fakeElement(); });
+nodes['tlp-scroll'].scrollLeft = 0;
+nodes['tlp-scroll'].clientWidth = 600;
+nodes['tlp-centre-menu'].hidden = true;
+nodes['tlp-centre-date'].hidden = true;
 nodes['tlp-bookmarks-body'] = fakeElement();
 nodes['tlp-bookmarks-body'].hidden = true;
 nodes['tlp-bookmark-name'] = fakeElement();
@@ -286,4 +310,119 @@ const bookmarkTests = async () => {
   check('a failed delete keeps the list', shown(), listed);
 };
 
-bookmarkTests().then(finish, (error) => { throw error; });
+const grownPadTests = () => {
+  const frame = { first: day, last: day + 30 };
+  const none = { before: 0, after: 0 };
+  check('a day inside the frame grows nothing', TimelinePage.grownPad(none, frame, day + 15, 10), none);
+  check('a day past the end grows the end', TimelinePage.grownPad(none, frame, day + 100, 60), { before: 0, after: 130 });
+  check('a day before the start grows the start', TimelinePage.grownPad(none, frame, day - 100, 60), { before: 160, after: 0 });
+  check('the margin counts toward the growth', TimelinePage.grownPad(none, frame, day + 30, 60), { before: 30, after: 60 });
+  check('a part day rounds up to a whole day', TimelinePage.grownPad(none, frame, day + 30.5, 0), { before: 0, after: 1 });
+  check('growing one end keeps the other', TimelinePage.grownPad({ before: 5, after: 7 }, frame, day + 100, 60), { before: 5, after: 130 });
+  check('a pad never shrinks', TimelinePage.grownPad({ before: 300, after: 200 }, frame, day + 15, 10), { before: 300, after: 200 });
+  check('growing leaves the old pad as it was', none, { before: 0, after: 0 });
+};
+
+const centreTests = async () => {
+  await tick();
+  const EDGE_DAYS = TimelinePage.EDGE_MARGIN_DAYS;
+  const FRAME_DAYS = 2 * FRAME_RADIUS_DAYS + 1;
+  const START_PAD = EDGE_DAYS - FRAME_RADIUS_DAYS;
+  const scroll = nodes['tlp-scroll'];
+  const canvas = nodes['tlp-canvas'];
+  const menu = nodes['tlp-centre-menu'];
+  const input = nodes['tlp-centre-date'];
+  const widthOf = () => parseFloat(canvas.style.width);
+  const DAY_PX = TimelinePage.MIN_ZOOM;
+  const pickDate = (iso) => {
+    input.value = iso;
+    fire('tlp-centre-date', 'change');
+  };
+  check('the load reports no error', nodes['tlp-status'].textContent, '');
+  check('the first load centres on today', TimelinePage.centreDay(), todayDay);
+  check('the first load pads both ends by the margin', widthOf(), (FRAME_DAYS + 2 * START_PAD) * DAY_PX);
+  check('the menu starts closed', menu.hidden, true);
+
+  fire('tlp-centre', 'click');
+  check('the Centre control opens the menu', menu.hidden, false);
+  check('the Centre control reports the menu open', nodes['tlp-centre']['aria-expanded'], 'true');
+  fire('tlp-centre', 'click');
+  check('the Centre control closes the menu again', menu.hidden, true);
+  check('the Centre control reports the menu closed', nodes['tlp-centre']['aria-expanded'], 'false');
+
+  fire('tlp-centre', 'click');
+  check('the date input starts hidden', input.hidden, true);
+  let picked = false;
+  input.showPicker = () => { picked = true; };
+  fire('tlp-centre-select', 'click');
+  check('Select date shows the date input', input.hidden, false);
+  check('Select date focuses the date input', input.focused, true);
+  check('Select date opens the browser calendar', picked, true);
+  check('Select date keeps the menu open', menu.hidden, false);
+
+  const before = widthOf();
+  pickDate('');
+  check('an empty date moves nothing', [widthOf(), TimelinePage.centreDay(), menu.hidden], [before, todayDay, false]);
+
+  pickDate(TimelinePage.isoOf(todayDay + TimelinePage.MAX_PICK_DAYS + 1));
+  check('a date past the pick limit moves nothing', [widthOf(), TimelinePage.centreDay(), menu.hidden], [before, todayDay, false]);
+  pickDate('0002-01-01');
+  check('a year far in the past moves nothing', [widthOf(), TimelinePage.centreDay(), menu.hidden], [before, todayDay, false]);
+
+  const far = todayDay + 200;
+  pickDate(TimelinePage.isoOf(far));
+  check('a date past the frame is centred', TimelinePage.centreDay(), far);
+  check('a date past the frame adds days to the end', widthOf(), (FRAME_DAYS + START_PAD + 200 + START_PAD) * DAY_PX);
+  check('choosing a date closes the menu', menu.hidden, true);
+  check('choosing a date empties the input', [input.value, input.hidden], ['', true]);
+
+  const early = todayDay - 300;
+  fire('tlp-centre', 'click');
+  fire('tlp-centre-select', 'click');
+  pickDate(TimelinePage.isoOf(early));
+  check('a date before the frame is centred', TimelinePage.centreDay(), early);
+  check('a date before the frame adds days to the start', widthOf(), (FRAME_DAYS + 300 + START_PAD + 200 + START_PAD) * DAY_PX);
+
+  fire('tlp-centre', 'click');
+  fire('tlp-centre-today', 'click');
+  check('Today centres on today', TimelinePage.centreDay(), todayDay);
+  check('Today closes the menu', menu.hidden, true);
+
+  fire('tlp-centre', 'click');
+  fire('tlp-centre-menu', 'keydown', { key: 'Enter' });
+  check('another key leaves the menu open', menu.hidden, false);
+  fire('tlp-centre-menu', 'keydown', { key: 'Escape' });
+  check('Escape closes the menu', menu.hidden, true);
+  check('Escape returns focus to the Centre control', nodes['tlp-centre'].focused, true);
+
+  fire('tlp-centre', 'click');
+  documentListeners.click({ target: { closest: () => ({}) } });
+  check('a click inside the menu area keeps it open', menu.hidden, false);
+  documentListeners.click({ target: { closest: () => null } });
+  check('a click outside closes the menu', menu.hidden, true);
+
+  const settled = widthOf();
+  scroll.scrollLeft = (settled - scroll.clientWidth) / 2;
+  fire('tlp-scroll', 'scroll');
+  check('scrolling mid ruler grows nothing', widthOf(), settled);
+
+  scroll.scrollLeft = 0;
+  const leftCentre = TimelinePage.centreDay();
+  fire('tlp-scroll', 'scroll');
+  check('reaching the left edge adds days to the start', widthOf(), settled + EDGE_DAYS * DAY_PX);
+  check('growing the start keeps the centre day', TimelinePage.centreDay(), leftCentre);
+  check('growing the start shifts the scroll by the added days', scroll.scrollLeft, EDGE_DAYS * DAY_PX);
+
+  scroll.scrollLeft = widthOf() - scroll.clientWidth;
+  const rightCentre = TimelinePage.centreDay();
+  const grownWidth = widthOf();
+  fire('tlp-scroll', 'scroll');
+  check('reaching the right edge adds days to the end', widthOf(), grownWidth + (EDGE_DAYS + 1) * DAY_PX);
+  check('growing the end keeps the centre day', TimelinePage.centreDay(), rightCentre);
+
+  const zoomCentre = TimelinePage.centreDay();
+  fire('tlp-zoom', 'input', { target: { value: '60' } });
+  check('zooming keeps the centre day', TimelinePage.centreDay(), zoomCentre);
+};
+
+bookmarkTests().then(grownPadTests).then(centreTests).then(finish, (error) => { throw error; });

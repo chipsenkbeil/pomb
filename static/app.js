@@ -16136,6 +16136,8 @@
     const DAY_MS = 86400000;
     const MIN_ZOOM = 30;
     const MAX_ZOOM = 80;
+    const EDGE_MARGIN_DAYS = 60;
+    const MAX_PICK_DAYS = 3660;
     const ROW_HEIGHT = 28;
     const MIN_ROWS = 3;
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -16149,6 +16151,7 @@
     let boardId = '';
     let bars = [];
     let frame = null;
+    let pad = { before: 0, after: 0 };
     let columns = [];
     let tasks = [];
     let allTasks = [];
@@ -16377,7 +16380,8 @@
     const render = () => {
       if (!frame) return;
       const today = localDay(new Date());
-      const { first, last } = frame;
+      const first = frame.first - pad.before;
+      const last = frame.last + pad.after;
       const days = last - first + 1;
       viewFirst = first;
       const canvas = qs('tlp-canvas');
@@ -16451,14 +16455,37 @@
       qs('tlp-filter-btn').setAttribute('aria-expanded', String(!panel.hidden));
     };
 
+    const grownPad = (current, within, day, margin) => ({
+      before: Math.max(current.before, Math.ceil(within.first - (day - margin))),
+      after: Math.max(current.after, Math.ceil(day + margin - within.last)),
+    });
+
+    const growPad = (...days) => {
+      const grown = days.reduce((current, day) => grownPad(current, frame, day, EDGE_MARGIN_DAYS), pad);
+      if (grown.before === pad.before && grown.after === pad.after) return false;
+      pad = grown;
+      render();
+      return true;
+    };
+
     const centreOn = (day) => {
       const scroll = qs('tlp-scroll');
+      if (frame) growPad(day);
       scroll.scrollLeft = (day - viewFirst) * dayWidth + dayWidth / 2 - scroll.clientWidth / 2;
     };
     const centreOnToday = () => centreOn(localDay(new Date()));
     const centreDay = () => {
       const scroll = qs('tlp-scroll');
-      return viewFirst + (scroll.scrollLeft + scroll.clientWidth / 2) / dayWidth;
+      return viewFirst + (scroll.scrollLeft + scroll.clientWidth / 2) / dayWidth - 0.5;
+    };
+
+    const growOnScroll = () => {
+      if (!frame) return;
+      const scroll = qs('tlp-scroll');
+      const left = viewFirst + scroll.scrollLeft / dayWidth;
+      const right = viewFirst + (scroll.scrollLeft + scroll.clientWidth) / dayWidth;
+      const centre = centreDay();
+      if (growPad(left, right)) centreOn(centre);
     };
     const clampZoom = (value) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(Number(value)) || MIN_ZOOM));
     const setZoom = (value) => {
@@ -16694,6 +16721,47 @@
       openModal(bar.dataset.taskId);
     };
 
+    const setCentreMenu = (open) => {
+      qs('tlp-centre-menu').hidden = !open;
+      qs('tlp-centre').setAttribute('aria-expanded', String(open));
+      const input = qs('tlp-centre-date');
+      input.hidden = true;
+      input.value = '';
+    };
+
+    const pickCentreDate = () => {
+      const day = isoDay(qs('tlp-centre-date').value);
+      if (day === null || Math.abs(day - localDay(new Date())) > MAX_PICK_DAYS) return;
+      centreOn(day);
+      setCentreMenu(false);
+    };
+
+    const showCentreDate = () => {
+      const input = qs('tlp-centre-date');
+      input.hidden = false;
+      input.focus();
+      if (input.showPicker) input.showPicker();
+    };
+
+    const initCentreMenu = () => {
+      const menu = qs('tlp-centre-menu');
+      qs('tlp-centre').addEventListener('click', () => setCentreMenu(menu.hidden));
+      qs('tlp-centre-today').addEventListener('click', () => {
+        centreOnToday();
+        setCentreMenu(false);
+      });
+      qs('tlp-centre-select').addEventListener('click', showCentreDate);
+      qs('tlp-centre-date').addEventListener('change', pickCentreDate);
+      menu.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        setCentreMenu(false);
+        qs('tlp-centre').focus();
+      });
+      document.addEventListener('click', (event) => {
+        if (!event.target.closest('.tlp-centre-wrap')) setCentreMenu(false);
+      });
+    };
+
     const init = (id) => {
       if (initialized) return;
       initialized = true;
@@ -16707,7 +16775,8 @@
       canvas.addEventListener('pointerup', endDrag);
       canvas.addEventListener('pointercancel', cancelDrag);
       qs('tlp-zoom').addEventListener('input', (event) => setZoom(event.target.value));
-      qs('tlp-centre').addEventListener('click', centreOnToday);
+      qs('tlp-scroll').addEventListener('scroll', growOnScroll);
+      initCentreMenu();
       qs('tlp-filter-btn').addEventListener('click', toggleFilterPanel);
       qs('tlp-filter-panel').addEventListener('change', filterChanged);
       qs('tlp-filter-reset').addEventListener('click', (event) => {
@@ -16742,7 +16811,7 @@
       load();
     };
 
-    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks };
+    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks, grownPad, centreDay, EDGE_MARGIN_DAYS, MAX_PICK_DAYS, MIN_ZOOM };
   })();
 
   const DashboardBoardWidget = (() => {

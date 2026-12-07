@@ -8,7 +8,14 @@
 </p>
 <div class="tlp-tools">
   <label>Zoom <input type="range" id="tlp-zoom" min="30" max="80" step="5" value="30"></label>
-  <button type="button" class="btn" id="tlp-centre">Centre on today</button>
+  <div class="tlp-centre-wrap">
+    <button type="button" class="btn" id="tlp-centre" aria-haspopup="menu" aria-expanded="false" aria-controls="tlp-centre-menu">Centre</button>
+    <div class="tlp-centre-menu" id="tlp-centre-menu" role="menu" hidden>
+      <button type="button" class="tlp-centre-item" id="tlp-centre-today" role="menuitem">Today</button>
+      <button type="button" class="tlp-centre-item" id="tlp-centre-select" role="menuitem">Select date</button>
+      <input type="date" class="tlp-centre-date" id="tlp-centre-date" aria-label="Select date" hidden>
+    </div>
+  </div>
   <button type="button" class="tlp-filter-btn" id="tlp-filter-btn" title="Filter" aria-label="Filter" aria-haspopup="dialog" aria-expanded="false" aria-controls="tlp-filter-panel">
     <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12L9.5 8.5V13l-3 1.6V8.5L2 3z"/></svg>
   </button>
