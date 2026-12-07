@@ -120,6 +120,7 @@ const load = (localStorage, server = fakeServer()) => {
   const history = src.slice(historyStart, historyEnd);
   const chrome = eval('(function () {' + preamble + history + src.slice(start, end) + '\n return BoardChrome; })()');
   chrome.epics = [{ id: 'e1', name: 'One' }, { id: 'e2', name: 'Two' }];
+  chrome.epicsLoaded = true;
   chrome.initFilterBookmarks();
   return { chrome, cards, els, radios, boxes, team, server, toasts };
 };
@@ -158,6 +159,8 @@ const apply = (page, index) => page.server.config.applyFilters(page.server.list[
   check('bookmark_should_restore_the_epic sets the select', page.els['f-epic'].value, 'e1');
   check('bookmark_should_restore_the_epic filters the board', shown(page), ['e1', '1']);
   check('bookmark_should_restore_the_epic refills the select', page.els['f-epic'].added, ['Show all', 'One', 'Two']);
+
+  check('bookmark_link_opens_the_panel shows the filter panel when a bookmark applies', page.els['filter-panel'].hidden, false);
 
   apply(page, 1);
   check('bookmark_should_clear_the_epic clears a saved empty epic', page.chrome.epicFilter, '');

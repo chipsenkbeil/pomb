@@ -11,7 +11,8 @@ function escapeHtml(s) {
 const { ReportFile } = require('../../static/pure.js');
 const apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
 var saveBlob = function () {};
-var toast = function () {};
+const toasts = [];
+const toast = (message) => { toasts.push(message); };
 eval(block('  var ReportTools = (function () {'));
 
 const { check, finish } = require('./support/check.js');
@@ -23,7 +24,7 @@ check('the bookmark link opens the report with the id',
 check('the id is read from the query', ReportTools.bookmarkIdOf('?x=1&bookmark=k%202&y=2'), 'k 2');
 check('no bookmark in the query', ReportTools.bookmarkIdOf('?x=1'), '');
 check('an empty query', ReportTools.bookmarkIdOf(''), '');
-check('the board bookmark link opens the board page with the id',
+check('board_bookmark_path_has_no_report_segment',
   ReportTools.bookmarkPath('b1', 'board', 'k2'), '/b/b1?bookmark=k2');
 
 const actionsOf = (html) => Array.from(html.matchAll(/data-act="([a-z-]+)"/g), (m) => m[1]);
@@ -179,4 +180,22 @@ const mountChecks = async () => {
   await host.handlers.submit({ preventDefault() {} });
   await flush();
   check('rt_save_refused shows the server message', host.parts.status.textContent, 'name too long');
+
+  const linked = async (search) => {
+    const linkHost = fakeHost();
+    global.window = { location: { search, origin: 'http://pomb' }, navigator: {} };
+    global.document = { getElementById: () => linkHost, addEventListener() {} };
+    const seen = [];
+    respond.bookmarks = [{ id: 'k1', name: 'Mine', own: true, report: 'board', shared: false, filters: { color: 'red' } }];
+    ReportTools.mount({
+      report: 'board', boardId: 'b1', hostId: 'filter-bookmarks', shortcuts: false,
+      getFilters: () => filters, applyFilters: (saved) => seen.push(saved),
+    });
+    await flush();
+    return [seen, linkHost.parts.status.textContent];
+  };
+  check('rt_link_opens_bookmark applies the filter of a known id', (await linked('?bookmark=k1'))[0], [{ color: 'red' }]);
+  check('rt_link_opens_bookmark applies nothing for a gone id and says so', await linked('?bookmark=k9'),
+    [[], 'That bookmark is gone or is not shared with you.']);
+  check('rt_link_opens_bookmark toasts a gone id where the hidden panel cannot', toasts, ['That bookmark is gone or is not shared with you.']);
 };

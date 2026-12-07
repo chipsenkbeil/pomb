@@ -14854,6 +14854,7 @@
           applyBookmark(found);
         } else if (wanted) {
           say('That bookmark is gone or is not shared with you.');
+          toast('That bookmark is gone or is not shared with you.');
         }
       }).catch(fail);
     }
@@ -19202,7 +19203,10 @@
         hostId: 'filter-bookmarks',
         shortcuts: false,
         getFilters: () => this.bookmarkFilters(),
-        applyFilters: (filters) => this.applyBookmarkFilters(filters),
+        applyFilters: (filters) => {
+          this.openFilter();
+          this.applyBookmarkFilters(filters);
+        },
       });
     },
     initFilterBookmarks() {
