@@ -203,6 +203,103 @@ function previewCell(value) {
   return value === null ? '(none)' : value;
 }
 
+function parseCsv(text) {
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  const endCell = () => {
+    row.push(cell);
+    cell = '';
+  };
+  const endRow = () => {
+    endCell();
+    if (row.some((c) => c !== '')) rows.push(row);
+    row = [];
+  };
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quoted) {
+      if (ch !== '"') {
+        cell += ch;
+      } else if (source[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else {
+        quoted = false;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      endCell();
+    } else if (ch === '\n') {
+      endRow();
+    } else if (ch === '\r') {
+      if (source[i + 1] === '\n') i++;
+      endRow();
+    } else {
+      cell += ch;
+    }
+  }
+  endRow();
+  return rows;
+}
+
+const IMPORT_HEADERS = Object.freeze({
+  Task: 'name',
+  Description: 'description',
+  Column: 'column',
+  Swimlane: 'swimlane',
+  Color: 'color',
+  Labels: 'labels',
+  'Due date': 'due_at',
+  'Estimate (h)': 'estimate_hours',
+  Points: 'points',
+});
+
+function importRowsFromTable(table) {
+  const header = table.length ? table[0].map((h) => h.trim()) : [];
+  const fields = [];
+  header.forEach((label, index) => {
+    const field = Object.prototype.hasOwnProperty.call(IMPORT_HEADERS, label) ? IMPORT_HEADERS[label] : null;
+    if (field && !fields.some((f) => f.field === field)) fields.push({ field: field, index: index });
+  });
+  if (!fields.some((f) => f.field === 'name')) {
+    return { rows: [], error: 'This file has no Task column, so it is not a Pomb export.' };
+  }
+  if (table.length < 2) return { rows: [], error: 'This file has no tasks to import.' };
+  const rows = table.slice(1).map((cells) => {
+    const row = { name: '' };
+    fields.forEach((f) => {
+      const raw = (cells[f.index] || '').trim();
+      if (f.field === 'name') {
+        row.name = raw;
+      } else if (f.field === 'description') {
+        if (raw !== '') row.description = cells[f.index];
+      } else if (f.field === 'labels') {
+        const labels = raw.split(',').map((l) => l.trim()).filter((l) => l !== '');
+        if (labels.length) row.labels = labels;
+      } else if (f.field === 'estimate_hours' || f.field === 'points') {
+        const num = raw === '' ? NaN : Number(raw);
+        if (Number.isFinite(num)) row[f.field] = num;
+      } else if (f.field === 'due_at') {
+        const due = raw.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) (AM|PM)(?: \(Done\))?$/);
+        if (due) {
+          const hour = (Number(due[2]) % 12) + (due[4] === 'PM' ? 12 : 0);
+          row.due_at = due[1] + ' ' + String(hour).padStart(2, '0') + ':' + due[3];
+        } else if (raw !== '') {
+          row.due_at = raw;
+        }
+      } else if (raw !== '') {
+        row[f.field] = raw;
+      }
+    });
+    return row;
+  });
+  return { rows: rows, error: '' };
+}
+
 const CARD_KIND = Object.freeze({ EPIC: 'epic' });
 const CARD_SUBMENU = Object.freeze({ MOVE: 'move', COLOR: 'color', EPIC: 'epic' });
 const CARD_ACT = Object.freeze({ TIMER: 'timer', MOVE: 'move', COLOR: 'color', ADD_TO_EPIC: 'add-to-epic', ASSIGN_MEMBERS: 'assign-members', MAKE_EPIC: 'make-epic', GROUPING_DATE: 'grouping-date', COPY_HERE: 'copy-here', COPY: 'copy', TASK_URL: 'task-url', DELETE: 'delete' });
@@ -740,5 +837,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, importRowsFromTable: importRowsFromTable };
 }
