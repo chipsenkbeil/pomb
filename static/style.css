@@ -10483,6 +10483,8 @@ body.dark .tlp-day.tlp-weekend, body.dark .tlp-weekend-shade { background: #333;
 .tlp-rows { margin: 0; padding: 0; list-style: none; }
 .tlp-row { display: block; width: 100%; box-sizing: border-box; padding: 4px 10px 4px 16px; font: inherit; font-size: 0.8rem; text-align: left; color: var(--ink); background: none; border: 0; border-bottom: 1px solid var(--row-divider); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tlp-row:hover, .tlp-row:focus-visible { background: var(--tlp-row-hover); }
+.tlp-row-pale { opacity: 0.5; }
+.tlp-row-pale:hover, .tlp-row-pale:focus-visible { opacity: 0.8; }
 body.dark .tlp-panel { background: #2b2b2b; border-color: #555; }
 body.dark .tlp-panel-title { background: #333; }
 body.dark .tlp-group-head, body.dark .tlp-row { border-bottom-color: #444; }

@@ -65,6 +65,10 @@ check('no due day stays null', drawn[0].due, null);
 check('a known color is kept', drawn[2].color, { background: '#f00', border: '#a00' });
 check('an unknown color falls back to the default', drawn[1].color, { background: '#00f', border: '#00a' });
 check('no report is no bars', TimelinePage.barsOf({}), []);
+const barIds = new Set(drawn.map((entry) => entry.id));
+check('pale_with_bar: a task the report drew a bar for is pale', TimelinePage.hasBar({ id: 'a' }, barIds), true);
+check('not_pale_without_dates: a task with no bar is not pale', TimelinePage.hasBar({ id: 'z' }, barIds), false);
+check('not_pale_without_dates: no bars at all pales nothing', TimelinePage.hasBar({ id: 'a' }, new Set()), false);
 var bar = { start: day, end: day + 3 };
 check('a move shifts both ends', TimelinePage.shifted(bar, 'move', 2), { start: day + 2, end: day + 5 });
 check('an end resize moves the end', TimelinePage.shifted(bar, 'end', 2), { start: day, end: day + 5 });
@@ -170,12 +174,19 @@ const todayDay = TimelinePage.isoDay([
   String(localToday.getDate()).padStart(2, '0'),
 ].join('-'));
 const FRAME_RADIUS_DAYS = 20;
+const exportData = {
+  columns: [{ id: 'todo', name: 'To do' }],
+  tasks: [{ id: 'a', name: 'Has a bar', column_id: 'todo' }, { id: 'b', name: 'Has no bar', column_id: 'todo' }],
+};
+const timelineReport = {
+  first: TimelinePage.isoOf(todayDay - FRAME_RADIUS_DAYS),
+  last: TimelinePage.isoOf(todayDay + FRAME_RADIUS_DAYS),
+  bars: [{ id: 'a', name: 'Has a bar', column: 'To do', start: TimelinePage.isoOf(todayDay), end: TimelinePage.isoOf(todayDay + 1), due: null, color_id: null }],
+};
 const apiJson = (url) => Promise.resolve({
   ok: true,
   status: 200,
-  json: () => Promise.resolve(url.includes('/reports/timeline')
-    ? { bars: [], first: TimelinePage.isoOf(todayDay - FRAME_RADIUS_DAYS), last: TimelinePage.isoOf(todayDay + FRAME_RADIUS_DAYS) }
-    : { columns: [], tasks: [] }),
+  json: () => Promise.resolve(url.includes('/reports/timeline') ? timelineReport : exportData),
 });
 const ReportTools = {
   endpoint: realEndpoint,
@@ -202,6 +213,7 @@ document.createElement = fakeElement;
   'tlp-canvas', 'tlp-zoom', 'tlp-centre', 'tlp-filter-panel', 'tlp-status', 'tlp-f-labels', 'tlp-empty',
   'tlp-scroll', 'tlp-centre-menu', 'tlp-centre-today', 'tlp-centre-select', 'tlp-centre-date',
   'tlp-bookmarks-toggle', 'tlp-bookmark-save', 'tlp-bookmarks-count', 'tlp-bookmarks-list',
+  'tlp-list', 'tlp-search', 'tlp-panel-toggle', 'tlp-panel-body',
 ].forEach((id) => { nodes[id] = fakeElement(); });
 nodes['tlp-scroll'].scrollLeft = 0;
 nodes['tlp-scroll'].clientWidth = 600;
@@ -227,6 +239,11 @@ const bookmarkTests = async () => {
   );
   TimelinePage.init('b1');
   await tick();
+  const panelRows = nodes['tlp-list'].children[0].children[1].children.map((item) => item.children[0]);
+  check('the Tasks list shows every task', panelRows.map((row) => row.textContent), ['Has a bar', 'Has no bar']);
+  check('pale_with_bar: a list row for a task with a bar is pale', panelRows[0].classes.has('tlp-row-pale'), true);
+  check('not_pale_without_dates: a list row for a task with no bar is not pale', panelRows[1].classes.has('tlp-row-pale'), false);
+  check('rows_not_draggable: every list row is not draggable', panelRows.map((row) => row.draggable), [false, false]);
   check('the drawer lists only timeline bookmarks', rows().map((row) => buttonsOf(row)[0].textContent), ['Mine', 'Shared']);
   check('the drawer counts only timeline bookmarks', nodes['tlp-bookmarks-count'].textContent, '2');
   check('the drawer loads from the board bookmark route', calls[0], { method: 'GET', url: '/api/boards/b1/report-bookmarks', body: undefined });
@@ -338,7 +355,8 @@ const centreTests = async () => {
     input.value = iso;
     fire('tlp-centre-date', 'change');
   };
-  check('the load reports no error', nodes['tlp-status'].textContent, '');
+  TimelinePage.resetFilter();
+  check('the load reports no error', nodes['tlp-status'].textContent, '1 task on the timeline.');
   check('the first load centres on today', TimelinePage.centreDay(), todayDay);
   check('the first load pads both ends by the margin', widthOf(), (FRAME_DAYS + 2 * START_PAD) * DAY_PX);
   check('the menu starts closed', menu.hidden, true);

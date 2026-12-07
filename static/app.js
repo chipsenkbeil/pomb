@@ -16211,6 +16211,8 @@
 
     const cardsOf = (tasks) => (tasks || []).filter((task) => task.kind !== 'epic');
 
+    const hasBar = (task, barIds) => barIds.has(task.id);
+
     const byPlace = (a, b) => a.start - b.start || a.end - b.end || a.name.localeCompare(b.name);
 
     const barsOf = (report) => {
@@ -16499,6 +16501,7 @@
       const list = qs('tlp-list');
       if (!list) return;
       list.replaceChildren();
+      const barIds = new Set(allBars.map((bar) => bar.id));
       columns.forEach((column) => {
         const needle = query.trim().toLowerCase();
         const members = tasks.filter((task) => task.column_id === column.id
@@ -16515,6 +16518,8 @@
           const item = make('li');
           const button = make('button', 'tlp-row', task.name);
           button.type = 'button';
+          button.draggable = false;
+          button.classList.toggle('tlp-row-pale', hasBar(task, barIds));
           button.dataset.taskId = task.id;
           item.append(button);
           rows.append(item);
@@ -16811,7 +16816,7 @@
       load();
     };
 
-    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks, grownPad, centreDay, EDGE_MARGIN_DAYS, MAX_PICK_DAYS, MIN_ZOOM };
+    return { init, barsOf, hasBar, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks, grownPad, centreDay, EDGE_MARGIN_DAYS, MAX_PICK_DAYS, MIN_ZOOM };
   })();
 
   const DashboardBoardWidget = (() => {
