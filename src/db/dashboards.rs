@@ -7,7 +7,7 @@ use super::{
     Bound, DASHBOARDS, DASHBOARDS_BY_ACCOUNT, Db, DbContext, DbResult, QuotaExceeded, mmap_get,
     mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
 };
-use crate::models::{DashboardRow, DashboardWidget, WidgetData};
+use crate::models::{DashboardRow, DashboardWidget, WidgetData, WidgetFilter};
 
 /// Most dashboards one account may hold.
 pub const MAX_DASHBOARDS: usize = 50;
@@ -16,7 +16,7 @@ pub const MAX_DASHBOARDS: usize = 50;
 #[derive(Debug, PartialEq, Eq)]
 pub enum WidgetAdded {
     /// The widget as stored.
-    Added(DashboardWidget),
+    Added(Box<DashboardWidget>),
     /// When the dashboard holds [`DashboardRow::MAX_WIDGETS`] already.
     Full,
     /// When the dashboard was deleted meanwhile.
@@ -58,6 +58,14 @@ pub struct WidgetEdit {
     pub cols: Option<u8>,
     /// The new markdown text, already checked, which a board widget ignores.
     pub text: Option<String>,
+    /// The new description, already checked, which a markdown widget ignores.
+    pub description: Option<String>,
+    /// The new columns, already checked, which a markdown widget ignores.
+    pub column_ids: Option<Vec<String>>,
+    /// The new swimlane, already checked, which a markdown widget ignores.
+    pub swimlane_id: Option<String>,
+    /// The new filter, already checked, which a markdown widget ignores.
+    pub filter: Option<WidgetFilter>,
 }
 
 /// Removes dashboard `id` and its index entry, inside an open write transaction, and returns
@@ -174,7 +182,7 @@ impl Db {
         txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)
             .context("Failed to store the new widget")?;
         txn.commit().context("Failed to commit the new widget")?;
-        Ok(WidgetAdded::Added(widget))
+        Ok(WidgetAdded::Added(Box::new(widget)))
     }
 
     /// Applies `edit` to widget `widget_id` of dashboard `id` and returns it as stored, or
@@ -208,6 +216,20 @@ impl Db {
         }
         if let (Some(text), WidgetData::Markdown { text: stored }) = (edit.text, &mut widget.data) {
             *stored = text;
+        }
+        if let WidgetData::Board(board) = &mut widget.data {
+            if let Some(description) = edit.description {
+                board.description = description;
+            }
+            if let Some(column_ids) = edit.column_ids {
+                board.column_ids = column_ids;
+            }
+            if let Some(swimlane_id) = edit.swimlane_id {
+                board.swimlane_id = swimlane_id;
+            }
+            if let Some(filter) = edit.filter {
+                board.filter = filter;
+            }
         }
         let updated = widget.clone();
         txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)

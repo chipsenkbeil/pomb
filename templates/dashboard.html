@@ -30,9 +30,9 @@
   <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
-    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}"{% endif %}>
+    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-member="{{ widget.filter_member() }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}"{% endif %}>
       <header class="dashboard-tile-head" data-dash-handle>
-        <h2 class="dashboard-tile-name">{{ widget.name }}</h2>
+        <h2 class="dashboard-tile-name"{% if !widget.description.is_empty() %} title="{{ widget.description }}"{% endif %}>{{ widget.name }}</h2>
 {% if widget.is_markdown() %}
         <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
 {% else %}
@@ -72,27 +72,51 @@
   <form class="dlg dlg-light dashboard-widget-dlg" id="bw-form" role="dialog" aria-labelledby="bw-title">
     <div class="dlg-title"><span id="bw-title">Add board widget</span><button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
     <p class="dlg-inline-error" id="bw-error" role="alert" hidden></p>
-    <div id="bw-pick">
-      <label class="dlg-field"><span>Board</span>
-        <select id="bw-board"><option value="">Select board</option></select>
-      </label>
-      <fieldset class="dlg-fieldset">
-        <legend>Columns</legend>
-        <div id="bw-columns"></div>
-        <p class="dlg-inline-error" id="bw-column-error" role="alert" hidden></p>
-      </fieldset>
+    <div class="tm-desc-tabs" id="bw-tabs">
+      <button type="button" class="tm-desc-tab" id="bw-tab-general" data-bw-tab="general" aria-selected="true">GENERAL</button>
+      <button type="button" class="tm-desc-tab" id="bw-tab-swimlanes" data-bw-tab="swimlanes" aria-selected="false">SWIMLANES</button>
+      <button type="button" class="tm-desc-tab" id="bw-tab-columns" data-bw-tab="columns" aria-selected="false">COLUMNS</button>
+      <button type="button" class="tm-desc-tab" id="bw-tab-filter" data-bw-tab="filter" aria-selected="false">FILTER</button>
+    </div>
+    <div id="bw-panel-general">
+      <div id="bw-pick">
+        <label class="dlg-field"><span>Board</span>
+          <select id="bw-board"><option value="">Select board</option></select>
+        </label>
+      </div>
+      <label class="dlg-field"><span>Name</span><input type="text" id="bw-name" maxlength="100" required></label>
+      <label class="dlg-field" id="bw-description-field"><span>Description</span><input type="text" id="bw-description" maxlength="500"></label>
+      <div class="dlg-grid2">
+        <label class="dlg-field"><span>Rows</span>
+          <select id="bw-rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        </label>
+        <label class="dlg-field"><span>Columns</span>
+          <select id="bw-cols"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        </label>
+      </div>
+    </div>
+    <div id="bw-panel-swimlanes" hidden>
       <label class="dlg-field"><span>Swimlane</span>
         <select id="bw-swimlane"><option value="">Select swimlane</option></select>
       </label>
       <p class="dlg-inline-error" id="bw-swimlane-error" role="alert" hidden></p>
     </div>
-    <label class="dlg-field"><span>Name</span><input type="text" id="bw-name" maxlength="100" required></label>
-    <div class="dlg-grid2">
-      <label class="dlg-field"><span>Rows</span>
-        <select id="bw-rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+    <div id="bw-panel-columns" hidden>
+      <fieldset class="dlg-fieldset">
+        <legend>Columns</legend>
+        <div id="bw-columns"></div>
+        <p class="dlg-inline-error" id="bw-column-error" role="alert" hidden></p>
+      </fieldset>
+    </div>
+    <div id="bw-panel-filter" hidden>
+      <label class="dlg-field"><span>User</span>
+        <select id="bw-filter-member"><option value="">All users</option></select>
       </label>
-      <label class="dlg-field"><span>Columns</span>
-        <select id="bw-cols"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      <label class="dlg-field"><span>Color</span>
+        <select id="bw-filter-color"><option value="">All colors</option></select>
+      </label>
+      <label class="dlg-field"><span>Label</span>
+        <select id="bw-filter-label"><option value="">All labels</option></select>
       </label>
     </div>
     <div class="dlg-actions">

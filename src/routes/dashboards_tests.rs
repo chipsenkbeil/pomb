@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::test_support::{Fixture, Payload, Reply, Who, open, seeded, send};
 use crate::db::MAX_DASHBOARDS;
-use crate::models::{DashboardRow, DashboardWidget, WidgetData};
+use crate::models::{BoardWidgetData, DashboardRow, DashboardWidget, WidgetData};
 
 #[tokio::test]
 async fn dashboards_should_create_rename_and_delete() {
@@ -885,6 +885,232 @@ async fn board_widget_should_refuse_empty_columns_and_a_missing_swimlane() {
         )
         .await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+}
+
+async fn labelled_task(fx: &Fixture, column: &str, label: &str) {
+    let task = fx.task(column, "Card").await;
+    let reply = fx
+        .send(
+            "PATCH",
+            &format!("/api/tasks/{task}"),
+            Some(json!({"labels": [label]})),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+async fn first_color_of(fx: &Fixture, board: &str) -> String {
+    let colors = fx
+        .send("GET", &format!("/api/boards/{board}/colors"), None)
+        .await;
+    assert_eq!(colors.status, StatusCode::OK, "{}", colors.body);
+    colors.body[0]["id"].as_str().expect("id").to_string()
+}
+
+#[tokio::test]
+async fn board_widget_should_refuse_a_filter_the_board_does_not_hold() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let (other, other_columns) = fx.board("Other", &["Backlog"]);
+    let lane = fx.lane(&board);
+
+    // Add a widget on the first board, and a label and a color on each board
+    labelled_task(&fx, &columns[0], "bug").await;
+    labelled_task(&fx, &other_columns[0], "elsewhere").await;
+    let color = first_color_of(&fx, &board).await;
+    let other_color = first_color_of(&fx, &other).await;
+    let data = fx
+        .send("GET", &format!("/api/boards/{board}/export-data"), None)
+        .await;
+    let member = data.body["users"][0]["id"].as_str().expect("user id");
+    let picked = [columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+
+    // Refuse a member, a color and a label the board does not hold, each with its message
+    let refused = [
+        (
+            json!({"filter": {"member": "no-such-member"}}),
+            "The member is not on the board",
+        ),
+        (
+            json!({"filter": {"color_id": other_color}}),
+            "The color is not on the board",
+        ),
+        (
+            json!({"filter": {"label": "elsewhere"}}),
+            "The label is not on the board",
+        ),
+        (
+            json!({"filter": {"member": member, "color_id": color, "label": "elsewhere"}}),
+            "The label is not on the board",
+        ),
+    ];
+    for (body, message) in refused {
+        let reply = fx.send("PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["message"], message, "{body}");
+    }
+
+    // Refuse columns and a swimlane the board does not hold, and no column at all
+    let strays = [
+        (
+            json!({"column_ids": [other_columns[0]]}),
+            "A column is not on the board",
+        ),
+        (
+            json!({"column_ids": []}),
+            "You must select at least one column",
+        ),
+        (json!({"swimlane_id": ""}), "You must select a swimlane"),
+        (
+            json!({"swimlane_id": "no-such-lane"}),
+            "The swimlane is not on the board",
+        ),
+    ];
+    for (body, message) in strays {
+        let reply = fx.send("PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["message"], message, "{body}");
+    }
+
+    // The widget is as it was
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(shown.body["widgets"][0], made.body);
+    assert_eq!(
+        made.body["filter"],
+        json!({"member": null, "color_id": null, "label": null})
+    );
+}
+
+#[tokio::test]
+async fn board_widget_should_keep_a_filter_the_board_holds() {
+    // Add a widget on a board with a label, a color and a member
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let lane = fx.lane(&board);
+    labelled_task(&fx, &columns[0], "bug").await;
+    let color = first_color_of(&fx, &board).await;
+    let data = fx
+        .send("GET", &format!("/api/boards/{board}/export-data"), None)
+        .await;
+    let member = data.body["users"][0]["id"].as_str().expect("user id");
+    let picked = [columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+
+    // Keep a filter the board holds and the other fields of the edit
+    let edit = json!({
+        "name": "Mine",
+        "description": "Cards of the sprint",
+        "column_ids": [columns[1], columns[0]],
+        "filter": {"member": member, "color_id": color, "label": "bug"},
+    });
+    let kept = fx.send("PATCH", &uri, Some(edit)).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.body["name"], "Mine");
+    assert_eq!(kept.body["description"], "Cards of the sprint");
+    assert_eq!(kept.body["column_ids"], json!([columns[1], columns[0]]));
+    assert_eq!(kept.body["swimlane_id"], lane.as_str());
+    assert_eq!(
+        kept.body["filter"],
+        json!({"member": member, "color_id": color, "label": "bug"})
+    );
+
+    // Keep the word unassigned, which replaces the whole filter
+    let unassigned = fx
+        .send(
+            "PATCH",
+            &uri,
+            Some(json!({"filter": {"member": "unassigned"}})),
+        )
+        .await;
+    assert_eq!(unassigned.status, StatusCode::OK, "{}", unassigned.body);
+    assert_eq!(
+        unassigned.body["filter"],
+        json!({"member": "unassigned", "color_id": null, "label": null})
+    );
+    assert_eq!(unassigned.body["description"], "Cards of the sprint");
+
+    // Keep a description of 500 characters and refuse one of 501
+    let longest = "é".repeat(BoardWidgetData::MAX_DESCRIPTION_CHARS);
+    let kept = fx
+        .send("PATCH", &uri, Some(json!({"description": longest})))
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let too_long = "é".repeat(BoardWidgetData::MAX_DESCRIPTION_CHARS + 1);
+    let refused = fx
+        .send("PATCH", &uri, Some(json!({"description": too_long})))
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(
+        refused.body["message"],
+        "description must be at most 500 characters"
+    );
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(shown.body["widgets"][0]["description"], longest);
+}
+
+#[tokio::test]
+async fn markdown_widget_should_refuse_board_fields_on_update() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Notes").await;
+    let widget = made_widget(&fx, &id, "Text").await;
+    let uri = format!("/api/dashboards/{id}/widgets/{widget}");
+
+    // Send a markdown widget a filter, a description, columns and a swimlane
+    let before = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    for body in [
+        json!({"filter": {"label": "bug"}}),
+        json!({"description": "About"}),
+        json!({"column_ids": ["todo"]}),
+        json!({"swimlane_id": "main"}),
+    ] {
+        let reply = fx.send("PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body["message"],
+            "A description, columns, swimlane and filter apply to board widgets only",
+            "{body}"
+        );
+    }
+
+    // The widget is as it was
+    let after = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(after.body, before.body);
 }
 
 #[tokio::test]

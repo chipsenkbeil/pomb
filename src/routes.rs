@@ -26794,6 +26794,10 @@ struct WidgetView {
     column_ids: Vec<String>,
     /// The swimlane of that board a board widget shows, absent for a markdown widget.
     swimlane_id: Option<String>,
+    /// What a board widget is for, empty for a markdown widget or when none was written.
+    description: String,
+    /// The conditions the cards of a board widget meet, every field absent for a markdown widget.
+    filter: WidgetFilter,
 }
 
 impl WidgetView {
@@ -26816,6 +26820,24 @@ impl WidgetView {
     fn swimlane_id(&self) -> &str {
         self.swimlane_id.as_deref().unwrap_or_default()
     }
+
+    /// Returns the member the widget's cards are kept by, empty for none.
+    #[must_use]
+    fn filter_member(&self) -> &str {
+        self.filter.member.as_deref().unwrap_or_default()
+    }
+
+    /// Returns the color id the widget's cards are kept by, empty for none.
+    #[must_use]
+    fn filter_color(&self) -> &str {
+        self.filter.color_id.as_deref().unwrap_or_default()
+    }
+
+    /// Returns the label the widget's cards are kept by, empty for none.
+    #[must_use]
+    fn filter_label(&self) -> &str {
+        self.filter.label.as_deref().unwrap_or_default()
+    }
 }
 
 impl From<DashboardWidget> for WidgetView {
@@ -26832,6 +26854,8 @@ impl From<DashboardWidget> for WidgetView {
             board_id: None,
             column_ids: Vec::new(),
             swimlane_id: None,
+            description: String::new(),
+            filter: WidgetFilter::default(),
         };
         match widget.data {
             WidgetData::Markdown { text } => {
@@ -26843,6 +26867,8 @@ impl From<DashboardWidget> for WidgetView {
                 view.board_id = Some(board.board_id);
                 view.column_ids = board.column_ids;
                 view.swimlane_id = Some(board.swimlane_id);
+                view.description = board.description;
+                view.filter = board.filter;
             }
         }
         view
@@ -26892,6 +26918,15 @@ struct WidgetPatchInput {
     cols: Option<i64>,
     /// The markdown source, at most 20000 characters.
     text: Option<String>,
+    /// What a board widget is for, at most 500 characters.
+    description: Option<String>,
+    /// The columns of its board a board widget shows, at least one, each on the board.
+    column_ids: Option<Vec<String>>,
+    /// The swimlane of its board a board widget shows, on the board.
+    swimlane_id: Option<String>,
+    /// The conditions a board widget's cards meet, which replace the stored ones. A member is
+    /// one of the board's or the word `unassigned`, and a color and a label are the board's.
+    filter: Option<WidgetFilter>,
 }
 
 /// The body of `PUT /api/dashboards/{id}/layout`.
@@ -26949,17 +26984,30 @@ fn submitted_board_widget(
         .ok_or_else(|| AppError::bad_request("You must select a board"))?;
     let board = found(account.board(board_id), "board not found")?;
     let board_id = board.row().id.as_str();
-    if input.column_ids.is_empty() {
+    let column_ids = submitted_widget_columns(account, board_id, &input.column_ids)?;
+    let swimlane_id = submitted_widget_swimlane(account, board_id, input.swimlane_id.as_deref())?;
+    Ok(BoardWidgetData {
+        board_id: board_id.to_string(),
+        column_ids,
+        swimlane_id,
+        description: String::new(),
+        filter: WidgetFilter::default(),
+    })
+}
+
+/// Reads the columns of a board widget, once each in the order given. A body that names none
+/// answers 400, and so does a column that is not on the board.
+fn submitted_widget_columns(
+    account: &AccountDb,
+    board_id: &str,
+    requested: &[String],
+) -> Result<Vec<String>, AppError> {
+    if requested.is_empty() {
         return Err(AppError::bad_request("You must select at least one column"));
     }
-    let swimlane_id = input
-        .swimlane_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| AppError::bad_request("You must select a swimlane"))?;
     let columns = account.list_columns(board_id).map_err(AppError::from)?;
     let mut column_ids: Vec<String> = Vec::new();
-    for id in &input.column_ids {
+    for id in requested {
         if !columns.iter().any(|column| column.id == *id) {
             return Err(AppError::bad_request("A column is not on the board"));
         }
@@ -26967,15 +27015,68 @@ fn submitted_board_widget(
             column_ids.push(id.clone());
         }
     }
+    Ok(column_ids)
+}
+
+/// Reads the swimlane of a board widget. A blank one answers 400, and so does one that is not on
+/// the board.
+fn submitted_widget_swimlane(
+    account: &AccountDb,
+    board_id: &str,
+    requested: Option<&str>,
+) -> Result<String, AppError> {
+    let swimlane_id = requested
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("You must select a swimlane"))?;
     let swimlanes = account.list_swimlanes(board_id).map_err(AppError::from)?;
     if !swimlanes.iter().any(|lane| lane.id == swimlane_id) {
         return Err(AppError::bad_request("The swimlane is not on the board"));
     }
-    Ok(BoardWidgetData {
-        board_id: board_id.to_string(),
-        column_ids,
-        swimlane_id: swimlane_id.to_string(),
-    })
+    Ok(swimlane_id.to_string())
+}
+
+/// Reads a board widget's description, refusing one over 500 characters.
+fn submitted_widget_description(description: &str) -> Result<&str, AppError> {
+    if description.chars().count() > BoardWidgetData::MAX_DESCRIPTION_CHARS {
+        return Err(AppError::bad_request(format!(
+            "description must be at most {} characters",
+            BoardWidgetData::MAX_DESCRIPTION_CHARS
+        )));
+    }
+    Ok(description)
+}
+
+/// Reads the filter of a board widget, refusing a member, color or label the board does not
+/// hold. The word `unassigned` stands for the cards with no member.
+fn submitted_widget_filter(
+    account: &AccountDb,
+    board: &OwnedBoard,
+    filter: WidgetFilter,
+) -> Result<WidgetFilter, AppError> {
+    let board_id = board.row().id.as_str();
+    if let Some(member) = filter
+        .member
+        .as_deref()
+        .filter(|member| *member != WidgetFilter::UNASSIGNED)
+    {
+        let members = account.board_members(board).map_err(AppError::from)?;
+        if !members.iter().any(|held| held.user.id == member) {
+            return Err(AppError::bad_request("The member is not on the board"));
+        }
+    }
+    if let Some(color_id) = filter.color_id.as_deref() {
+        let colors = account.list_colors(board_id).map_err(AppError::from)?;
+        if !colors.iter().any(|color| color.id == color_id) {
+            return Err(AppError::bad_request("The color is not on the board"));
+        }
+    }
+    if let Some(label) = filter.label.as_deref() {
+        let labels = account.board_labels(board_id).map_err(AppError::from)?;
+        if !labels.iter().any(|held| held == label) {
+            return Err(AppError::bad_request("The label is not on the board"));
+        }
+    }
+    Ok(filter)
 }
 
 /// The body of `POST /api/dashboards` and `PATCH /api/dashboards/{id}`.
@@ -27165,7 +27266,7 @@ async fn add_dashboard_widget(
         .add_widget(&dashboard, new)
         .map_err(AppError::from)?
     {
-        WidgetAdded::Added(widget) => Ok(Json(widget.into())),
+        WidgetAdded::Added(widget) => Ok(Json((*widget).into())),
         WidgetAdded::Full => Err(AppError::bad_request(format!(
             "a dashboard holds at most {} widgets",
             DashboardRow::MAX_WIDGETS
@@ -27174,7 +27275,9 @@ async fn add_dashboard_widget(
     }
 }
 
-/// Changes the name, size or text of a widget. Needs `boards.create`.
+/// Changes the name, size or text of a widget, and the description, columns, swimlane and filter
+/// of a board widget, which must name columns, a swimlane, a member, a color and a label of the
+/// widget's board. Needs `boards.create`.
 #[utoipa::path(
     patch,
     path = "/api/dashboards/{id}/widgets/{widget_id}",
@@ -27187,9 +27290,9 @@ async fn add_dashboard_widget(
     request_body = WidgetPatchInput,
     responses(
         (status = 200, description = "The widget as stored", body = WidgetView),
-        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, or text sent for a board widget"),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, text sent for a board widget, a description over 500 characters, no column or a blank swimlane, a column, swimlane, member, color or label that is not on the widget's board, or a description, columns, swimlane or filter sent for a markdown widget"),
         (status = 409, description = "`quota_exceeded`: the change grows the widget and the account has used its stored bytes"),
-        (status = 404, description = "The account has no such dashboard, or the dashboard no such widget"),
+        (status = 404, description = "The account has no such dashboard, the dashboard no such widget, or the account no longer reaches the board a change names"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -27199,6 +27302,7 @@ async fn update_dashboard_widget(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<WidgetView>, AppError> {
+    // Load the widget and refuse text sent to a board widget
     let input: WidgetPatchInput = parse_body(&headers, body).await?;
     let dashboard = found(account.dashboard(&id), "dashboard not found")?;
     let Some(stored) = dashboard
@@ -27214,7 +27318,54 @@ async fn update_dashboard_widget(
             "Text applies to markdown widgets only",
         ));
     }
+
+    // Refuse board fields sent to a markdown widget
+    let board_fields = input.description.is_some()
+        || input.column_ids.is_some()
+        || input.swimlane_id.is_some()
+        || input.filter.is_some();
+    if board_fields && matches!(stored.data, WidgetData::Markdown { .. }) {
+        return Err(AppError::bad_request(
+            "A description, columns, swimlane and filter apply to board widgets only",
+        ));
+    }
+
+    // Check the columns, swimlane and filter against the widget's board
+    let (column_ids, swimlane_id, filter) = match &stored.data {
+        WidgetData::Board(held) if board_fields => {
+            let board = found(account.board(&held.board_id), "board not found")?;
+            let board_id = board.row().id.as_str();
+            (
+                input
+                    .column_ids
+                    .as_deref()
+                    .map(|ids| submitted_widget_columns(&account, board_id, ids))
+                    .transpose()?,
+                input
+                    .swimlane_id
+                    .as_deref()
+                    .map(|id| submitted_widget_swimlane(&account, board_id, Some(id)))
+                    .transpose()?,
+                input
+                    .filter
+                    .map(|filter| submitted_widget_filter(&account, &board, filter))
+                    .transpose()?,
+            )
+        }
+        _ => (None, None, None),
+    };
+
+    // Check each field sent and store them together
     let edit = WidgetEdit {
+        description: input
+            .description
+            .as_deref()
+            .map(submitted_widget_description)
+            .transpose()?
+            .map(str::to_string),
+        column_ids,
+        swimlane_id,
+        filter,
         name: input
             .name
             .as_deref()

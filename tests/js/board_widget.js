@@ -20,6 +20,8 @@ const makeNode = (tag) => {
     style: {},
     children: [],
     listeners: {},
+    attrs: {},
+    setAttribute: (name, value) => { node.attrs[name] = value; },
     classList: { add: (name) => { node.className = `${node.className} ${name}`.trim(); } },
     append: (...kids) => { node.children.push(...kids); },
     replaceChildren: (...kids) => { node.children = kids; },
@@ -40,6 +42,10 @@ const tile = {
     widgetBoard: 'b',
     widgetColumns: 'todo,done',
     widgetSwimlane: 'main',
+    widgetDescription: '',
+    widgetMember: '',
+    widgetColor: '',
+    widgetLabel: '',
   },
   querySelector: () => tileBody,
 };
@@ -83,13 +89,14 @@ const data = {
     { id: 'blue', bg: '#00f', border: '#00a', is_default: true },
   ],
   tasks: [
-    { id: 't3', name: 'Third', column_id: 'todo', swimlane_id: 'main', position: 3, color_id: 'red' },
-    { id: 't1', name: 'First', column_id: 'todo', swimlane_id: null, position: 1, color_id: 'ghost' },
-    { id: 't2', name: 'Second', column_id: 'todo', swimlane_id: 'main', position: 2, color_id: null },
-    { id: 'o1', name: 'Other lane', column_id: 'todo', swimlane_id: 'side', position: 0, color_id: 'red' },
-    { id: 'd1', name: 'Done card', column_id: 'done', swimlane_id: 'side', position: 1, color_id: 'red' },
-    { id: 'g1', name: 'Doing card', column_id: 'doing', swimlane_id: 'main', position: 1, color_id: 'red' },
+    { id: 't3', name: 'Third', column_id: 'todo', swimlane_id: 'main', position: 3, color_id: 'red', member_ids: ['u1'], labels: ['bug'] },
+    { id: 't1', name: 'First', column_id: 'todo', swimlane_id: null, position: 1, color_id: 'ghost', member_ids: [], labels: [] },
+    { id: 't2', name: 'Second', column_id: 'todo', swimlane_id: 'main', position: 2, color_id: null, member_ids: ['u2'], labels: ['bug', 'ui'] },
+    { id: 'o1', name: 'Other lane', column_id: 'todo', swimlane_id: 'side', position: 0, color_id: 'red', member_ids: ['u1'], labels: ['ui'] },
+    { id: 'd1', name: 'Done card', column_id: 'done', swimlane_id: 'side', position: 1, color_id: 'red', member_ids: [] },
+    { id: 'g1', name: 'Doing card', column_id: 'doing', swimlane_id: 'main', position: 1, color_id: 'red', member_ids: ['u1', 'u2'], labels: ['bug'] },
   ],
+  users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bo' }],
 };
 const ids = (columns) => columns.map((column) => column.id);
 const cardIds = (columns) => columns.map((column) => column.cards.map((card) => card.id));
@@ -116,6 +123,46 @@ check('widget_cards_keep_the_board_colours (no colour falls back to the default)
   colours[1].color, { background: '#00f', border: '#00a' });
 check('widget_cards_keep_the_board_colours (no default colour leaves it plain)',
   widgetColumns({ ...data, colors: [data.colors[0]] }, { column_ids: ['todo'], swimlane_id: 'main' })[0].cards[0].color, null);
+
+const shown = (filter, lane = 'main') => cardIds(widgetColumns(data, { column_ids: ['todo', 'done'], swimlane_id: lane, filter }));
+const kept = (filter) => ['main', 'side'].flatMap((lane) => widgetColumns(data,
+  { column_ids: ['todo', 'doing', 'done'], swimlane_id: lane, filter })
+  .flatMap((column) => column.cards.map((card) => card.id))).sort();
+
+check('edit_tab_filters_by_user (no filter keeps every card)', shown(undefined), [['t1', 't2', 't3'], []]);
+check('edit_tab_filters_by_user (empty conditions keep every card)', shown({ member: '', color_id: '', label: '' }),
+  [['t1', 't2', 't3'], []]);
+check('edit_tab_filters_by_user (a member keeps the cards that hold them)', kept({ member: 'u1' }), ['g1', 'o1', 't3']);
+check('edit_tab_filters_by_user (the tile shows only that member)', shown({ member: 'u2' }), [['t2'], []]);
+check('edit_tab_filters_by_user (a card with two members shows under each)', kept({ member: 'u2' }), ['g1', 't2']);
+check('edit_tab_filters_by_user (a member no card holds keeps none)', shown({ member: 'ghost' }), [[], []]);
+
+check('unassigned_filter_keeps_cards_without_members', kept({ member: 'unassigned' }), ['d1', 't1']);
+check('unassigned_filter_keeps_cards_without_members (a card with members is dropped)',
+  shown({ member: 'unassigned' }), [['t1'], []]);
+check('unassigned_filter_keeps_cards_without_members (in the other lane)',
+  shown({ member: 'unassigned' }, 'side'), [[], ['d1']]);
+check('unassigned_filter_keeps_cards_without_members (a card with no member list)',
+  cardIds(widgetColumns({
+    ...data,
+    tasks: [
+      { id: 'x', name: 'X', column_id: 'todo', swimlane_id: 'main', position: 1 },
+      { id: 'y', name: 'Y', column_id: 'todo', swimlane_id: 'main', position: 2, member_ids: ['u1'] },
+    ],
+  }, { column_ids: ['todo'], swimlane_id: 'main', filter: { member: 'unassigned' } })), [['x']]);
+
+check('edit_tab_filters_by_color_and_label (a color keeps the cards of that color)', shown({ color_id: 'red' }), [['t3'], []]);
+check('edit_tab_filters_by_color_and_label (the default color keeps the cards painted with it)',
+  shown({ color_id: 'blue' }), [['t1', 't2'], []]);
+check('edit_tab_filters_by_color_and_label (a label keeps the cards that carry it)', shown({ label: 'bug' }), [['t2', 't3'], []]);
+check('edit_tab_filters_by_color_and_label (a label on one card only)', shown({ label: 'ui' }), [['t2'], []]);
+check('edit_tab_filters_by_color_and_label (a label no card carries keeps none)', shown({ label: 'nope' }), [[], []]);
+check('edit_tab_filters_by_color_and_label (color and label both hold)', shown({ color_id: 'red', label: 'bug' }), [['t3'], []]);
+check('edit_tab_filters_by_color_and_label (color and label must both hold)', shown({ color_id: 'blue', label: 'ui' }), [['t2'], []]);
+check('edit_tab_filters_by_color_and_label (user, color and label all hold)',
+  shown({ member: 'u2', color_id: 'blue', label: 'bug' }), [['t2'], []]);
+check('edit_tab_filters_by_color_and_label (a user that fails drops the card)',
+  shown({ member: 'u1', color_id: 'blue', label: 'bug' }), [[], []]);
 
 const COLUMN = { field: 'column', message: 'You must select at least one column' };
 const SWIMLANE = { field: 'swimlane', message: 'You must select a swimlane' };
@@ -158,6 +205,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   replies['/api/boards'] = [{ id: 'b', name: 'Work' }];
   replies['/api/boards/b/export-data'] = { ...data, swimlanes: lanes };
   replies['/api/boards/b/colors'] = data.colors;
+  replies['/api/boards/b/labels'] = ['bug', 'ui', 'zeta'];
   DashboardBoardWidget.init();
   await settle();
   const strip = tileBody.children[0];
@@ -218,21 +266,114 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   }], 1]);
 
   calls.length = 0;
+  Object.assign(tile.dataset, {
+    widgetDescription: 'Sprint cards',
+    widgetMember: 'u1',
+    widgetColor: 'red',
+    widgetLabel: 'bug',
+  });
   const menu = { open: true };
   const item = {
     dataset: { dashAct: 'edit-board-widget' },
     closest: (selector) => ({ '.dashboard-tile-menu': menu, '[data-widget-id]': tile })[selector],
   };
   node('dashboard-grid').listeners.click(hit({ '.dashboard-tile-menu [data-dash-act]': item }));
-  check('Edit opens the dialog on the widget without the board pickers',
-    [menu.open, node('bw-title').textContent, node('bw-pick').hidden, node('bw-name').value, node('bw-rows').value, node('bw-cols').value],
-    [false, 'Edit board widget', true, 'Sprint', '2', '3']);
+  await settle();
+  check('Edit opens the dialog on the widget without the board picker',
+    [menu.open, node('bw-title').textContent, node('bw-pick').hidden, node('bw-name').value, node('bw-description').value,
+      node('bw-rows').value, node('bw-cols').value],
+    [false, 'Edit board widget', true, 'Sprint', 'Sprint cards', '2', '3']);
+  check('Edit shows the description field and the Filter tab',
+    [node('bw-description-field').hidden, node('bw-tab-filter').hidden], [false, false]);
+  const panelsHidden = () => ['general', 'swimlanes', 'columns', 'filter'].map((name) => node(`bw-panel-${name}`).hidden);
+  check('the dialog has General, Swimlanes, Columns and Filter tabs (General shows first)', panelsHidden(), [false, true, true, true]);
+  const tabNames = [];
+  ['swimlanes', 'columns', 'filter', 'general'].forEach((name) => {
+    node('bw-tabs').listeners.click(hit({ '[data-bw-tab]': { dataset: { bwTab: name } } }));
+    tabNames.push([name, panelsHidden(), node(`bw-tab-${name}`).attrs['aria-selected']]);
+  });
+  check('the dialog has General, Swimlanes, Columns and Filter tabs (each tab shows its own panel)', tabNames, [
+    ['swimlanes', [true, false, true, true], 'true'],
+    ['columns', [true, true, false, true], 'true'],
+    ['filter', [true, true, true, false], 'true'],
+    ['general', [false, true, true, true], 'true'],
+  ]);
+  check('the dialog has General, Swimlanes, Columns and Filter tabs (the other tabs are not selected)',
+    ['swimlanes', 'columns', 'filter'].map((name) => node(`bw-tab-${name}`).attrs['aria-selected']), ['false', 'false', 'false']);
+  check('Edit checks the widget columns and picks its swimlane',
+    [node('bw-columns').children.map((label) => label.children[0].checked), node('bw-swimlane').value],
+    [[true, false, true], 'main']);
+  check('Edit fills the Filter tab from the board and picks the saved conditions', [
+    node('bw-filter-member').children.map((option) => option.textContent),
+    node('bw-filter-color').children.map((option) => option.value),
+    node('bw-filter-label').children.map((option) => option.textContent),
+    [node('bw-filter-member').value, node('bw-filter-color').value, node('bw-filter-label').value],
+  ], [
+    ['All users', 'Unassigned', 'ann', 'bo'],
+    ['', 'red', 'blue'],
+    ['All labels', 'bug', 'ui', 'zeta'],
+    ['u1', 'red', 'bug'],
+  ]);
   node('bw-form').listeners.submit(event);
   await settle();
-  check('Save on an edit patches only the name and the size', calls, [{
+  check('Edit saves the name, description, size, columns, swimlane and filter in one patch', [calls, reloads], [[{
     url: '/api/dashboards/d%201/widgets/w1',
     method: 'PATCH',
-    body: '{"name":"Sprint","rows":2,"cols":3}',
-  }]);
+    body: JSON.stringify({
+      name: 'Sprint',
+      description: 'Sprint cards',
+      rows: 2,
+      cols: 3,
+      column_ids: ['todo', 'done'],
+      swimlane_id: 'main',
+      filter: { member: 'u1', color_id: 'red', label: 'bug' },
+    }),
+  }], 2]);
+
+  calls.length = 0;
+  node('bw-columns').children.forEach((label) => { label.children[0].checked = false; });
+  node('bw-form').listeners.submit(event);
+  await settle();
+  check('Edit saves nothing without a column and shows the Columns tab',
+    [calls.length, node('bw-column-error').textContent, node('bw-panel-columns').hidden, node('bw-panel-general').hidden],
+    [0, 'You must select at least one column', false, true]);
+
+  node('bw-columns').children[1].children[0].checked = true;
+  node('bw-swimlane').value = '';
+  node('bw-filter-member').value = '';
+  node('bw-filter-color').value = '';
+  node('bw-filter-label').value = '';
+  node('bw-form').listeners.submit(event);
+  await settle();
+  check('Edit saves nothing without a swimlane and shows the Swimlanes tab',
+    [calls.length, node('bw-swimlane-error').textContent, node('bw-panel-swimlanes').hidden],
+    [0, 'You must select a swimlane', false]);
+  node('bw-swimlane').value = 'side';
+  node('bw-form').listeners.submit(event);
+  await settle();
+  check('Edit clears a filter whose select went back to All', JSON.parse(calls[0].body),
+    {
+      name: 'Sprint',
+      description: 'Sprint cards',
+      rows: 2,
+      cols: 3,
+      column_ids: ['doing'],
+      swimlane_id: 'side',
+      filter: { member: null, color_id: null, label: null },
+    });
+
+  tile.dataset.widgetSwimlane = 'old';
+  node('dashboard-grid').listeners.click(hit({ '.dashboard-tile-menu [data-dash-act]': item }));
+  await settle();
+  check('Edit keeps the widget swimlane in the list when it is archived',
+    [node('bw-swimlane').children.map((option) => option.textContent), node('bw-swimlane').value],
+    [['Select swimlane', 'Main', 'Side', 'Old'], 'old']);
+  tile.dataset.widgetSwimlane = 'main';
+
+  node('widget-type-dialog').listeners.click(hit({ '[data-widget-kind="board"]': {} }));
+  await settle();
+  check('the Add dialog hides the description and the Filter tab and shows the board picker',
+    [node('bw-title').textContent, node('bw-pick').hidden, node('bw-description-field').hidden, node('bw-tab-filter').hidden],
+    ['Add board widget', false, true, true]);
   finish();
 })();

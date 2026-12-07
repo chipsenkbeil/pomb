@@ -16823,6 +16823,9 @@
     const COLUMN_REQUIRED = 'You must select at least one column';
     const SWIMLANE_REQUIRED = 'You must select a swimlane';
     const FIELD = Object.freeze({ COLUMN: 'column', SWIMLANE: 'swimlane' });
+    const TAB = Object.freeze({ GENERAL: 'general', SWIMLANES: 'swimlanes', COLUMNS: 'columns', FILTER: 'filter' });
+    const TAB_OF = Object.freeze({ [FIELD.COLUMN]: TAB.COLUMNS, [FIELD.SWIMLANE]: TAB.SWIMLANES });
+    const UNASSIGNED = 'unassigned';
     const ACT = Object.freeze({ EDIT: 'edit-board-widget' });
     const KIND = Object.freeze({ BOARD: 'board' });
     const KIND_SELECTOR = `[data-widget-kind="${KIND.BOARD}"]`;
@@ -16830,6 +16833,7 @@
 
     let initialized = false;
     let editing = '';
+    let picked = '';
     const loaded = new Map();
 
     const qs = (id) => document.getElementById(id);
@@ -16844,24 +16848,44 @@
     const palette = (colors) => {
       const byId = new Map();
       let fallback = null;
+      let fallbackId = null;
       (colors || []).forEach((color) => {
         const entry = { background: color.bg, border: color.border };
         byId.set(color.id, entry);
-        if (color.is_default) fallback = entry;
+        if (color.is_default) {
+          fallback = entry;
+          fallbackId = color.id;
+        }
       });
-      return { byId, fallback };
+      return { byId, fallback, fallbackId };
     };
 
     const byPosition = (a, b) => a.position - b.position;
+
+    const filterCards = (cards, filter) => {
+      const set = filter || {};
+      return cards.filter((card) => {
+        const members = card.member_ids || [];
+        if (set.member === UNASSIGNED && members.length) return false;
+        if (set.member && set.member !== UNASSIGNED && !members.includes(set.member)) return false;
+        if (set.color_id && card.color_id !== set.color_id) return false;
+        if (set.label && !(card.labels || []).includes(set.label)) return false;
+        return true;
+      });
+    };
 
     const widgetColumns = (data, config) => {
       const colors = palette(data.colors);
       const mainLane = data.board ? data.board.main_swimlane_id : null;
       const chosen = new Set(config.column_ids);
+      const shown = filterCards((data.tasks || []).map((task) => ({
+        ...task,
+        color_id: colors.byId.has(task.color_id) ? task.color_id : colors.fallbackId,
+      })), config.filter);
       return (data.columns || []).filter((column) => chosen.has(column.id)).map((column) => ({
         id: column.id,
         name: column.name,
-        cards: (data.tasks || [])
+        cards: shown
           .filter((task) => task.column_id === column.id && (task.swimlane_id || mainLane) === config.swimlane_id)
           .sort(byPosition)
           .map((task) => ({
@@ -16894,6 +16918,21 @@
       return found;
     };
 
+    const update = (pick, send) => {
+      const found = problems(pick);
+      if (found.length) return found;
+      send({
+        name: pick.name,
+        description: pick.description,
+        rows: pick.rows,
+        cols: pick.cols,
+        column_ids: pick.column_ids,
+        swimlane_id: pick.swimlane_id,
+        filter: pick.filter,
+      });
+      return found;
+    };
+
     const fetchJson = (url) => apiJson(url, 'GET').then((response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json();
@@ -16902,8 +16941,8 @@
     const loadBoard = (boardId) => {
       if (!loaded.has(boardId)) {
         const base = `/api/boards/${encodeURIComponent(boardId)}`;
-        const data = Promise.all([fetchJson(`${base}/export-data`), fetchJson(`${base}/colors`)])
-          .then(([board, colors]) => ({ ...board, colors }));
+        const data = Promise.all([fetchJson(`${base}/export-data`), fetchJson(`${base}/colors`), fetchJson(`${base}/labels`)])
+          .then(([board, colors, labels]) => ({ ...board, colors, labels }));
         data.catch(() => loaded.delete(boardId));
         loaded.set(boardId, data);
       }
@@ -16933,6 +16972,11 @@
       const config = {
         column_ids: tile.dataset.widgetColumns.split(','),
         swimlane_id: tile.dataset.widgetSwimlane,
+        filter: {
+          member: tile.dataset.widgetMember,
+          color_id: tile.dataset.widgetColor,
+          label: tile.dataset.widgetLabel,
+        },
       };
       return loadBoard(tile.dataset.widgetBoard).then((data) => {
         const strip = make('div', 'dbw-strip');
@@ -16965,27 +17009,48 @@
       }));
     };
 
-    const fillPicker = (boardId) => {
+    const fillFilter = (data, set) => {
+      options(qs('bw-filter-member'),
+        [[UNASSIGNED, 'Unassigned']].concat((data.users || []).map((user) => [user.id, user.username])),
+        'All users');
+      options(qs('bw-filter-color'),
+        (data.colors || []).map((color) => [color.id, color.label || color.standard_name]),
+        'All colors');
+      options(qs('bw-filter-label'), (data.labels || []).map((label) => [label, label]), 'All labels');
+      qs('bw-filter-member').value = set.member;
+      qs('bw-filter-color').value = set.color_id;
+      qs('bw-filter-label').value = set.label;
+    };
+
+    const fillPicker = (boardId, preset) => {
+      picked = boardId;
       showProblems([]);
       showFailure('');
       qs('bw-columns').replaceChildren();
       options(qs('bw-swimlane'), [], 'Select swimlane');
       if (!boardId) return Promise.resolve();
       return loadBoard(boardId).then((data) => {
-        if (qs('bw-board').value !== boardId) return;
+        if (picked !== boardId) return;
+        const held = new Set(preset ? preset.column_ids : []);
         qs('bw-columns').replaceChildren(...(data.columns || []).map((column) => {
           const label = make('label', 'check-label');
           const box = make('input');
           box.type = 'checkbox';
           box.value = column.id;
+          box.checked = held.has(column.id);
           label.append(box, make('span', '', column.name));
           return label;
         }));
         options(qs('bw-swimlane'),
-          (data.swimlanes || []).filter((lane) => !lane.archived).map((lane) => [lane.id, lane.name]),
+          (data.swimlanes || [])
+            .filter((lane) => !lane.archived || (preset && lane.id === preset.swimlane_id))
+            .map((lane) => [lane.id, lane.name]),
           'Select swimlane');
+        if (!preset) return;
+        qs('bw-swimlane').value = preset.swimlane_id;
+        fillFilter(data, preset.filter);
       }).catch(() => {
-        if (qs('bw-board').value === boardId) showFailure('Could not load the board');
+        if (picked === boardId) showFailure('Could not load the board');
       });
     };
 
@@ -16994,13 +17059,29 @@
       column_ids: Array.from(qs('bw-columns').querySelectorAll('input:checked')).map((box) => box.value),
       swimlane_id: qs('bw-swimlane').value,
       name: qs('bw-name').value,
+      description: qs('bw-description').value,
       rows: Number(qs('bw-rows').value),
       cols: Number(qs('bw-cols').value),
+      filter: {
+        member: qs('bw-filter-member').value || null,
+        color_id: qs('bw-filter-color').value || null,
+        label: qs('bw-filter-label').value || null,
+      },
     });
 
-    const openDialog = (title, picking) => {
+    const showTab = (tab) => {
+      Object.values(TAB).forEach((name) => {
+        qs(`bw-panel-${name}`).hidden = name !== tab;
+        qs(`bw-tab-${name}`).setAttribute('aria-selected', String(name === tab));
+      });
+    };
+
+    const openDialog = (title) => {
       qs('bw-title').textContent = title;
-      qs('bw-pick').hidden = !picking;
+      qs('bw-pick').hidden = Boolean(editing);
+      qs('bw-description-field').hidden = !editing;
+      qs('bw-tab-filter').hidden = !editing;
+      showTab(TAB.GENERAL);
       showProblems([]);
       showFailure('');
       qs('bw-save').disabled = false;
@@ -17013,7 +17094,7 @@
       qs('bw-name').value = '';
       qs('bw-rows').value = '2';
       qs('bw-cols').value = '2';
-      openDialog('Add board widget', true);
+      openDialog('Add board widget');
       options(qs('bw-board'), [], 'Select board');
       fillPicker('');
       fetchJson('/api/boards').then((boards) => {
@@ -17022,11 +17103,18 @@
     };
 
     const openEdit = (tile) => {
-      editing = tile.dataset.widgetId;
-      qs('bw-name').value = tile.dataset.widgetName;
-      qs('bw-rows').value = tile.dataset.widgetRows;
-      qs('bw-cols').value = tile.dataset.widgetCols;
-      openDialog('Edit board widget', false);
+      const { dataset } = tile;
+      editing = dataset.widgetId;
+      qs('bw-name').value = dataset.widgetName;
+      qs('bw-description').value = dataset.widgetDescription;
+      qs('bw-rows').value = dataset.widgetRows;
+      qs('bw-cols').value = dataset.widgetCols;
+      openDialog('Edit board widget');
+      fillPicker(dataset.widgetBoard, {
+        column_ids: dataset.widgetColumns.split(','),
+        swimlane_id: dataset.widgetSwimlane,
+        filter: { member: dataset.widgetMember, color_id: dataset.widgetColor, label: dataset.widgetLabel },
+      });
     };
 
     const refusalOf = (text, status) => {
@@ -17059,12 +17147,9 @@
     const submit = (event) => {
       event.preventDefault();
       showFailure('');
-      if (editing) {
-        const pick = readPick();
-        send({ name: pick.name, rows: pick.rows, cols: pick.cols });
-        return;
-      }
-      showProblems(save(readPick(), send));
+      const found = (editing ? update : save)(readPick(), send);
+      showProblems(found);
+      if (found.length) showTab(TAB_OF[found[0].field]);
     };
 
     const wire = () => {
@@ -17085,6 +17170,10 @@
         });
       });
       qs('bw-board').addEventListener('change', (event) => fillPicker(event.target.value));
+      qs('bw-tabs').addEventListener('click', (event) => {
+        const tab = event.target.closest('[data-bw-tab]');
+        if (tab) showTab(tab.dataset.bwTab);
+      });
       qs('bw-form').addEventListener('submit', submit);
     };
 

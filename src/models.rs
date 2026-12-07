@@ -2651,6 +2651,38 @@ pub struct BoardWidgetData {
     pub column_ids: Vec<String>,
     /// The one swimlane of that board the widget shows.
     pub swimlane_id: String,
+    /// What the widget is for, at most [`BoardWidgetData::MAX_DESCRIPTION_CHARS`] characters,
+    /// empty when none was written.
+    #[serde(default)]
+    pub description: String,
+    /// The cards the widget keeps, every condition it sets at once.
+    #[serde(default)]
+    pub filter: WidgetFilter,
+}
+
+impl BoardWidgetData {
+    /// Most characters a board widget's description holds.
+    pub const MAX_DESCRIPTION_CHARS: usize = 500;
+}
+
+/// The conditions a board widget's cards meet, which a card meets all of at once. A condition
+/// left out keeps every card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WidgetFilter {
+    /// A member id of the board, or `unassigned` for the cards with no member.
+    #[serde(default)]
+    pub member: Option<String>,
+    /// The id of a color of the board.
+    #[serde(default)]
+    pub color_id: Option<String>,
+    /// A label some card of the board carries.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl WidgetFilter {
+    /// The `member` that keeps the cards with no member.
+    pub const UNASSIGNED: &str = "unassigned";
 }
 
 impl DashboardRow {
