@@ -16745,6 +16745,285 @@
     return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks };
   })();
 
+  const DashboardBoardWidget = (() => {
+    const COLUMN_REQUIRED = 'You must select at least one column';
+    const SWIMLANE_REQUIRED = 'You must select a swimlane';
+    const FIELD = Object.freeze({ COLUMN: 'column', SWIMLANE: 'swimlane' });
+    const ACT = Object.freeze({ EDIT: 'edit-board-widget' });
+    const KIND = Object.freeze({ BOARD: 'board' });
+    const KIND_SELECTOR = `[data-widget-kind="${KIND.BOARD}"]`;
+    const TILE = `.dashboard-tile${KIND_SELECTOR}`;
+
+    let initialized = false;
+    let editing = '';
+    const loaded = new Map();
+
+    const qs = (id) => document.getElementById(id);
+
+    const make = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+
+    const palette = (colors) => {
+      const byId = new Map();
+      let fallback = null;
+      (colors || []).forEach((color) => {
+        const entry = { background: color.bg, border: color.border };
+        byId.set(color.id, entry);
+        if (color.is_default) fallback = entry;
+      });
+      return { byId, fallback };
+    };
+
+    const byPosition = (a, b) => a.position - b.position;
+
+    const widgetColumns = (data, config) => {
+      const colors = palette(data.colors);
+      const mainLane = data.board ? data.board.main_swimlane_id : null;
+      const chosen = new Set(config.column_ids);
+      return (data.columns || []).filter((column) => chosen.has(column.id)).map((column) => ({
+        id: column.id,
+        name: column.name,
+        cards: (data.tasks || [])
+          .filter((task) => task.column_id === column.id && (task.swimlane_id || mainLane) === config.swimlane_id)
+          .sort(byPosition)
+          .map((task) => ({
+            id: task.id,
+            name: task.name,
+            color: colors.byId.get(task.color_id) || colors.fallback,
+          })),
+      }));
+    };
+
+    const problems = (pick) => {
+      const found = [];
+      if (!pick.column_ids.length) found.push({ field: FIELD.COLUMN, message: COLUMN_REQUIRED });
+      if (!pick.swimlane_id) found.push({ field: FIELD.SWIMLANE, message: SWIMLANE_REQUIRED });
+      return found;
+    };
+
+    const save = (pick, send) => {
+      const found = problems(pick);
+      if (found.length) return found;
+      send({
+        kind: 'board',
+        name: pick.name,
+        rows: pick.rows,
+        cols: pick.cols,
+        board_id: pick.board_id,
+        column_ids: pick.column_ids,
+        swimlane_id: pick.swimlane_id,
+      });
+      return found;
+    };
+
+    const fetchJson = (url) => apiJson(url, 'GET').then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    });
+
+    const loadBoard = (boardId) => {
+      if (!loaded.has(boardId)) {
+        const base = `/api/boards/${encodeURIComponent(boardId)}`;
+        const data = Promise.all([fetchJson(`${base}/export-data`), fetchJson(`${base}/colors`)])
+          .then(([board, colors]) => ({ ...board, colors }));
+        data.catch(() => loaded.delete(boardId));
+        loaded.set(boardId, data);
+      }
+      return loaded.get(boardId);
+    };
+
+    const columnNode = (column) => {
+      const node = make('section', 'dbw-column');
+      node.append(make('h3', 'dbw-column-name', column.name));
+      const list = make('div', 'dbw-cards');
+      column.cards.forEach((card) => {
+        const chip = make('div', 'dbw-card', card.name);
+        chip.title = card.name;
+        if (card.color) {
+          chip.classList.add('dbw-card-colored');
+          chip.style.background = card.color.background;
+          chip.style.borderColor = card.color.border;
+        }
+        list.append(chip);
+      });
+      node.append(list);
+      return node;
+    };
+
+    const drawTile = (tile) => {
+      const body = tile.querySelector('.dashboard-tile-body');
+      const config = {
+        column_ids: tile.dataset.widgetColumns.split(','),
+        swimlane_id: tile.dataset.widgetSwimlane,
+      };
+      return loadBoard(tile.dataset.widgetBoard).then((data) => {
+        const strip = make('div', 'dbw-strip');
+        widgetColumns(data, config).forEach((column) => strip.append(columnNode(column)));
+        body.replaceChildren(strip);
+      }).catch(() => {
+        body.replaceChildren(make('p', 'settings-hint', 'Could not load the board'));
+      });
+    };
+
+    const showProblems = (found) => {
+      Object.values(FIELD).forEach((field) => {
+        const hit = found.find((problem) => problem.field === field);
+        const node = qs(`bw-${field}-error`);
+        node.textContent = hit ? hit.message : '';
+        node.hidden = !hit;
+      });
+    };
+
+    const showFailure = (message) => {
+      qs('bw-error').textContent = message;
+      qs('bw-error').hidden = !message;
+    };
+
+    const options = (select, entries, placeholder) => {
+      select.replaceChildren(...[['', placeholder]].concat(entries).map(([value, text]) => {
+        const option = make('option', '', text);
+        option.value = value;
+        return option;
+      }));
+    };
+
+    const fillPicker = (boardId) => {
+      showProblems([]);
+      showFailure('');
+      qs('bw-columns').replaceChildren();
+      options(qs('bw-swimlane'), [], 'Select swimlane');
+      if (!boardId) return Promise.resolve();
+      return loadBoard(boardId).then((data) => {
+        if (qs('bw-board').value !== boardId) return;
+        qs('bw-columns').replaceChildren(...(data.columns || []).map((column) => {
+          const label = make('label', 'check-label');
+          const box = make('input');
+          box.type = 'checkbox';
+          box.value = column.id;
+          label.append(box, make('span', '', column.name));
+          return label;
+        }));
+        options(qs('bw-swimlane'),
+          (data.swimlanes || []).filter((lane) => !lane.archived).map((lane) => [lane.id, lane.name]),
+          'Select swimlane');
+      }).catch(() => {
+        if (qs('bw-board').value === boardId) showFailure('Could not load the board');
+      });
+    };
+
+    const readPick = () => ({
+      board_id: qs('bw-board').value,
+      column_ids: Array.from(qs('bw-columns').querySelectorAll('input:checked')).map((box) => box.value),
+      swimlane_id: qs('bw-swimlane').value,
+      name: qs('bw-name').value,
+      rows: Number(qs('bw-rows').value),
+      cols: Number(qs('bw-cols').value),
+    });
+
+    const openDialog = (title, picking) => {
+      qs('bw-title').textContent = title;
+      qs('bw-pick').hidden = !picking;
+      showProblems([]);
+      showFailure('');
+      qs('bw-save').disabled = false;
+      qs('board-widget-dialog').hidden = false;
+      qs('bw-name').focus();
+    };
+
+    const openAdd = () => {
+      editing = '';
+      qs('bw-name').value = '';
+      qs('bw-rows').value = '2';
+      qs('bw-cols').value = '2';
+      openDialog('Add board widget', true);
+      options(qs('bw-board'), [], 'Select board');
+      fillPicker('');
+      fetchJson('/api/boards').then((boards) => {
+        options(qs('bw-board'), boards.map((board) => [board.id, board.name]), 'Select board');
+      }).catch(() => showFailure('Could not load the boards'));
+    };
+
+    const openEdit = (tile) => {
+      editing = tile.dataset.widgetId;
+      qs('bw-name').value = tile.dataset.widgetName;
+      qs('bw-rows').value = tile.dataset.widgetRows;
+      qs('bw-cols').value = tile.dataset.widgetCols;
+      openDialog('Edit board widget', false);
+    };
+
+    const refusalOf = (text, status) => {
+      try {
+        return JSON.parse(text).message || text;
+      } catch (ignored) {
+        return text || `HTTP ${status}`;
+      }
+    };
+
+    const send = (body) => {
+      const base = `/api/dashboards/${encodeURIComponent(qs('dashboard-page').dataset.dashboardId)}/widgets`;
+      qs('bw-save').disabled = true;
+      fetch(editing ? `${base}/${encodeURIComponent(editing)}` : base, {
+        method: editing ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+      }).then((response) => {
+        if (response.ok) {
+          window.location.reload();
+          return;
+        }
+        return response.text().then((text) => { throw new Error(refusalOf(text, response.status)); });
+      }).catch((error) => {
+        showFailure(`Could not save the widget: ${error.message}`);
+        qs('bw-save').disabled = false;
+      });
+    };
+
+    const submit = (event) => {
+      event.preventDefault();
+      showFailure('');
+      if (editing) {
+        const pick = readPick();
+        send({ name: pick.name, rows: pick.rows, cols: pick.cols });
+        return;
+      }
+      showProblems(save(readPick(), send));
+    };
+
+    const wire = () => {
+      qs('widget-type-dialog').addEventListener('click', (event) => {
+        if (!event.target.closest(KIND_SELECTOR)) return;
+        qs('widget-type-dialog').hidden = true;
+        openAdd();
+      });
+      qs('dashboard-grid').addEventListener('click', (event) => {
+        const item = event.target.closest('.dashboard-tile-menu [data-dash-act]');
+        if (!item) return;
+        item.closest('.dashboard-tile-menu').open = false;
+        if (item.dataset.dashAct === ACT.EDIT) openEdit(item.closest('[data-widget-id]'));
+      });
+      document.addEventListener('click', (event) => {
+        document.querySelectorAll('.dashboard-tile-menu[open]').forEach((menu) => {
+          if (!menu.contains(event.target)) menu.open = false;
+        });
+      });
+      qs('bw-board').addEventListener('change', (event) => fillPicker(event.target.value));
+      qs('bw-form').addEventListener('submit', submit);
+    };
+
+    const init = () => {
+      if (initialized) return;
+      initialized = true;
+      wire();
+      document.querySelectorAll(TILE).forEach(drawTile);
+    };
+
+    return { init, widgetColumns, problems, save };
+  })();
+
   var BoardHistoryPage = (function () {
     var initialized = false;
     var boardId = '';
@@ -23544,6 +23823,7 @@
   window.CycleLeadPage = CycleLeadPage;
   window.DueDatePage = DueDatePage;
   window.TimelinePage = TimelinePage;
+  window.DashboardBoardWidget = DashboardBoardWidget;
   window.BoardHistoryPage = BoardHistoryPage;
   window.CalendarPage = CalendarPage;
   window.MonteCarloPage = MonteCarloPage;

@@ -30,11 +30,19 @@
   <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
-    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}">
+    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}"{% endif %}>
       <header class="dashboard-tile-head" data-dash-handle>
         <h2 class="dashboard-tile-name">{{ widget.name }}</h2>
 {% if widget.is_markdown() %}
         <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
+{% else %}
+        <details class="dashboard-tile-menu">
+          <summary aria-label="Widget menu">&#8942;</summary>
+          <div class="menu-pop dashboard-tile-menu-pop">
+            <button type="button" data-dash-act="edit-board-widget">Edit</button>
+            <button type="button" class="menu-danger" data-dash-act="remove-widget">Delete</button>
+          </div>
+        </details>
 {% endif %}
         <span class="dashboard-tile-controls">
           <select data-dash-size="rows" aria-label="Rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
@@ -56,8 +64,42 @@
     <div class="dlg-title">Add widget<button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
     <div class="dlg-actions">
       <button type="button" class="kf-btn" data-widget-kind="markdown">Markdown widget</button>
+      <button type="button" class="kf-btn" data-widget-kind="board">Board widget</button>
     </div>
   </div>
+</div>
+<div id="board-widget-dialog" class="dlg-overlay" hidden>
+  <form class="dlg dlg-light dashboard-widget-dlg" id="bw-form" role="dialog" aria-labelledby="bw-title">
+    <div class="dlg-title"><span id="bw-title">Add board widget</span><button type="button" class="dlg-close" data-close-dialog aria-label="Close">&times;</button></div>
+    <p class="dlg-inline-error" id="bw-error" role="alert" hidden></p>
+    <div id="bw-pick">
+      <label class="dlg-field"><span>Board</span>
+        <select id="bw-board"><option value="">Select board</option></select>
+      </label>
+      <fieldset class="dlg-fieldset">
+        <legend>Columns</legend>
+        <div id="bw-columns"></div>
+        <p class="dlg-inline-error" id="bw-column-error" role="alert" hidden></p>
+      </fieldset>
+      <label class="dlg-field"><span>Swimlane</span>
+        <select id="bw-swimlane"><option value="">Select swimlane</option></select>
+      </label>
+      <p class="dlg-inline-error" id="bw-swimlane-error" role="alert" hidden></p>
+    </div>
+    <label class="dlg-field"><span>Name</span><input type="text" id="bw-name" maxlength="100" required></label>
+    <div class="dlg-grid2">
+      <label class="dlg-field"><span>Rows</span>
+        <select id="bw-rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      </label>
+      <label class="dlg-field"><span>Columns</span>
+        <select id="bw-cols"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+      </label>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="submit" class="btn btn-primary" id="bw-save">Save</button>
+    </div>
+  </form>
 </div>
 <div id="widget-dialog" class="dlg-overlay" hidden>
   <form class="dlg dlg-light dashboard-widget-dlg" id="widget-form" role="dialog" aria-labelledby="widget-dialog-title">
@@ -103,4 +145,5 @@
   </div>
 </div>
 <div hidden data-page="dashboard"></div>
+<div hidden data-page-init="DashboardBoardWidget"></div>
 {% endblock %}

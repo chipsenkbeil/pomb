@@ -26797,9 +26797,24 @@ struct WidgetView {
 }
 
 impl WidgetView {
-    /// Returns whether the widget is a markdown widget, the one kind the edit dialog changes.
+    /// Returns whether the widget is a markdown widget, which the markdown dialog edits.
     fn is_markdown(&self) -> bool {
         matches!(self.kind, WidgetKind::Markdown)
+    }
+
+    /// Returns whether the widget is a board widget, which the page draws in the browser.
+    fn is_board(&self) -> bool {
+        matches!(self.kind, WidgetKind::Board)
+    }
+
+    /// Returns the board a board widget shows, empty for a markdown widget.
+    fn board_id(&self) -> &str {
+        self.board_id.as_deref().unwrap_or_default()
+    }
+
+    /// Returns the swimlane a board widget shows, empty for a markdown widget.
+    fn swimlane_id(&self) -> &str {
+        self.swimlane_id.as_deref().unwrap_or_default()
     }
 }
 

@@ -704,7 +704,7 @@ async fn board_widget_should_store_its_board_columns_and_swimlane() {
     assert_eq!(renamed.body["column_ids"], made.body["column_ids"]);
     assert_eq!(renamed.body["swimlane_id"], lane.as_str());
 
-    // Show it as a tile with its name, an empty body and no Edit button
+    // Show it as a tile with its name, an empty body, its board data and an Edit and Delete menu
     let page = fx.send("GET", &format!("/d/{id}"), None).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let tile = html_of(&page)
@@ -720,7 +720,28 @@ async fn board_widget_should_store_its_board_columns_and_swimlane() {
         tile.contains(r#"dashboard-tile-body tm-md"></div>"#),
         "{tile}"
     );
-    assert!(!tile.contains("edit-widget"), "{tile}");
+    assert!(tile.contains(r#"data-widget-kind="board""#), "{tile}");
+    assert!(
+        tile.contains(&format!(r#"data-widget-board="{board}""#)),
+        "{tile}"
+    );
+    assert!(
+        tile.contains(&format!(
+            r#"data-widget-columns="{},{}""#,
+            columns[2], columns[0]
+        )),
+        "{tile}"
+    );
+    assert!(
+        tile.contains(&format!(r#"data-widget-swimlane="{lane}""#)),
+        "{tile}"
+    );
+    assert!(
+        tile.contains(r#"data-dash-act="edit-board-widget""#),
+        "{tile}"
+    );
+    assert!(tile.contains(r#"data-dash-act="remove-widget""#), "{tile}");
+    assert!(!tile.contains(r#"data-dash-act="edit-widget""#), "{tile}");
 }
 
 #[tokio::test]
