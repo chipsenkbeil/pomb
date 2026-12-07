@@ -23,11 +23,14 @@ var swatches = [
 ];
 const fakeNode = (value) => {
   const classes = new Set();
+  const listeners = {};
   return {
     value,
     hidden: false,
     classes,
+    listeners,
     classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+    addEventListener: (type, handler) => { listeners[type] = handler; },
   };
 };
 const boxes = [{ value: 'urgent', checked: false }, { value: 'bug', checked: false }];
@@ -145,4 +148,142 @@ check('Reset filter clears the due date', nodes['tlp-f-due'].value, 'all');
 check('Reset filter clears the labels', boxes.map((box) => box.checked), [false, false]);
 check('Reset filter puts the funnel out', lit(), false);
 check('Reset filter hides itself', nodes['tlp-filter-reset'].hidden, true);
-finish();
+
+const store = [];
+const calls = [];
+const toasts = [];
+const failing = new Set();
+const endpointFrom = src.indexOf('    function endpoint(boardId, id) {');
+if (endpointFrom < 0) throw new Error('ReportTools.endpoint not found');
+const realEndpoint = eval('(' + src.slice(endpointFrom, src.indexOf('\n    }\n', endpointFrom) + '\n    }'.length) + ')');
+const toast = (message) => { toasts.push(message); };
+const ReportBreakdown = { zoneName: () => 'UTC' };
+const apiJson = () => Promise.resolve({ ok: false, status: 500 });
+const ReportTools = {
+  endpoint: realEndpoint,
+  send: (method, url, body) => {
+    calls.push({ method, url, body });
+    if (failing.has(method)) return Promise.reject(new Error(`${method} refused`));
+    if (method === 'POST') store.push(Object.assign({ id: `n${store.length}`, own: true }, body));
+    if (method === 'DELETE') store.splice(store.findIndex((entry) => url.endsWith(`/${entry.id}`)), 1);
+    return Promise.resolve({ GET: { bookmarks: store.slice() }, POST: {}, DELETE: null }[method]);
+  },
+};
+const fakeElement = () => {
+  const element = fakeNode('');
+  element.children = [];
+  element.className = '';
+  element.append = (...added) => { element.children.push(...added); };
+  element.replaceChildren = (...added) => { element.children = added; };
+  element.setAttribute = (name, value) => { element[name] = value; };
+  return element;
+};
+document.createElement = fakeElement;
+[
+  'tlp-canvas', 'tlp-zoom', 'tlp-centre', 'tlp-filter-panel', 'tlp-status',
+  'tlp-bookmarks-toggle', 'tlp-bookmark-save', 'tlp-bookmarks-count', 'tlp-bookmarks-list',
+].forEach((id) => { nodes[id] = fakeElement(); });
+nodes['tlp-bookmarks-body'] = fakeElement();
+nodes['tlp-bookmarks-body'].hidden = true;
+nodes['tlp-bookmark-name'] = fakeElement();
+nodes['tlp-bookmark-name'].focus = () => { nodes['tlp-bookmark-name'].focused = true; };
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const fire = (id, type, event = {}) => nodes[id].listeners[type](event);
+const rows = () => nodes['tlp-bookmarks-list'].children;
+const buttonsOf = (row) => row.children;
+
+const template = require('fs').readFileSync(require('path').join(require('path').dirname(process.argv[2]), '..', 'templates', 'timeline.html'), 'utf8');
+check('the page template starts the Bookmarks body hidden', /<div id="tlp-bookmarks-body" hidden>/.test(template), true);
+
+const bookmarkTests = async () => {
+  store.push(
+    { id: 'x1', own: false, report: 'burndown', name: 'Elsewhere', filters: {} },
+    { id: 'm1', own: true, report: 'timeline', name: 'Mine', filters: { column: 'doing', color: 'red', labels: ['bug', 7] } },
+    { id: 's1', own: false, report: 'timeline', name: 'Shared', filters: { due: 'overdue' } },
+  );
+  TimelinePage.init('b1');
+  await tick();
+  check('the drawer lists only timeline bookmarks', rows().map((row) => buttonsOf(row)[0].textContent), ['Mine', 'Shared']);
+  check('the drawer counts only timeline bookmarks', nodes['tlp-bookmarks-count'].textContent, '2');
+  check('the drawer loads from the board bookmark route', calls[0], { method: 'GET', url: '/api/boards/b1/report-bookmarks', body: undefined });
+  check('a bookmark of another member has no delete button', buttonsOf(rows()[1]).length, 1);
+  check('an own bookmark has a delete button', buttonsOf(rows()[0]).length, 2);
+
+  check('the body starts hidden', nodes['tlp-bookmarks-body'].hidden, true);
+  fire('tlp-bookmarks-toggle', 'click');
+  check('the toggle opens the body', nodes['tlp-bookmarks-body'].hidden, false);
+  check('the toggle reports it open', nodes['tlp-bookmarks-toggle']['aria-expanded'], 'true');
+  fire('tlp-bookmarks-toggle', 'click');
+  check('the toggle closes the body', nodes['tlp-bookmarks-body'].hidden, true);
+
+  buttonsOf(rows()[0])[0].listeners.click();
+  check('applying sets the column', nodes['tlp-f-column'].value, 'doing');
+  check('applying sets the color', nodes['tlp-f-color'].value, 'red');
+  check('applying leaves an unsaved choice empty', nodes['tlp-f-user'].value, '');
+  check('applying drops a due value it did not save', nodes['tlp-f-due'].value, 'all');
+  check('applying ticks the saved labels and no junk', boxes.map((box) => box.checked), [false, true]);
+  check('applying lights the funnel', lit(), true);
+  buttonsOf(rows()[1])[0].listeners.click();
+  check('applying another bookmark replaces the first', [nodes['tlp-f-column'].value, nodes['tlp-f-due'].value], ['', 'overdue']);
+  check('applying another bookmark clears the old labels', boxes.map((box) => box.checked), [false, false]);
+
+  const before = calls.length;
+  nodes['tlp-bookmark-name'].value = '   ';
+  fire('tlp-bookmark-save', 'click');
+  await tick();
+  check('a blank name saves nothing', calls.length, before);
+  check('a blank name focuses the field', nodes['tlp-bookmark-name'].focused, true);
+
+  nodes['tlp-f-column'].value = 'todo';
+  nodes['tlp-f-due'].value = '7';
+  boxes[0].checked = true;
+  nodes['tlp-bookmark-name'].value = ' Soon ';
+  fire('tlp-bookmark-save', 'click');
+  await tick();
+  check('saving posts the panel values under the timeline report', calls.find((call) => call.method === 'POST').body, {
+    report: 'timeline',
+    name: 'Soon',
+    filters: { column: 'todo', user: '', color: '', due: '7', labels: ['urgent'] },
+  });
+  check('saving clears the name field', nodes['tlp-bookmark-name'].value, '');
+  check('saving reloads the list', rows().map((row) => buttonsOf(row)[0].textContent), ['Mine', 'Shared', 'Soon']);
+
+  nodes['tlp-bookmark-name'].value = 'Entered';
+  fire('tlp-bookmark-name', 'keydown', { key: 'Enter', preventDefault: () => {} });
+  await tick();
+  check('Enter in the name field saves too', store.map((entry) => entry.name).includes('Entered'), true);
+
+  buttonsOf(rows()[0])[1].listeners.click();
+  await tick();
+  check('deleting calls the bookmark route', calls.find((call) => call.method === 'DELETE').url, '/api/boards/b1/report-bookmarks/m1');
+  check('deleting drops the row', rows().map((row) => buttonsOf(row)[0].textContent), ['Shared', 'Soon', 'Entered']);
+  check('deleting leaves the other reports alone', store.some((entry) => entry.id === 'x1'), true);
+  check('no call raised a toast', toasts, []);
+
+  const shown = () => rows().map((row) => buttonsOf(row)[0].textContent);
+  const listed = shown();
+  failing.add('GET');
+  await TimelinePage.Bookmarks.load();
+  check('a failed load says so', toasts, ['Could not load the bookmarks.']);
+  check('a failed load keeps the list', shown(), listed);
+  failing.clear();
+  toasts.length = 0;
+
+  failing.add('POST');
+  nodes['tlp-bookmark-name'].value = 'Refused';
+  fire('tlp-bookmark-save', 'click');
+  await tick();
+  check('a failed save names the refusal', toasts, ['POST refused']);
+  check('a failed save keeps the typed name', nodes['tlp-bookmark-name'].value, 'Refused');
+  check('a failed save keeps the list', shown(), listed);
+  failing.clear();
+  toasts.length = 0;
+
+  failing.add('DELETE');
+  buttonsOf(rows()[1])[1].listeners.click();
+  await tick();
+  check('a failed delete names the refusal', toasts, ['DELETE refused']);
+  check('a failed delete keeps the list', shown(), listed);
+};
+
+bookmarkTests().then(finish, (error) => { throw error; });

@@ -57,6 +57,16 @@
 </div>
 <p id="tlp-empty" class="tlp-empty" role="status" hidden>{% if role.writes() %}Your timeline is empty. Click a task in the Tasks list on the left to add it.{% else %}Your timeline is empty.{% endif %}</p>
 <p id="tlp-status" class="settings-hint" role="status"></p>
+<div class="spent-bookmarks settings-form">
+  <button type="button" id="tlp-bookmarks-toggle" class="spent-bookmarks-head" aria-expanded="false" aria-controls="tlp-bookmarks-body">Bookmarks (<span id="tlp-bookmarks-count">0</span>)</button>
+  <div id="tlp-bookmarks-body" hidden>
+    <ul id="tlp-bookmarks-list" class="spent-bookmarks-list"></ul>
+    <div class="spent-bookmarks-add">
+      <input type="text" id="tlp-bookmark-name" placeholder="Bookmark name" maxlength="60" autocomplete="off">
+      <button type="button" id="tlp-bookmark-save" class="kf-btn">Bookmark filter</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 {% block shell_scripts %}
 <div id="modal-root"></div>

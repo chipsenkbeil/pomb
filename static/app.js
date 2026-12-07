@@ -16538,6 +16538,84 @@
       }).finally(refocus);
     };
 
+    const bookmarkFilter = (saved) => {
+      const kept = saved || {};
+      const text = (key) => (typeof kept[key] === 'string' ? kept[key] : emptyFilter()[key]);
+      return {
+        column: text('column'),
+        user: text('user'),
+        color: text('color'),
+        due: text('due'),
+        labels: Array.isArray(kept.labels) ? kept.labels.filter((label) => typeof label === 'string') : [],
+      };
+    };
+
+    const Bookmarks = {
+      list: [],
+      load() {
+        return ReportTools.send('GET', ReportTools.endpoint(boardId)).then((data) => {
+          this.list = (data.bookmarks || []).filter((b) => b.report === 'timeline');
+          this.render();
+        }).catch(() => { toast('Could not load the bookmarks.'); });
+      },
+      create(body) {
+        return ReportTools.send('POST', ReportTools.endpoint(boardId), body).then(() => this.load())
+          .then(() => true, (err) => {
+            toast(err.message || 'Could not save the bookmark.');
+            return false;
+          });
+      },
+      remove(id) {
+        return ReportTools.send('DELETE', ReportTools.endpoint(boardId, id)).then(() => this.load())
+          .catch((err) => { toast(err.message || 'Could not delete the bookmark.'); });
+      },
+      render() {
+        qs('tlp-bookmarks-count').textContent = String(this.list.length);
+        const ul = qs('tlp-bookmarks-list');
+        ul.replaceChildren();
+        this.list.forEach((b) => {
+          const li = make('li');
+          const apply = make('button', 'spent-bookmark-apply', b.name);
+          apply.type = 'button';
+          apply.addEventListener('click', () => this.apply(b));
+          li.append(apply);
+          if (b.own) {
+            const del = make('button', 'spent-bookmark-delete', '×');
+            del.type = 'button';
+            del.setAttribute('aria-label', 'Delete bookmark ' + b.name);
+            del.addEventListener('click', () => this.remove(b.id));
+            li.append(del);
+          }
+          ul.append(li);
+        });
+      },
+      save() {
+        const input = qs('tlp-bookmark-name');
+        const name = input.value.trim();
+        if (!name) { input.focus(); return Promise.resolve(); }
+        readFilter();
+        return this.create({ report: 'timeline', name, filters: { ...filter, labels: [...filter.labels] } })
+          .then((saved) => { if (saved) input.value = ''; });
+      },
+      apply(bookmark) {
+        filter = bookmarkFilter(bookmark.filters);
+        writeFilter();
+        filterChanged();
+      },
+      init() {
+        qs('tlp-bookmarks-toggle').addEventListener('click', () => {
+          const body = qs('tlp-bookmarks-body');
+          body.hidden = !body.hidden;
+          qs('tlp-bookmarks-toggle').setAttribute('aria-expanded', String(!body.hidden));
+        });
+        qs('tlp-bookmark-save').addEventListener('click', () => this.save());
+        qs('tlp-bookmark-name').addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') { event.preventDefault(); this.save(); }
+        });
+        return this.load();
+      },
+    };
+
     let saving = false;
     let drag = null;
     let suppressClick = false;
@@ -16660,10 +16738,11 @@
           event.currentTarget.setAttribute('aria-expanded', String(!body.hidden));
         });
       }
+      Bookmarks.init();
       load();
     };
 
-    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter };
+    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks };
   })();
 
   var BoardHistoryPage = (function () {

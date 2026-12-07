@@ -21945,7 +21945,7 @@ struct ReportBookmarkView {
     /// The bookmark's id.
     id: String,
     /// The report it belongs to: `burndown`, `cumulative-flow`, `cycle-lead`, `throughput`,
-    /// `monte-carlo`, `history` or `board`, the filter panel of the board.
+    /// `monte-carlo`, `history`, `timeline` or `board`, the filter panel of the board.
     report: String,
     /// The name the owner gave it.
     name: String,
@@ -21986,7 +21986,8 @@ struct ReportBookmarkList {
 #[derive(Deserialize, ToSchema)]
 struct ReportBookmarkInput {
     /// The report the filters belong to: `burndown`, `cumulative-flow`, `cycle-lead`,
-    /// `throughput`, `monte-carlo`, `history` or `board`, the filter panel of the board.
+    /// `throughput`, `monte-carlo`, `history`, `timeline` or `board`, the filter panel of the
+    /// board.
     report: String,
     /// The name of the bookmark, 1 to 60 characters.
     name: String,
@@ -36920,6 +36921,51 @@ mod tests {
             json_body(response).await["bookmarks"],
             serde_json::json!([saved])
         );
+    }
+
+    /// The timeline keeps its filter bookmarks under its own report name, apart from the others.
+    #[tokio::test]
+    async fn report_bookmark_should_store_a_timeline_filter() {
+        let fx = kf420_fixture();
+        let uri = format!("/api/boards/{}/report-bookmarks", fx.board_id);
+        let timeline = serde_json::json!({
+            "report": "timeline",
+            "name": "Doing soon",
+            "filters": {"column": "doing", "due": "7", "labels": ["bug"]},
+        });
+        let burndown = serde_json::json!({
+            "report": "burndown",
+            "name": "Sprint",
+            "filters": {"user": "unassigned"},
+        });
+
+        // Save a timeline and a burndown bookmark
+        let response = fx.post_json(&uri, &timeline.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved_timeline = json_body(response).await;
+        assert_eq!(saved_timeline["report"], "timeline");
+        assert_eq!(saved_timeline["filters"], timeline["filters"]);
+        let response = fx.post_json(&uri, &burndown.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved_burndown = json_body(response).await;
+
+        // List them
+        let response = fx.send("GET", &uri, "same-origin").await;
+        let listed = json_body(response).await;
+        let of_report = |report: &str| -> Vec<serde_json::Value> {
+            listed["bookmarks"]
+                .as_array()
+                .expect("bookmarks")
+                .iter()
+                .filter(|bookmark| bookmark["report"] == report)
+                .cloned()
+                .collect()
+        };
+
+        // Check each report keeps only its own
+        assert_eq!(of_report("timeline"), vec![saved_timeline]);
+        assert_eq!(of_report("burndown"), vec![saved_burndown]);
+        assert!(of_report("board").is_empty());
     }
 
     /// The board's filter panel keeps its filter bookmarks through the report bookmark routes.
