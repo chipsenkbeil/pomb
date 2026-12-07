@@ -31,8 +31,9 @@ use super::{
     SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
     SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
     TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WidgetAdded, WidgetEdit, WipCheck, first_board, index_in, link_event_target,
-    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in,
+    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
+    task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -2925,6 +2926,15 @@ impl AccountDb {
         edit: WidgetEdit,
     ) -> DbResult<Option<DashboardWidget>> {
         self.db.update_widget(&dashboard.row().id, widget_id, edit)
+    }
+
+    /// Puts the widgets of `dashboard` in the order of `order`, which must name each one once.
+    pub fn reorder_widgets(
+        &self,
+        dashboard: &OwnedDashboard,
+        order: &[String],
+    ) -> DbResult<WidgetsReordered> {
+        self.db.reorder_widgets(&dashboard.row().id, order)
     }
 
     /// Removes a widget from `dashboard` and returns whether it still existed.

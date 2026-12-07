@@ -1791,6 +1791,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::PATCH, "/api/fields/:id") => json!({"label": "Renamed"}),
         (&Method::POST, "/api/dashboards") => json!({"name": "New"}),
         (&Method::PATCH, "/api/dashboards/:id") => json!({"name": "Renamed"}),
+        (&Method::PUT, "/api/dashboards/:id/layout") => json!({"order": [body_ids.widget]}),
         (&Method::POST, "/api/dashboards/:id/widgets") => {
             json!({"kind": "markdown", "name": "New", "rows": 1, "cols": 1, "text": "hello"})
         }

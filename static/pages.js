@@ -3923,6 +3923,16 @@
 
   const WIDGET_TAB = Object.freeze({ PREVIEW: 'preview' });
   const WIDGET_TOOL = Object.freeze({ HELP: 'help' });
+  const TILE_SIZE = Object.freeze({
+    rows: Object.freeze({ data: 'widgetRows', prefix: 'dashboard-tile-r' }),
+    cols: Object.freeze({ data: 'widgetCols', prefix: 'dashboard-tile-c' }),
+  });
+
+  const refusalOf = (text, code) => {
+    let message = text;
+    try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
+    return message || `HTTP ${code}`;
+  };
 
   const wireWidgetDialog = (menu, setMenu) => {
     const field = (id) => document.getElementById(id);
@@ -3931,11 +3941,6 @@
     const widgetsUrl = (widgetId) => {
       const base = `/api/dashboards/${encodeURIComponent(field('dashboard-page').dataset.dashboardId)}/widgets`;
       return widgetId ? `${base}/${encodeURIComponent(widgetId)}` : base;
-    };
-    const refusal = (text, code) => {
-      let message = text;
-      try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
-      return message || `HTTP ${code}`;
     };
     let editing = '';
     let previewSeq = 0;
@@ -3985,11 +3990,13 @@
       field('widget-name').focus();
     };
 
-    menu.addEventListener('click', (event) => {
+    const askKind = (event) => {
       if (!event.target.closest('[data-dash-act="add-widget"]')) return;
       setMenu(false);
       typeDialog.hidden = false;
-    });
+    };
+    menu.addEventListener('click', askKind);
+    field('dashboard-edit-bar').addEventListener('click', askKind);
     typeDialog.addEventListener('click', (event) => {
       if (!event.target.closest('[data-widget-kind="markdown"]')) return;
       typeDialog.hidden = true;
@@ -4043,7 +4050,7 @@
           window.location.reload();
           return;
         }
-        return res.text().then((text) => { throw new Error(refusal(text, res.status)); });
+        return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
       }).catch((ex) => {
         field('widget-error').textContent = `Could not save the widget: ${ex.message}`;
         field('widget-error').hidden = false;
@@ -4052,10 +4059,130 @@
     });
   };
 
+  const dashboardSend = (url, method, body) => fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  }).then((res) => {
+    if (res.ok) return res;
+    return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
+  });
+
+  const dashboardTileSizesShow = (tile) => {
+    Object.keys(TILE_SIZE).forEach((name) => {
+      tile.querySelector(`[data-dash-size="${name}"]`).value = tile.dataset[TILE_SIZE[name].data];
+    });
+  };
+
+  const dashboardWidgetResize = (select, widgetUrl, showError) => {
+    const tile = select.closest('[data-widget-id]');
+    const axis = TILE_SIZE[select.dataset.dashSize];
+    const size = Number(select.value);
+    dashboardSend(widgetUrl, 'PATCH', { [select.dataset.dashSize]: size }).then(() => {
+      tile.dataset[axis.data] = String(size);
+      tile.className = tile.className.split(' ')
+        .filter((name) => !name.startsWith(axis.prefix))
+        .concat(axis.prefix + size)
+        .join(' ');
+    }).catch((ex) => {
+      select.value = tile.dataset[axis.data];
+      showError(`Could not resize the widget: ${ex.message}`);
+    });
+  };
+
+  const dashboardWidgetRemove = (tile, widgetUrl, showError) => {
+    confirmThen('Remove widget',
+      `Remove the widget "${tile.dataset.widgetName}"? This cannot be undone.`,
+      'Remove', () => {
+        fetch(widgetUrl, { method: 'DELETE', headers: { Accept: 'application/json' } }).then((res) => {
+          if (res.ok) {
+            window.location.reload();
+            return;
+          }
+          return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
+        }).catch((ex) => showError(`Could not remove the widget: ${ex.message}`));
+      });
+  };
+
+  const wireDashboardLayout = (bar) => {
+    const page = document.getElementById('dashboard-page');
+    const grid = document.getElementById('dashboard-grid');
+    const errorBox = document.getElementById('dashboard-layout-error');
+    const dashboardUrl = () => `/api/dashboards/${encodeURIComponent(page.dataset.dashboardId)}`;
+    const tiles = () => Array.from(grid.querySelectorAll('[data-widget-id]'));
+    const tileIds = () => tiles().map((tile) => tile.dataset.widgetId);
+    const showError = (message) => {
+      errorBox.textContent = message;
+      errorBox.hidden = false;
+    };
+    const widgetUrl = (tile) => `${dashboardUrl()}/widgets/${encodeURIComponent(tile.dataset.widgetId)}`;
+    let saved = tileIds();
+    let saving = false;
+    let sortable = null;
+
+    const syncSortable = () => {
+      if (sortable) sortable.option('disabled', bar.hidden || saving);
+    };
+    const restoreOrder = () => {
+      const byId = new Map(tiles().map((tile) => [tile.dataset.widgetId, tile]));
+      saved.forEach((id) => grid.appendChild(byId.get(id)));
+    };
+    const saveOrder = () => {
+      const order = tileIds();
+      if (order.join() === saved.join()) return;
+      errorBox.hidden = true;
+      saving = true;
+      syncSortable();
+      dashboardSend(`${dashboardUrl()}/layout`, 'PUT', { order }).then(() => {
+        saved = order;
+      }).catch((ex) => {
+        restoreOrder();
+        showError(`Could not save the order: ${ex.message}`);
+      }).then(() => {
+        saving = false;
+        syncSortable();
+      });
+    };
+
+    const initSortable = () => {
+      if (sortable || !window.Sortable) return;
+      sortable = new window.Sortable(grid, {
+        handle: '[data-dash-handle]',
+        filter: 'button, select',
+        preventOnFilter: false,
+        animation: 150,
+        disabled: bar.hidden,
+        onEnd: saveOrder,
+      });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSortable);
+    else initSortable();
+
+    tiles().forEach(dashboardTileSizesShow);
+    grid.addEventListener('change', (event) => {
+      if (!event.target.closest('[data-dash-size]')) return;
+      errorBox.hidden = true;
+      dashboardWidgetResize(event.target, widgetUrl(event.target.closest('[data-widget-id]')), showError);
+    });
+    grid.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-dash-act="remove-widget"]')) return;
+      errorBox.hidden = true;
+      const tile = event.target.closest('[data-widget-id]');
+      dashboardWidgetRemove(tile, widgetUrl(tile), showError);
+    });
+
+    return (editing) => {
+      bar.hidden = !editing;
+      page.classList.toggle('dashboard-editing', editing);
+      errorBox.hidden = true;
+      syncSortable();
+    };
+  };
+
   pages['dashboard'] = () => {
     const gear = document.getElementById('dashboard-gear-btn');
     const menu = document.getElementById('dashboard-gear-menu');
-    const bar = document.getElementById('dashboard-edit-bar');
+    const setEditing = wireDashboardLayout(document.getElementById('dashboard-edit-bar'));
     const setMenu = (open) => {
       menu.hidden = !open;
       gear.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -4067,10 +4194,10 @@
     document.addEventListener('click', () => setMenu(false));
     document.getElementById('dashboard-edit-layout').addEventListener('click', () => {
       setMenu(false);
-      bar.hidden = false;
+      setEditing(true);
     });
     document.getElementById('dashboard-edit-done').addEventListener('click', () => {
-      bar.hidden = true;
+      setEditing(false);
     });
     wireWidgetDialog(menu, setMenu);
   };
@@ -4081,11 +4208,6 @@
     const status = document.getElementById('dashboard-status');
     const error = document.getElementById('dashboard-error');
     const deleteButton = document.getElementById('dashboard-delete');
-    const refusal = (text, code) => {
-      let message = text;
-      try { message = JSON.parse(text).message || text; } catch (ignored) { message = text; }
-      return message || `HTTP ${code}`;
-    };
     const request = (method, body) => {
       status.hidden = true;
       error.hidden = true;
@@ -4095,7 +4217,7 @@
         body: body === undefined ? undefined : JSON.stringify(body),
       }).then((res) => {
         if (res.ok) return res;
-        return res.text().then((text) => { throw new Error(refusal(text, res.status)); });
+        return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
       });
     };
     const fail = (prefix) => (ex) => {

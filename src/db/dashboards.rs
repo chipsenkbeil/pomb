@@ -23,6 +23,17 @@ pub enum WidgetAdded {
     Gone,
 }
 
+/// What putting the widgets of a dashboard in a new order came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WidgetsReordered {
+    /// The widgets now flow in the given order.
+    Reordered,
+    /// When the list misses a widget, repeats one or names a widget the dashboard lacks.
+    Mismatch,
+    /// When the dashboard was deleted meanwhile.
+    Gone,
+}
+
 /// A widget to add to a dashboard, already trimmed and checked.
 #[derive(Clone, Debug)]
 pub struct NewWidget {
@@ -229,6 +240,39 @@ impl Db {
             .context("Failed to store the dashboard without the widget")?;
         txn.commit().context("Failed to commit the widget delete")?;
         Ok(true)
+    }
+
+    /// Puts the widgets of dashboard `id` in the order of `order`, which must name each of them
+    /// once, and renumbers their positions from 0, in one write.
+    pub fn reorder_widgets(&self, id: &str, order: &[String]) -> DbResult<WidgetsReordered> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the widget write")?;
+        let Some(mut row) = txn_read_one::<DashboardRow>(&txn, DASHBOARDS, id)
+            .context("Failed to read the dashboard")?
+        else {
+            return Ok(WidgetsReordered::Gone);
+        };
+        let mut left = std::mem::take(&mut row.widgets);
+        let mut ordered = Vec::with_capacity(order.len());
+        for widget_id in order {
+            let Some(index) = left.iter().position(|widget| &widget.id == widget_id) else {
+                return Ok(WidgetsReordered::Mismatch);
+            };
+            ordered.push(left.remove(index));
+        }
+        if !left.is_empty() {
+            return Ok(WidgetsReordered::Mismatch);
+        }
+        for (widget, position) in ordered.iter_mut().zip(0..) {
+            widget.position = position;
+        }
+        row.widgets = ordered;
+        txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Allow)
+            .context("Failed to store the reordered widgets")?;
+        txn.commit().context("Failed to commit the widget order")?;
+        Ok(WidgetsReordered::Reordered)
     }
 
     /// Deletes dashboard `id` and returns whether it existed.

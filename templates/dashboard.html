@@ -24,14 +24,21 @@
   </div>
   <div class="dashboard-edit-bar" id="dashboard-edit-bar" hidden>
     <strong>Edit layout</strong>
+    <button type="button" class="kf-btn" data-dash-act="add-widget">Add widget</button>
     <button type="button" class="kf-btn kf-btn-success" id="dashboard-edit-done">Done</button>
   </div>
+  <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
     <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}">
-      <header class="dashboard-tile-head">
+      <header class="dashboard-tile-head" data-dash-handle>
         <h2 class="dashboard-tile-name">{{ widget.name }}</h2>
         <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
+        <span class="dashboard-tile-controls">
+          <select data-dash-size="rows" aria-label="Rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+          <select data-dash-size="cols" aria-label="Columns"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+          <button type="button" class="kf-btn" data-dash-act="remove-widget">Remove</button>
+        </span>
       </header>
       <div class="dashboard-tile-body tm-md">{{ widget.html|safe }}</div>
     </section>
@@ -82,6 +89,16 @@
       <button type="submit" class="btn btn-primary" id="widget-save">Save</button>
     </div>
   </form>
+</div>
+<div id="confirm-dialog" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Confirm">
+    <div class="dlg-title" id="confirm-title">Confirm</div>
+    <p class="dlg-text" id="confirm-message"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok">Remove</button>
+    </div>
+  </div>
 </div>
 <div hidden data-page="dashboard"></div>
 {% endblock %}

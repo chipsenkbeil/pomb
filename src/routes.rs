@@ -88,8 +88,8 @@ use crate::db::{
     SessionRefused, SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
     SwimlanePatch, SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome,
     TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing,
-    WebhookPatch, WidgetAdded, WidgetEdit, WipCheck, WipHeld, WipRefused, carry_fields,
-    clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
+    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, WipHeld, WipRefused,
+    carry_fields, clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
     push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
@@ -485,6 +485,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(rename_dashboard)
                 .delete(delete_dashboard),
         )
+        .route("/api/dashboards/:id/layout", put(set_dashboard_layout))
         .route("/api/dashboards/:id/widgets", post(add_dashboard_widget))
         .route(
             "/api/dashboards/:id/widgets/:widget_id",
@@ -1622,6 +1623,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             "/api/dashboards/:id",
             Rc::Entity,
             Wr::Exempt,
+        ),
+        (
+            Method::PUT,
+            "/api/dashboards/:id/layout",
+            Rc::Entity,
+            Wr::Grows,
         ),
         (
             Method::POST,
@@ -26834,6 +26841,13 @@ struct WidgetPatchInput {
     text: Option<String>,
 }
 
+/// The body of `PUT /api/dashboards/{id}/layout`.
+#[derive(serde::Deserialize, ToSchema)]
+struct LayoutInput {
+    /// The id of every widget of the dashboard, once, in the order they should flow.
+    order: Vec<String>,
+}
+
 /// Reads a widget name, refusing a blank one or one over 100 characters.
 fn submitted_widget_name(name: &str) -> Result<&str, AppError> {
     DashboardWidget::clean_name(name).ok_or_else(|| {
@@ -27126,6 +27140,41 @@ async fn update_dashboard_widget(
         "widget not found",
     )?;
     Ok(Json(widget.into()))
+}
+
+/// Puts the widgets of a dashboard in a new order. Needs `boards.create`.
+#[utoipa::path(
+    put,
+    path = "/api/dashboards/{id}/layout",
+    operation_id = "set_dashboard_layout",
+    tag = "Dashboards",
+    params(("id" = String, Path, description = "Dashboard id")),
+    request_body = LayoutInput,
+    responses(
+        (status = 200, description = "The widgets flow in the given order and their positions count from 0"),
+        (status = 400, description = "The list misses a widget of the dashboard, repeats one or names a widget the dashboard lacks, and nothing changed"),
+        (status = 404, description = "The account has no such dashboard"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+async fn set_dashboard_layout(
+    account: AccountDb,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, AppError> {
+    let input: LayoutInput = parse_body(&headers, body).await?;
+    let dashboard = found(account.dashboard(&id), "dashboard not found")?;
+    match account
+        .reorder_widgets(&dashboard, &input.order)
+        .map_err(AppError::from)?
+    {
+        WidgetsReordered::Reordered => Ok(StatusCode::OK),
+        WidgetsReordered::Mismatch => Err(AppError::bad_request(
+            "order must name each widget of the dashboard once",
+        )),
+        WidgetsReordered::Gone => Err(AppError::not_found("dashboard not found")),
+    }
 }
 
 /// Removes a widget from a dashboard. Needs `boards.create`.
@@ -34376,6 +34425,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         get_dashboard,
         rename_dashboard,
         delete_dashboard,
+        set_dashboard_layout,
         add_dashboard_widget,
         update_dashboard_widget,
         delete_dashboard_widget,

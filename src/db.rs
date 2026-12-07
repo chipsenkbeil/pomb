@@ -83,7 +83,7 @@ pub use self::bin::{PurgeOutcome, RestoreOutcome};
 use self::bin::{
     txn_bin_labels, txn_remove_bin_label, txn_remove_board_bin, txn_rename_bin_labels,
 };
-pub use self::dashboards::{MAX_DASHBOARDS, NewWidget, WidgetAdded, WidgetEdit};
+pub use self::dashboards::{MAX_DASHBOARDS, NewWidget, WidgetAdded, WidgetEdit, WidgetsReordered};
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;

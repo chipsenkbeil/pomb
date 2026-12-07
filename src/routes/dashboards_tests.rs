@@ -172,7 +172,7 @@ async fn dashboard_page_should_show_the_empty_state_and_the_gear_menu() {
     assert!(html.contains(r#"id="dashboard-edit-layout">Edit layout</button>"#));
     assert!(html.contains(&format!(r#"<a href="/d/{id}/settings">Settings</a>"#)));
 
-    // Edit layout opens a bar with Done and nothing else, and it starts closed
+    // Edit layout opens a bar with Add widget and Done and nothing else, and it starts closed
     let bar = html
         .split(r#"id="dashboard-edit-bar""#)
         .nth(1)
@@ -181,10 +181,14 @@ async fn dashboard_page_should_show_the_empty_state_and_the_gear_menu() {
     assert!(bar.starts_with(" hidden>"), "{bar}");
     assert!(bar.contains("Edit layout"), "{bar}");
     assert!(
+        bar.contains(r#"data-dash-act="add-widget">Add widget</button>"#),
+        "{bar}"
+    );
+    assert!(
         bar.contains(r#"id="dashboard-edit-done">Done</button>"#),
         "{bar}"
     );
-    assert_eq!(bar.matches("<button").count(), 1, "{bar}");
+    assert_eq!(bar.matches("<button").count(), 2, "{bar}");
     assert!(html.contains(r#"data-page="dashboard""#));
 
     // An id the account lacks answers 404
@@ -227,6 +231,15 @@ async fn dashboard_page_should_render_widget_tiles_with_their_html() {
     );
     assert!(tile.contains(r#"data-dash-act="edit-widget">Edit</button>"#));
 
+    // Carry the Edit layout controls: the title bar handle, both size choices and Remove
+    assert!(
+        tile.contains(r#"<header class="dashboard-tile-head" data-dash-handle>"#),
+        "{tile}"
+    );
+    assert!(tile.contains(r#"data-dash-size="rows""#), "{tile}");
+    assert!(tile.contains(r#"data-dash-size="cols""#), "{tile}");
+    assert!(tile.contains(r#"data-dash-act="remove-widget">Remove</button>"#));
+
     // Show the rendered markdown in the body and the source escaped in the edit attribute
     let body = tile
         .split(r#"dashboard-tile-body tm-md">"#)
@@ -248,6 +261,7 @@ async fn dashboard_page_should_render_widget_tiles_with_their_html() {
     assert!(!html.contains("No widgets yet"), "{html}");
     assert!(html.contains(r#"data-dash-act="add-widget">Add widget</button>"#));
     assert!(html.contains(r#"id="widget-dialog""#));
+    assert!(html.contains(r#"id="confirm-dialog""#));
 }
 
 #[tokio::test]
@@ -516,6 +530,123 @@ async fn widgets_should_refuse_bad_sizes_names_and_the_cap() {
         shown.body["widgets"].as_array().expect("widgets").len(),
         DashboardRow::MAX_WIDGETS
     );
+}
+
+async fn made_widget(fx: &Fixture, dashboard: &str, name: &str) -> String {
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{dashboard}/widgets"),
+            Some(widget_body(name, "")),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    made.body["id"].as_str().expect("id").to_string()
+}
+
+async fn listed_widgets(fx: &Fixture, dashboard: &str) -> Vec<(String, u64)> {
+    let shown = fx
+        .send("GET", &format!("/api/dashboards/{dashboard}"), None)
+        .await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+    shown.body["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .map(|widget| {
+            let id = widget["id"].as_str().expect("id").to_string();
+            (id, widget["position"].as_u64().expect("position"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn layout_should_reorder_widgets_and_keep_the_order() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let first = made_widget(&fx, &id, "First").await;
+    let second = made_widget(&fx, &id, "Second").await;
+    let third = made_widget(&fx, &id, "Third").await;
+    let layout = format!("/api/dashboards/{id}/layout");
+
+    // Put the last widget first
+    let put = fx
+        .send(
+            "PUT",
+            &layout,
+            Some(json!({"order": [third, first, second]})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+
+    // The dashboard lists them in the new order with positions counting from 0
+    assert_eq!(
+        listed_widgets(&fx, &id).await,
+        [(third.clone(), 0), (first.clone(), 1), (second.clone(), 2)]
+    );
+
+    // The page shows the tiles in that order
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    let html = html_of(&page);
+    let at = |widget: &str| {
+        html.find(&format!(r#"data-widget-id="{widget}""#))
+            .expect("tile")
+    };
+    assert!(
+        at(&third) < at(&first) && at(&first) < at(&second),
+        "{html}"
+    );
+
+    // A widget added afterwards goes last
+    let fourth = made_widget(&fx, &id, "Fourth").await;
+    let listed = listed_widgets(&fx, &id).await;
+    assert_eq!(listed.last(), Some(&(fourth, 3)));
+}
+
+#[tokio::test]
+async fn layout_should_refuse_a_list_that_is_not_the_widgets() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let first = made_widget(&fx, &id, "First").await;
+    let second = made_widget(&fx, &id, "Second").await;
+    let third = made_widget(&fx, &id, "Third").await;
+    let other = made_dashboard(&fx, "Other").await;
+    let foreign = made_widget(&fx, &other, "Foreign").await;
+    let layout = format!("/api/dashboards/{id}/layout");
+
+    // A list that misses a widget, repeats one or names another dashboard's widget is a 400
+    let bad = [
+        json!([]),
+        json!([second, first]),
+        json!([second, second, first]),
+        json!([third, second, first, first]),
+        json!([third, second, foreign]),
+        json!([third, second, first, foreign]),
+        json!([third, second, "no-such-id"]),
+    ];
+    for order in bad {
+        let put = fx.send("PUT", &layout, Some(json!({"order": order}))).await;
+        assert_eq!(put.status, StatusCode::BAD_REQUEST, "{order}: {}", put.body);
+    }
+    let no_list = fx.send("PUT", &layout, Some(json!({}))).await;
+    assert_eq!(no_list.status, StatusCode::BAD_REQUEST, "{}", no_list.body);
+
+    // Nothing changed on either dashboard
+    assert_eq!(
+        listed_widgets(&fx, &id).await,
+        [(first, 0), (second, 1), (third, 2)]
+    );
+    assert_eq!(listed_widgets(&fx, &other).await, [(foreign, 0)]);
+
+    // A dashboard the account lacks answers 404
+    let absent = fx
+        .send(
+            "PUT",
+            "/api/dashboards/no-such-id/layout",
+            Some(json!({"order": []})),
+        )
+        .await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.body);
 }
 
 #[tokio::test]

@@ -10808,6 +10808,11 @@ body.dark .tlp-panel-bar { background: #333; }
 .dashboard-tile-r2 { grid-row: span 2; }
 .dashboard-tile-r3 { grid-row: span 3; }
 .dashboard-tile-r4 { grid-row: span 4; }
+.dashboard-tile-head { flex-wrap: wrap; }
+.dashboard-tile-controls { display: none; align-items: center; gap: 6px; }
+.dashboard-editing .dashboard-tile-controls { display: flex; }
+.dashboard-editing .dashboard-tile-head { cursor: grab; }
+.dashboard-tile.sortable-ghost { opacity: 0.4; }
 .dashboard-widget-dlg { max-width: 560px; }
 .dashboard-widget-dlg .tm-desc-tab[aria-selected="true"] { color: var(--ink); border-bottom: 2px solid var(--blue-500); }
 .dashboard-widget-dlg .tm-desc-input { margin: 6px 0 0.8rem; }

@@ -1547,6 +1547,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::BoardsCreate,
     ),
     (
+        Method::PUT,
+        "/api/dashboards/:id/layout",
+        Permission::BoardsCreate,
+    ),
+    (
         Method::POST,
         "/api/dashboards/:id/widgets",
         Permission::BoardsCreate,
@@ -2709,6 +2714,11 @@ mod tests {
         (Method::POST, "/api/dashboards", AuthScope::Provision),
         (Method::PATCH, "/api/dashboards/:id", AuthScope::Provision),
         (Method::DELETE, "/api/dashboards/:id", AuthScope::Provision),
+        (
+            Method::PUT,
+            "/api/dashboards/:id/layout",
+            AuthScope::Provision,
+        ),
         (
             Method::POST,
             "/api/dashboards/:id/widgets",

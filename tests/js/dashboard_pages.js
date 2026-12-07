@@ -24,9 +24,20 @@ const element = (id) => {
       setAttribute: (name, value) => { elements[id].attributes[name] = value; },
       selectionStart: 0,
       selectionEnd: 0,
+      classes: {},
+      classList: { toggle: (name, on) => { elements[id].classes[name] = on; } },
+      children: [],
+      querySelectorAll: () => elements[id].children,
+      appendChild: (child) => {
+        elements[id].children = elements[id].children.filter((kept) => kept !== child).concat(child);
+      },
       focus: () => { elements[id].focused = true; },
       setSelectionRange: (start, end) => { elements[id].range = [start, end]; },
-      addEventListener: (type, fn) => { listeners[`${id}:${type}`] = fn; },
+      addEventListener: (type, fn) => {
+        const key = `${id}:${type}`;
+        const earlier = listeners[key];
+        listeners[key] = earlier ? (...args) => { earlier(...args); fn(...args); } : fn;
+      },
     };
   }
   return elements[id];
@@ -42,7 +53,38 @@ const document = {
 };
 const { markdownToolbarEdit } = require('../../static/pure.js');
 let reloads = 0;
-const window = { location: { href: '', reload: () => { reloads++; } }, WipGuard: { run: (send) => send(false), withForce: (p) => p } };
+const sortables = [];
+class FakeSortable {
+  constructor(grid, options) {
+    this.grid = grid;
+    this.options = { ...options };
+    sortables.push(this);
+  }
+
+  option(name, value) { this.options[name] = value; }
+}
+const window = {
+  location: { href: '', reload: () => { reloads++; } },
+  WipGuard: { run: (send) => send(false), withForce: (p) => p },
+  Sortable: FakeSortable,
+};
+
+const makeTile = (id, rows, cols) => {
+  const tile = {
+    dataset: { widgetId: id, widgetName: `Name ${id}`, widgetRows: String(rows), widgetCols: String(cols) },
+    className: `dashboard-tile dashboard-tile-c${cols} dashboard-tile-r${rows}`,
+    selects: {},
+    querySelector: (selector) => tile.selects[selector.match(/"(\w+)"/)[1]],
+  };
+  ['rows', 'cols'].forEach((axis) => {
+    const select = { dataset: { dashSize: axis }, value: '' };
+    select.closest = (selector) => ({ '[data-widget-id]': tile, '[data-dash-size]': select })[selector] || null;
+    tile.selects[axis] = select;
+  });
+  return tile;
+};
+const tileA = makeTile('w-a', 2, 3);
+const tileB = makeTile('w-b', 1, 1);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let calls = [];
@@ -59,6 +101,8 @@ eval(slice('  const WIDGET_TAB = ',"  document.querySelectorAll('[data-page]')")
 eval(slice('  const WIZARD_STEP = ', '  function wireTokenCreatedDialog(')
   + slice('  const NAME_MAX_CHARS = ', "  pages['new-board-templates']"));
 pages['new-board']();
+element('dashboard-grid').children = [tileA, tileB];
+element('dashboard-edit-bar').hidden = true;
 pages['dashboard']();
 element('dashboard-settings').dataset = { dashboardId: 'd 1', dashboardName: 'Sprint' };
 pages['dashboard-settings']();
@@ -166,6 +210,88 @@ const event = { stopPropagation: () => {}, preventDefault: () => {}, target: ele
     method: 'PATCH',
     body: '{"name":"Notes","rows":1,"cols":2,"text":"text"}',
   }]);
+  calls = [];
+
+  // Edit layout shows the tile controls, starts at the stored sizes and turns dragging on
+  check('dragging starts off', sortables[0].options.disabled, true);
+  check('the grid drags by the title bar', [sortables[0].grid.id, sortables[0].options.handle], ['dashboard-grid', '[data-dash-handle]']);
+  check('the title bar buttons and selects do not start a drag', [sortables[0].options.filter, sortables[0].options.preventOnFilter], ['button, select', false]);
+  check('the selects start at the stored size', [tileA.selects.rows.value, tileA.selects.cols.value], ['2', '3']);
+  listeners['dashboard-edit-layout:click']();
+  check('Edit layout marks the page', element('dashboard-page').classes['dashboard-editing'], true);
+  check('Edit layout turns dragging on', sortables[0].options.disabled, false);
+  element('widget-type-dialog').hidden = true;
+  listeners['dashboard-edit-bar:click'](hit({ '[data-dash-act="add-widget"]': {} }));
+  check('Add widget in the bar opens the type dialog', element('widget-type-dialog').hidden, false);
+  element('widget-type-dialog').hidden = true;
+
+  // A drop saves the DOM order and holds dragging until the save ends
+  reply = { ok: true, status: 200, text: () => Promise.resolve('') };
+  element('dashboard-grid').children = [tileB, tileA];
+  sortables[0].options.onEnd();
+  check('a drop puts the DOM order', calls, [{ url: '/api/dashboards/d%201/layout', method: 'PUT', body: '{"order":["w-b","w-a"]}' }]);
+  check('dragging waits for the save', sortables[0].options.disabled, true);
+  await settle();
+  check('dragging comes back after the save', sortables[0].options.disabled, false);
+  calls = [];
+  sortables[0].options.onEnd();
+  check('a drop in the same place saves nothing', calls.length, 0);
+
+  // A refused save puts the tiles back in the saved order and shows the reason
+  element('dashboard-grid').children = [tileA, tileB];
+  reply = { ok: false, status: 400, text: () => Promise.resolve('{"message":"order must name each widget of the dashboard once"}') };
+  sortables[0].options.onEnd();
+  await settle();
+  check('a refused save restores the order', element('dashboard-grid').children.map((tile) => tile.dataset.widgetId), ['w-b', 'w-a']);
+  check('a refused save shows the reason', element('dashboard-layout-error').textContent,
+    'Could not save the order: order must name each widget of the dashboard once');
+  check('a refused save shows the error', element('dashboard-layout-error').hidden, false);
+
+  // A size choice patches that field, then resizes the tile
+  calls = [];
+  reply = { ok: true, status: 200, text: () => Promise.resolve('{}') };
+  tileA.selects.cols.value = '4';
+  listeners['dashboard-grid:change']({ target: tileA.selects.cols });
+  await settle();
+  check('the columns choice patches the widget', calls, [{ url: '/api/dashboards/d%201/widgets/w-a', method: 'PATCH', body: '{"cols":4}' }]);
+  const classesOf = (tile) => tile.className.split(' ').sort();
+  check('the columns choice resizes the tile', [classesOf(tileA), tileA.dataset.widgetCols], [['dashboard-tile', 'dashboard-tile-c4', 'dashboard-tile-r2'], '4']);
+  tileA.selects.rows.value = '1';
+  listeners['dashboard-grid:change']({ target: tileA.selects.rows });
+  await settle();
+  check('the rows choice resizes the tile', [classesOf(tileA), tileA.dataset.widgetRows], [['dashboard-tile', 'dashboard-tile-c4', 'dashboard-tile-r1'], '1']);
+  reply = { ok: false, status: 400, text: () => Promise.resolve('{"message":"rows must be 1 to 4"}') };
+  tileA.selects.rows.value = '3';
+  listeners['dashboard-grid:change']({ target: tileA.selects.rows });
+  await settle();
+  check('a refused size puts the choice back', [tileA.selects.rows.value, classesOf(tileA)], ['1', ['dashboard-tile', 'dashboard-tile-c4', 'dashboard-tile-r1']]);
+  check('a refused size shows the reason', element('dashboard-layout-error').textContent, 'Could not resize the widget: rows must be 1 to 4');
+
+  // Remove asks first, sends no DELETE until it is accepted, then deletes and reloads
+  calls = [];
+  confirms.length = 0;
+  reply = { ok: true, status: 200, text: () => Promise.resolve('') };
+  const reloadsBefore = reloads;
+  listeners['dashboard-grid:click'](hit({ '[data-dash-act="remove-widget"]': {}, '[data-widget-id]': tileB }));
+  check('Remove asks before it calls the API', calls.length, 0);
+  check('Remove names the widget in the confirm', [confirms[0].title, confirms[0].message, confirms[0].label],
+    ['Remove widget', 'Remove the widget "Name w-b"? This cannot be undone.', 'Remove']);
+  confirms[0].action();
+  await settle();
+  check('a confirmed Remove calls DELETE', calls, [{ url: '/api/dashboards/d%201/widgets/w-b', method: 'DELETE', body: undefined }]);
+  check('a confirmed Remove reloads the page', reloads, reloadsBefore + 1);
+  calls = [];
+  reply = { ok: false, status: 404, text: () => Promise.resolve('{"message":"widget not found"}') };
+  confirms[0].action();
+  await settle();
+  check('a refused Remove shows the reason', element('dashboard-layout-error').textContent, 'Could not remove the widget: widget not found');
+  check('a refused Remove stays on the page', reloads, reloadsBefore + 1);
+  confirms.length = 0;
+
+  // Done turns the controls and dragging off
+  listeners['dashboard-edit-done:click']();
+  check('Done unmarks the page', element('dashboard-page').classes['dashboard-editing'], false);
+  check('Done turns dragging off', sortables[0].options.disabled, true);
   calls = [];
 
   // Rename saves through PATCH and shows the stored name
