@@ -16151,6 +16151,16 @@
     let frame = null;
     let columns = [];
     let tasks = [];
+    let allTasks = [];
+    let allBars = [];
+
+    const CHOICE = Object.freeze({ ALL: '', UNASSIGNED: 'unassigned', NO_COLOR: 'none' });
+    const OWNER_PREFIX = Object.freeze({ HUMAN: 'u:', AGENT: 'a:' });
+    const HOLDER = Object.freeze({ AGENT: 'agent' });
+    const due = () => BoardChrome.DUE_CHOICE;
+
+    const emptyFilter = () => ({ column: CHOICE.ALL, user: CHOICE.ALL, color: CHOICE.ALL, due: due().ALL, labels: [] });
+    let filter = null;
 
     const qs = (id) => document.getElementById(id);
     const setStatus = (message) => { qs('tlp-status').textContent = message; };
@@ -16211,6 +16221,97 @@
         due: bar.due ? isoDay(bar.due) : null,
         color: colors.byId.get(bar.color_id) || colors.fallback,
       })).sort(byPlace);
+    };
+
+    const holderKey = (task) => {
+      const holder = task.owner && task.owner.holder;
+      if (!holder) return '';
+      return holder.kind === HOLDER.AGENT ? OWNER_PREFIX.AGENT + holder.name : OWNER_PREFIX.HUMAN + holder.id;
+    };
+
+    const dueChoice = (value, now) => {
+      if (value === due().THIS_MONTH) return `month:${now.getFullYear()}-${now.getMonth()}`;
+      if (value === due().THIS_YEAR) return `year:${now.getFullYear()}`;
+      return value;
+    };
+
+    const matchesFilter = (task, values, now) => {
+      if (values.column !== CHOICE.ALL && task.column_id !== values.column) return false;
+      const holder = holderKey(task);
+      if (values.user === CHOICE.UNASSIGNED && holder !== '') return false;
+      if (values.user !== CHOICE.ALL && values.user !== CHOICE.UNASSIGNED && holder !== values.user) return false;
+      if (values.color === CHOICE.NO_COLOR && task.color_id) return false;
+      if (values.color !== CHOICE.ALL && values.color !== CHOICE.NO_COLOR && task.color_id !== values.color) return false;
+      if (!BoardChrome.dateMatches(dueChoice(values.due, now), task.due_at, Boolean(task.due_done), now)) return false;
+      const have = task.labels || [];
+      return values.labels.every((label) => have.includes(label));
+    };
+
+    const filterActive = (values) => values.column !== CHOICE.ALL || values.user !== CHOICE.ALL
+      || values.color !== CHOICE.ALL || values.due !== due().ALL || values.labels.length > 0;
+
+    const optionNode = ([value, text]) => {
+      const node = make('option', '', text);
+      node.value = value;
+      return node;
+    };
+
+    const fillSelect = (id, entries) => {
+      const select = qs(id);
+      const kept = select.value;
+      select.replaceChildren(...entries.map(optionNode));
+      select.value = entries.some(([value]) => value === kept) ? kept : CHOICE.ALL;
+    };
+
+    const fillLabels = (data) => {
+      const names = [...new Set((data.tasks || []).flatMap((task) => task.labels || []))].sort();
+      qs('tlp-f-labels').replaceChildren(...names.map((name) => {
+        const row = make('label', 'tlp-f-label');
+        const box = make('input');
+        box.type = 'checkbox';
+        box.value = name;
+        box.checked = filter.labels.includes(name);
+        row.append(box, ` ${name}`);
+        return row;
+      }));
+    };
+
+    const fillFilter = (data) => {
+      const agents = [...new Set((data.tasks || [])
+        .map((task) => task.owner && task.owner.holder)
+        .filter((holder) => holder && holder.kind === HOLDER.AGENT)
+        .map((holder) => holder.name))].sort();
+      fillSelect('tlp-f-column', [[CHOICE.ALL, 'Show all'], ...columns.map((column) => [column.id, column.name])]);
+      fillSelect('tlp-f-user', [
+        [CHOICE.ALL, 'Show all'],
+        [CHOICE.UNASSIGNED, 'Unassigned'],
+        ...(data.users || []).map((user) => [OWNER_PREFIX.HUMAN + user.id, user.username]),
+        ...agents.map((name) => [OWNER_PREFIX.AGENT + name, name]),
+      ]);
+      fillSelect('tlp-f-color', [
+        [CHOICE.ALL, 'Show all'],
+        [CHOICE.NO_COLOR, 'No color'],
+        ...(data.colors || []).map((color) => [color.id, color.label || color.value]),
+      ]);
+      fillLabels(data);
+    };
+
+    const readFilter = () => {
+      filter = {
+        column: qs('tlp-f-column').value,
+        user: qs('tlp-f-user').value,
+        color: qs('tlp-f-color').value,
+        due: qs('tlp-f-due').value,
+        labels: [...document.querySelectorAll('#tlp-f-labels input')].filter((box) => box.checked).map((box) => box.value),
+      };
+    };
+
+    const writeFilter = () => {
+      qs('tlp-f-column').value = filter.column;
+      qs('tlp-f-user').value = filter.user;
+      qs('tlp-f-color').value = filter.color;
+      qs('tlp-f-due').value = filter.due;
+      document.querySelectorAll('#tlp-f-labels input').forEach((box) => { box.checked = filter.labels.includes(box.value); });
     };
 
     const monthRow = (first, last) => {
@@ -16302,8 +16403,52 @@
       });
       canvas.append(body);
 
-      qs('tlp-empty').hidden = bars.length > 0;
-      setStatus(bars.length === 0 ? '' : `${bars.length} ${bars.length === 1 ? 'task' : 'tasks'} on the timeline.`);
+      qs('tlp-empty').hidden = allBars.length > 0;
+      setStatus(statusText(bars.length, allBars.length));
+    };
+
+    const statusText = (shown, total) => {
+      if (shown > 0) return `${shown} ${shown === 1 ? 'task' : 'tasks'} on the timeline.`;
+      return total > 0 ? 'No tasks match the filter.' : '';
+    };
+
+    const narrow = (everyTask, everyBar, values, now) => {
+      const kept = everyTask.filter((task) => matchesFilter(task, values, now));
+      const keptIds = new Set(kept.map((task) => task.id));
+      return {
+        tasks: cardsOf(kept),
+        bars: filterActive(values) ? everyBar.filter((bar) => keptIds.has(bar.id)) : everyBar,
+      };
+    };
+
+    const syncFilter = () => {
+      const active = filterActive(filter);
+      qs('tlp-filter-btn').classList.toggle('tlp-filter-lit', active);
+      qs('tlp-filter-reset').hidden = !active;
+    };
+
+    const applyFilter = () => {
+      ({ tasks, bars } = narrow(allTasks, allBars, filter, new Date()));
+      render();
+      renderPanel();
+      syncFilter();
+    };
+
+    const filterChanged = () => {
+      readFilter();
+      applyFilter();
+    };
+
+    const resetFilter = () => {
+      filter = emptyFilter();
+      writeFilter();
+      applyFilter();
+    };
+
+    const toggleFilterPanel = () => {
+      const panel = qs('tlp-filter-panel');
+      panel.hidden = !panel.hidden;
+      qs('tlp-filter-btn').setAttribute('aria-expanded', String(!panel.hidden));
     };
 
     const centreOn = (day) => {
@@ -16363,11 +16508,12 @@
       fetchJson(`/api/boards/${encodeURIComponent(boardId)}/reports/timeline?${new URLSearchParams({ tz: ReportBreakdown.zoneName() })}`),
     ]).then(([data, report]) => {
       columns = data.columns || [];
-      tasks = cardsOf(data.tasks);
-      bars = barsOf(report);
+      allTasks = data.tasks || [];
+      allBars = barsOf(report);
       frame = { first: isoDay(report.first), last: isoDay(report.last) };
-      render();
-      renderPanel();
+      fillFilter(data);
+      readFilter();
+      applyFilter();
       if (firstLoad) {
         firstLoad = false;
         centreOnToday();
@@ -16474,6 +16620,7 @@
       if (initialized) return;
       initialized = true;
       boardId = id;
+      filter = emptyFilter();
       const canvas = qs('tlp-canvas');
       canvas.addEventListener('click', openBar);
       canvas.addEventListener('keydown', keyBar);
@@ -16483,6 +16630,12 @@
       canvas.addEventListener('pointercancel', cancelDrag);
       qs('tlp-zoom').addEventListener('input', (event) => setZoom(event.target.value));
       qs('tlp-centre').addEventListener('click', centreOnToday);
+      qs('tlp-filter-btn').addEventListener('click', toggleFilterPanel);
+      qs('tlp-filter-panel').addEventListener('change', filterChanged);
+      qs('tlp-filter-reset').addEventListener('click', (event) => {
+        event.preventDefault();
+        resetFilter();
+      });
       const list = qs('tlp-list');
       if (list) {
         list.addEventListener('click', (event) => {
@@ -16510,7 +16663,7 @@
       load();
     };
 
-    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf };
+    return { init, barsOf, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter };
   })();
 
   var BoardHistoryPage = (function () {
@@ -20428,24 +20581,29 @@
         });
       });
     },
+    DUE_CHOICE: Object.freeze({
+      ALL: 'all', NONE: 'none', OVERDUE: 'overdue', TODAY: 'today', TOMORROW: 'tomorrow',
+      THIS_MONTH: 'this-month', THIS_YEAR: 'this-year',
+    }),
     // due-date matching for the filter panel. Undated tasks are
     // hidden for every specific range; only "Show all" keeps them and
     // "No due date" shows only them (KanbanFlow parity).
-    dateMatches: function (value, dueAt, dueDone) {
-      if (value === 'all') return true;
-      if (!dueAt) return value === 'none';
-      if (value === 'none') return false;
+    dateMatches: function (value, dueAt, dueDone, at) {
+      const due = this.DUE_CHOICE;
+      if (value === due.ALL) return true;
+      if (!dueAt) return value === due.NONE;
+      if (value === due.NONE) return false;
       var d = parseDueAt(dueAt);
       if (isNaN(d.getTime())) return false;
       var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      var now = new Date();
+      var now = at || new Date();
       var today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       var DAY = 86400000;
       // "Overdue" compares the full due timestamp, not the date —
       // a task due later today is not overdue (KanbanFlow parity).
-      if (value === 'overdue') return !dueDone && d.getTime() < Date.now();
-      if (value === 'today') return day === today;
-      if (value === 'tomorrow') return day === today + DAY;
+      if (value === due.OVERDUE) return !dueDone && d.getTime() < now.getTime();
+      if (value === due.TODAY) return day === today;
+      if (value === due.TOMORROW) return day === today + DAY;
       if (value.indexOf('month:') === 0) {
         var mp = value.slice(6).split('-');
         return d.getFullYear() === parseInt(mp[0], 10) &&

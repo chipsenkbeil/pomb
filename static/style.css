@@ -10503,6 +10503,17 @@ body.dark .tlp-row:hover, body.dark .tlp-row:focus-visible { background: #3a3f55
 .tlp-group-name { flex: 1 1 auto; text-align: left; }
 body.dark .tlp-panel-bar { background: #333; }
 
+.tlp-filter-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--surface-white); color: var(--invite-ink); box-shadow: 0 1px 1px var(--badge-shadow-color); cursor: pointer; }
+.tlp-filter-btn.tlp-filter-lit { background: var(--today-green); color: var(--on-color); }
+.tlp-filter-panel { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem 1.25rem; margin-bottom: 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.85rem; border: 1px solid var(--panel-line); background: var(--panel-bg); }
+.tlp-filter-panel[hidden] { display: none; }
+.tlp-filter-panel label { display: flex; flex-direction: column; gap: 2px; }
+.tlp-f-labels-set { margin: 0; padding: 0 0.5rem; border: 1px solid var(--panel-line); }
+.tlp-filter-panel .tlp-f-label { display: inline-flex; flex-direction: row; align-items: center; margin-right: 0.75rem; }
+body.dark .tlp-filter-btn { background: #3a3a3a; color: #eeeeee; }
+body.dark .tlp-filter-btn.tlp-filter-lit { background: var(--today-green); color: var(--on-color); }
+body.dark .tlp-filter-panel { background: #2b2b2b; border-color: #555; }
+
 .perm-picker, .pk-menu {
   --pk-ink: var(--text-slate);
   --pk-muted: var(--pk-muted-ink);
