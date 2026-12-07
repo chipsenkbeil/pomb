@@ -21,8 +21,11 @@ local DEV_STUB = table.concat({
 }, "\n")
 
 type Fixture = {
+    --- the temporary folder that holds the fixture
     root: string,
+    --- the folder the fixture writes its output to
     out: string,
+    --- the folder that stands in for the board folder
     folder: string,
 }
 

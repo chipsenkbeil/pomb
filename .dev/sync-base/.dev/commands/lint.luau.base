@@ -103,6 +103,133 @@ local function check_strict_directive(state: State, files: { string })
     end
 end
 
+local function split_lines(text: string): { string }
+    local lines: { string } = {}
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        lines[#lines + 1] = line
+    end
+    return lines
+end
+
+local function param_doc_problems(lines: { string }): { string }
+    local problems: { string } = {}
+    for number, line in ipairs(lines) do
+        local description = line:match("^%s*%-%-%-@param%s+%S+%s+(%S.*)$")
+            or line:match("^%s*%-%-%-@return%s+(%S.*)$")
+        if description and description:find("^%u[%l%s]") then
+            problems[#problems + 1] =
+                `{number}: a ---@param or ---@return description must start in lowercase`
+        elseif description and description:find("%.%s*$") then
+            problems[#problems + 1] =
+                `{number}: a ---@param or ---@return description must not end in a period`
+        end
+    end
+    return problems
+end
+
+local function field_doc_problems(lines: { string }): { string }
+    local problems: { string } = {}
+    local depth = 0
+    for number, line in ipairs(lines) do
+        local code = (line:gsub("%s%-%-.*$", ""))
+        local from: number? = if depth > 0 then 1 else nil
+        if depth == 0 and (code:find("^%s*type%s") or code:find("^%s*export%s+type%s")) then
+            from = code:find("=%s*{")
+        end
+        if from and not code:find("^%s*%-%-") then
+            local first = code:find("%S") or 1
+            local expect_field = depth == 1
+            for index = from, #code do
+                local char = code:sub(index, index)
+                if char:find("%s") then
+                    continue
+                end
+                if char == "{" or char == "(" then
+                    depth += 1
+                    expect_field = char == "{" and depth == 1
+                elseif char == "}" or char == ")" then
+                    depth = math.max(depth - 1, 0)
+                    expect_field = false
+                elseif char == "," and depth == 1 then
+                    expect_field = true
+                elseif expect_field and code:find("^[%a_][%w_]*%s*:", index) then
+                    local above = lines[number - 1] or ""
+                    if index ~= first or not above:find("^%s*%-%-%-") then
+                        problems[#problems + 1] =
+                            `{number}: a field of a type has no --- description line above it`
+                    end
+                    expect_field = false
+                else
+                    expect_field = false
+                end
+            end
+        end
+    end
+    return problems
+end
+
+local function split_params(inner: string): { string }
+    local params: { string } = {}
+    local depth = 0
+    local start = 1
+    for index = 1, #inner do
+        local char = inner:sub(index, index)
+        if char == "(" or char == "{" or char == "[" then
+            depth += 1
+        elseif char == ")" or char == "}" or char == "]" then
+            depth -= 1
+        elseif char == "," and depth == 0 then
+            params[#params + 1] = inner:sub(start, index - 1)
+            start = index + 1
+        end
+    end
+    params[#params + 1] = inner:sub(start)
+    return params
+end
+
+local function opts_name_problems(lines: { string }): { string }
+    local problems: { string } = {}
+    for number, line in ipairs(lines) do
+        if not line:find("^%s*%-%-") and line:find("%f[%w_]function[%w_.:%s<>,]*%(") then
+            local joined = line
+            local next_number = number + 1
+            local last = math.min(#lines, number + 30)
+            while not joined:find("%f[%w_]function[%w_.:%s<>,]*%b()") and next_number <= last do
+                joined ..= " " .. lines[next_number]
+                next_number += 1
+            end
+            for signature in joined:gmatch("%f[%w_]function[%w_.:%s<>,]*(%b())") do
+                for _, param in ipairs(split_params(signature:sub(2, -2))) do
+                    if param:find("^%s*o%s*$") or param:find("^%s*o%s*:") then
+                        problems[#problems + 1] =
+                            `{number}: a parameter named o, name an options table opts`
+                    end
+                end
+            end
+        end
+    end
+    return problems
+end
+
+local function check_luau_docs(state: State, files: { string })
+    local lint = state.lint
+    lint:step("luau param docs")
+    lint:step("luau field docs")
+    lint:step("luau opts")
+    for _, file in ipairs(files) do
+        local lines = split_lines(read(state, file))
+        for _, problem in ipairs(param_doc_problems(lines)) do
+            lint:fail("luau param docs", `{file}:{problem}`)
+        end
+        for _, problem in ipairs(field_doc_problems(lines)) do
+            lint:fail("luau field docs", `{file}:{problem}`)
+        end
+        for _, problem in ipairs(opts_name_problems(lines)) do
+            lint:fail("luau opts", `{file}:{problem}`)
+        end
+    end
+end
+
 local function pattern(state: State, name: string, regex: string, message: string)
     if #state.rs_files == 0 then
         return
@@ -508,11 +635,14 @@ return command({
 
         check_strict_directive(state, lint:dev_lua())
 
+        -- Check the descriptions, the type fields and the parameter names of the Luau files
+        lint.skip_hidden = true
+        local _, luau_files = lintset.split_lua(lint:all_lua())
+        lint.skip_hidden = false
+        check_luau_docs(state, luau_files)
+
         if lint:have("rg", "brew install ripgrep", "luau annotations") then
             lint:step("luau annotations")
-            lint.skip_hidden = true
-            local _, luau_files = lintset.split_lua(lint:all_lua())
-            lint.skip_hidden = false
             for _, hit in ipairs(lint:grep(ANNOTATION, luau_files)) do
                 lint:fail(
                     "luau annotations",
