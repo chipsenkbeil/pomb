@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::MAX_IMPORT_ROWS;
 use super::test_support::{Fixture, Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call_bearer};
 use crate::auth::new_api_token_record;
-use crate::models::{AuthScope, HistoryKind, InstanceMode};
+use crate::models::{AuthScope, HistoryKind, InstanceMode, Responsible};
 
 impl Fixture {
     async fn import(&self, board: &str, rows: Vec<Value>) -> Reply {
@@ -338,6 +338,130 @@ async fn rows_import_should_give_each_task_the_boards_default_member() {
         .find(|task| task.name == "Owned")
         .expect("task");
     assert_eq!(owned.member_ids, [fx.admin.as_str()]);
+}
+
+#[tokio::test]
+async fn rows_import_should_assign_members_and_responsible() {
+    let fx = Fixture::new();
+    let (board, _) = fx.seeded_board().await;
+
+    // Default to the creator without making it responsible, so only the row can name one
+    let uri = format!("/api/boards/{board}/config");
+    let config = json!({"default_member": "creator", "default_member_responsible": false});
+    let set = fx.send("PUT", &uri, Some(config)).await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+
+    // Import a row that names the member and the responsible with other casing and spacing
+    let row = json!({"name": "Owned", "members": " ADMIN , admin", "responsible": "Admin"});
+    let reply = fx.import(&board, vec![row, json!({"name": "Bare"})]).await;
+
+    // The stored task holds the member and the responsible, and a row without them has no responsible
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let tasks = fx.db.board_tasks(&board).expect("tasks");
+    let task = |name: &str| tasks.iter().find(|task| task.name == name).expect(name);
+    let owned = task("Owned");
+    assert_eq!(owned.member_ids, [fx.admin.as_str()]);
+    assert_eq!(
+        owned.responsible,
+        Some(Responsible::Member {
+            id: fx.admin.as_str().to_string()
+        })
+    );
+    assert_eq!(task("Bare").member_ids, [fx.admin.as_str()]);
+    assert_eq!(task("Bare").responsible, None);
+}
+
+#[tokio::test]
+async fn rows_import_should_drop_unknown_member_names() {
+    let fx = Fixture::new();
+    let (board, _) = fx.seeded_board().await;
+
+    // Default to the creator so a row that matches no name has a member to keep
+    let uri = format!("/api/boards/{board}/config");
+    let set = fx
+        .send("PUT", &uri, Some(json!({"default_member": "creator"})))
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+
+    // Import a row that names a stranger and the admin, and one that names only a stranger
+    let rows = vec![
+        json!({"name": "Mixed", "members": "ghost, admin"}),
+        json!({"name": "Alone", "members": "ghost", "responsible": "ghost"}),
+    ];
+    let reply = fx.import(&board, rows).await;
+
+    // Both rows import, the stranger is dropped and the row with no match keeps the default
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["created"], 2);
+    assert!(skipped(&reply).is_empty());
+    let tasks = fx.db.board_tasks(&board).expect("tasks");
+    let task = |name: &str| tasks.iter().find(|task| task.name == name).expect(name);
+    assert_eq!(task("Mixed").member_ids, [fx.admin.as_str()]);
+    assert_eq!(task("Alone").member_ids, [fx.admin.as_str()]);
+}
+
+#[tokio::test]
+async fn rows_import_should_skip_a_row_with_a_subtask_name_past_its_cap() {
+    let fx = Fixture::new();
+    let (board, _) = fx.seeded_board().await;
+
+    // Import a row with a name past the cap, a row at the cap and a row with too many subtasks
+    let at_cap = "a".repeat(500);
+    let over_cap = "a".repeat(501);
+    let rows = vec![
+        json!({"name": "Long", "subtasks": format!("Short\n{over_cap}")}),
+        json!({"name": "Edge", "subtasks": at_cap}),
+        json!({"name": "Many", "subtasks": "s\n".repeat(1001)}),
+    ];
+    let reply = fx.import(&board, rows).await;
+
+    // The long rows are skipped with their reasons and the row at the cap is stored
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["created"], 1);
+    assert_eq!(
+        skipped(&reply),
+        [
+            (1, "subtask name must be at most 500 characters".to_string()),
+            (3, "too many subtasks".to_string()),
+        ]
+    );
+    let tasks = fx.db.board_tasks(&board).expect("tasks");
+    assert!(tasks.iter().all(|task| task.name != "Long"));
+    assert!(tasks.iter().any(|task| task.name == "Edge"));
+}
+
+#[tokio::test]
+async fn rows_import_should_create_subtasks_with_their_done_state() {
+    let fx = Fixture::new();
+    let (board, _) = fx.seeded_board().await;
+
+    // Import a row whose subtasks mix both markers, a bare line, blank lines and CRLF
+    let text = "[X] Draft\r\n[x] Lower\n[ ] Review\n[   ] Spaced\n\n   \nBare line\n[X]\n[abc] Odd";
+    let reply = fx
+        .import(&board, vec![json!({"name": "Parent", "subtasks": text})])
+        .await;
+
+    // The stored subtasks keep the order, the names and the done state
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let tasks = fx.db.board_tasks(&board).expect("tasks");
+    let parent = tasks
+        .iter()
+        .find(|task| task.name == "Parent")
+        .expect("task");
+    let stored: Vec<_> = parent
+        .subtasks
+        .iter()
+        .map(|sub| (sub.name.as_str(), sub.done))
+        .collect();
+    let expected = [
+        ("Draft", true),
+        ("Lower", true),
+        ("Review", false),
+        ("Spaced", false),
+        ("Bare line", false),
+        ("[abc] Odd", false),
+    ];
+    assert_eq!(stored, expected);
 }
 
 #[tokio::test]

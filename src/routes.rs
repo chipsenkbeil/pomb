@@ -11932,6 +11932,16 @@ struct ImportRow {
     /// The points estimate, which `POST /api/tasks` would refuse for a negative number and which
     /// skips the row.
     points: Option<f64>,
+    /// The usernames of the task's members, comma separated and matched ignoring case. A name that
+    /// matches no user is dropped. A row that matches at least one replaces the board's default
+    /// members, and one that matches none keeps them.
+    members: Option<String>,
+    /// The username of the member responsible for the task. It counts only when it is also among
+    /// the row's matched members.
+    responsible: Option<String>,
+    /// The task's subtasks, one per line: `[X] name` when done, `[ ] name` when not, or a bare
+    /// name which is not done. Blank lines are skipped.
+    subtasks: Option<String>,
 }
 
 /// The body of an import request.
@@ -11973,10 +11983,46 @@ struct ImportBook {
     due_time: NaiveTime,
     /// The pomodoro length a size derived from an estimate counts in.
     pomodoro_minutes: u32,
+    /// The users a row's member and responsible names resolve against.
+    users: Vec<UserRow>,
 }
 
 /// The pomodoro length in minutes an estimate counts in when the settings cannot be read.
 const DEFAULT_POMODORO_MINUTES: u32 = 25;
+
+/// Returns the subtasks `text` lists one per line, as `[X] name` done, `[ ] name` not done or a
+/// bare name not done. A blank line, and a marker with no name after it, is skipped. Returns the
+/// reason when a name is past its cap or the list is past the subtasks per task quota.
+fn import_subtasks(text: &str) -> Result<Vec<Subtask>, String> {
+    let subtasks: Vec<Subtask> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let (done, name) = match line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+                Some((mark, name)) if mark.trim().eq_ignore_ascii_case("x") => (true, name),
+                Some((mark, name)) if mark.trim().is_empty() => (false, name),
+                _ => (false, line),
+            };
+            let name = name.trim();
+            (!name.is_empty()).then(|| Subtask {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.to_string(),
+                done,
+                due_at: None,
+                member_ids: Vec::new(),
+            })
+        })
+        .collect();
+    if subtasks.len() > Quotas::MAX_SUBTASKS_PER_TASK as usize {
+        return Err("too many subtasks".to_string());
+    }
+    for subtask in &subtasks {
+        TextCap::SUBTASK_NAME
+            .check(&subtask.name)
+            .map_err(|why| why.to_string())?;
+    }
+    Ok(subtasks)
+}
 
 /// What an import row names on the board, checked and resolved to ids.
 struct ResolvedRow<'book, 'row> {
@@ -12026,8 +12072,39 @@ impl ImportBook {
                 .settings()
                 .map(|s| s.pomodoro_minutes)
                 .unwrap_or(DEFAULT_POMODORO_MINUTES),
+            users: db.list_users().map_err(AppError::from)?,
             board_id,
         })
+    }
+
+    /// Gives `task` the members and responsible `row` names, leaving the board's default members
+    /// when no name matches a user.
+    fn apply_row_members(&self, row: &ImportRow, task: &mut TaskRow) {
+        let mut ids: Vec<String> = Vec::new();
+        for name in row.members.as_deref().unwrap_or_default().split(',') {
+            let Some(wanted) = filled(Some(name)) else {
+                continue;
+            };
+            if let Some(user) = self.users.iter().find(|u| same_name(&u.username, wanted))
+                && !ids.contains(&user.id)
+            {
+                ids.push(user.id.clone());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let responsible = filled(row.responsible.as_deref()).and_then(|wanted| {
+            self.users
+                .iter()
+                .find(|u| same_name(&u.username, wanted) && ids.contains(&u.id))
+        });
+        task.set_members(ids);
+        if let Some(user) = responsible {
+            task.responsible = Some(Responsible::Member {
+                id: user.id.clone(),
+            });
+        }
     }
 
     /// Returns what `row` names on the board, or the reason the row is skipped.
@@ -12147,6 +12224,11 @@ impl ImportBook {
             task.labels = clean_labels(labels);
         }
         apply_default_members(db, &self.board_id, &mut task)?;
+        self.apply_row_members(row, &mut task);
+        match import_subtasks(row.subtasks.as_deref().unwrap_or_default()) {
+            Ok(subtasks) => task.subtasks = subtasks,
+            Err(reason) => return Ok(Err(reason)),
+        }
 
         // Skip a task the column's entry rules refuse
         match ensure_entry_allowed(db, column.row(), &self.board_id, &task) {
@@ -12173,7 +12255,9 @@ impl ImportBook {
 /// column and swimlane each row names. A row whose name is blank, whose column, swimlane or color
 /// the board lacks, whose due date does not parse, whose estimate or points are refused, or whose
 /// column's rules refuse the task is skipped with its 1-based `row` number and a `reason`, and the
-/// other rows still import. Rows past 500 are skipped with the reason `over the row limit`. The
+/// other rows still import. A row's `members`, `responsible` and `subtasks` set the task's members,
+/// its responsible member and its subtasks. A username that matches no user is dropped without
+/// skipping the row, and a subtask name past its cap or too many subtasks skip it. Rows past 500 are skipped with the reason `over the row limit`. The
 /// tasks are made in one write that follows the board's task quota and writes none of them when it
 /// refuses. An import ignores WIP limits and puts every task at the bottom of its cell, so the
 /// order of the file holds.
