@@ -1,10 +1,5 @@
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
-function slice(from, to) {
-  var start = src.indexOf(from);
-  var end = src.indexOf(to, start);
-  if (start < 0 || end < start) { console.log('FAIL not found: ' + from); process.exit(1); }
-  return src.slice(start, end);
-}
+const { slice } = require('./support/slice.js');
 
 var dragging = false;
 var toasts = [];

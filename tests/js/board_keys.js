@@ -1,11 +1,5 @@
 const { CARD_KIND } = require('../../static/pure.js');
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-function slice(from, to) {
-  var start = src.indexOf(from);
-  var end = src.indexOf(to, start);
-  if (start < 0 || end < start) { console.log('FAIL not found: ' + from); process.exit(1); }
-  return src.slice(start, end);
-}
+const { slice } = require('./support/slice.js');
 
 var clicks = [];
 var calls = [];
@@ -50,7 +44,7 @@ var document = {
   getElementById: function (id) { return els[id] || null; },
   activeElement: null,
 };
-eval(slice('  var columnKeyHints = [];', '  var MODAL_LETTER_ACTS'));
+eval(slice('  const cycleIndex', '\n\n') + slice('  var columnKeyHints = [];', '  var MODAL_LETTER_ACTS'));
 
 const { check, finish } = require('./support/check.js');
 function press(k, shift) {

@@ -1,12 +1,6 @@
 const { BULK_ACT } = require('../../static/pure.js');
 const { check, finish } = require('./support/check.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-function slice(from, to) {
-  const start = src.indexOf(from);
-  const end = src.indexOf(to, start);
-  if (start < 0 || end < start) { console.log('FAIL not found: ' + from); process.exit(1); }
-  return src.slice(start, end);
-}
+const { slice } = require('./support/slice.js');
 
 const body = slice('function openBulkMenu(x, y) {', 'function bulkSubmenuButton(');
 

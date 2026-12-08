@@ -83,6 +83,8 @@
     return names.slice(accountPrefs.weekStart).concat(names.slice(0, accountPrefs.weekStart));
   }
 
+  const cycleIndex = (index, step, length) => (index + step + length) % length;
+
   const renderMonthGrid = (el, ym, isSelected, onNav, onPick) => {
     const first = new Date(ym.y, ym.m, 1);
     const lead = daysIntoWeek(first);
@@ -6503,7 +6505,7 @@
       if (!pop || pop.hidden || matches.length === 0) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        picked = (picked + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length;
+        picked = cycleIndex(picked, e.key === 'ArrowDown' ? 1 : -1, matches.length);
         draw();
       } else if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
         e.preventDefault();
@@ -10083,7 +10085,7 @@
     if (!items.length) return false;
     var at = items.indexOf(document.activeElement);
     var step = e.key === 'ArrowDown' ? 1 : -1;
-    var next = at === -1 ? (step === 1 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
+    var next = at === -1 ? (step === 1 ? 0 : items.length - 1) : cycleIndex(at, step, items.length);
     items[next].focus();
     return true;
   }
@@ -20004,8 +20006,8 @@
       });
       return filters;
     },
-    bookmarkFilters() {
-      return this.flattenFilters({
+    filterCore() {
+      return {
         user: this.filterValue('f-user'),
         owner: this.ownerValue(),
         color: this.filterValue('f-color'),
@@ -20014,6 +20016,20 @@
         labelMode: this.filterLabelMode(),
         fields: this.filterFields(),
         hideEpics: this.hideEpics(),
+      };
+    },
+    applyFilterCore(f) {
+      this.setRadio('f-user', f.user);
+      this.setOwner(f.owner);
+      this.setRadio('f-color', f.color);
+      this.setRadio('f-date', f.date);
+      this.setLabelMode(f.labelMode);
+      this.setFilterFields(f.fields);
+      this.setHideEpics(f.hideEpics);
+    },
+    bookmarkFilters() {
+      return this.flattenFilters({
+        ...this.filterCore(),
         epic: this.epicFilter,
         fold: this.panelFoldMode(),
       });
@@ -20026,13 +20042,7 @@
         if (key.startsWith(prefix) && typeof filters[key] === 'string') fields[key.slice(prefix.length)] = filters[key];
       });
       const labels = Array.isArray(filters.labels) ? filters.labels : [];
-      this.setRadio('f-user', filters.user);
-      this.setOwner(filters.owner);
-      this.setRadio('f-color', filters.color);
-      this.setRadio('f-date', filters.date);
-      this.setLabelMode(filters.labelMode);
-      this.setFilterFields(fields);
-      this.setHideEpics(filters.hideEpics === 'true');
+      this.applyFilterCore({ ...filters, fields, hideEpics: filters.hideEpics === 'true' });
       this.setEpicFilter(typeof filters.epic === 'string' ? filters.epic : '');
       this.fillEpicSelect();
       this.setRadio('f-fold', filters.fold === this.FOLD_MODE.COLLAPSE ? this.FOLD_MODE.COLLAPSE : this.FOLD_MODE.HIDE);
@@ -21431,15 +21441,8 @@
     maybeSaveFilter: function () {
       var remember = document.getElementById('filter-remember');
       var state = JSON.stringify({
-        user: this.filterValue('f-user'),
-        owner: this.ownerValue(),
-        color: this.filterValue('f-color'),
-        date: this.filterValue('f-date'),
-        labels: this.filterLabels(),
-        labelMode: this.filterLabelMode(),
-        fields: this.filterFields(),
+        ...this.filterCore(),
         epic: this.epicFilter,
-        hideEpics: this.hideEpics(),
         fold: this.panelFoldMode(),
       });
       try { window.sessionStorage.setItem(this.sessionFilterKey(), state); } catch (e) {}
@@ -21463,14 +21466,8 @@
       if (!raw && !kept) return;
       try {
         var f = JSON.parse(kept || raw);
-        this.setRadio('f-user', f.user);
-        this.setOwner(f.owner);
-        this.setRadio('f-color', f.color);
-        this.setRadio('f-date', f.date);
-        this.setLabelMode(f.labelMode);
-        this.setFilterFields(f.fields);
+        this.applyFilterCore(f);
         this.setEpicFilter(kept && typeof f.epic === 'string' ? f.epic : '');
-        this.setHideEpics(f.hideEpics);
         this.setRadio('f-fold', f.fold === this.FOLD_MODE.COLLAPSE ? this.FOLD_MODE.COLLAPSE : this.FOLD_MODE.HIDE);
         this.fillEpicSelect();
         // Label checkboxes load async — apply them when they arrive.
@@ -23108,7 +23105,7 @@
         e.preventDefault();
         if (!this.hits.length) return;
         var step = e.key === 'ArrowDown' ? 1 : -1;
-        this.select((this.index + step + this.hits.length) % this.hits.length, true);
+        this.select(cycleIndex(this.index, step, this.hits.length), true);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (this.pending) { this.queued = { highlight: e.shiftKey }; return; }

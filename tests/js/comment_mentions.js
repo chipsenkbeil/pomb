@@ -1,10 +1,4 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-function slice(from, to) {
-  var start = src.indexOf(from);
-  var end = src.indexOf(to, start);
-  if (start < 0 || end < start) { console.log('FAIL not found: ' + from); process.exit(1); }
-  return src.slice(start, end);
-}
+const { slice } = require('./support/slice.js');
 
 var members = [
   { id: '1', username: 'ada', display_name: 'Ada Lovelace' },
@@ -47,7 +41,7 @@ var document = {
   activeElement: input,
 };
 var SETTLE_MS = 20;
-eval(slice('  var MENTION_LIST_MAX = 8;', '  function wireModalTaskRefs'));
+eval(slice('  const cycleIndex', '\n\n') + slice('  var MENTION_LIST_MAX = 8;', '  function wireModalTaskRefs'));
 
 const { check, finish } = require('./support/check.js');
 

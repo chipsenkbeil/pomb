@@ -1,11 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const slice = (from, to) => {
-  const start = src.indexOf(from);
-  const end = src.indexOf(to, start);
-  if (start < 0 || end < start) throw new Error('not found: ' + from);
-  return src.slice(start, end);
-};
+const { slice } = require('./support/slice.js');
 
 const classSet = () => {
   const names = new Set();
