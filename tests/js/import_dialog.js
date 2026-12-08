@@ -5,7 +5,7 @@ const fn = (start) => {
   return src.slice(from, src.indexOf('\n  };\n', from) + '\n  };\n'.length);
 };
 
-const { parseCsv, importRowsFromTable } = require('../../static/pure.js');
+const { parseCsv, importRowsFromTable, needsImportMapping } = require('../../static/pure.js');
 const importSummary = eval('(' + fn('  const importSummary = ').replace(/^\s*const importSummary = /, '').replace(/;\s*$/, '') + ')');
 const importFromText = eval('(' + fn('  const importFromText = ').replace(/^\s*const importFromText = /, '').replace(/;\s*$/, '') + ')');
 
@@ -26,12 +26,11 @@ const rowsOfGood = [{ name: 'One', column: 'Todo', points: 2 }, { name: 'Two', c
 
   sent = [];
   const refusals = [];
-  for (const text of ['Name,Column\r\nOne,Todo\r\n', 'Task,Column\r\n', '']) {
+  for (const text of ['Task,Column\r\n', '']) {
     refusals.push(await importFromText(text, send));
   }
   check('a_refused_file_sends_nothing', sent, []);
   check('a_refused_file_shows_its_error', refusals, [
-    'This file has no Task column, so it is not a Pomb export.',
     'This file has no tasks to import.',
     'This file has no Task column, so it is not a Pomb export.',
   ]);

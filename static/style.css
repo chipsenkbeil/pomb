@@ -9143,6 +9143,10 @@ body.dark .task-modal .tm-child-done .tm-child-column {
   text-align: center;
 }
 #import-dialog .import-drop--over { border-color: var(--accent); }
+#import-dialog .import-dlg:has(.import-mapping:not([hidden])) { width: auto; max-width: 90vw; }
+#import-dialog .import-mapping { margin-top: 0.5rem; overflow-x: auto; }
+#import-dialog .import-mapping th { text-align: left; }
+#import-dialog .import-mapping td, #import-dialog .import-mapping th { padding: 0.15rem 0.4rem; white-space: nowrap; }
 #import-dialog .import-result { margin-top: 0.5rem; max-height: 220px; overflow-y: auto; white-space: pre-line; }
 
 .relation-pick-banner {

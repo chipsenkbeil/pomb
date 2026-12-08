@@ -4298,15 +4298,97 @@
   };
 
   const importFromText = (text, send) => {
-    const parsed = importRowsFromTable(parseCsv(text));
+    const table = parseCsv(text);
+    if (needsImportMapping(table)) return Promise.resolve({ table: table });
+    const parsed = importRowsFromTable(table);
     if (parsed.error) return Promise.resolve(parsed.error);
     return send(parsed.rows).then(importSummary);
+  };
+
+  const IMPORT_PREVIEW_ROWS = 5;
+  const IMPORT_IGNORE = 'Ignore column';
+
+  const importMappingCount = (table, mapping) => {
+    const count = rowsFromMapping(table, mapping).filter((row) => row.name !== '').length;
+    return count + (count === 1 ? ' task' : ' tasks') + ' will be created';
+  };
+
+  const importMappingSelect = (value, onChange) => {
+    const select = document.createElement('select');
+    [{ label: IMPORT_IGNORE, key: IMPORT_IGNORED }].concat(IMPORT_FIELDS).forEach((field) => {
+      const option = document.createElement('option');
+      option.value = field.key;
+      option.textContent = field.label;
+      select.appendChild(option);
+    });
+    select.value = value;
+    select.addEventListener('change', () => onChange(select.value));
+    return select;
+  };
+
+  const importMappingGrid = (table, mapping, onPick) => {
+    const grid = document.createElement('table');
+    const selects = document.createElement('tr');
+    const heads = document.createElement('tr');
+    mapping.forEach((key, index) => {
+      const cell = document.createElement('td');
+      cell.appendChild(importMappingSelect(key, (picked) => onPick(index, picked)));
+      selects.appendChild(cell);
+      const head = document.createElement('th');
+      head.textContent = table[0][index];
+      heads.appendChild(head);
+    });
+    grid.appendChild(selects);
+    grid.appendChild(heads);
+    table.slice(1, 1 + IMPORT_PREVIEW_ROWS).forEach((cells) => {
+      const line = document.createElement('tr');
+      mapping.forEach((_, index) => {
+        const cell = document.createElement('td');
+        cell.textContent = cells[index] || '';
+        line.appendChild(cell);
+      });
+      grid.appendChild(line);
+    });
+    return grid;
+  };
+
+  const renderImportMapping = (host, table, send, done) => {
+    const mapping = autoMatchHeaders(table[0]);
+    const count = document.createElement('p');
+    const button = document.createElement('button');
+    button.className = 'btn btn-primary';
+    let sending = false;
+    const refresh = () => {
+      count.textContent = importMappingCount(table, mapping);
+      button.disabled = sending || !mapping.includes(IMPORT_KEY.NAME);
+      button.textContent = mapping.includes(IMPORT_KEY.NAME) ? 'Import' : 'Choose a Name column';
+    };
+    const grid = importMappingGrid(table, mapping, (index, picked) => {
+      mapping[index] = picked;
+      refresh();
+    });
+    button.addEventListener('click', () => {
+      sending = true;
+      refresh();
+      send(rowsFromMapping(table, mapping))
+        .then((body) => done(importSummary(body)))
+        .catch((err) => done('Could not import: ' + err.message));
+    });
+    refresh();
+    host.textContent = '';
+    host.appendChild(grid);
+    host.appendChild(count);
+    host.appendChild(button);
+    host.hidden = false;
   };
 
   const openImportDialog = () => {
     const overlay = document.getElementById('import-dialog');
     if (!overlay) return;
     document.getElementById('import-result').textContent = '';
+    const mapping = document.getElementById('import-mapping');
+    mapping.textContent = '';
+    mapping.hidden = true;
     overlay.hidden = false;
   };
 
@@ -4316,6 +4398,7 @@
     const zone = document.getElementById('import-drop');
     const input = document.getElementById('import-file');
     const result = document.getElementById('import-result');
+    const mappingHost = document.getElementById('import-mapping');
     let busy = false;
     let created = 0;
 
@@ -4329,12 +4412,31 @@
         return body;
       });
 
+    const sendMapped = (rows) => {
+      busy = true;
+      return send(rows).finally(() => {
+        busy = false;
+      });
+    };
+
+    const showMapped = (message) => {
+      mappingHost.hidden = true;
+      result.textContent = message;
+    };
+
     const take = (file) => {
       if (!file || busy) return;
       busy = true;
+      mappingHost.textContent = '';
+      mappingHost.hidden = true;
       result.textContent = 'Reading ' + file.name + '...';
       file.text()
         .then((text) => importFromText(text, send))
+        .then((outcome) => {
+          if (typeof outcome === 'string') return outcome;
+          renderImportMapping(mappingHost, outcome.table, sendMapped, showMapped);
+          return '';
+        })
         .catch((err) => 'Could not import: ' + err.message)
         .then((message) => {
           result.textContent = message;

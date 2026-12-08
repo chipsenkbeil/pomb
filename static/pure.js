@@ -246,59 +246,104 @@ function parseCsv(text) {
   return rows;
 }
 
-const IMPORT_HEADERS = Object.freeze({
-  Task: 'name',
-  Description: 'description',
-  Column: 'column',
-  Swimlane: 'swimlane',
-  Color: 'color',
-  Labels: 'labels',
-  'Due date': 'due_at',
-  'Estimate (h)': 'estimate_hours',
-  Points: 'points',
+const IMPORT_KEY = Object.freeze({
+  NAME: 'name',
+  DESCRIPTION: 'description',
+  COLUMN: 'column',
+  SWIMLANE: 'swimlane',
+  COLOR: 'color',
+  LABELS: 'labels',
+  DUE_AT: 'due_at',
+  ESTIMATE_HOURS: 'estimate_hours',
+  POINTS: 'points',
 });
+const IMPORT_IGNORED = '';
 
-function importRowsFromTable(table) {
+const IMPORT_FIELDS = Object.freeze([
+  { label: 'Name', key: IMPORT_KEY.NAME, header: 'Task' },
+  { label: 'Description', key: IMPORT_KEY.DESCRIPTION, header: 'Description' },
+  { label: 'Column', key: IMPORT_KEY.COLUMN, header: 'Column' },
+  { label: 'Swimlane', key: IMPORT_KEY.SWIMLANE, header: 'Swimlane' },
+  { label: 'Color', key: IMPORT_KEY.COLOR, header: 'Color' },
+  { label: 'Labels', key: IMPORT_KEY.LABELS, header: 'Labels' },
+  { label: 'Due date', key: IMPORT_KEY.DUE_AT, header: 'Due date' },
+  { label: 'Estimate (h)', key: IMPORT_KEY.ESTIMATE_HOURS, header: 'Estimate (h)' },
+  { label: 'Points', key: IMPORT_KEY.POINTS, header: 'Points' },
+]);
+
+const IMPORT_HEADERS = Object.freeze(Object.fromEntries(IMPORT_FIELDS.map((f) => [f.header, f.key])));
+
+const importColumns = (table) => {
   const header = table.length ? table[0].map((h) => h.trim()) : [];
-  const fields = [];
+  const columns = [];
   header.forEach((label, index) => {
     const field = Object.prototype.hasOwnProperty.call(IMPORT_HEADERS, label) ? IMPORT_HEADERS[label] : null;
-    if (field && !fields.some((f) => f.field === field)) fields.push({ field: field, index: index });
+    if (field && !columns.some((c) => c.field === field)) columns.push({ field: field, index: index });
   });
-  if (!fields.some((f) => f.field === 'name')) {
+  return columns;
+};
+
+const needsImportMapping = (table) => table.length > 1 && !importColumns(table).some((c) => c.field === IMPORT_KEY.NAME);
+
+const setImportField = (row, field, cell) => {
+  const raw = cell.trim();
+  if (field === IMPORT_KEY.NAME) {
+    row.name = raw;
+  } else if (field === IMPORT_KEY.DESCRIPTION) {
+    if (raw !== '') row.description = cell;
+  } else if (field === IMPORT_KEY.LABELS) {
+    const labels = raw.split(',').map((l) => l.trim()).filter((l) => l !== '');
+    if (labels.length) row.labels = labels;
+  } else if (field === IMPORT_KEY.ESTIMATE_HOURS || field === IMPORT_KEY.POINTS) {
+    const num = raw === '' ? NaN : Number(raw);
+    if (Number.isFinite(num)) row[field] = num;
+  } else if (field === IMPORT_KEY.DUE_AT) {
+    const due = raw.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) (AM|PM)(?: \(Done\))?$/);
+    if (due) {
+      const hour = (Number(due[2]) % 12) + (due[4] === 'PM' ? 12 : 0);
+      row.due_at = due[1] + ' ' + String(hour).padStart(2, '0') + ':' + due[3];
+    } else if (raw !== '') {
+      row.due_at = raw;
+    }
+  } else if (raw !== '') {
+    row[field] = raw;
+  }
+};
+
+function importRowsFromTable(table) {
+  const fields = importColumns(table);
+  if (!fields.some((f) => f.field === IMPORT_KEY.NAME)) {
     return { rows: [], error: 'This file has no Task column, so it is not a Pomb export.' };
   }
   if (table.length < 2) return { rows: [], error: 'This file has no tasks to import.' };
   const rows = table.slice(1).map((cells) => {
     const row = { name: '' };
-    fields.forEach((f) => {
-      const raw = (cells[f.index] || '').trim();
-      if (f.field === 'name') {
-        row.name = raw;
-      } else if (f.field === 'description') {
-        if (raw !== '') row.description = cells[f.index];
-      } else if (f.field === 'labels') {
-        const labels = raw.split(',').map((l) => l.trim()).filter((l) => l !== '');
-        if (labels.length) row.labels = labels;
-      } else if (f.field === 'estimate_hours' || f.field === 'points') {
-        const num = raw === '' ? NaN : Number(raw);
-        if (Number.isFinite(num)) row[f.field] = num;
-      } else if (f.field === 'due_at') {
-        const due = raw.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}) (AM|PM)(?: \(Done\))?$/);
-        if (due) {
-          const hour = (Number(due[2]) % 12) + (due[4] === 'PM' ? 12 : 0);
-          row.due_at = due[1] + ' ' + String(hour).padStart(2, '0') + ':' + due[3];
-        } else if (raw !== '') {
-          row.due_at = raw;
-        }
-      } else if (raw !== '') {
-        row[f.field] = raw;
-      }
-    });
+    fields.forEach((f) => setImportField(row, f.field, cells[f.index] || ''));
     return row;
   });
   return { rows: rows, error: '' };
 }
+
+const importHeaderKey = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const autoMatchHeaders = (headerRow) => {
+  const taken = new Set();
+  return headerRow.map((header) => {
+    const wanted = importHeaderKey(header);
+    const field = IMPORT_FIELDS.find((f) => importHeaderKey(f.label) === wanted);
+    if (!field || taken.has(field.key)) return IMPORT_IGNORED;
+    taken.add(field.key);
+    return field.key;
+  });
+};
+
+const rowsFromMapping = (table, mapping) => table.slice(1).map((cells) => {
+  const row = { name: '' };
+  mapping.forEach((key, index) => {
+    if (key !== IMPORT_IGNORED) setImportField(row, key, cells[index] || '');
+  });
+  return row;
+});
 
 const CARD_KIND = Object.freeze({ EPIC: 'epic' });
 const CARD_SUBMENU = Object.freeze({ MOVE: 'move', COLOR: 'color', EPIC: 'epic' });
@@ -837,5 +882,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, importRowsFromTable: importRowsFromTable };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping };
 }
