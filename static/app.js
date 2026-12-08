@@ -83,6 +83,45 @@
     return names.slice(accountPrefs.weekStart).concat(names.slice(0, accountPrefs.weekStart));
   }
 
+  const renderMonthGrid = (el, ym, isSelected, onNav, onPick) => {
+    const first = new Date(ym.y, ym.m, 1);
+    const lead = daysIntoWeek(first);
+    const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate();
+    const daysInPrev = new Date(ym.y, ym.m, 0).getDate();
+    const monthName = first.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    let html = '<div class="mt-cal-head"><button type="button" data-nav="-1" aria-label="Previous month">&lt;</button>' +
+      '<span>' + monthName + '</span><button type="button" data-nav="1" aria-label="Next month">&gt;</button></div>' +
+      '<div class="mt-cal-grid">';
+    weekdaysFromWeekStart(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']).forEach((name) => {
+      html += '<span class="mt-cal-dow">' + name + '</span>';
+    });
+    const cells = [];
+    for (let i = lead - 1; i >= 0; i--) cells.push({ d: daysInPrev - i, other: true, off: -1 });
+    for (let i = 1; i <= daysInMonth; i++) cells.push({ d: i, other: false, off: 0 });
+    const trail = (7 - (cells.length % 7)) % 7;
+    for (let i = 1; i <= trail; i++) cells.push({ d: i, other: true, off: 1 });
+    cells.forEach((c) => {
+      const day = new Date(ym.y, ym.m + c.off, c.d);
+      const iso = day.getFullYear() + '-' + String(day.getMonth() + 1).padStart(2, '0') + '-' +
+        String(day.getDate()).padStart(2, '0');
+      const cls = 'mt-cal-day' + (c.other ? ' other-month' : '') +
+        ((!c.other && isSelected(iso)) ? ' selected' : '');
+      html += '<button type="button" class="' + cls + '" data-date="' + iso + '">' + c.d + '</button>';
+    });
+    el.innerHTML = html + '</div>';
+    [-1, 1].forEach((dir) => {
+      el.querySelector('[data-nav="' + dir + '"]').addEventListener('click', () => {
+        const m = ym.m + dir;
+        ym.y += Math.floor(m / 12);
+        ym.m = ((m % 12) + 12) % 12;
+        onNav();
+      });
+    });
+    el.querySelectorAll('.mt-cal-day').forEach((btn) => {
+      btn.addEventListener('click', () => { onPick(btn.getAttribute('data-date'), ym); });
+    });
+  };
+
   LocalTime.use(accountPrefs);
   LocalTime.watch();
 
@@ -10661,7 +10700,6 @@
   })();
 
   var TimelineDialog = (function () {
-    var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     var taskId = null;
     var afterSave = null;
     var loaded = false;
@@ -10705,38 +10743,10 @@
     }
     function qs(id) { return document.getElementById(id); }
 
-    function renderCal(el, ym) {
-      var first = new Date(ym.y, ym.m, 1);
-      var lead = daysIntoWeek(first);
-      var daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate();
-      var daysInPrev = new Date(ym.y, ym.m, 0).getDate();
-      var monthName = first.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-      var html = '<div class="mt-cal-head"><button type="button" data-nav="-1" aria-label="Previous month">&lt;</button>' +
-        '<span>' + monthName + '</span><button type="button" data-nav="1" aria-label="Next month">&gt;</button></div>' +
-        '<div class="mt-cal-grid">';
-      weekdaysFromWeekStart(DOW).forEach(function (d) { html += '<span class="mt-cal-dow">' + d + '</span>'; });
-      var cells = [];
-      var i;
-      for (i = lead - 1; i >= 0; i--) cells.push({ d: daysInPrev - i, other: true, off: -1 });
-      for (i = 1; i <= daysInMonth; i++) cells.push({ d: i, other: false, off: 0 });
-      var trail = (7 - (cells.length % 7)) % 7;
-      for (i = 1; i <= trail; i++) cells.push({ d: i, other: true, off: 1 });
-      cells.forEach(function (c) {
-        var day = toISO(new Date(ym.y, ym.m + c.off, c.d));
-        var cls = 'mt-cal-day' + (c.other ? ' other-month' : '') +
-          ((!c.other && (day === startISO || day === endISO)) ? ' selected' : '');
-        html += '<button type="button" class="' + cls + '" data-date="' + day + '">' + c.d + '</button>';
-      });
-      el.innerHTML = html + '</div>';
-      el.querySelector('[data-nav="-1"]').addEventListener('click', function () { shift(ym, -1); renderBoth(); });
-      el.querySelector('[data-nav="1"]').addEventListener('click', function () { shift(ym, 1); renderBoth(); });
-      el.querySelectorAll('.mt-cal-day').forEach(function (btn) {
-        btn.addEventListener('click', function () { pickDay(btn.getAttribute('data-date')); });
-      });
-    }
     function renderBoth() {
-      renderCal(qs('tl-cal-left'), left);
-      renderCal(qs('tl-cal-right'), right);
+      const isSelected = (day) => day === startISO || day === endISO;
+      renderMonthGrid(qs('tl-cal-left'), left, isSelected, renderBoth, pickDay);
+      renderMonthGrid(qs('tl-cal-right'), right, isSelected, renderBoth, pickDay);
     }
     function syncFields() {
       qs('tl-start').value = startISO;
@@ -12352,7 +12362,6 @@
     // highlighted, and a green Done button. The chosen range is stored in the
     // hidden log-custom-from/to inputs that currentFilters() already reads.
     var CustomRange = (function () {
-      var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       var startISO = '', endISO = '';
       var active = 'start'; // which field a calendar day-click fills
       var left = { y: 0, m: 0 }, right = { y: 0, m: 0 };
@@ -12375,39 +12384,10 @@
         ym.y = y; ym.m = m;
       }
 
-      function renderCal(el, ym) {
-        var first = new Date(ym.y, ym.m, 1);
-        var lead = daysIntoWeek(first);
-        var daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate();
-        var daysInPrev = new Date(ym.y, ym.m, 0).getDate();
-        var monthName = first.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-        var html = '<div class="mt-cal-head"><button type="button" data-nav="-1" aria-label="Previous month">&lt;</button>' +
-          '<span>' + monthName + '</span><button type="button" data-nav="1" aria-label="Next month">&gt;</button></div>' +
-          '<div class="mt-cal-grid">';
-        weekdaysFromWeekStart(DOW).forEach(function (d) { html += '<span class="mt-cal-dow">' + d + '</span>'; });
-        var cells = [], i, d, t;
-        for (i = lead - 1; i >= 0; i--) cells.push({ d: daysInPrev - i, other: true, off: -1 });
-        for (d = 1; d <= daysInMonth; d++) cells.push({ d: d, other: false, off: 0 });
-        var trail = (7 - (cells.length % 7)) % 7;
-        for (t = 1; t <= trail; t++) cells.push({ d: t, other: true, off: 1 });
-        cells.forEach(function (c) {
-          var isoStr = toISO(new Date(ym.y, ym.m + c.off, c.d));
-          var cls = 'mt-cal-day' + (c.other ? ' other-month' : '') +
-            ((!c.other && (isoStr === startISO || isoStr === endISO)) ? ' selected' : '');
-          html += '<button type="button" class="' + cls + '" data-date="' + isoStr + '">' + c.d + '</button>';
-        });
-        html += '</div>';
-        el.innerHTML = html;
-        el.querySelector('[data-nav="-1"]').addEventListener('click', function () { shift(ym, -1); renderBoth(); });
-        el.querySelector('[data-nav="1"]').addEventListener('click', function () { shift(ym, 1); renderBoth(); });
-        el.querySelectorAll('.mt-cal-day').forEach(function (btn) {
-          btn.addEventListener('click', function () { pickDay(btn.getAttribute('data-date'), ym); });
-        });
-      }
-
       function renderBoth() {
-        renderCal(qs('log-custom-cal-left'), left);
-        renderCal(qs('log-custom-cal-right'), right);
+        const isSelected = (isoStr) => isoStr === startISO || isoStr === endISO;
+        renderMonthGrid(qs('log-custom-cal-left'), left, isSelected, renderBoth, pickDay);
+        renderMonthGrid(qs('log-custom-cal-right'), right, isSelected, renderBoth, pickDay);
       }
 
       function syncFields() {
