@@ -1079,6 +1079,205 @@ async fn board_widget_should_keep_a_filter_the_board_holds() {
     assert_eq!(shown.body["widgets"][0]["description"], longest);
 }
 
+fn column_display(description: &str, subtasks: &str) -> Value {
+    json!({
+        "description": description,
+        "labels": "show",
+        "subtasks": subtasks,
+        "due_dates": "overdue",
+    })
+}
+
+#[tokio::test]
+async fn board_widget_should_keep_a_display_its_columns_offer() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let lane = fx.lane(&board);
+    let picked = [columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+
+    // A new widget follows the board and holds no choice
+    assert_eq!(
+        made.body["display"],
+        json!({"mode": "board", "columns": {}})
+    );
+
+    // Keep a custom choice for a column of the widget
+    let custom = json!({
+        "mode": "custom",
+        "columns": {columns[0].as_str(): column_display("show", "next_3")},
+    });
+    let kept = fx
+        .send("PATCH", &uri, Some(json!({"display": custom})))
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.body["display"], custom);
+    let shown = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(shown.body["widgets"][0]["display"], custom);
+
+    // Drop the choice of a column an edit takes off the widget
+    let narrowed = fx
+        .send("PATCH", &uri, Some(json!({"column_ids": [columns[1]]})))
+        .await;
+    assert_eq!(narrowed.status, StatusCode::OK, "{}", narrowed.body);
+    assert_eq!(
+        narrowed.body["display"],
+        json!({"mode": "custom", "columns": {}})
+    );
+
+    // Check the choice against the columns of the same edit, so a new column takes its own
+    let both = json!({
+        "mode": "custom",
+        "columns": {columns[1].as_str(): column_display("hide", "unfinished")},
+    });
+    let moved = fx
+        .send(
+            "PATCH",
+            &uri,
+            Some(json!({"column_ids": [columns[1]], "display": both})),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["display"], both);
+
+    // Go back to the board's settings
+    let back = fx
+        .send(
+            "PATCH",
+            &uri,
+            Some(json!({"display": {"mode": "board", "columns": {}}})),
+        )
+        .await;
+    assert_eq!(back.status, StatusCode::OK, "{}", back.body);
+    assert_eq!(
+        back.body["display"],
+        json!({"mode": "board", "columns": {}})
+    );
+
+    // A rename leaves the display alone
+    let kept = fx.send("PATCH", &uri, Some(json!({"display": both}))).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let renamed = fx
+        .send("PATCH", &uri, Some(json!({"name": "Renamed"})))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(renamed.body["display"], both);
+
+    // The tile hands the display to the page's script
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let attribute = html_of(&page)
+        .split(r#"data-widget-display=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("display attribute");
+    let handed: serde_json::Value =
+        serde_json::from_str(&attribute.replace("&quot;", "\"")).expect("display json");
+    assert_eq!(handed, both);
+}
+
+#[tokio::test]
+async fn board_widget_should_refuse_a_display_it_cannot_show() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widgets = format!("/api/dashboards/{id}/widgets");
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let lane = fx.lane(&board);
+    let picked = [columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &widgets,
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
+    let shown = columns[0].as_str();
+
+    // Refuse a column the widget does not show, a choice the column settings lack and a choice
+    // given to the board's mode
+    let mut bad_description = column_display("show", "hide");
+    bad_description["description"] = json!("maybe");
+    let mut bad_labels = column_display("show", "hide");
+    bad_labels["labels"] = json!("");
+    let mut bad_due = column_display("show", "hide");
+    bad_due["due_dates"] = json!("next_week");
+    let refused = [
+        (
+            json!({"mode": "custom", "columns": {columns[1].as_str(): column_display("show", "hide")}}),
+            "A column is not shown by the widget",
+        ),
+        (
+            json!({"mode": "custom", "columns": {"no-such-column": column_display("show", "hide")}}),
+            "A column is not shown by the widget",
+        ),
+        (
+            json!({"mode": "custom", "columns": {shown: column_display("show", "next_6")}}),
+            "A choice is not one the column settings offer",
+        ),
+        (
+            json!({"mode": "custom", "columns": {shown: bad_description}}),
+            "A choice is not one the column settings offer",
+        ),
+        (
+            json!({"mode": "custom", "columns": {shown: bad_labels}}),
+            "A choice is not one the column settings offer",
+        ),
+        (
+            json!({"mode": "custom", "columns": {shown: bad_due}}),
+            "A choice is not one the column settings offer",
+        ),
+        (
+            json!({"mode": "board", "columns": {shown: column_display("show", "hide")}}),
+            "The board's settings take no choice for a column",
+        ),
+    ];
+    for (display, message) in refused {
+        let reply = fx
+            .send("PATCH", &uri, Some(json!({"display": display})))
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{display}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["message"], message, "{display}");
+    }
+
+    // Refuse a choice for a column the same edit takes off the widget
+    let dropped = fx
+        .send(
+            "PATCH",
+            &uri,
+            Some(json!({
+                "column_ids": [columns[1]],
+                "display": {"mode": "custom", "columns": {shown: column_display("show", "hide")}},
+            })),
+        )
+        .await;
+    assert_eq!(dropped.status, StatusCode::BAD_REQUEST, "{}", dropped.body);
+    assert_eq!(
+        dropped.body["message"],
+        "A column is not shown by the widget"
+    );
+
+    // The widget is as it was
+    let after = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
+    assert_eq!(after.body["widgets"][0], made.body);
+}
+
 #[tokio::test]
 async fn markdown_widget_should_refuse_board_fields_on_update() {
     let fx = Fixture::new();
@@ -1086,13 +1285,14 @@ async fn markdown_widget_should_refuse_board_fields_on_update() {
     let widget = made_widget(&fx, &id, "Text").await;
     let uri = format!("/api/dashboards/{id}/widgets/{widget}");
 
-    // Send a markdown widget a filter, a description, columns and a swimlane
+    // Send a markdown widget a filter, a description, columns, a swimlane and a display
     let before = fx.send("GET", &format!("/api/dashboards/{id}"), None).await;
     for body in [
         json!({"filter": {"label": "bug"}}),
         json!({"description": "About"}),
         json!({"column_ids": ["todo"]}),
         json!({"swimlane_id": "main"}),
+        json!({"display": {"mode": "board", "columns": {}}}),
     ] {
         let reply = fx.send("PATCH", &uri, Some(body.clone())).await;
         assert_eq!(
@@ -1103,7 +1303,7 @@ async fn markdown_widget_should_refuse_board_fields_on_update() {
         );
         assert_eq!(
             reply.body["message"],
-            "A description, columns, swimlane and filter apply to board widgets only",
+            "A description, columns, swimlane, filter and display apply to board widgets only",
             "{body}"
         );
     }

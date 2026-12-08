@@ -7,7 +7,7 @@ use super::{
     Bound, DASHBOARDS, DASHBOARDS_BY_ACCOUNT, Db, DbContext, DbResult, QuotaExceeded, mmap_get,
     mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
 };
-use crate::models::{DashboardRow, DashboardWidget, WidgetData, WidgetFilter};
+use crate::models::{DashboardRow, DashboardWidget, WidgetData, WidgetDisplay, WidgetFilter};
 
 /// Most dashboards one account may hold.
 pub const MAX_DASHBOARDS: usize = 50;
@@ -66,6 +66,8 @@ pub struct WidgetEdit {
     pub swimlane_id: Option<String>,
     /// The new filter, already checked, which a markdown widget ignores.
     pub filter: Option<WidgetFilter>,
+    /// The new display, already checked, which a markdown widget ignores.
+    pub display: Option<WidgetDisplay>,
 }
 
 /// Removes dashboard `id` and its index entry, inside an open write transaction, and returns
@@ -230,6 +232,11 @@ impl Db {
             if let Some(filter) = edit.filter {
                 board.filter = filter;
             }
+            if let Some(display) = edit.display {
+                board.display = display;
+            }
+            let shown = &board.column_ids;
+            board.display.columns.retain(|id, _| shown.contains(id));
         }
         let updated = widget.clone();
         txn_store_owned(&txn, DASHBOARDS, id, &row, OverQuota::Refuse)

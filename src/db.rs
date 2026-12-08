@@ -1347,7 +1347,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 123;
+pub const SCHEMA_VERSION: u64 = 124;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1477,6 +1477,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "54fea42d1edaa0614474ddd752aa9917038a43777a193e02b1588dd8ca819a6f",
     "192a42681a385d77e68a5ec30d01cd992122d2da77a88ac5e1739d893d1d64f8",
     "a43db864950b614d9e90ff00c69cb813394fdffcd13f6f8c6756442cb713a758",
+    "eac525e6afa3346a52a5b076ce246b15c0687992b61a85e092b239a480d03633",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -19695,11 +19696,12 @@ mod schema_fingerprint_tests {
     use super::*;
     use crate::models::{
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
-        BoardMemberRow, BoardRole, BoardWidgetData, BreakActivity, DashboardRow, DashboardWidget,
-        DiskLimits, FieldColumn, InviteRow, LimitGroup, NotificationRow, OutboxRow, OwnerHolder,
-        ParentToken, PruneSettings, PruneStatus, QuestionChoice, Quotas, RateLimits,
-        RegistrationMode, RepeatKind, RepeatWeekday, Responsible, SeatVerdict, SpentBookmark,
-        SubtaskTemplate, TimeFormat, TimerMode, WebhookEvent, WeekStart, WidgetData, WidgetFilter,
+        BoardMemberRow, BoardRole, BoardWidgetData, BreakActivity, ColumnDisplay, DashboardRow,
+        DashboardWidget, DiskLimits, DisplayMode, FieldColumn, InviteRow, LimitGroup,
+        NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings, PruneStatus,
+        QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind, RepeatWeekday,
+        Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode,
+        WebhookEvent, WeekStart, WidgetData, WidgetDisplay, WidgetFilter,
     };
     use crate::permissions::StandardKey;
 
@@ -20067,6 +20069,7 @@ mod schema_fingerprint_tests {
             shape::<BoardWidgetData>("BoardWidgetData"),
             shape::<BreakActivity>("BreakActivity"),
             shape::<ColorRow>("ColorRow"),
+            shape::<ColumnDisplay>("ColumnDisplay"),
             shape::<ColumnRow>("ColumnRow"),
             shape::<ColumnStage>("ColumnStage"),
             shape::<DashboardRow>("DashboardRow"),
@@ -20074,6 +20077,7 @@ mod schema_fingerprint_tests {
             shape::<StandardKey>("StandardKey"),
             shape::<DeviceAuthRow>("DeviceAuthRow"),
             shape::<DiskLimits>("DiskLimits"),
+            shape::<DisplayMode>("DisplayMode"),
             shape::<ExportTemplate>("ExportTemplate"),
             shape::<FieldColumn>("FieldColumn"),
             shape::<FieldDefRow>("FieldDefRow"),
@@ -20128,6 +20132,7 @@ mod schema_fingerprint_tests {
             shape::<WebhookEvent>("WebhookEvent"),
             shape::<WebhookRow>("WebhookRow"),
             shape::<WidgetData>("WidgetData"),
+            shape::<WidgetDisplay>("WidgetDisplay"),
             shape::<WidgetFilter>("WidgetFilter"),
         ];
 

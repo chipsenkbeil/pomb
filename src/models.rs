@@ -2658,11 +2658,83 @@ pub struct BoardWidgetData {
     /// The cards the widget keeps, every condition it sets at once.
     #[serde(default)]
     pub filter: WidgetFilter,
+    /// What the widget's cards show, from the board's column settings or from its own choices.
+    #[serde(default)]
+    pub display: WidgetDisplay,
 }
 
 impl BoardWidgetData {
     /// Most characters a board widget's description holds.
     pub const MAX_DESCRIPTION_CHARS: usize = 500;
+}
+
+/// Where a board widget takes what its cards show from.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    /// Each column's own settings on the board.
+    #[default]
+    Board,
+    /// The widget's own choice for each column that has one.
+    Custom,
+}
+
+/// What the cards of a board widget show.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WidgetDisplay {
+    /// Where the choices come from.
+    #[serde(default)]
+    pub mode: DisplayMode,
+    /// The widget's choice for each of its columns by column id, which `custom` mode reads and
+    /// which is empty in `board` mode. A column with no entry follows the board.
+    #[serde(default)]
+    pub columns: BTreeMap<String, ColumnDisplay>,
+}
+
+/// What the cards of one column show, as the column's settings dialog stores each choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ColumnDisplay {
+    /// `show` or `hide`.
+    #[serde(default)]
+    pub description: String,
+    /// `show` or `hide`.
+    #[serde(default)]
+    pub labels: String,
+    /// `hide`, `next_1` to `next_5`, `unfinished` or `show`.
+    #[serde(default)]
+    pub subtasks: String,
+    /// `overdue`, `active_7d` or `show`.
+    #[serde(default)]
+    pub due_dates: String,
+}
+
+impl ColumnDisplay {
+    /// The choices a column offers for its due dates.
+    pub const DUE_DATES: [&'static str; 3] = ["overdue", "active_7d", "show"];
+    /// Most unfinished subtasks a "next N" choice lists.
+    pub const MAX_NEXT: usize = 5;
+    /// The choices a column offers for its description and its labels.
+    pub const TOGGLES: [&'static str; 2] = ["show", "hide"];
+
+    /// Reads the N of a "next_N" subtasks choice, for N from 1 to [`Self::MAX_NEXT`].
+    #[must_use]
+    pub fn next_count(choice: &str) -> Option<usize> {
+        choice
+            .strip_prefix("next_")
+            .and_then(|n| n.parse().ok())
+            .filter(|n| (1..=Self::MAX_NEXT).contains(n))
+    }
+
+    /// Returns whether every choice is one the column's settings dialog offers.
+    #[must_use]
+    pub fn is_offered(&self) -> bool {
+        let subtasks = self.subtasks.as_str();
+        Self::TOGGLES.contains(&self.description.as_str())
+            && Self::TOGGLES.contains(&self.labels.as_str())
+            && (matches!(subtasks, "hide" | "unfinished" | "show")
+                || Self::next_count(subtasks).is_some())
+            && Self::DUE_DATES.contains(&self.due_dates.as_str())
+    }
 }
 
 /// The conditions a board widget's cards meet, which a card meets all of at once. A condition

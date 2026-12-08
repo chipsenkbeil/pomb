@@ -3953,20 +3953,13 @@ enum SubtaskDisplay {
 }
 
 impl SubtaskDisplay {
-    /// Most unfinished subtasks a "next N" display lists.
-    const MAX_NEXT: usize = 5;
-
     /// Reads a `prop_subtasks` value: "show", "unfinished", "next_N" with N from 1 to 5, or
     /// anything else for hidden.
     fn parse(value: &str) -> Self {
         match value {
             "show" => Self::All,
             "unfinished" => Self::Unfinished,
-            _ => value
-                .strip_prefix("next_")
-                .and_then(|n| n.parse().ok())
-                .filter(|n| (1..=Self::MAX_NEXT).contains(n))
-                .map_or(Self::Hide, Self::NextUnfinished),
+            _ => ColumnDisplay::next_count(value).map_or(Self::Hide, Self::NextUnfinished),
         }
     }
 }
@@ -3985,19 +3978,19 @@ impl TaskCardDisplay {
         let v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
         let get = |key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or("");
         let show = |key: &str| matches!(get(key), "show");
-        let due_mode = get("prop_due_dates");
+        let choices = column_display_of(raw);
         Self {
             content: CardContent {
-                description: show("prop_description"),
-                labels: show("prop_labels"),
-                subtasks: SubtaskDisplay::parse(get("prop_subtasks")),
+                description: choices.description == "show",
+                labels: choices.labels == "show",
+                subtasks: SubtaskDisplay::parse(&choices.subtasks),
             },
             dates: CardDates {
                 created: show("prop_created"),
                 added: show("prop_added"),
             },
             // The default (empty) is KanbanFlow's "Show active due in 7 days"
-            due_within_days: match due_mode {
+            due_within_days: match choices.due_dates.as_str() {
                 "show" => None,
                 "overdue" => Some(0),
                 _ => Some(7),
@@ -21621,6 +21614,26 @@ struct ExportColumnRef {
     former_names: Vec<String>,
     /// Whether a task that reaches the column is done.
     is_done: bool,
+    /// The column's task properties to display on the board, each choice empty when unset.
+    display: ColumnDisplay,
+}
+
+/// Reads the four `prop_*` choices of a column's `config_json`, for [`TaskCardDisplay`] and the
+/// export data alike, and leaves each choice empty when unset.
+fn column_display_of(raw: &str) -> ColumnDisplay {
+    let bag: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let get = |key: &str| {
+        bag.get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    ColumnDisplay {
+        description: get("prop_description"),
+        labels: get("prop_labels"),
+        subtasks: get("prop_subtasks"),
+        due_dates: get("prop_due_dates"),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -21661,6 +21674,7 @@ fn build_board_export_data(
                 name: c.name.clone(),
                 former_names: c.former_names.clone(),
                 is_done: c.is_done,
+                display: column_display_of(&c.config_json),
             })
             .collect(),
         swimlanes: swimlanes
@@ -27224,9 +27238,16 @@ struct WidgetView {
     description: String,
     /// The conditions the cards of a board widget meet, every field absent for a markdown widget.
     filter: WidgetFilter,
+    /// What the cards of a board widget show, the board's column settings by default.
+    display: WidgetDisplay,
 }
 
 impl WidgetView {
+    /// Returns the widget's display as the JSON the page reads, which the page's script parses.
+    fn display_json(&self) -> String {
+        serde_json::to_string(&self.display).unwrap_or_default()
+    }
+
     /// Returns whether the widget is a markdown widget, which the markdown dialog edits.
     fn is_markdown(&self) -> bool {
         matches!(self.kind, WidgetKind::Markdown)
@@ -27282,6 +27303,7 @@ impl From<DashboardWidget> for WidgetView {
             swimlane_id: None,
             description: String::new(),
             filter: WidgetFilter::default(),
+            display: WidgetDisplay::default(),
         };
         match widget.data {
             WidgetData::Markdown { text } => {
@@ -27295,6 +27317,7 @@ impl From<DashboardWidget> for WidgetView {
                 view.swimlane_id = Some(board.swimlane_id);
                 view.description = board.description;
                 view.filter = board.filter;
+                view.display = board.display;
             }
         }
         view
@@ -27353,6 +27376,9 @@ struct WidgetPatchInput {
     /// The conditions a board widget's cards meet, which replace the stored ones. A member is
     /// one of the board's or the word `unassigned`, and a color and a label are the board's.
     filter: Option<WidgetFilter>,
+    /// What the cards of a board widget show, which replaces the stored choice. `custom` mode
+    /// names only columns the widget shows, each with the choices its settings dialog offers.
+    display: Option<WidgetDisplay>,
 }
 
 /// The body of `PUT /api/dashboards/{id}/layout`.
@@ -27418,6 +27444,7 @@ fn submitted_board_widget(
         swimlane_id,
         description: String::new(),
         filter: WidgetFilter::default(),
+        display: WidgetDisplay::default(),
     })
 }
 
@@ -27503,6 +27530,29 @@ fn submitted_widget_filter(
         }
     }
     Ok(filter)
+}
+
+/// Reads the display of a board widget that shows `column_ids`. `board` mode holds no column,
+/// and `custom` mode names only columns the widget shows, each with choices its settings dialog
+/// offers. Each refusal answers 400.
+fn submitted_widget_display(
+    column_ids: &[String],
+    display: WidgetDisplay,
+) -> Result<WidgetDisplay, AppError> {
+    if display.mode == DisplayMode::Board && !display.columns.is_empty() {
+        return Err(AppError::bad_request(
+            "The board's settings take no choice for a column",
+        ));
+    }
+    if display.columns.keys().any(|id| !column_ids.contains(id)) {
+        return Err(AppError::bad_request("A column is not shown by the widget"));
+    }
+    if display.columns.values().any(|choice| !choice.is_offered()) {
+        return Err(AppError::bad_request(
+            "A choice is not one the column settings offer",
+        ));
+    }
+    Ok(display)
 }
 
 /// The body of `POST /api/dashboards` and `PATCH /api/dashboards/{id}`.
@@ -27716,7 +27766,7 @@ async fn add_dashboard_widget(
     request_body = WidgetPatchInput,
     responses(
         (status = 200, description = "The widget as stored", body = WidgetView),
-        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, text sent for a board widget, a description over 500 characters, no column or a blank swimlane, a column, swimlane, member, color or label that is not on the widget's board, or a description, columns, swimlane or filter sent for a markdown widget"),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, text sent for a board widget, a description over 500 characters, no column or a blank swimlane, a column, swimlane, member, color or label that is not on the widget's board, a display that gives the board's mode a column or names a column the widget does not show or a choice the column settings do not offer, or a description, columns, swimlane, filter or display sent for a markdown widget"),
         (status = 409, description = "`quota_exceeded`: the change grows the widget and the account has used its stored bytes"),
         (status = 404, description = "The account has no such dashboard, the dashboard no such widget, or the account no longer reaches the board a change names"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -27749,24 +27799,31 @@ async fn update_dashboard_widget(
     let board_fields = input.description.is_some()
         || input.column_ids.is_some()
         || input.swimlane_id.is_some()
-        || input.filter.is_some();
+        || input.filter.is_some()
+        || input.display.is_some();
     if board_fields && matches!(stored.data, WidgetData::Markdown { .. }) {
         return Err(AppError::bad_request(
-            "A description, columns, swimlane and filter apply to board widgets only",
+            "A description, columns, swimlane, filter and display apply to board widgets only",
         ));
     }
 
-    // Check the columns, swimlane and filter against the widget's board
-    let (column_ids, swimlane_id, filter) = match &stored.data {
+    // Check the columns, swimlane, filter and display against the widget's board
+    let (column_ids, swimlane_id, filter, display) = match &stored.data {
         WidgetData::Board(held) if board_fields => {
             let board = found(account.board(&held.board_id), "board not found")?;
             let board_id = board.row().id.as_str();
+            let column_ids = input
+                .column_ids
+                .as_deref()
+                .map(|ids| submitted_widget_columns(&account, board_id, ids))
+                .transpose()?;
+            let shown = column_ids.as_deref().unwrap_or(&held.column_ids);
+            let display = input
+                .display
+                .map(|display| submitted_widget_display(shown, display))
+                .transpose()?;
             (
-                input
-                    .column_ids
-                    .as_deref()
-                    .map(|ids| submitted_widget_columns(&account, board_id, ids))
-                    .transpose()?,
+                column_ids,
                 input
                     .swimlane_id
                     .as_deref()
@@ -27776,9 +27833,10 @@ async fn update_dashboard_widget(
                     .filter
                     .map(|filter| submitted_widget_filter(&account, &board, filter))
                     .transpose()?,
+                display,
             )
         }
-        _ => (None, None, None),
+        _ => (None, None, None, None),
     };
 
     // Check each field sent and store them together
@@ -27792,6 +27850,7 @@ async fn update_dashboard_widget(
         column_ids,
         swimlane_id,
         filter,
+        display,
         name: input
             .name
             .as_deref()
@@ -35678,11 +35737,11 @@ mod tests {
     use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS};
     use crate::models::{
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
-        AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnRow, EntryKind, FeedTask,
-        FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit, MAX_BOARD_FEEDS,
-        MAX_FIELD_KEY_LEN, MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule, RepeatWeekday,
-        SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow, TimeFormat, TimerMode,
-        UserRow, WebhookEvent, WebhookRow, WeekStart,
+        AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnDisplay, ColumnRow,
+        EntryKind, FeedTask, FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit,
+        MAX_BOARD_FEEDS, MAX_FIELD_KEY_LEN, MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule,
+        RepeatWeekday, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow,
+        TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart,
     };
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
 
@@ -38142,6 +38201,71 @@ mod tests {
         ] {
             assert!(v.get(key).is_some(), "missing key {key}");
         }
+    }
+
+    /// The export data carries the `prop_*` choices of each column, empty where a column sets none,
+    /// for the widget that follows the board's settings.
+    #[test]
+    fn build_board_export_data_should_carry_the_column_display() {
+        let board = BoardRow {
+            id: "b1".into(),
+            name: "Work".into(),
+            position: 0,
+            owner_id: "u1".into(),
+            config_json: "{}".into(),
+            report_bookmarks: Vec::new(),
+            export_templates: Vec::new(),
+            seats: Vec::new(),
+            limit_groups: Vec::new(),
+        };
+        let column = |id: &str, config_json: &str| ColumnRow {
+            id: id.into(),
+            board_id: "b1".into(),
+            name: id.into(),
+            position: 0,
+            wip_limit: None,
+            is_done: false,
+            description: String::new(),
+            collapsed: false,
+            config_json: config_json.into(),
+            former_names: Vec::new(),
+            watchers: Vec::new(),
+            stage: None,
+            clears_blockers: false,
+        };
+
+        // Build one column with every choice set and three with none
+        let columns = vec![
+            column(
+                "set",
+                r#"{"prop_description":"show","prop_labels":"hide","prop_subtasks":"next_2","prop_due_dates":"overdue","prop_created":"show"}"#,
+            ),
+            column("unset", "{}"),
+            column("odd", r#"{"prop_description":true,"prop_subtasks":3}"#),
+            column("broken", "not json"),
+        ];
+        let data = build_board_export_data(&board, &columns, &[], &[], &[], &[], vec![]);
+
+        // Read the set column's display
+        let shown = serde_json::to_value(&data.columns[0].display).unwrap();
+        assert_eq!(
+            shown,
+            serde_json::json!({
+                "description": "show",
+                "labels": "hide",
+                "subtasks": "next_2",
+                "due_dates": "overdue",
+            })
+        );
+
+        // Leave the unset columns empty
+        for unset in &data.columns[1..] {
+            assert_eq!(unset.display, ColumnDisplay::default(), "{}", unset.id);
+        }
+
+        // Carry the display through the serialized data
+        let v = serde_json::to_value(&data).unwrap();
+        assert_eq!(v["columns"][0]["display"]["subtasks"], "next_2");
     }
 
     /// The export data carries the background hex of a custom colour to paint its dot in reports.

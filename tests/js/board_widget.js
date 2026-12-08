@@ -46,6 +46,7 @@ const tile = {
     widgetMember: '',
     widgetColor: '',
     widgetLabel: '',
+    widgetDisplay: '{"mode":"board","columns":{}}',
   },
   querySelector: () => tileBody,
 };
@@ -83,13 +84,29 @@ const { check, finish } = require('./support/check.js');
 
 const data = {
   board: { id: 'b', main_swimlane_id: 'main' },
-  columns: [{ id: 'todo', name: 'To do' }, { id: 'doing', name: 'Doing' }, { id: 'done', name: 'Done' }],
+  columns: [
+    { id: 'todo', name: 'To do', display: { description: 'show', labels: 'show', subtasks: 'show', due_dates: 'overdue' } },
+    { id: 'doing', name: 'Doing', display: { description: 'hide', labels: 'hide', subtasks: 'unfinished', due_dates: 'show' } },
+    { id: 'done', name: 'Done', display: {} },
+  ],
   colors: [
     { id: 'red', bg: '#f00', border: '#a00', is_default: false },
     { id: 'blue', bg: '#00f', border: '#00a', is_default: true },
   ],
   tasks: [
-    { id: 't3', name: 'Third', column_id: 'todo', swimlane_id: 'main', position: 3, color_id: 'red', member_ids: ['u1'], labels: ['bug'] },
+    {
+      id: 't3',
+      name: 'Third',
+      column_id: 'todo',
+      swimlane_id: 'main',
+      position: 3,
+      color_id: 'red',
+      member_ids: ['u1'],
+      labels: ['bug'],
+      description: 'Ship',
+      subtasks: [{ name: 's1', done: true }, { name: 's2', done: false }],
+      due_at: '2020-01-02T12:00:00Z',
+    },
     { id: 't1', name: 'First', column_id: 'todo', swimlane_id: null, position: 1, color_id: 'ghost', member_ids: [], labels: [] },
     { id: 't2', name: 'Second', column_id: 'todo', swimlane_id: 'main', position: 2, color_id: null, member_ids: ['u2'], labels: ['bug', 'ui'] },
     { id: 'o1', name: 'Other lane', column_id: 'todo', swimlane_id: 'side', position: 0, color_id: 'red', member_ids: ['u1'], labels: ['ui'] },
@@ -164,6 +181,95 @@ check('edit_tab_filters_by_color_and_label (user, color and label all hold)',
 check('edit_tab_filters_by_color_and_label (a user that fails drops the card)',
   shown({ member: 'u1', color_id: 'blue', label: 'bug' }), [[], []]);
 
+const DAY = 86400000;
+const content = {
+  description: 'Write it',
+  labels: ['bug', 'ui'],
+  subtasks: [
+    { name: 'a', done: true },
+    { name: 'b', done: false },
+    { name: 'c', done: false },
+    { name: 'd', done: false },
+  ],
+};
+const dues = { old: '2020-01-02T12:00:00Z', soon: new Date(Date.now() + 3 * DAY).toISOString(), far: '2999-01-01T12:00:00Z' };
+const displayColumns = {
+  todo: { description: 'show', labels: 'show', subtasks: 'next_2', due_dates: 'overdue' },
+  doing: { description: 'hide', labels: 'hide', subtasks: 'unfinished', due_dates: 'show' },
+  done: {},
+  all: { description: 'show', labels: 'hide', subtasks: 'show', due_dates: 'active_7d' },
+  odd: { description: 'maybe', labels: '', subtasks: 'next_6', due_dates: 'whenever' },
+};
+const rich = {
+  board: { id: 'b', main_swimlane_id: 'main' },
+  colors: [],
+  columns: Object.entries(displayColumns).map(([id, display]) => ({ id, name: id, display })),
+  tasks: Object.keys(displayColumns).flatMap((column) => Object.entries(dues).map(([when, due], position) => ({
+    ...content,
+    id: `${column}-${when}`,
+    name: `${column} ${when}`,
+    column_id: column,
+    swimlane_id: 'main',
+    position,
+    due_at: due,
+  }))),
+};
+const parts = (card) => ({
+  description: card.description,
+  labels: card.labels,
+  subtasks: card.subtasks.map((subtask) => subtask.name),
+  due: card.due,
+});
+const richShown = (display) => Object.fromEntries(widgetColumns(rich,
+  { column_ids: Object.keys(displayColumns), swimlane_id: 'main', display })
+  .map((column) => [column.id, column.cards.map(parts)]));
+const dayOf = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
+const soon = dayOf(dues.soon);
+const unset = { description: '', labels: [], subtasks: [], due: '' };
+const week = [{ ...unset, due: 'Jan 02' }, { ...unset, due: soon }, unset];
+const onBoard = {
+  todo: [
+    { description: 'Write it', labels: ['bug', 'ui'], subtasks: ['b', 'c'], due: 'Jan 02' },
+    { description: 'Write it', labels: ['bug', 'ui'], subtasks: ['b', 'c'], due: '' },
+    { description: 'Write it', labels: ['bug', 'ui'], subtasks: ['b', 'c'], due: '' },
+  ],
+  doing: [
+    { description: '', labels: [], subtasks: ['b', 'c', 'd'], due: 'Jan 02' },
+    { description: '', labels: [], subtasks: ['b', 'c', 'd'], due: soon },
+    { description: '', labels: [], subtasks: ['b', 'c', 'd'], due: 'Jan 01' },
+  ],
+  done: week,
+  all: week.map((card) => ({ ...card, description: 'Write it', subtasks: ['a', 'b', 'c', 'd'] })),
+  odd: week,
+};
+
+check('task_display_follows_the_board_by_default (no display follows the board)', richShown(undefined), onBoard);
+check('task_display_follows_the_board_by_default (the board mode follows the board)',
+  richShown({ mode: 'board', columns: {} }), onBoard);
+check('task_display_follows_the_board_by_default (the board mode ignores a stray custom choice)',
+  richShown({ mode: 'board', columns: { todo: displayColumns.doing } }), onBoard);
+check('task_display_follows_the_board_by_default (custom mode with no choice follows the board)',
+  richShown({ mode: 'custom', columns: {} }), onBoard);
+
+const customTodo = { description: 'hide', labels: 'hide', subtasks: 'show', due_dates: 'show' };
+const everything = [
+  { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: 'Jan 02' },
+  { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: soon },
+  { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: 'Jan 01' },
+];
+const custom = richShown({ mode: 'custom', columns: { todo: customTodo } });
+check('custom_display_changes_only_that_column (the chosen column follows the choice)', custom.todo, everything);
+check('custom_display_changes_only_that_column (the other columns keep the board settings)',
+  { ...custom, todo: null }, { ...onBoard, todo: null });
+check('custom_display_changes_only_that_column (a choice for one column reaches no other)',
+  richShown({ mode: 'custom', columns: { done: customTodo } }), { ...onBoard, done: everything });
+check('custom_display_changes_only_that_column (two columns take their own choices)',
+  richShown({ mode: 'custom', columns: { todo: customTodo, doing: displayColumns.todo } }),
+  { ...onBoard, todo: everything, doing: onBoard.todo });
+check('custom_display_changes_only_that_column (a choice the board does not offer reads as unset)',
+  richShown({ mode: 'custom', columns: { todo: { description: 'show' } } }).todo[0],
+  { description: 'Write it', labels: [], subtasks: [], due: 'Jan 02' });
+
 const COLUMN = { field: 'column', message: 'You must select at least one column' };
 const SWIMLANE = { field: 'swimlane', message: 'You must select a swimlane' };
 const body = { board_id: 'b', column_ids: ['todo'], swimlane_id: 'main', name: 'Sprint', rows: 2, cols: 3 };
@@ -215,6 +321,12 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
     strip.children.map((column) => texts(column.children[1])), [['First', 'Second', 'Third'], []]);
   check('widget_cards_keep_the_board_colours (the tile paints the chips)',
     strip.children[0].children[1].children.map((chip) => chip.style.background), ['#00f', '#00f', '#f00']);
+  check('task_display_follows_the_board_by_default (the tile draws what the column shows)',
+    strip.children[0].children[1].children.map((chip) => texts(chip)),
+    [[], ['bug, ui'], ['Ship', 'bug', 's1', 's2', 'Jan 02']]);
+  check('task_display_follows_the_board_by_default (the tile marks a finished subtask)',
+    strip.children[0].children[1].children[2].children.map((extra) => extra.className),
+    ['dbw-card-extra dbw-card-description', 'dbw-card-extra', 'dbw-card-extra dbw-subtask-done', 'dbw-card-extra', 'dbw-card-extra']);
 
   calls.length = 0;
   node('widget-type-dialog').listeners.click(hit({ '[data-widget-kind="board"]': {} }));
@@ -271,6 +383,10 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
     widgetMember: 'u1',
     widgetColor: 'red',
     widgetLabel: 'bug',
+    widgetDisplay: JSON.stringify({
+      mode: 'custom',
+      columns: { todo: { description: 'show', labels: 'hide', subtasks: 'next_3', due_dates: 'overdue' } },
+    }),
   });
   const menu = { open: true };
   const item = {
@@ -283,23 +399,27 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
     [menu.open, node('bw-title').textContent, node('bw-pick').hidden, node('bw-name').value, node('bw-description').value,
       node('bw-rows').value, node('bw-cols').value],
     [false, 'Edit board widget', true, 'Sprint', 'Sprint cards', '2', '3']);
-  check('Edit shows the description field and the Filter tab',
-    [node('bw-description-field').hidden, node('bw-tab-filter').hidden], [false, false]);
-  const panelsHidden = () => ['general', 'swimlanes', 'columns', 'filter'].map((name) => node(`bw-panel-${name}`).hidden);
-  check('the dialog has General, Swimlanes, Columns and Filter tabs (General shows first)', panelsHidden(), [false, true, true, true]);
+  check('Edit shows the description field and the Filter and Task display tabs',
+    [node('bw-description-field').hidden, node('bw-tab-filter').hidden, node('bw-tab-display').hidden], [false, false, false]);
+  const tabs = ['general', 'swimlanes', 'columns', 'filter', 'display'];
+  const panelsHidden = () => tabs.map((name) => node(`bw-panel-${name}`).hidden);
+  check('the dialog has General, Swimlanes, Columns, Filter and Task display tabs (General shows first)',
+    panelsHidden(), [false, true, true, true, true]);
   const tabNames = [];
-  ['swimlanes', 'columns', 'filter', 'general'].forEach((name) => {
+  ['swimlanes', 'columns', 'filter', 'display', 'general'].forEach((name) => {
     node('bw-tabs').listeners.click(hit({ '[data-bw-tab]': { dataset: { bwTab: name } } }));
     tabNames.push([name, panelsHidden(), node(`bw-tab-${name}`).attrs['aria-selected']]);
   });
-  check('the dialog has General, Swimlanes, Columns and Filter tabs (each tab shows its own panel)', tabNames, [
-    ['swimlanes', [true, false, true, true], 'true'],
-    ['columns', [true, true, false, true], 'true'],
-    ['filter', [true, true, true, false], 'true'],
-    ['general', [false, true, true, true], 'true'],
+  check('the dialog has General, Swimlanes, Columns, Filter and Task display tabs (each tab shows its own panel)', tabNames, [
+    ['swimlanes', [true, false, true, true, true], 'true'],
+    ['columns', [true, true, false, true, true], 'true'],
+    ['filter', [true, true, true, false, true], 'true'],
+    ['display', [true, true, true, true, false], 'true'],
+    ['general', [false, true, true, true, true], 'true'],
   ]);
-  check('the dialog has General, Swimlanes, Columns and Filter tabs (the other tabs are not selected)',
-    ['swimlanes', 'columns', 'filter'].map((name) => node(`bw-tab-${name}`).attrs['aria-selected']), ['false', 'false', 'false']);
+  check('the dialog has General, Swimlanes, Columns, Filter and Task display tabs (the other tabs are not selected)',
+    ['swimlanes', 'columns', 'filter', 'display'].map((name) => node(`bw-tab-${name}`).attrs['aria-selected']),
+    ['false', 'false', 'false', 'false']);
   check('Edit checks the widget columns and picks its swimlane',
     [node('bw-columns').children.map((label) => label.children[0].checked), node('bw-swimlane').value],
     [[true, false, true], 'main']);
@@ -314,9 +434,48 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
     ['All labels', 'bug', 'ui', 'zeta'],
     ['u1', 'red', 'bug'],
   ]);
+  const rowChoices = () => node('bw-display-rows').children.map((row) => row.children.slice(1).map((label) => label.children[1].value));
+  check('Edit fills the Task display tab with the widget choice, then the board settings for the other columns', [
+    node('bw-display-mode').value,
+    node('bw-display-rows').hidden,
+    node('bw-display-rows').children.map((row) => row.children[0].textContent),
+    node('bw-display-rows').children.map((row) => row.hidden),
+    rowChoices(),
+  ], [
+    'custom',
+    false,
+    ['To do', 'Doing', 'Done'],
+    [false, true, false],
+    [['show', 'hide', 'next_3', 'overdue'], ['hide', 'hide', 'unfinished', 'show'], ['hide', 'hide', 'hide', 'active_7d']],
+  ]);
+  check('Edit offers description and labels as show or hide, and the subtasks and due dates the column dialog offers', [
+    node('bw-display-rows').children[0].children.slice(1).map((label) => label.children[0].textContent),
+    node('bw-display-rows').children[0].children.slice(1).map((label) => label.children[1].children.map((option) => option.value)),
+  ], [
+    ['Description', 'Labels', 'Subtasks', 'Due dates'],
+    [
+      ['show', 'hide'],
+      ['show', 'hide'],
+      ['hide', 'next_1', 'next_2', 'next_3', 'next_4', 'next_5', 'unfinished', 'show'],
+      ['overdue', 'active_7d', 'show'],
+    ],
+  ]);
+  node('bw-columns').children[1].children[0].checked = true;
+  node('bw-columns').listeners.change();
+  check('Task display shows a row for each picked column',
+    node('bw-display-rows').children.map((row) => row.hidden), [false, false, false]);
+  node('bw-columns').children[1].children[0].checked = false;
+  node('bw-columns').listeners.change();
+  node('bw-display-mode').value = 'board';
+  node('bw-display-mode').listeners.change();
+  check('Task display hides the rows for the board mode', node('bw-display-rows').hidden, true);
+  node('bw-display-mode').value = 'custom';
+  node('bw-display-mode').listeners.change();
+  check('Task display shows the rows for the custom mode', node('bw-display-rows').hidden, false);
+  node('bw-display-rows').children[2].children[1].children[1].value = 'show';
   node('bw-form').listeners.submit(event);
   await settle();
-  check('Edit saves the name, description, size, columns, swimlane and filter in one patch', [calls, reloads], [[{
+  check('Edit saves the name, description, size, columns, swimlane, filter and display in one patch', [calls, reloads], [[{
     url: '/api/dashboards/d%201/widgets/w1',
     method: 'PATCH',
     body: JSON.stringify({
@@ -327,6 +486,13 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       column_ids: ['todo', 'done'],
       swimlane_id: 'main',
       filter: { member: 'u1', color_id: 'red', label: 'bug' },
+      display: {
+        mode: 'custom',
+        columns: {
+          todo: { description: 'show', labels: 'hide', subtasks: 'next_3', due_dates: 'overdue' },
+          done: { description: 'show', labels: 'hide', subtasks: 'hide', due_dates: 'active_7d' },
+        },
+      },
     }),
   }], 2]);
 
@@ -351,7 +517,8 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   node('bw-swimlane').value = 'side';
   node('bw-form').listeners.submit(event);
   await settle();
-  check('Edit clears a filter whose select went back to All', JSON.parse(calls[0].body),
+  check('Edit clears a filter whose select went back to All, and sends the display of the picked columns only',
+    JSON.parse(calls[0].body),
     {
       name: 'Sprint',
       description: 'Sprint cards',
@@ -360,7 +527,17 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       column_ids: ['doing'],
       swimlane_id: 'side',
       filter: { member: null, color_id: null, label: null },
+      display: {
+        mode: 'custom',
+        columns: { doing: { description: 'hide', labels: 'hide', subtasks: 'unfinished', due_dates: 'show' } },
+      },
     });
+
+  calls.length = 0;
+  node('bw-display-mode').value = 'board';
+  node('bw-form').listeners.submit(event);
+  await settle();
+  check('Edit sends the board mode with no column choice', JSON.parse(calls[0].body).display, { mode: 'board', columns: {} });
 
   tile.dataset.widgetSwimlane = 'old';
   node('dashboard-grid').listeners.click(hit({ '.dashboard-tile-menu [data-dash-act]': item }));
@@ -372,8 +549,14 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
 
   node('widget-type-dialog').listeners.click(hit({ '[data-widget-kind="board"]': {} }));
   await settle();
-  check('the Add dialog hides the description and the Filter tab and shows the board picker',
-    [node('bw-title').textContent, node('bw-pick').hidden, node('bw-description-field').hidden, node('bw-tab-filter').hidden],
-    ['Add board widget', false, true, true]);
+  check('the Add dialog hides the description, the Filter and Task display tabs and shows the board picker',
+    [
+      node('bw-title').textContent,
+      node('bw-pick').hidden,
+      node('bw-description-field').hidden,
+      node('bw-tab-filter').hidden,
+      node('bw-tab-display').hidden,
+    ],
+    ['Add board widget', false, true, true, true]);
   finish();
 })();

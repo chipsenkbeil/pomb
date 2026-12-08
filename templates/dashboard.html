@@ -30,7 +30,7 @@
   <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
-    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-member="{{ widget.filter_member() }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}"{% endif %}>
+    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-member="{{ widget.filter_member() }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}" data-widget-display="{{ widget.display_json() }}"{% endif %}>
       <header class="dashboard-tile-head" data-dash-handle>
         <h2 class="dashboard-tile-name"{% if !widget.description.is_empty() %} title="{{ widget.description }}"{% endif %}>{{ widget.name }}</h2>
 {% if widget.is_markdown() %}
@@ -77,6 +77,7 @@
       <button type="button" class="tm-desc-tab" id="bw-tab-swimlanes" data-bw-tab="swimlanes" aria-selected="false">SWIMLANES</button>
       <button type="button" class="tm-desc-tab" id="bw-tab-columns" data-bw-tab="columns" aria-selected="false">COLUMNS</button>
       <button type="button" class="tm-desc-tab" id="bw-tab-filter" data-bw-tab="filter" aria-selected="false">FILTER</button>
+      <button type="button" class="tm-desc-tab" id="bw-tab-display" data-bw-tab="display" aria-selected="false">TASK DISPLAY</button>
     </div>
     <div id="bw-panel-general">
       <div id="bw-pick">
@@ -118,6 +119,15 @@
       <label class="dlg-field"><span>Label</span>
         <select id="bw-filter-label"><option value="">All labels</option></select>
       </label>
+    </div>
+    <div id="bw-panel-display" hidden>
+      <label class="dlg-field"><span>Task display</span>
+        <select id="bw-display-mode">
+          <option value="board">Use the board's settings</option>
+          <option value="custom">Custom settings</option>
+        </select>
+      </label>
+      <div id="bw-display-rows" hidden></div>
     </div>
     <div class="dlg-actions">
       <button type="button" class="btn" data-close-dialog>Cancel</button>

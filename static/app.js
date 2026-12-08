@@ -16880,9 +16880,64 @@
     const COLUMN_REQUIRED = 'You must select at least one column';
     const SWIMLANE_REQUIRED = 'You must select a swimlane';
     const FIELD = Object.freeze({ COLUMN: 'column', SWIMLANE: 'swimlane' });
-    const TAB = Object.freeze({ GENERAL: 'general', SWIMLANES: 'swimlanes', COLUMNS: 'columns', FILTER: 'filter' });
+    const TAB = Object.freeze({
+      GENERAL: 'general',
+      SWIMLANES: 'swimlanes',
+      COLUMNS: 'columns',
+      FILTER: 'filter',
+      DISPLAY: 'display',
+    });
     const TAB_OF = Object.freeze({ [FIELD.COLUMN]: TAB.COLUMNS, [FIELD.SWIMLANE]: TAB.SWIMLANES });
     const UNASSIGNED = 'unassigned';
+    const DAY_MS = 86400000;
+    const DISPLAY_MODE = Object.freeze({ BOARD: 'board', CUSTOM: 'custom' });
+    const DISPLAY_FIELD = Object.freeze({
+      DESCRIPTION: 'description',
+      LABELS: 'labels',
+      SUBTASKS: 'subtasks',
+      DUE_DATES: 'due_dates',
+    });
+    const CHOICE = Object.freeze({
+      SHOW: 'show',
+      HIDE: 'hide',
+      UNFINISHED: 'unfinished',
+      OVERDUE: 'overdue',
+      ACTIVE: 'active_7d',
+    });
+    const TOGGLES = [[CHOICE.SHOW, 'Show'], [CHOICE.HIDE, 'Hide']];
+    const DISPLAY_CHOICES = Object.freeze({
+      [DISPLAY_FIELD.DESCRIPTION]: TOGGLES,
+      [DISPLAY_FIELD.LABELS]: TOGGLES,
+      [DISPLAY_FIELD.SUBTASKS]: [
+        [CHOICE.HIDE, 'Hide'],
+        ['next_1', 'Show next unfinished'],
+        ['next_2', 'Show next 2 unfinished'],
+        ['next_3', 'Show next 3 unfinished'],
+        ['next_4', 'Show next 4 unfinished'],
+        ['next_5', 'Show next 5 unfinished'],
+        [CHOICE.UNFINISHED, 'Show all unfinished'],
+        [CHOICE.SHOW, 'Show all'],
+      ],
+      [DISPLAY_FIELD.DUE_DATES]: [
+        [CHOICE.OVERDUE, 'Show overdue'],
+        [CHOICE.ACTIVE, 'Show active due in 7 days'],
+        [CHOICE.SHOW, 'Show all'],
+      ],
+    });
+    const DISPLAY_TITLE = Object.freeze({
+      [DISPLAY_FIELD.DESCRIPTION]: 'Description',
+      [DISPLAY_FIELD.LABELS]: 'Labels',
+      [DISPLAY_FIELD.SUBTASKS]: 'Subtasks',
+      [DISPLAY_FIELD.DUE_DATES]: 'Due dates',
+    });
+    const UNSET_CHOICE = Object.freeze({
+      [DISPLAY_FIELD.DESCRIPTION]: CHOICE.HIDE,
+      [DISPLAY_FIELD.LABELS]: CHOICE.HIDE,
+      [DISPLAY_FIELD.SUBTASKS]: CHOICE.HIDE,
+      [DISPLAY_FIELD.DUE_DATES]: CHOICE.ACTIVE,
+    });
+    const DUE_WITHIN_DAYS = Object.freeze({ [CHOICE.OVERDUE]: 0, [CHOICE.ACTIVE]: 7 });
+    const NEXT_UNFINISHED = /^next_([1-5])$/;
     const ACT = Object.freeze({ EDIT: 'edit-board-widget' });
     const KIND = Object.freeze({ BOARD: 'board' });
     const KIND_SELECTOR = `[data-widget-kind="${KIND.BOARD}"]`;
@@ -16891,6 +16946,7 @@
     let initialized = false;
     let editing = '';
     let picked = '';
+    let displayRows = [];
     const loaded = new Map();
 
     const qs = (id) => document.getElementById(id);
@@ -16931,26 +16987,61 @@
       });
     };
 
+    const readChoice = (raw, field) => (
+      DISPLAY_CHOICES[field].some(([value]) => value === raw[field]) ? raw[field] : UNSET_CHOICE[field]
+    );
+
+    const cardDisplay = (column, display) => {
+      const custom = display && display.mode === DISPLAY_MODE.CUSTOM && display.columns;
+      const raw = (custom && custom[column.id]) || column.display || {};
+      return Object.fromEntries(Object.values(DISPLAY_FIELD).map((field) => [field, readChoice(raw, field)]));
+    };
+
+    const subtasksShown = (subtasks, choice) => {
+      const all = subtasks || [];
+      if (choice === CHOICE.SHOW) return all;
+      const unfinished = all.filter((subtask) => !subtask.done);
+      if (choice === CHOICE.UNFINISHED) return unfinished;
+      const next = NEXT_UNFINISHED.exec(choice);
+      return next ? unfinished.slice(0, Number(next[1])) : [];
+    };
+
+    const dueShown = (dueAt, choice, now) => {
+      const due = new Date(dueAt);
+      if (!dueAt || Number.isNaN(due.getTime())) return '';
+      const days = DUE_WITHIN_DAYS[choice];
+      if (days !== undefined && due.getTime() > now + days * DAY_MS) return '';
+      return due.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
+    };
+
     const widgetColumns = (data, config) => {
       const colors = palette(data.colors);
       const mainLane = data.board ? data.board.main_swimlane_id : null;
       const chosen = new Set(config.column_ids);
+      const now = Date.now();
       const shown = filterCards((data.tasks || []).map((task) => ({
         ...task,
         color_id: colors.byId.has(task.color_id) ? task.color_id : colors.fallbackId,
       })), config.filter);
-      return (data.columns || []).filter((column) => chosen.has(column.id)).map((column) => ({
-        id: column.id,
-        name: column.name,
-        cards: shown
-          .filter((task) => task.column_id === column.id && (task.swimlane_id || mainLane) === config.swimlane_id)
-          .sort(byPosition)
-          .map((task) => ({
-            id: task.id,
-            name: task.name,
-            color: colors.byId.get(task.color_id) || colors.fallback,
-          })),
-      }));
+      return (data.columns || []).filter((column) => chosen.has(column.id)).map((column) => {
+        const choice = cardDisplay(column, config.display);
+        return {
+          id: column.id,
+          name: column.name,
+          cards: shown
+            .filter((task) => task.column_id === column.id && (task.swimlane_id || mainLane) === config.swimlane_id)
+            .sort(byPosition)
+            .map((task) => ({
+              id: task.id,
+              name: task.name,
+              color: colors.byId.get(task.color_id) || colors.fallback,
+              description: choice[DISPLAY_FIELD.DESCRIPTION] === CHOICE.SHOW ? task.description || '' : '',
+              labels: choice[DISPLAY_FIELD.LABELS] === CHOICE.SHOW ? task.labels || [] : [],
+              subtasks: subtasksShown(task.subtasks, choice[DISPLAY_FIELD.SUBTASKS]),
+              due: dueShown(task.due_at, choice[DISPLAY_FIELD.DUE_DATES], now),
+            })),
+        };
+      });
     };
 
     const problems = (pick) => {
@@ -16986,6 +17077,7 @@
         column_ids: pick.column_ids,
         swimlane_id: pick.swimlane_id,
         filter: pick.filter,
+        display: pick.display,
       });
       return found;
     };
@@ -17006,20 +17098,28 @@
       return loaded.get(boardId);
     };
 
+    const cardNode = (card) => {
+      const chip = make('div', 'dbw-card', card.name);
+      chip.title = card.name;
+      if (card.color) {
+        chip.classList.add('dbw-card-colored');
+        chip.style.background = card.color.background;
+        chip.style.borderColor = card.color.border;
+      }
+      if (card.description) chip.append(make('div', 'dbw-card-extra dbw-card-description', card.description));
+      if (card.labels.length) chip.append(make('div', 'dbw-card-extra', card.labels.join(', ')));
+      card.subtasks.forEach((subtask) => {
+        chip.append(make('div', subtask.done ? 'dbw-card-extra dbw-subtask-done' : 'dbw-card-extra', subtask.name));
+      });
+      if (card.due) chip.append(make('div', 'dbw-card-extra', card.due));
+      return chip;
+    };
+
     const columnNode = (column) => {
       const node = make('section', 'dbw-column');
       node.append(make('h3', 'dbw-column-name', column.name));
       const list = make('div', 'dbw-cards');
-      column.cards.forEach((card) => {
-        const chip = make('div', 'dbw-card', card.name);
-        chip.title = card.name;
-        if (card.color) {
-          chip.classList.add('dbw-card-colored');
-          chip.style.background = card.color.background;
-          chip.style.borderColor = card.color.border;
-        }
-        list.append(chip);
-      });
+      column.cards.forEach((card) => list.append(cardNode(card)));
       node.append(list);
       return node;
     };
@@ -17034,6 +17134,7 @@
           color_id: tile.dataset.widgetColor,
           label: tile.dataset.widgetLabel,
         },
+        display: JSON.parse(tile.dataset.widgetDisplay),
       };
       return loadBoard(tile.dataset.widgetBoard).then((data) => {
         const strip = make('div', 'dbw-strip');
@@ -17059,7 +17160,8 @@
     };
 
     const options = (select, entries, placeholder) => {
-      select.replaceChildren(...[['', placeholder]].concat(entries).map(([value, text]) => {
+      const all = placeholder === undefined ? entries : [['', placeholder]].concat(entries);
+      select.replaceChildren(...all.map(([value, text]) => {
         const option = make('option', '', text);
         option.value = value;
         return option;
@@ -17079,10 +17181,56 @@
       qs('bw-filter-label').value = set.label;
     };
 
+    const checkedColumns = () => Array.from(qs('bw-columns').querySelectorAll('input:checked')).map((box) => box.value);
+
+    const syncDisplay = () => {
+      const held = new Set(checkedColumns());
+      displayRows.forEach((entry) => { entry.box.hidden = !held.has(entry.id); });
+      qs('bw-display-rows').hidden = qs('bw-display-mode').value !== DISPLAY_MODE.CUSTOM;
+    };
+
+    const displayRow = (column, choice) => {
+      const box = make('fieldset', 'dlg-fieldset');
+      box.append(make('legend', '', column.name));
+      const selects = {};
+      Object.values(DISPLAY_FIELD).forEach((field) => {
+        const label = make('label', 'dlg-field');
+        selects[field] = make('select');
+        options(selects[field], DISPLAY_CHOICES[field]);
+        selects[field].value = choice[field];
+        label.append(make('span', '', DISPLAY_TITLE[field]), selects[field]);
+        box.append(label);
+      });
+      return { id: column.id, box, selects };
+    };
+
+    const fillDisplay = (data, stored) => {
+      displayRows = (data.columns || []).map((column) => displayRow(column, cardDisplay(column, stored)));
+      qs('bw-display-rows').replaceChildren(...displayRows.map((entry) => entry.box));
+      qs('bw-display-mode').value = stored.mode;
+      syncDisplay();
+    };
+
+    const readDisplay = () => {
+      const mode = qs('bw-display-mode').value;
+      const columns = {};
+      if (mode === DISPLAY_MODE.CUSTOM) {
+        const held = new Set(checkedColumns());
+        displayRows.filter((entry) => held.has(entry.id)).forEach((entry) => {
+          columns[entry.id] = Object.fromEntries(
+            Object.entries(entry.selects).map(([field, select]) => [field, select.value]),
+          );
+        });
+      }
+      return { mode, columns };
+    };
+
     const fillPicker = (boardId, preset) => {
       picked = boardId;
       showProblems([]);
       showFailure('');
+      displayRows = [];
+      qs('bw-display-rows').replaceChildren();
       qs('bw-columns').replaceChildren();
       options(qs('bw-swimlane'), [], 'Select swimlane');
       if (!boardId) return Promise.resolve();
@@ -17106,6 +17254,7 @@
         if (!preset) return;
         qs('bw-swimlane').value = preset.swimlane_id;
         fillFilter(data, preset.filter);
+        fillDisplay(data, preset.display);
       }).catch(() => {
         if (picked === boardId) showFailure('Could not load the board');
       });
@@ -17113,7 +17262,7 @@
 
     const readPick = () => ({
       board_id: qs('bw-board').value,
-      column_ids: Array.from(qs('bw-columns').querySelectorAll('input:checked')).map((box) => box.value),
+      column_ids: checkedColumns(),
       swimlane_id: qs('bw-swimlane').value,
       name: qs('bw-name').value,
       description: qs('bw-description').value,
@@ -17124,6 +17273,7 @@
         color_id: qs('bw-filter-color').value || null,
         label: qs('bw-filter-label').value || null,
       },
+      display: readDisplay(),
     });
 
     const showTab = (tab) => {
@@ -17138,6 +17288,7 @@
       qs('bw-pick').hidden = Boolean(editing);
       qs('bw-description-field').hidden = !editing;
       qs('bw-tab-filter').hidden = !editing;
+      qs('bw-tab-display').hidden = !editing;
       showTab(TAB.GENERAL);
       showProblems([]);
       showFailure('');
@@ -17171,6 +17322,7 @@
         column_ids: dataset.widgetColumns.split(','),
         swimlane_id: dataset.widgetSwimlane,
         filter: { member: dataset.widgetMember, color_id: dataset.widgetColor, label: dataset.widgetLabel },
+        display: JSON.parse(dataset.widgetDisplay),
       });
     };
 
@@ -17227,6 +17379,8 @@
         });
       });
       qs('bw-board').addEventListener('change', (event) => fillPicker(event.target.value));
+      qs('bw-columns').addEventListener('change', syncDisplay);
+      qs('bw-display-mode').addEventListener('change', syncDisplay);
       qs('bw-tabs').addEventListener('click', (event) => {
         const tab = event.target.closest('[data-bw-tab]');
         if (tab) showTab(tab.dataset.bwTab);

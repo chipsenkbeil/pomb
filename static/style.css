@@ -10866,6 +10866,9 @@ body.dark .dashboard-tile-head { background: #333333; border-color: #555555; }
 .dbw-cards { display: flex; flex-direction: column; gap: 6px; }
 .dbw-card { padding: 4px 8px; border: 1px solid var(--divider); border-radius: 4px; background: var(--surface-white); color: var(--ink); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .dbw-card-colored { color: var(--text-dark); }
+.dbw-card-extra { margin-top: 2px; font-size: 12px; line-height: 16px; opacity: 0.8; }
+.dbw-card-description { white-space: pre-wrap; }
+.dbw-subtask-done { text-decoration: line-through; }
 body.dark .dbw-column { background: #333333; border-color: #555555; }
 body.dark .dbw-card { background: #2b2b2b; border-color: #555555; }
 body.dark .dbw-card-colored { color: #222222; }
