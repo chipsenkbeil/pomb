@@ -46,6 +46,7 @@ check('export_headers_map_to_the_import_fields',
       swimlane: 'Main',
       color: 'Red',
       labels: ['a', 'b'],
+      members: 'sam',
       due_at: '2026-12-01 09:30',
       estimate_hours: 1.5,
       points: 3,
@@ -95,6 +96,28 @@ check('export_headers_ignore_unknown_columns_and_unrelated_case',
 check('export_headers_ignore_object_prototype_names',
   importRowsFromTable([['constructor', 'Task'], ['x', 'Real']]),
   { rows: [{ name: 'Real' }], error: '' });
+
+check('pomb_export_carries_members_responsible_and_subtasks',
+  importRowsFromTable([
+    ['Task', 'Members', 'Responsible', 'Subtasks'],
+    ['Ship it', 'sam, alex', 'alex', '[X] Write\n[  ] Review\n[  ] Deploy'],
+  ]),
+  {
+    rows: [{
+      name: 'Ship it',
+      members: 'sam, alex',
+      responsible: 'alex',
+      subtasks: '[X] Write\n[  ] Review\n[  ] Deploy',
+    }],
+    error: '',
+  });
+check('a_blank_members_cell_sends_no_members',
+  importRowsFromTable([
+    ['Task', 'Members', 'Responsible', 'Subtasks'],
+    ['Blank', '', '  ', ''],
+    ['Short'],
+  ]),
+  { rows: [{ name: 'Blank' }, { name: 'Short' }], error: '' });
 
 const refused = (message) => ({ rows: [], error: message });
 check('a_file_without_a_task_column_is_refused',

@@ -285,16 +285,17 @@ const IMPORT_FIELDS = Object.freeze([
   { label: 'Swimlane', key: IMPORT_KEY.SWIMLANE, header: 'Swimlane' },
   { label: 'Description', key: IMPORT_KEY.DESCRIPTION, header: 'Description' },
   { label: 'Color', key: IMPORT_KEY.COLOR, header: 'Color' },
-  { label: 'Members', key: IMPORT_KEY.MEMBERS },
+  { label: 'Members', key: IMPORT_KEY.MEMBERS, header: 'Members' },
   { label: 'Time estimate (hours)', key: IMPORT_KEY.ESTIMATE_HOURS, header: 'Estimate (h)' },
-  { label: 'Subtasks', key: IMPORT_KEY.SUBTASKS },
+  { label: 'Subtasks', key: IMPORT_KEY.SUBTASKS, header: 'Subtasks' },
   { label: 'Labels', key: IMPORT_KEY.LABELS, header: 'Labels' },
   { label: 'Due dates', key: IMPORT_KEY.DUE_AT, header: 'Due date' },
   { label: 'Points', key: IMPORT_KEY.POINTS, header: 'Points' },
 ]);
 
-const IMPORT_HEADERS = Object.freeze(Object.fromEntries(
-  IMPORT_FIELDS.filter((f) => f.header).map((f) => [f.header, f.key]),
+const IMPORT_HEADERS = Object.freeze(Object.assign(
+  Object.fromEntries(IMPORT_FIELDS.filter((f) => f.header).map((f) => [f.header, f.key])),
+  { Responsible: 'responsible' },
 ));
 
 const importColumns = (table) => {
