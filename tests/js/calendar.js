@@ -11,7 +11,7 @@ function element(id) {
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     setAttribute() {}, querySelectorAll: () => [],
     closest: () => null, focus() {}, remove() {},
-    appendChild() {},
+    added: [], appendChild(child) { this.added.push(child); },
   };
   return elements[id];
 }
@@ -20,6 +20,10 @@ const window = { setTimeout: () => 0, clearTimeout() {}, location: { origin: 'ht
 const settingsSaves = [];
 let saveStatus = 200;
 let boardData = { board: { name: 'One' }, tasks: [], columns: [], swimlanes: [], colors: [], users: [] };
+let boardsData = {};
+let feedCreate = null;
+const exportRequests = [];
+const saveBlob = () => {};
 function fetch(url, opts) {
   if (opts && opts.method === 'PUT') {
     settingsSaves.push(JSON.parse(opts.body));
@@ -28,15 +32,23 @@ function fetch(url, opts) {
   if (opts && opts.method === 'DELETE') {
     return Promise.resolve({ ok: false, status: 403, json: () => Promise.resolve({ message: 'Not yours.' }) });
   }
+  if (opts && opts.method === 'POST' && url.indexOf('/calendar-feeds') > -1) {
+    return Promise.resolve(feedCreate);
+  }
   if (url.indexOf('/calendar-feeds') > -1) {
     return Promise.resolve({
       ok: true,
       json: () => Promise.resolve({ feeds: [{ id: 'f1', label: 'Phone', path: '/api/calendar-feed/t.ics' }] }),
     });
   }
+  if (url.indexOf('/api/calendar-export') === 0) {
+    exportRequests.push(url);
+    return Promise.resolve({ ok: true, blob: () => Promise.resolve({}) });
+  }
+  const board = /^\/api\/boards\/([^/]+)\/export-data$/.exec(url);
   return Promise.resolve({
     ok: true,
-    json: () => Promise.resolve(boardData),
+    json: () => Promise.resolve((board && boardsData[board[1]]) || boardData),
   });
 }
 const fetchJson = (url) => fetch(url, {}).then((res) => res.json());
@@ -65,59 +77,12 @@ const { check, finish } = require('./support/check.js');
 function moved(from, to) {
   return { kind: 'moved', detail: 'Moved from ' + from + ' to ' + to, created_at: '2026-10-01T00:00:00Z' };
 }
-check('chip line shows the column the task moved from and to',
-  CalendarPage.moveLine({ history: [moved('Backlog', 'Done')] }, 'Done'), 'Backlog → Done');
-check('chip line uses the latest move',
-  CalendarPage.moveLine({ history: [moved('Backlog', 'Doing'), moved('Doing', 'Done')] }, 'Done'),
-  'Doing → Done');
-check('chip line keeps the from column when it holds " to "',
-  CalendarPage.moveLine({ history: [moved('Back to work', 'Done')] }, 'Done'), 'Back to work → Done');
-check('chip line ignores the dropped fields note',
-  CalendarPage.moveLine({ history: [{ kind: 'moved', detail: 'Moved from A to B; dropped fields: {"x":" to y"}' }] }, 'B'),
-  'A → B');
-check('chip line is the column alone for a task that never moved',
-  CalendarPage.moveLine({ history: [{ kind: 'created', detail: 'Task created in Backlog' }] }, 'Backlog'),
-  'Backlog');
 function task(id, extra) {
   var t = { id: id, name: id, due_at: '2026-10-07T12:00:00', member_ids: [], labels: [], color_id: '', swimlane_id: '' };
   Object.keys(extra || {}).forEach(function (k) { t[k] = extra[k]; });
   return t;
 }
 function headers(html) { return (html.match(/role="columnheader">(\w+)</g) || []).map(function (h) { return h.replace(/^.*>(\w+)<$/, '$1'); }); }
-
-var merged = CalendarPage.mergeBoards([
-  { data: { board: { name: 'One' }, tasks: [task('a')], columns: [{ id: 'c1' }], swimlanes: [], colors: [{ id: 'k1' }], users: [{ id: 'u1' }] } },
-  { data: { board: { name: 'Two' }, tasks: [task('b')], columns: [{ id: 'c2' }], swimlanes: [{ id: 's2' }], colors: [], users: [{ id: 'u1' }, { id: 'u2' }] } },
-]);
-check('boards merge into one dataset naming each task\'s board',
-  [merged.tasks.map(function (t) { return t.id + '@' + t.board_name; }),
-    merged.columns.length, merged.swimlanes.length, merged.colors.length,
-    merged.users.map(function (u) { return u.id; })],
-  [['a@One', 'b@Two'], 2, 1, 1, ['u1', 'u2']]);
-
-const lanes = CalendarPage.mergeBoards([
-  { data: { board: { name: 'One' }, tasks: [task('live', { swimlane_id: 'l1' }), task('frozen', { swimlane_id: 'l2' })], columns: [], swimlanes: [{ id: 'l1', archived: false }, { id: 'l2', archived: true }], colors: [], users: [] } },
-]);
-check('the calendar leaves out cards in archived lanes', lanes.tasks.map((t) => t.id), ['live']);
-const mainArchived = CalendarPage.mergeBoards([
-  { data: { board: { name: 'One', main_swimlane_id: 'l2' }, tasks: [task('live', { swimlane_id: 'l1' }), task('loose', { swimlane_id: null })], columns: [], swimlanes: [{ id: 'l1', archived: false }, { id: 'l2', archived: true }], colors: [], users: [] } },
-]);
-check('the calendar resolves a card with no lane to the main lane', mainArchived.tasks.map((t) => t.id), ['live']);
-const epics = CalendarPage.mergeBoards([
-  { data: { board: { name: 'One' }, tasks: [task('plain'), task('umbrella', { kind: 'epic' })], columns: [], swimlanes: [], colors: [], users: [] } },
-]);
-check('the calendar leaves epics out of the merged tasks', epics.tasks.map((t) => t.id), ['plain']);
-
-check('the export link names the boards, format, range and type',
-  CalendarPage.exportUrl(['b1', 'b2'], { format: 'csv', from: '2026-10-01', to: '2026-10-31', type: 'subtask' }),
-  '/api/calendar-export?boards=b1%2Cb2&format=csv&from=2026-10-01&to=2026-10-31&type=subtask');
-check('the export link defaults to Excel and all due dates',
-  CalendarPage.exportUrl(['b1'], {}), '/api/calendar-export?boards=b1&format=xlsx&type=all');
-
-var row = CalendarPage.feedRowHtml({ id: 'f1', label: 'Phone', path: '/api/calendar-feed/t.ics' }, 'https://x.test');
-check('a feed row shows its label, URL and a delete button',
-  [row.indexOf('Phone') > -1, row.indexOf('https://x.test/api/calendar-feed/t.ics') > -1,
-    row.indexOf('data-feed-delete') > -1, row.indexOf('data-feed-id="f1"') > -1], [true, true, true, true]);
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const fire = (id, props) => {
@@ -331,15 +296,115 @@ const chipChecks = async () => {
     [html.indexOf('data-task-id="t9"') > -1, html.indexOf('role="button"') > -1], [true, true]);
 };
 
-const refusalChecks = async () => {
-  const message = (res) => CalendarPage.feedRefusal(res).then(() => 'resolved', (err) => err.message);
-  check('a refused feed request shows the body message',
-    await message({ status: 403, json: () => Promise.resolve({ message: 'Not yours.' }) }), 'Not yours.');
-  check('a refusal with no readable body shows the HTTP status',
-    await message({ status: 500, json: () => Promise.reject(new Error('bad json')) }), 'HTTP 500');
+const chipRows = (html) => {
+  const chip = /data-task-id="([^"]*)" style="background:([^;]*);[^>]*>.*?cal-chip-sub">([^<]*)</g;
+  return [...html.matchAll(chip)].map((m) => ({ id: m[1], background: m[2], sub: m[3] }));
+};
+const optionTexts = (id) => element(id).added.map((option) => option.textContent);
+const openBoards = async (data, ids) => {
+  boardsData = data;
+  CalendarPage.open('b1');
+  await flush();
+  ['calendar-user-filter', 'calendar-color-filter', 'calendar-swimlane-filter'].forEach((id) => { element(id).added = []; });
+  element('calendar-boards-list').querySelectorAll = () => ids.map((value) => ({ checked: true, value }));
+  element('calendar-boards-list').listeners.change.forEach((fn) => fn());
+  await flush();
+  boardsData = {};
+  return view();
+};
+
+const moveChecks = async () => {
+  const columns = [{ id: 'c-done', name: 'Done' }, { id: 'c-b', name: 'B' }, { id: 'c-backlog', name: 'Backlog' }];
+  const { html } = await openCalendar([
+    task('first', { column_id: 'c-done', history: [moved('Backlog', 'Done')] }),
+    task('latest', { column_id: 'c-done', history: [moved('Backlog', 'Doing'), moved('Doing', 'Done')] }),
+    task('holds-to', { column_id: 'c-done', history: [moved('Back to work', 'Done')] }),
+    task('dropped', { column_id: 'c-b', history: [{ kind: 'moved', detail: 'Moved from A to B; dropped fields: {"x":" to y"}' }] }),
+    task('never', { column_id: 'c-backlog', history: [{ kind: 'created', detail: 'Task created in Backlog' }] }),
+  ], { columns });
+  const subs = chipRows(html).map((row) => row.id + ': ' + row.sub);
+  check('calendar_chip_should_show_the_column_move: a chip shows the column the task moved from and to',
+    subs[0], 'first: Backlog → Done');
+  check('calendar_chip_should_show_the_column_move: a chip uses the latest move', subs[1], 'latest: Doing → Done');
+  check('calendar_chip_should_show_the_column_move: a chip keeps the from column when it holds " to "',
+    subs[2], 'holds-to: Back to work → Done');
+  check('calendar_chip_should_show_the_column_move: a chip ignores the dropped fields note', subs[3], 'dropped: A → B');
+  check('calendar_chip_should_show_the_column_move: a chip is the column alone for a task that never moved',
+    subs[4], 'never: Backlog');
+  check('calendar_chip_should_show_the_column_move: every task has one chip', subs.length, 5);
+};
+
+const mergeChecks = async () => {
+  const merged = await openBoards({
+    b1: {
+      board: { name: 'One' }, tasks: [task('a', { column_id: 'c1', color_id: 'k1', member_ids: ['u1'] })],
+      columns: [{ id: 'c1', name: 'Todo' }], swimlanes: [], colors: [{ id: 'k1', value: '#111111', label: 'Ink' }],
+      users: [{ id: 'u1', username: 'ann' }],
+    },
+    b2: {
+      board: { name: 'Two' }, tasks: [task('b', { column_id: 'c2', swimlane_id: 's2', member_ids: ['u1', 'u2'] })],
+      columns: [{ id: 'c2', name: 'Doing' }], swimlanes: [{ id: 's2', name: 'Side', archived: false }], colors: [],
+      users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
+    },
+  }, ['b1', 'b2']);
+  check('calendar_boards_should_merge_into_one_grid: the grid holds each board\'s task, named for its board',
+    chipRows(merged.html), [
+      { id: 'a', background: '#111111', sub: 'One · Todo' },
+      { id: 'b', background: '#e5e7eb', sub: 'Two · Doing' },
+    ]);
+  check('calendar_boards_should_merge_into_one_grid: the filters list the merged users, colors and lanes',
+    [optionTexts('calendar-user-filter'), optionTexts('calendar-color-filter'), optionTexts('calendar-swimlane-filter')],
+    [['ann', 'bob'], ['Ink'], ['Side']]);
+  const lanes = [{ id: 'l1', archived: false }, { id: 'l2', archived: true }];
+  check('calendar_boards_should_merge_into_one_grid: the grid leaves out cards in archived lanes',
+    chipIds((await openCalendar([task('live', { swimlane_id: 'l1' }), task('frozen', { swimlane_id: 'l2' })], { swimlanes: lanes })).html),
+    ['live']);
+  check('calendar_boards_should_merge_into_one_grid: a card with no lane resolves to the main lane',
+    chipIds((await openCalendar([task('live', { swimlane_id: 'l1' }), task('loose', { swimlane_id: null })],
+      { board: { name: 'One', main_swimlane_id: 'l2' }, swimlanes: lanes })).html),
+    ['live']);
+  check('calendar_boards_should_merge_into_one_grid: the grid leaves epics out',
+    chipIds((await openCalendar([task('plain'), task('umbrella', { kind: 'epic' })])).html), ['plain']);
+};
+
+const exportChecks = async () => {
+  const requested = async (values) => {
+    ['format', 'from', 'to', 'type'].forEach((key) => { element('calendar-export-' + key).value = values[key] || ''; });
+    exportRequests.length = 0;
+    element('calendar-export-run').listeners.click.forEach((fn) => fn());
+    await flush();
+    return exportRequests.slice();
+  };
+  await openBoards({}, ['b1', 'b2']);
+  check('calendar_export_should_name_boards_format_and_range: the request names the boards, format, range and type',
+    await requested({ format: 'csv', from: '2026-10-01', to: '2026-10-31', type: 'subtask' }),
+    ['/api/calendar-export?boards=b1%2Cb2&format=csv&from=2026-10-01&to=2026-10-31&type=subtask']);
+  await openCalendar([]);
+  check('calendar_export_should_name_boards_format_and_range: the request defaults to Excel and all due dates',
+    await requested({}), ['/api/calendar-export?boards=b1&format=xlsx&type=all']);
+};
+
+const feedChecks = async () => {
   await openCalendar([]);
   element('calendar-feed-toggle').listeners.click.forEach((fn) => fn({ stopPropagation() {} }));
   await flush();
+  const row = element('calendar-feed-list').innerHTML;
+  check('calendar_feed_row_should_show_label_url_and_delete: a feed row shows its label, URL and a delete button',
+    [row.indexOf('Phone') > -1, row.indexOf('https://x.test/api/calendar-feed/t.ics') > -1,
+      row.indexOf('data-feed-delete') > -1, row.indexOf('data-feed-id="f1"') > -1], [true, true, true, true]);
+  const created = async (response) => {
+    feedCreate = response;
+    element('calendar-feed-label').value = 'Tablet';
+    element('calendar-feed-generate').listeners.click.forEach((fn) => fn());
+    await flush();
+    return element('calendar-feed-status').textContent;
+  };
+  check('a refused feed request shows the body message',
+    await created({ ok: false, status: 403, json: () => Promise.resolve({ message: 'Not yours.' }) }),
+    'Could not create the feed: Not yours.');
+  check('a refusal with no readable body shows the HTTP status',
+    await created({ ok: false, status: 500, json: () => Promise.reject(new Error('bad json')) }),
+    'Could not create the feed: HTTP 500');
   const target = { closest: (sel) => (sel === '[data-feed-id]' ? { getAttribute: () => 'f1' } : sel === '[data-feed-delete]' ? {} : null) };
   element('calendar-feed-list').listeners.click.forEach((fn) => fn({ target }));
   await flush();
@@ -348,7 +413,7 @@ const refusalChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(gridChecks).then(chipChecks).then(refusalChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(gridChecks).then(chipChecks).then(moveChecks).then(mergeChecks).then(exportChecks).then(feedChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

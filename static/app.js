@@ -18163,7 +18163,6 @@
 
     function mergeBoards(parts) {
       var out = { tasks: [], columns: [], swimlanes: [], colors: [], users: [] };
-      var seenUsers = {};
       parts.forEach(function (p) {
         var name = (p.data.board && p.data.board.name) || p.name || '';
         const archivedLanes = new Set((p.data.swimlanes || []).filter((lane) => lane.archived).map((lane) => lane.id));
@@ -18177,11 +18176,7 @@
         out.columns = out.columns.concat(p.data.columns || []);
         out.swimlanes = out.swimlanes.concat(p.data.swimlanes || []);
         out.colors = out.colors.concat(p.data.colors || []);
-        (p.data.users || []).forEach(function (u) {
-          if (seenUsers[u.id]) return;
-          seenUsers[u.id] = true;
-          out.users.push(u);
-        });
+        out.users = out.users.concat(p.data.users || []);
       });
       return out;
     }
@@ -18591,14 +18586,7 @@
       loadData();
     }
 
-    return {
-      open: open,
-      moveLine: moveLine,
-      mergeBoards: mergeBoards,
-      exportUrl: exportUrl,
-      feedRefusal: feedRefusal,
-      feedRowHtml: feedRowHtml,
-    };
+    return { open: open };
   })();
 
   // Monte Carlo forecasting report page — predicts when N tasks will
