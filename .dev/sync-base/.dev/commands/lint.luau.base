@@ -188,23 +188,31 @@ local function split_params(inner: string): { string }
 end
 
 local function opts_name_problems(lines: { string }): { string }
+    local SIGNATURE_LOOKAHEAD_LINES = 30
     local problems: { string } = {}
     for number, line in ipairs(lines) do
         if not line:find("^%s*%-%-") and line:find("%f[%w_]function[%w_.:%s<>,]*%(") then
             local joined = line
             local next_number = number + 1
-            local last = math.min(#lines, number + 30)
+            local last = math.min(#lines, number + SIGNATURE_LOOKAHEAD_LINES)
             while not joined:find("%f[%w_]function[%w_.:%s<>,]*%b()") and next_number <= last do
                 joined ..= " " .. lines[next_number]
                 next_number += 1
             end
-            for signature in joined:gmatch("%f[%w_]function[%w_.:%s<>,]*(%b())") do
+            local init = 1
+            while true do
+                local start, finish, signature =
+                    joined:find("%f[%w_]function[%w_.:%s<>,]*(%b())", init)
+                if not start or not finish or not signature or start > #line then
+                    break
+                end
                 for _, param in ipairs(split_params(signature:sub(2, -2))) do
                     if param:find("^%s*o%s*$") or param:find("^%s*o%s*:") then
                         problems[#problems + 1] =
                             `{number}: a parameter named o, name an options table opts`
                     end
                 end
+                init = finish + 1
             end
         end
     end
