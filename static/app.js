@@ -2231,6 +2231,7 @@
     });
     document.getElementById('est-add').addEventListener('click', doAddEstimate);
     initRelationDialog();
+    initImportDialog();
     initRelationPick();
     // a click outside the estimate popover closes it.
     document.getElementById('estimate-dialog').addEventListener('click', function (e) {
@@ -4246,6 +4247,82 @@
       if (e.target === e.currentTarget) e.currentTarget.hidden = true;
     });
   }
+
+  const importSummary = (result) => {
+    const lines = ['Created ' + result.created + (result.created === 1 ? ' task' : ' tasks')];
+    result.skipped.forEach((skip) => {
+      lines.push('Row ' + skip.row + ': ' + skip.reason);
+    });
+    return lines.join('\n');
+  };
+
+  const importFromText = (text, send) => {
+    const parsed = importRowsFromTable(parseCsv(text));
+    if (parsed.error) return Promise.resolve(parsed.error);
+    return send(parsed.rows).then(importSummary);
+  };
+
+  const openImportDialog = () => {
+    const overlay = document.getElementById('import-dialog');
+    if (!overlay) return;
+    document.getElementById('import-result').textContent = '';
+    overlay.hidden = false;
+  };
+
+  const initImportDialog = () => {
+    const overlay = document.getElementById('import-dialog');
+    if (!overlay) return;
+    const zone = document.getElementById('import-drop');
+    const input = document.getElementById('import-file');
+    const result = document.getElementById('import-result');
+    let busy = false;
+    let created = 0;
+
+    const send = (rows) => api('/api/boards/' + encodeURIComponent(boardId()) + '/import', 'POST', { rows: rows })
+      .then((res) => {
+        if (!res.ok) return res.text().then((text) => { throw new Error(errorMessage(text)); });
+        return res.json();
+      })
+      .then((body) => {
+        created = body.created;
+        return body;
+      });
+
+    const take = (file) => {
+      if (!file || busy) return;
+      busy = true;
+      result.textContent = 'Reading ' + file.name + '...';
+      file.text()
+        .then((text) => importFromText(text, send))
+        .catch((err) => 'Could not import: ' + err.message)
+        .then((message) => {
+          result.textContent = message;
+          busy = false;
+        });
+    };
+
+    document.getElementById('import-choose').addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      take(input.files[0]);
+      input.value = '';
+    });
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      zone.classList.add('import-drop--over');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('import-drop--over'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('import-drop--over');
+      take(e.dataTransfer.files[0]);
+    });
+    overlay.addEventListener('click', (e) => {
+      const closing = e.target === overlay || e.target.closest('[data-close-dialog]');
+      if (!closing) return;
+      overlay.hidden = true;
+      if (created > 0) window.location.reload();
+    });
+  };
 
   function openTimeLogView() {
     var id = modalTaskId();
@@ -19574,6 +19651,9 @@
           break;
         case 'archive':
           window.location.href = '/api/boards/' + encodeURIComponent(boardId()) + '/archive';
+          break;
+        case 'import':
+          openImportDialog();
           break;
         case 'recycle':
           this.openBin();

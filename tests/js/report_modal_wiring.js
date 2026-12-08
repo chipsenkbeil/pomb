@@ -25,6 +25,7 @@ function doMoveTask() {}
 function doCopyTask() {}
 function doAddEstimate() {}
 function initRelationDialog() { relationInits++; }
+const initImportDialog = () => {};
 const initRelationPick = () => {};
 
 var taskDialogsInitialized = false;

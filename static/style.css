@@ -9131,6 +9131,20 @@ body.dark .task-modal .tm-child-done .tm-child-column {
 #relation-dialog .rel-results { max-height: 220px; overflow-y: auto; }
 #relation-dialog #rel-select-board { margin-bottom: 0.5rem; }
 
+#import-dialog .import-dlg { width: 360px; padding: 0.6rem 0.75rem; }
+#import-dialog .import-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1.25rem 0.75rem;
+  border: 2px dashed var(--muted);
+  border-radius: 6px;
+  text-align: center;
+}
+#import-dialog .import-drop--over { border-color: var(--accent); }
+#import-dialog .import-result { margin-top: 0.5rem; max-height: 220px; overflow-y: auto; white-space: pre-line; }
+
 .relation-pick-banner {
   position: fixed;
   top: 39px;

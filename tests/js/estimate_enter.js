@@ -10,6 +10,7 @@ const doAddEstimate = () => { adds++; };
 const doMoveTask = () => {};
 const doCopyTask = () => {};
 const initRelationDialog = () => {};
+const initImportDialog = () => {};
 const initRelationPick = () => {};
 let taskDialogsInitialized = false;
 
