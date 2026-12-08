@@ -18427,11 +18427,7 @@
 
     return {
       open: open,
-      weekdayNames: weekdayNames,
-      gridRange: gridRange,
-      dayLabel: dayLabel,
       moveLine: moveLine,
-      dayCellHtml: dayCellHtml,
       mergeBoards: mergeBoards,
       exportUrl: exportUrl,
       feedRefusal: feedRefusal,

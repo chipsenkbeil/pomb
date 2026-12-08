@@ -62,37 +62,6 @@ Date = class extends RealDate {
 };
 
 const { check, finish } = require('./support/check.js');
-function ymd(d) { return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
-
-check('headers start on Sunday by default',
-  CalendarPage.weekdayNames(0), ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
-check('headers rotate for a Monday start',
-  CalendarPage.weekdayNames(1), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
-
-var sun = CalendarPage.gridRange(2026, 9, 0);
-check('October 2026 grid from Sunday', [ymd(sun.start), ymd(sun.end)], ['2026-9-27', '2026-10-31']);
-var mon = CalendarPage.gridRange(2026, 9, 1);
-check('October 2026 grid from Monday', [ymd(mon.start), ymd(mon.end)], ['2026-9-28', '2026-11-1']);
-check('grid spans whole weeks',
-  [(sun.end - sun.start) / 86400000 % 7, (mon.end - mon.start) / 86400000 % 7].map(Math.round), [6, 6]);
-
-check('the first of a month names the month',
-  [CalendarPage.dayLabel(new Date(2026, 10, 1)), CalendarPage.dayLabel(new Date(2026, 9, 1)),
-    CalendarPage.dayLabel(new Date(2026, 9, 14))], ['November 1', 'October 1', '14']);
-
-var today = new Date(2026, 9, 14);
-var todayHtml = CalendarPage.dayCellHtml(today, 9, '2026-10-14', '');
-check('today carries the cal-today class and the Today label',
-  [todayHtml.indexOf('cal-today') > -1, todayHtml.indexOf('>Today<') > -1], [true, true]);
-var plain = CalendarPage.dayCellHtml(new Date(2026, 9, 15), 9, '2026-10-14', '');
-check('other days have neither',
-  [plain.indexOf('cal-today') > -1, plain.indexOf('Today') > -1], [false, false]);
-var outside = CalendarPage.dayCellHtml(new Date(2026, 10, 1), 9, '2026-10-14', '');
-check('outside days are marked and name the month',
-  [outside.indexOf('cal-outside') > -1, outside.indexOf('November 1') > -1], [true, true]);
-var inside = CalendarPage.dayCellHtml(new Date(2026, 9, 15), 9, '2026-10-14', '');
-check('inside days are not marked outside', inside.indexOf('cal-outside') > -1, false);
-
 function moved(from, to) {
   return { kind: 'moved', detail: 'Moved from ' + from + ' to ' + to, created_at: '2026-10-01T00:00:00Z' };
 }
@@ -321,6 +290,41 @@ const weekdayChecks = async () => {
   await changeFirstDay('0');
 };
 
+const dayCells = (html) => {
+  const cell = /<div class="(cal-day[^"]*)" role="gridcell"><div class="cal-daynum">(<span class="cal-today-label">Today<\/span>)?<span class="cal-daynum-text">([^<]*)<\/span>/g;
+  return [...html.matchAll(cell)].map((m) => ({ classes: m[1].split(' ').slice(1), todayLabel: Boolean(m[2]), text: m[3] }));
+};
+const indexesWhere = (days, test) => days.flatMap((day, i) => (test(day) ? [i] : []));
+
+const gridChecks = async () => {
+  await changeFirstDay('0');
+  const sunday = (await openCalendar([])).html;
+  await changeFirstDay('1');
+  const monday = view().html;
+  const sundayDays = dayCells(sunday);
+  const mondayDays = dayCells(monday);
+  const ends = (days) => [days.length, days[0].text, days[days.length - 1].text];
+  check('calendar_grid_should_span_whole_weeks: a Sunday start runs from 27 September to 31 October',
+    [headers(sunday), ends(sundayDays)], [['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], [35, '27', '31']]);
+  check('calendar_grid_should_span_whole_weeks: a Monday start runs from 28 September to 1 November',
+    [headers(monday), ends(mondayDays)], [['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], [35, '28', 'November 1']]);
+  const named = (days) => days.filter((day) => !/^\d+$/.test(day.text)).map((day) => day.text);
+  check('calendar_day_should_name_the_month_on_the_first: only the first of a month names it',
+    [named(sundayDays), named(mondayDays)], [['October 1'], ['October 1', 'November 1']]);
+  check('calendar_day_should_name_the_month_on_the_first: other days show the day number',
+    [sundayDays[17].text, mondayDays[16].text], ['14', '14']);
+  const marks = (days) => [
+    indexesWhere(days, (day) => day.classes.includes('cal-today')),
+    indexesWhere(days, (day) => day.todayLabel),
+    indexesWhere(days, (day) => day.classes.includes('cal-outside')),
+  ];
+  check('calendar_day_should_mark_today_and_outside_days: a Sunday start marks the 14th and the days of September',
+    marks(sundayDays), [[17], [17], [0, 1, 2, 3]]);
+  check('calendar_day_should_mark_today_and_outside_days: a Monday start marks the 14th and the days of September and November',
+    marks(mondayDays), [[16], [16], [0, 1, 2, 34]]);
+  await changeFirstDay('0');
+};
+
 const chipChecks = async () => {
   const { html } = await openCalendar([{ id: 't9', name: 'Pay', due_at: '2026-10-07T12:00:00', color_id: '', column_id: '' }]);
   check('calendar_chip_should_carry_its_task_id: a chip carries its task id and button role',
@@ -344,7 +348,7 @@ const refusalChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(chipChecks).then(refusalChecks).then(() => {
+filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(gridChecks).then(chipChecks).then(refusalChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {
