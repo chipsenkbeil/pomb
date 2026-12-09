@@ -28081,6 +28081,10 @@ struct BoardSettingsTemplate {
     tokens: Vec<ApiTokenListItem>,
     /// The board's inbound addresses, for the Add task from email tab.
     inbound: Vec<InboundListItem>,
+    /// The labels the Task settings dialog of an inbound address offers.
+    inbound_labels: Vec<String>,
+    /// The id of the account, the one member an inbound address may name.
+    own_member_id: String,
     /// The member new tasks start with: `none`, `creator` or a user id.
     default_member: String,
     /// What the Default member row shows.
@@ -28172,6 +28176,16 @@ struct InboundListItem {
     prefix: String,
     /// The name of its column.
     column: String,
+    /// The id of the preset color, or empty for the board default.
+    color_id: String,
+    /// The id of the preset member, or empty for the board's default members.
+    member_id: String,
+    /// The preset labels as a JSON array.
+    labels: String,
+    /// The preset subtask names as a JSON array.
+    subtasks: String,
+    /// Whether a task made from mail names its sender.
+    add_sender: bool,
 }
 
 /// Returns the rows the Add task from email tab lists for board `board_id`.
@@ -28192,6 +28206,11 @@ fn inbound_list(
             id: address.id,
             name: address.name,
             prefix: address.prefix,
+            color_id: address.color_id.unwrap_or_default(),
+            member_id: address.member_id.unwrap_or_default(),
+            labels: serde_json::to_string(&address.labels).unwrap_or_default(),
+            subtasks: serde_json::to_string(&address.subtasks).unwrap_or_default(),
+            add_sender: address.add_sender,
         })
         .collect())
 }
@@ -28609,6 +28628,11 @@ fn board_settings_context(
     } else {
         Vec::new()
     };
+    let inbound_labels = if tab == "email" {
+        db.board_labels(board_id).map_err(AppError::from)?
+    } else {
+        Vec::new()
+    };
     let users = db.list_users().map_err(AppError::from)?;
     let members = member_details(&profile, users);
     let default_member = board.default_member();
@@ -28631,6 +28655,8 @@ fn board_settings_context(
         webhook_form: WebhookFormView::default(),
         tokens,
         inbound,
+        inbound_labels,
+        own_member_id: db.account_id().as_str().to_string(),
         default_member_responsible: board.default_member_responsible(),
         default_member: default_member.as_wire().to_string(),
         default_member_label,

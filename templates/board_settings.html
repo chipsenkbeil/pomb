@@ -673,11 +673,12 @@
           <thead><tr><th>Name</th><th>Prefix</th><th>Column</th><th></th></tr></thead>
           <tbody>
             {% for a in inbound %}
-            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}">
+            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}" data-color-id="{{ a.color_id }}" data-member-id="{{ a.member_id }}" data-labels="{{ a.labels }}" data-subtasks="{{ a.subtasks }}" data-add-sender="{{ a.add_sender }}">
               <td class="ib-name">{{ a.name }}</td>
               <td class="ib-prefix">{% if a.prefix.is_empty() %}<span class="settings-hint">none</span>{% else %}<code>{{ a.prefix }}</code>{% endif %}</td>
               <td class="ib-column">{{ a.column }}</td>
               <td class="color-cell-actions">
+                <button type="button" class="kf-btn ib-settings">Task settings</button>
                 <button type="button" class="kf-btn ib-rotate">Rotate</button>
                 <button type="button" class="kf-btn ib-delete">Delete</button>
               </td>
@@ -815,6 +816,47 @@
     <div class="dlg-actions">
       <button type="button" class="btn" id="ib-address-copy">Copy</button>
       <button type="button" class="btn btn-primary" data-close-dialog>Done</button>
+    </div>
+  </div>
+</div>
+<div id="ib-settings-overlay" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Task settings">
+    <div class="dlg-title">Task settings
+      <button type="button" class="timer-popup-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <p class="settings-hint">A task made from mail to <strong id="ib-settings-name"></strong> starts with these settings.</p>
+    <label class="dlg-field"><span>Color</span>
+      <select id="ib-settings-color">
+        <option value="">None (board default)</option>
+        {% for c in colors %}
+        <option value="{{ c.id }}">{{ c.display_label() }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="dlg-field"><span>Responsible member</span>
+      <select id="ib-settings-member">
+        <option value="">None</option>
+        {% for m in members %}
+        {% if m.id == own_member_id %}
+        <option value="{{ m.id }}">{{ m.display_name }}</option>
+        {% endif %}
+        {% endfor %}
+      </select>
+    </label>
+    <label class="dlg-field"><span>Labels</span>
+      <select id="ib-settings-labels" multiple size="4">
+        {% for label in inbound_labels %}
+        <option value="{{ label }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="dlg-field"><span>Subtasks</span>
+      <textarea id="ib-settings-subtasks" rows="4" placeholder="One per line"></textarea>
+    </label>
+    <label class="check-label"><input type="checkbox" id="ib-settings-sender"> Add the sender address to the description</label>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="button" class="btn btn-primary" id="ib-settings-save">Save</button>
     </div>
   </div>
 </div>

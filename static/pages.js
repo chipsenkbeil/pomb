@@ -3555,6 +3555,13 @@
     const copy = document.getElementById('ib-address-copy');
     const deleteOverlay = document.getElementById('ib-delete-overlay');
     let deleteId = null;
+    const settingsOverlay = document.getElementById('ib-settings-overlay');
+    const settingsColor = document.getElementById('ib-settings-color');
+    const settingsMember = document.getElementById('ib-settings-member');
+    const settingsLabels = document.getElementById('ib-settings-labels');
+    const settingsSubtasks = document.getElementById('ib-settings-subtasks');
+    const settingsSender = document.getElementById('ib-settings-sender');
+    let settingsId = null;
     copy.addEventListener('click', () => {
       value.select();
       if (!navigator.clipboard) return;
@@ -3597,6 +3604,39 @@
         deleteOverlay.hidden = false;
         document.getElementById('ib-delete-ok').focus();
       });
+      row.querySelector('.ib-settings').addEventListener('click', () => {
+        settingsId = id;
+        document.getElementById('ib-settings-name').textContent = row.dataset.name;
+        settingsColor.value = row.dataset.colorId;
+        if (settingsColor.selectedIndex < 0) settingsColor.value = '';
+        settingsMember.value = row.dataset.memberId;
+        if (settingsMember.selectedIndex < 0) settingsMember.value = '';
+        const labels = JSON.parse(row.dataset.labels);
+        settingsLabels.querySelectorAll('option[data-stored]').forEach((option) => option.remove());
+        labels.filter((label) => ![...settingsLabels.options].some((option) => option.value === label)).forEach((label) => {
+          const option = new Option(label, label);
+          option.dataset.stored = '';
+          settingsLabels.add(option);
+        });
+        [...settingsLabels.options].forEach((option) => { option.selected = labels.includes(option.value); });
+        settingsSubtasks.value = JSON.parse(row.dataset.subtasks).join('\n');
+        settingsSender.checked = row.dataset.addSender === 'true';
+        settingsOverlay.hidden = false;
+        settingsColor.focus();
+      });
+    });
+    document.getElementById('ib-settings-save').addEventListener('click', () => {
+      settingsOverlay.hidden = true;
+      errorBox.hidden = true;
+      webhookRequest('PATCH', `/api/inbound-addresses/${encodeURIComponent(settingsId)}`, {
+        color_id: settingsColor.value || null,
+        member_id: settingsMember.value || null,
+        labels: [...settingsLabels.selectedOptions].map((option) => option.value),
+        subtasks: settingsSubtasks.value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line),
+        add_sender: settingsSender.checked,
+      })
+        .then(() => { window.location.reload(); })
+        .catch(fail);
     });
     document.getElementById('ib-delete-ok').addEventListener('click', () => {
       deleteOverlay.hidden = true;

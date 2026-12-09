@@ -726,6 +726,7 @@ struct Browser {
     _dir: tempfile::TempDir,
     app: axum::Router,
     db: Db,
+    owner: AccountId,
     board: String,
     column: String,
 }
@@ -745,6 +746,7 @@ impl Browser {
             _dir: dir,
             app: router(state),
             db,
+            owner,
             board,
             column,
         }
@@ -787,6 +789,80 @@ async fn settings_tab_should_show_the_empty_state_and_not_the_unsupported_notice
     let html = page.body.as_str().expect("html");
     assert!(!html.contains("does not support creating tasks by email"));
     assert!(html.contains("id=\"ib-empty\""));
+    assert!(html.contains("No inbound addresses yet."));
+    assert!(!html.contains("class=\"inbound-row\""));
+}
+
+#[tokio::test]
+async fn settings_tab_should_offer_the_task_settings_of_each_address() {
+    let fx = Browser::new();
+    let stranger = fx.db.create_user("guest").expect("second user");
+
+    // Store one address with every preset and one with none
+    let mut seed = Db::new_task_row(&fx.column, None, "Seed", 1, None);
+    seed.labels = vec!["mail".to_string(), "triage".to_string()];
+    fx.db
+        .insert_task(seed, NewTaskPlacement::Bottom)
+        .expect("seed");
+    let color = fx.db.list_colors(&fx.board).expect("colors")[0].clone();
+    fx.db
+        .create_inbound(NewInbound {
+            board_id: fx.board.clone(),
+            name: "Plain".to_string(),
+            prefix: String::new(),
+            column_id: fx.column.clone(),
+        })
+        .expect("address");
+    let issued = fx
+        .db
+        .create_inbound(NewInbound {
+            board_id: fx.board.clone(),
+            name: "Support".to_string(),
+            prefix: String::new(),
+            column_id: fx.column.clone(),
+        })
+        .expect("address");
+    fx.db
+        .set_inbound_presets(
+            &issued.row.id,
+            InboundPresets {
+                color_id: Some(color.id.clone()),
+                member_id: Some(fx.owner.as_str().to_string()),
+                labels: vec!["triage".to_string(), "gone".to_string()],
+                subtasks: vec!["Reply".to_string(), "Tom & Jerry".to_string()],
+                add_sender: true,
+            },
+        )
+        .expect("store")
+        .expect("address");
+
+    // Open the settings page
+    let page = fx.page().await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = page.body.as_str().expect("html");
+
+    // The rows carry their presets, escaped, and each has a button that opens the dialog
+    assert_eq!(html.matches("class=\"kf-btn ib-settings\"").count(), 2);
+    assert!(html.contains(&format!("data-color-id=\"{}\"", color.id)));
+    assert!(html.contains(&format!("data-member-id=\"{}\"", fx.owner.as_str())));
+    assert!(html.contains("data-labels=\"[&quot;triage&quot;,&quot;gone&quot;]\""));
+    assert!(html.contains("data-subtasks=\"[&quot;Reply&quot;,&quot;Tom &amp; Jerry&quot;]\""));
+    assert!(html.contains("data-add-sender=\"true\""));
+    assert!(html.contains(
+        "data-color-id=\"\" data-member-id=\"\" data-labels=\"[]\" data-subtasks=\"[]\" data-add-sender=\"false\""
+    ));
+
+    // The dialog offers the board's colors and labels and only the account as a member
+    assert!(html.contains("id=\"ib-settings-overlay\""));
+    assert!(html.contains(&format!("<option value=\"{}\">", color.id)));
+    assert!(html.contains("<option value=\"\">None (board default)</option>"));
+    assert!(html.contains(&format!("<option value=\"{}\">", fx.owner.as_str())));
+    assert!(!html.contains(&format!("<option value=\"{}\">", stranger.as_str())));
+    assert!(html.contains("<option value=\"mail\">mail</option>"));
+    assert!(html.contains("<option value=\"triage\">triage</option>"));
+    assert!(html.contains("id=\"ib-settings-subtasks\""));
+    assert!(html.contains("id=\"ib-settings-sender\""));
+    assert!(html.contains("id=\"ib-settings-save\""));
 }
 
 struct Sent {
