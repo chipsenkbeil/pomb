@@ -3981,3 +3981,215 @@ async fn child_whoami_should_name_its_preset() {
     let raw = as_role.body["raw_token"].as_str().expect("raw");
     assert_eq!(whoami(&fx, raw).await["preset"], Value::Null);
 }
+
+fn join_alice_board(fx: &Fixture, role: BoardRole) {
+    fx.db
+        .set_board_member(&fx.boards[ALICE], "bob", role)
+        .expect("join");
+}
+
+async fn bobs_token_on(fx: &Fixture, boards: &[&String]) -> Reply {
+    let body = json!({"name": "joined", "preset": Preset::Admin.name(), "boards": boards});
+    post_token(fx, BOB, body).await
+}
+
+async fn rename_with(fx: &Fixture, auth: &str, uri: &str, name: &str) -> Reply {
+    call(
+        &fx.app,
+        "PATCH",
+        uri,
+        &[("authorization", auth)],
+        Some(json!({"name": name})),
+    )
+    .await
+}
+
+fn bobs_token_total(fx: &Fixture) -> usize {
+    fx.db.list_account_api_tokens(&fx.bob).expect("list").len()
+}
+
+#[tokio::test]
+async fn token_made_in_settings_should_reach_a_joined_board() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+    join_alice_board(&fx, BoardRole::Member);
+
+    // Make a token naming the joined board
+    let made = bobs_token_on(&fx, &[&fx.boards[ALICE]]).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let bearer = format!("Bearer {}", made.body["raw_token"].as_str().expect("raw"));
+
+    // The member's token reads the card and writes it
+    let uri = format!("/api/tasks/{task}");
+    let read = read_with(&fx, &bearer, &uri).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let rename = call(
+        &fx.app,
+        "PATCH",
+        &uri,
+        &[("authorization", &bearer)],
+        Some(json!({"name": "Renamed"})),
+    )
+    .await;
+    assert_eq!(rename.status, StatusCode::OK, "{}", rename.body);
+    let row = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(row.name, "Renamed");
+}
+
+#[tokio::test]
+async fn token_on_a_joined_board_should_follow_the_members_role() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+
+    // Join the board as a member and make a token on it
+    join_alice_board(&fx, BoardRole::Member);
+    let made = bobs_token_on(&fx, &[&fx.boards[ALICE]]).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let bearer = format!("Bearer {}", made.body["raw_token"].as_str().expect("raw"));
+    let uri = format!("/api/tasks/{task}");
+    let members = format!("/api/boards/{}/members", fx.boards[ALICE]);
+    let change = json!({"username": "alice", "role": BoardRole::Viewer.as_str()});
+
+    // An owner-only route refuses the member's token
+    let owner_only = call(
+        &fx.app,
+        "PUT",
+        &members,
+        &[("authorization", &bearer)],
+        Some(change),
+    )
+    .await;
+    assert_eq!(
+        owner_only.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        owner_only.body
+    );
+    let message = owner_only.body["message"].as_str().expect("message");
+    let owner_role = format!("below the {} role", BoardRole::Owner.as_str());
+    assert!(message.contains(&owner_role), "{message}");
+
+    // A viewer's token reads and is refused a write on its role
+    join_alice_board(&fx, BoardRole::Viewer);
+    let read = read_with(&fx, &bearer, &uri).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let rename = call(
+        &fx.app,
+        "PATCH",
+        &uri,
+        &[("authorization", &bearer)],
+        Some(json!({"name": "Renamed"})),
+    )
+    .await;
+    assert_eq!(rename.status, StatusCode::FORBIDDEN, "{}", rename.body);
+    let message = rename.body["message"].as_str().expect("message");
+    let member_role = format!("below the {} role", BoardRole::Member.as_str());
+    assert!(message.contains(&member_role), "{message}");
+    let row = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(row.name, "Card");
+}
+
+#[tokio::test]
+async fn token_naming_a_board_the_member_neither_owns_nor_joined_should_answer_as_unknown() {
+    let fx = Fixture::new();
+    let before = bobs_token_total(&fx);
+
+    // Name a board of another account and a board that does not exist
+    let stranger = bobs_token_on(&fx, &[&fx.boards[ALICE]]).await;
+    let missing = bobs_token_on(&fx, &[&"no-such-board".to_string()]).await;
+
+    // Both answer as unknown and no token is made
+    assert_eq!(
+        stranger.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        stranger.body
+    );
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{}", missing.body);
+    let named = |reply: &Reply, id: &str| {
+        reply
+            .body
+            .as_str()
+            .is_some_and(|text| text.contains(&format!("unknown board: {id}")))
+    };
+    assert!(named(&stranger, &fx.boards[ALICE]), "{}", stranger.body);
+    assert!(named(&missing, "no-such-board"), "{}", missing.body);
+    assert_eq!(bobs_token_total(&fx), before);
+}
+
+#[tokio::test]
+async fn child_naming_a_board_outside_its_issuers_set_should_stay_refused_as_unreachable() {
+    let fx = Fixture::new();
+
+    // Issue from a token whose set holds one board of the account
+    let (_, lead) = issuer_token(
+        &fx,
+        Some(&[Permission::TokensIssue, Permission::TasksRead]),
+        BoardAccess::Only(BTreeSet::from([fx.boards[ALICE].clone()])),
+        None,
+    );
+    let before = token_total(&fx);
+    let outside = fx
+        .db
+        .create_board(&fx.alice, "Outside")
+        .expect("outside board");
+
+    // A child naming a board outside that set is refused as unreachable
+    let refused = issue_child(
+        &fx,
+        &lead,
+        json!({"name": "kid", "permissions": [Permission::TasksRead.name()], "boards": [outside]}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(
+        refused.body["message"],
+        "the child asks for a board the calling token does not reach"
+    );
+    assert_eq!(token_total(&fx), before);
+}
+
+#[tokio::test]
+async fn child_of_a_members_token_on_a_joined_board_should_follow_the_members_role() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+
+    // Join the board and issue from a member token whose set holds it
+    join_alice_board(&fx, BoardRole::Member);
+    let (mut record, raw) = new_api_token_record(&fx.bob, "issuer", AuthScope::Provision, None);
+    record.permissions = BTreeSet::from([
+        Permission::TokensIssue,
+        Permission::TasksRead,
+        Permission::TasksEdit,
+    ]);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.boards[ALICE].clone()]));
+    fx.db.create_api_token(&record).expect("issuer");
+
+    // The child names the joined board and holds what the issuer holds
+    let made = issue_child(
+        &fx,
+        &format!("Bearer {raw}"),
+        json!({
+            "name": "kid",
+            "permissions": [Permission::TasksRead.name(), Permission::TasksEdit.name()],
+            "boards": [fx.boards[ALICE]],
+        }),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let bearer = format!("Bearer {}", made.body["raw_token"].as_str().expect("raw"));
+    let uri = format!("/api/tasks/{task}");
+
+    // The child writes while the issuer is a member
+    let written = rename_with(&fx, &bearer, &uri, "Renamed").await;
+    assert_eq!(written.status, StatusCode::OK, "{}", written.body);
+
+    // After the issuer becomes a viewer the child reads and is refused a write
+    join_alice_board(&fx, BoardRole::Viewer);
+    let read = read_with(&fx, &bearer, &uri).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let refused = rename_with(&fx, &bearer, &uri, "Again").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let row = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(row.name, "Renamed");
+}

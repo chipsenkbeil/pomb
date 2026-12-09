@@ -959,6 +959,19 @@ impl AccountDb {
         Ok(self.board(id)?.is_some())
     }
 
+    /// Returns whether the account owns or joined board `id` at any role, whatever the route
+    /// needs, refusing a board outside the token's set with [`BoardDenied`].
+    pub fn holds_board(&self, id: &str) -> DbResult<bool> {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to open a read transaction")?;
+        let role = self
+            .role_on(&txn, id)
+            .context("Failed to read the account's role on the board")?;
+        Ok(role.is_some())
+    }
+
     /// Returns the ids among `boards` that name a board of the account outside the token's set,
     /// which a handle with no set never has.
     pub fn boards_outside_set(&self, boards: &[String]) -> DbResult<Vec<String>> {

@@ -30554,8 +30554,8 @@ struct CreateTokenInput {
     preset: Option<String>,
     /// A custom, non-empty set of permission wire names from `GET /api/v1/auth/permissions`.
     permissions: Option<Vec<String>>,
-    /// The boards the token reaches: "all", the default, or a non-empty array of ids of boards of
-    /// the account.
+    /// The boards the token reaches: "all", the default, or a non-empty array of ids of boards the
+    /// account owns or joined.
     #[serde(default)]
     boards: BoardsInput,
     /// Days until expiry; null, absent, or <= 0 means no expiry.
@@ -30623,7 +30623,7 @@ fn grant_preset(scope: AuthScope, role_or_custom: bool) -> Option<Preset> {
     (!role_or_custom).then(|| scope.preset())
 }
 
-/// Reads the boards `input` names, each a board of `account`. A board of another account is
+/// Reads the boards `input` names, each a board `account` owns or joined. Any other board is
 /// refused like an unknown one.
 fn submitted_boards(account: &AccountDb, input: BoardsInput) -> Result<BoardAccess, AppError> {
     let ids = match input {
@@ -30634,7 +30634,7 @@ fn submitted_boards(account: &AccountDb, input: BoardsInput) -> Result<BoardAcce
         return Err(AppError::bad_request("boards must not be empty"));
     }
     for id in &ids {
-        if !account.board_exists(id).map_err(AppError::from)? {
+        if !account.holds_board(id).map_err(AppError::from)? {
             return Err(AppError::bad_request(format!("unknown board: {id}")));
         }
     }
@@ -31828,7 +31828,8 @@ fn reauth_required() -> Response {
 /// the role's name and the next `agent-N` label, and holds the role's template plus the required
 /// permissions (`required: true` in `GET /api/v1/auth/permissions`), which always come with a role,
 /// when none of the three is sent. A permission outside them is 403 `exceeds_grant` with no token
-/// made.
+/// made. `boards` may name boards the account owns or joined, and the token follows the account's
+/// current role on each.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/tokens",
@@ -31837,7 +31838,7 @@ fn reauth_required() -> Response {
     request_body = CreateTokenInput,
     responses(
         (status = 200, description = "Created token (raw_token shown once)", body = CreateTokenResponse),
-        (status = 400, description = "Invalid name, more or less than one of `scopes`, `preset` and `permissions` without a `role_id`, an unknown preset or permission, `unknown_role`: the account has no such role, `boards` empty or naming a board the account does not hold, or `child_lifetime_hours` outside 1 to 8"),
+        (status = 400, description = "Invalid name, more or less than one of `scopes`, `preset` and `permissions` without a `role_id`, an unknown preset or permission, `unknown_role`: the account has no such role, `boards` empty or naming a board the account neither owns nor joined, or `child_lifetime_hours` outside 1 to 8"),
         (status = 403, description = "`exceeds_grant`: with a `role_id`, a permission outside the role's template and the required ones, which always come with a role, or `session_required`: needs the browser session cookie, so an API token cannot create a hand-made token, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 409, description = "Another token of the account has the name, whatever its letter case, or `quota_exceeded`: the account holds 50 tokens already"),
         (status = 401, description = "Missing or invalid credentials"),
