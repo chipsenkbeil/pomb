@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,13 +12,16 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, call_bearer, held_disk, none_mode};
 use crate::auth::{hash_inbound_address, new_api_token_record};
 use crate::db::{
-    AccountAction, AdminActionOutcome, ColorDeleteOutcome, Db, MAX_INBOUND_PER_BOARD, NewInbound,
-    OwnerChange,
+    AccountAction, AdminActionOutcome, ColorDeleteOutcome, Db, InboundPresets,
+    MAX_INBOUND_PER_BOARD, NewInbound, NewTaskPlacement, OwnerChange,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::limit::Limits;
 use crate::models::{AccountId, AuthScope, BoardRole, HistoryKind, InstanceMode, TaskRow};
 use crate::{AppState, BODY_LIMIT_BYTES};
+
+/// The description cap the API documents, 64 KiB.
+const DESCRIPTION_CAP_BYTES: usize = 64 * 1024;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -881,6 +885,223 @@ async fn post_should_create_one_task_in_the_column_with_the_subject_and_text() {
     assert_eq!(tasks[0].description, "It jams.\nAgain.");
     assert_eq!(tasks[0].column_id, fx.column);
     assert_eq!(tasks[0].history[0].actor, "email");
+}
+
+impl Fixture {
+    async fn issue_with(&self, patch: Value) -> (String, String) {
+        let created = self.create(self.address("Mail")).await;
+        let id = text(&created, "id").to_string();
+        let uri = format!("/api/inbound-addresses/{id}");
+        let patched = self.admin("PATCH", &uri, Some(patch)).await;
+        assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+        (id, text(&created, "address").to_string())
+    }
+
+    fn seed_labels(&self, labels: &[&str]) {
+        let mut row = Db::new_task_row(&self.column, None, "Seed", 1, None);
+        row.labels = labels.iter().map(ToString::to_string).collect();
+        self.db
+            .insert_task(row, NewTaskPlacement::Bottom)
+            .expect("seed");
+    }
+
+    fn mailed(&self) -> Vec<TaskRow> {
+        let mut tasks = self.tasks();
+        tasks.retain(|task| task.name != "Seed");
+        tasks
+    }
+}
+
+#[tokio::test]
+async fn post_should_apply_the_presets_to_the_new_task() {
+    // Store every preset on an address, with labels the board holds
+    let fx = Fixture::new();
+    fx.seed_labels(&["mail", "triage"]);
+    let color = fx
+        .db
+        .list_colors(&fx.board)
+        .expect("colors")
+        .into_iter()
+        .find(|color| !color.is_default)
+        .expect("a color that is not the default");
+    let (_, address) = fx
+        .issue_with(json!({
+            "color_id": color.id,
+            "member_id": fx.admin.as_str(),
+            "labels": ["triage", "mail"],
+            "subtasks": ["Reply", "File"],
+        }))
+        .await;
+
+    // Two mails each get the presets, with subtask ids of their own
+    for subject in ["One", "Two"] {
+        let sent = post_json(&fx.app, &address, &json!({"subject": subject})).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    }
+    let tasks = fx.mailed();
+    assert_eq!(tasks.len(), 2);
+    for task in &tasks {
+        assert_eq!(task.color_id.as_deref(), Some(color.id.as_str()));
+        assert_eq!(task.member_ids, [fx.admin.as_str()]);
+        assert_eq!(task.labels, ["triage", "mail"]);
+        let names: Vec<_> = task.subtasks.iter().map(|sub| sub.name.as_str()).collect();
+        assert_eq!(names, ["Reply", "File"]);
+        assert!(
+            task.subtasks
+                .iter()
+                .all(|sub| !sub.done && !sub.id.is_empty())
+        );
+    }
+    let ids: Vec<_> = tasks
+        .iter()
+        .flat_map(|task| task.subtasks.iter().map(|sub| sub.id.as_str()))
+        .collect();
+    let unique: HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len());
+}
+
+#[tokio::test]
+async fn post_should_join_the_preset_member_to_the_default_members_once() {
+    let fx = Fixture::new();
+    let (_, address) = fx.issue_with(json!({"member_id": fx.admin.as_str()})).await;
+    let config = format!("/api/boards/{}/config", fx.board);
+    let set = fx
+        .admin("PUT", &config, Some(json!({"default_member": "creator"})))
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let sent = post_json(&fx.app, &address, &json!({"subject": "Owned"})).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    assert_eq!(fx.mailed()[0].member_ids, [fx.admin.as_str()]);
+}
+
+#[tokio::test]
+async fn post_should_add_the_sender_only_when_the_switch_is_on() {
+    let fx = Fixture::new();
+    let (id, address) = fx.issue_with(json!({"add_sender": false})).await;
+    let cap = DESCRIPTION_CAP_BYTES;
+
+    // With the switch off the sender is absent
+    let off = post_json(
+        &fx.app,
+        &address,
+        &json!({"subject": "Off", "text": "Hi", "from": "ann@example.com"}),
+    )
+    .await;
+    assert_eq!(off.status, StatusCode::CREATED, "{}", off.body);
+    let described = |subject: &str| {
+        let tasks = fx.mailed();
+        let task = tasks
+            .iter()
+            .find(|task| task.name == subject)
+            .expect(subject);
+        task.description.clone()
+    };
+    assert_eq!(described("Off"), "Hi");
+
+    // With it on every alias ends the description with the cleaned sender
+    let uri = format!("/api/inbound-addresses/{id}");
+    let on = fx
+        .admin("PATCH", &uri, Some(json!({"add_sender": true})))
+        .await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+    let long = "s".repeat(400);
+    let cut = format!("Hi\n\nFrom: {}", "s".repeat(320));
+    let cases = [
+        (
+            "Plain",
+            json!({"text": "Hi", "from": "ann@example.com"}),
+            "Hi\n\nFrom: ann@example.com",
+        ),
+        (
+            "Postmark",
+            json!({"text": "Hi", "From": " bob\u{7}@example.com\n"}),
+            "Hi\n\nFrom: bob@example.com",
+        ),
+        (
+            "Mailgun",
+            json!({"text": "Hi", "sender": "cy@example.com"}),
+            "Hi\n\nFrom: cy@example.com",
+        ),
+        (
+            "Capital",
+            json!({"text": "Hi", "Sender": "di@example.com"}),
+            "Hi\n\nFrom: di@example.com",
+        ),
+        ("Blank", json!({"text": "Hi", "from": "  \u{7} "}), "Hi"),
+        ("Absent", json!({"text": "Hi"}), "Hi"),
+        (
+            "Bodiless",
+            json!({"from": "ed@example.com"}),
+            "From: ed@example.com",
+        ),
+        ("Long", json!({"text": "Hi", "from": long}), cut.as_str()),
+    ];
+    for (subject, mail, expected) in cases {
+        let sent = post_json(&fx.app, &address, &with(mail, "subject", json!(subject))).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{subject}: {}", sent.body);
+        assert_eq!(described(subject), expected, "{subject}");
+    }
+
+    // A body at the cap and one past it are cut so the description stays within the cap
+    let line = "\n\nFrom: ann@example.com";
+    for (subject, body) in [("AtCap", "a".repeat(cap)), ("PastCap", "é".repeat(40_000))] {
+        let mail = json!({"subject": subject, "text": body, "from": "ann@example.com"});
+        let sent = post_json(&fx.app, &address, &mail).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{subject}: {}", sent.body);
+        let description = described(subject);
+        assert!(description.len() <= cap, "{subject}: {}", description.len());
+        assert!(
+            description.len() >= cap - 1,
+            "{subject}: {}",
+            description.len()
+        );
+        assert!(description.ends_with(line), "{subject}");
+    }
+}
+
+#[tokio::test]
+async fn post_should_ignore_presets_the_board_no_longer_has() {
+    // Store a label the board lacks beside one it has
+    let fx = Fixture::new();
+    fx.seed_labels(&["kept"]);
+    let (id, address) = fx
+        .issue_with(json!({
+            "labels": ["gone", "kept"],
+            "subtasks": ["Reply"],
+            "add_sender": true,
+        }))
+        .await;
+    let held = fx.db.inbound_address(&id).expect("read").expect("address");
+    let stranger = fx.db.create_user("stranger").expect("stranger");
+
+    // A member of another account cannot be set through the route, so store it directly
+    for member in ["deleted-member", stranger.as_str()] {
+        let stale = InboundPresets {
+            color_id: None,
+            member_id: Some(member.to_string()),
+            labels: held.labels.clone(),
+            subtasks: held.subtasks.clone(),
+            add_sender: held.add_sender,
+        };
+        fx.db
+            .set_inbound_presets(&id, stale)
+            .expect("store")
+            .expect("address");
+
+        // The task still arrives with the presets that remain
+        let mail = json!({"subject": member, "text": "Hi", "from": "ann@example.com"});
+        let sent = post_json(&fx.app, &address, &mail).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{member}: {}", sent.body);
+    }
+    let tasks = fx.mailed();
+    assert_eq!(tasks.len(), 2);
+    for task in &tasks {
+        assert_eq!(task.labels, ["kept"], "{}", task.name);
+        assert!(task.member_ids.is_empty(), "{}", task.name);
+        let names: Vec<_> = task.subtasks.iter().map(|sub| sub.name.as_str()).collect();
+        assert_eq!(names, ["Reply"], "{}", task.name);
+        assert_eq!(task.description, "Hi\n\nFrom: ann@example.com");
+    }
 }
 
 #[tokio::test]

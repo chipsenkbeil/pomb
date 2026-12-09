@@ -34685,10 +34685,19 @@ are not part of a board export or archive.
 `POST /api/inbound/{address}` is the endpoint an inbound-mail service posts to. The address in the
 path is the only credential, so it takes no token or cookie. The body is a JSON object of at most
 1 MiB with `subject` (`Subject`), `text` (`TextBody`, `body-plain`,
-`text_body`) and `html` (`HtmlBody`, `body-html`, `html_body`), all optional. The post makes one
-task in the address's column: the subject is its name (the first line, at most 500 characters, or
-`(no subject)`), and the text is its description, cut to 64 KiB. With no text, the description is
-the text of the HTML. The task follows the board's usual defaults, quotas and column entry rules.
+`text_body`), `html` (`HtmlBody`, `body-html`, `html_body`) and `from` (`From`, `sender`, `Sender`),
+all optional. The post makes one task in the address's column: the subject is its name (the first
+line, at most 500 characters, or `(no subject)`), and the text is its description, cut to 64 KiB.
+With no text, the description is the text of the HTML. The task follows the board's usual defaults,
+quotas and column entry rules.
+
+The task also gets the address's presets. Its color, its member (joined to the board's default
+members), its labels in their stored order and its subtasks, not done, are applied before the
+column's entry rules run. A preset color, member or label the board no longer has is ignored and
+the task is still made, with the board's default color when the color is gone. With `add_sender`
+on, a `from` that is not blank ends the description with a blank line and `From:` and the sender,
+without control characters and cut to 320 bytes. The body is cut first so the whole description
+stays within 64 KiB. With `add_sender` off, `from` is ignored.
 
 An address that does not exist, was rotated or deleted, or belongs to a suspended owner gets one
 empty 404 and creates nothing, whatever the reason. One client that posts too many unknown

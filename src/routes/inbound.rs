@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, slice};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use super::{
     AppError, WipWarning, apply_default_members, check_board_column, check_members, de_opt_opt,
@@ -19,7 +20,9 @@ use crate::db::{
     OwnedColumn, PublicDb, WipCheck, clean_labels, push_column_event,
 };
 use crate::limit::{ClientIp, IpScope, rate_limited_response};
-use crate::models::{Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, TaskRow, TextCap};
+use crate::models::{
+    Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, Subtask, TaskRow, TextCap,
+};
 use crate::text::cut_to_bytes;
 use crate::{AppState, api_error};
 
@@ -397,6 +400,9 @@ const MAX_INBOUND_BODY_BYTES: usize = 1024 * 1024;
 /// Most bytes of an address the receiving route looks up (a longer one cannot be a stored address).
 const MAX_ADDRESS_BYTES: usize = 128;
 
+/// Most bytes of a mail's sender the sender line keeps.
+const MAX_SENDER_BYTES: usize = 320;
+
 /// The name of a task made from mail that has no subject.
 const NO_SUBJECT: &str = "(no subject)";
 
@@ -412,6 +418,10 @@ pub(crate) struct InboundMail {
     /// The HTML body, used only when there is no plain-text body.
     #[serde(default, alias = "HtmlBody", alias = "body-html", alias = "html_body")]
     html: Option<String>,
+    /// The sender address, which ends the task's description as a `From:` line when the inbound
+    /// address has its sender switch on. Blank is ignored.
+    #[serde(default, alias = "From", alias = "sender", alias = "Sender")]
+    from: Option<String>,
     /// true makes the task even when its column or limit group is at its WIP limit. Absent or
     /// false refuses with 409 `wip_limit_reached` on a board whose limit mode is `refuse`, and
     /// makes the task on `warn` with a `wip_warning` in the reply. A forced mail carries no
@@ -498,16 +508,36 @@ fn text_of_html(html: &str) -> String {
         .join("\n")
 }
 
+/// Returns the sender of a mail without control characters, trimmed and cut to
+/// [`MAX_SENDER_BYTES`], or none when nothing is left.
+fn sender_of(mail: &InboundMail) -> Option<String> {
+    let cleaned: String = mail
+        .from
+        .as_deref()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cut_to_bytes(cleaned, MAX_SENDER_BYTES).to_string())
+}
+
 /// Returns the description a mail makes: its plain-text body, else the text of its HTML body,
-/// cut to the description cap.
-fn description_of(mail: &InboundMail) -> String {
+/// then a `From:` line for `sender`, all within the description cap with the body cut first.
+fn description_of(mail: &InboundMail, sender: Option<&str>) -> String {
     let text = mail.text.as_deref().map(str::trim).unwrap_or_default();
     let body = if text.is_empty() {
         text_of_html(mail.html.as_deref().unwrap_or_default())
     } else {
         text.to_string()
     };
-    cut_to_bytes(&body, limit_of(TextCap::DESCRIPTION)).to_string()
+    let cap = limit_of(TextCap::DESCRIPTION);
+    let Some(sender) = sender else {
+        return cut_to_bytes(&body, cap).to_string();
+    };
+    let line = format!("From: {sender}");
+    let gap = if body.is_empty() { "" } else { "\n\n" };
+    let room = cap.saturating_sub(gap.len() + line.len());
+    format!("{}{gap}{line}", cut_to_bytes(&body, room))
 }
 
 /// Returns the request body of an inbound post, refusing with a 413 one past
@@ -588,7 +618,7 @@ pub(crate) async fn receive_inbound_mail(
     else {
         return Ok(api_error::route_not_found(uri).await);
     };
-    let (row, placement) = mail_task(&account, &column, &mail)?;
+    let (row, placement) = mail_task(&account, &column, grant.row(), &mail)?;
     let created = account
         .insert_task_checked(
             &column,
@@ -624,15 +654,29 @@ async fn read_mail(headers: &HeaderMap, body: Body) -> Result<InboundMail, AppEr
 }
 
 /// Returns the row of the task `mail` makes in `column` and the place it goes, with the board's
-/// field defaults, default members and the column's entry rules applied.
+/// field defaults, default members, the presets of `address` that the board still has and the
+/// column's entry rules applied.
 fn mail_task(
     account: &AccountDb,
     column: &OwnedColumn,
+    address: &InboundAddressRow,
     mail: &InboundMail,
 ) -> Result<(TaskRow, NewTaskPlacement), AppError> {
     let board_id = column.row().board_id.clone();
     let swimlane_id = first_open_swimlane(account, &board_id)?;
-    let (size, color_id) = new_task_color(account, &board_id, None, None)?;
+    let preset_color = match address.color_id.as_deref() {
+        Some(id) => account
+            .color(id)
+            .map_err(AppError::from)?
+            .filter(|color| color.row().board_id == board_id),
+        None => None,
+    };
+    let (size, color_id) = new_task_color(
+        account,
+        &board_id,
+        preset_color.as_ref().map(|color| color.row().id.as_str()),
+        None,
+    )?;
     let placement = new_task_placement(account, &board_id)?;
     let mut row = AccountDb::new_task_row(
         column,
@@ -641,13 +685,35 @@ fn mail_task(
         size,
         color_id.as_deref(),
     );
-    row.description = description_of(mail);
+    let sender = address.add_sender.then(|| sender_of(mail)).flatten();
+    row.description = description_of(mail, sender.as_deref());
     for def in account.list_fields(&board_id).map_err(AppError::from)? {
         if let Some(default) = def.default {
             row.fields.entry(def.key).or_insert(default);
         }
     }
     apply_default_members(account, &board_id, &mut row)?;
+    apply_member_preset(account, address, &mut row);
+    if !address.labels.is_empty() {
+        let held = account.board_labels(&board_id).map_err(AppError::from)?;
+        row.labels = address
+            .labels
+            .iter()
+            .filter(|label| held.contains(label))
+            .cloned()
+            .collect();
+    }
+    row.subtasks = address
+        .subtasks
+        .iter()
+        .map(|name| Subtask {
+            id: Uuid::new_v4().to_string(),
+            name: name.clone(),
+            done: false,
+            due_at: None,
+            member_ids: Vec::new(),
+        })
+        .collect();
     ensure_entry_allowed(account, column.row(), &board_id, &row)?;
     push_column_event(
         &mut row,
@@ -657,6 +723,21 @@ fn mail_task(
         Some(&column.row().id),
     );
     Ok((row, placement))
+}
+
+/// Adds the member preset of `address` to the members of `row` when the account still accepts it.
+fn apply_member_preset(account: &AccountDb, address: &InboundAddressRow, row: &mut TaskRow) {
+    let Some(member) = &address.member_id else {
+        return;
+    };
+    if check_members(account, slice::from_ref(member)).is_err() {
+        return;
+    }
+    let mut members = row.member_ids.clone();
+    if !members.contains(member) {
+        members.push(member.clone());
+    }
+    row.set_members(members);
 }
 
 /// Returns the actor that records a forwarded mail's changes, the server's `email` actor.
@@ -677,5 +758,51 @@ fn email_actor() -> Actor<'static> {
 fn limit_of(cap: TextCap) -> usize {
     match cap.cap {
         Cap::Chars(max) | Cap::Bytes(max) | Cap::Items(max) => max,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Db, NewInbound};
+
+    #[test]
+    fn mail_task_should_use_the_board_default_color_when_the_preset_color_is_gone() {
+        // Open a database with a board, a mail column and an address
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("inbound.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let admin = db.create_user("admin").expect("admin");
+        let board = db.create_board(&admin, "Mail").expect("board");
+        let column_id = db.create_column(&board, "Inbox", None).expect("column");
+        let issued = db
+            .create_inbound(NewInbound {
+                board_id: board.clone(),
+                name: "Mail".to_string(),
+                prefix: String::new(),
+                column_id: column_id.clone(),
+            })
+            .expect("address");
+
+        // Find the board's default color and a color of another board
+        let account = db.account(&admin);
+        let column = account.column(&column_id).expect("read").expect("column");
+        let default = db
+            .default_color(&board)
+            .expect("colors")
+            .expect("a default color");
+        let elsewhere = db.create_board(&admin, "Elsewhere").expect("board");
+        let foreign = db.list_colors(&elsewhere).expect("colors")[0].id.clone();
+        let mut address = issued.row;
+
+        // A deleted color and a color of another board both give the default color
+        for gone in ["deleted-color", foreign.as_str()] {
+            address.color_id = Some(gone.to_string());
+            let made = mail_task(&account, &column, &address, &InboundMail::default());
+            let Ok((row, _)) = made else {
+                panic!("a stale preset stopped the mail: {gone}");
+            };
+            assert_eq!(row.color_id.as_deref(), Some(default.id.as_str()), "{gone}");
+        }
     }
 }
