@@ -6904,14 +6904,12 @@ fn board_template(
             } else {
                 Settings::default()
             };
-            let display_name = settings.display_name(&member.user.username);
-            MemberDetail {
-                id: member.user.id,
-                avatar: AvatarView::of(&settings, &display_name),
-                display_name,
-                username: member.user.username,
-                role: Some(member.role),
-            }
+            MemberDetail::of(
+                member.user.id,
+                member.user.username,
+                Some(member.role),
+                &settings,
+            )
         })
         .collect();
 
@@ -16029,6 +16027,30 @@ struct MemberDetail {
     avatar: AvatarView,
 }
 
+impl MemberDetail {
+    /// Builds the detail of an account whose avatar and display name follow `settings`.
+    #[must_use]
+    fn of(id: String, username: String, role: Option<BoardRole>, settings: &Settings) -> Self {
+        let display_name = settings.display_name(&username);
+        Self {
+            id,
+            avatar: AvatarView::of(settings, &display_name),
+            display_name,
+            username,
+            role,
+        }
+    }
+}
+
+/// Lists `users` as members that name no board role, shown with `settings`.
+#[must_use]
+fn member_details(settings: &Settings, users: Vec<UserRow>) -> Vec<MemberDetail> {
+    users
+        .into_iter()
+        .map(|user| MemberDetail::of(user.id, user.username, None, settings))
+        .collect()
+}
+
 // ---- Task extras: labels, due dates, comments, attachments, history ---- (KanbanFlow parity)
 
 /// Lists the distinct labels used on a board, task labels plus time-entry labels, sorted. Powers
@@ -18931,22 +18953,8 @@ async fn list_members(
     Extension(_user): Extension<AuthUser>,
 ) -> Result<Json<Vec<MemberDetail>>, AppError> {
     let settings = account.settings().map_err(AppError::from)?;
-    let members = account
-        .list_users()
-        .map_err(AppError::from)?
-        .into_iter()
-        .map(|user| {
-            let display_name = settings.display_name(&user.username);
-            MemberDetail {
-                id: user.id,
-                avatar: AvatarView::of(&settings, &display_name),
-                display_name,
-                username: user.username,
-                role: None,
-            }
-        })
-        .collect();
-    Ok(Json(members))
+    let users = account.list_users().map_err(AppError::from)?;
+    Ok(Json(member_details(&settings, users)))
 }
 
 /// Render one task's card fragment (used by htmx refreshes).
@@ -25498,7 +25506,8 @@ struct BoardConfigView {
     /// How the board enforces its column and group limits: `warn` or `refuse`.
     limit_mode: LimitMode,
     /// The member new tasks start with: `none`, `creator` or a user id.
-    default_member: String,
+    #[schema(value_type = String)]
+    default_member: DefaultMember,
     /// Whether the default member also becomes responsible.
     default_member_responsible: bool,
     /// The id of the board's Blocked column, where a posted question moves its card, or null when
@@ -25582,20 +25591,22 @@ async fn update_board_config(
             serde_json::Value::String(mode.as_str().to_string()),
         );
     }
-    if let Some(member) = input.default_member.as_deref() {
-        let known = member == DEFAULT_MEMBER_NONE
-            || member == DEFAULT_MEMBER_CREATOR
-            || db
+    if let Some(wire) = input.default_member.as_deref() {
+        let member = DefaultMember::from_wire(wire);
+        let known = match &member {
+            DefaultMember::None | DefaultMember::Creator => true,
+            DefaultMember::User(id) => db
                 .list_users()
                 .map_err(AppError::from)?
                 .iter()
-                .any(|user| user.id == member);
+                .any(|user| user.id == *id),
+        };
         if !known {
             return Err(AppError::bad_request("unknown default_member"));
         }
         updates.insert(
             DEFAULT_MEMBER_KEY.to_string(),
-            serde_json::Value::String(member.to_string()),
+            serde_json::Value::String(member.as_wire().to_string()),
         );
     }
     if let Some(responsible) = input.default_member_responsible {
@@ -28590,28 +28601,15 @@ fn board_settings_context(
     } else {
         Vec::new()
     };
-    let members: Vec<MemberDetail> = db
-        .list_users()
-        .map_err(AppError::from)?
-        .into_iter()
-        .map(|user| {
-            let display_name = profile.display_name(&user.username);
-            MemberDetail {
-                id: user.id,
-                avatar: AvatarView::of(&profile, &display_name),
-                display_name,
-                username: user.username,
-                role: None,
-            }
-        })
-        .collect();
+    let users = db.list_users().map_err(AppError::from)?;
+    let members = member_details(&profile, users);
     let default_member = board.default_member();
-    let default_member_label = match default_member.as_str() {
-        DEFAULT_MEMBER_NONE => "None".to_string(),
-        DEFAULT_MEMBER_CREATOR => "Task creator".to_string(),
-        id => members
+    let default_member_label = match &default_member {
+        DefaultMember::None => "None".to_string(),
+        DefaultMember::Creator => "Task creator".to_string(),
+        DefaultMember::User(id) => members
             .iter()
-            .find(|member| member.id == id)
+            .find(|member| member.id == *id)
             .map_or_else(|| "None".to_string(), |member| member.display_name.clone()),
     };
     let tokens = if tab == "api" {
@@ -28626,7 +28624,7 @@ fn board_settings_context(
         tokens,
         inbound,
         default_member_responsible: board.default_member_responsible(),
-        default_member,
+        default_member: default_member.as_wire().to_string(),
         default_member_label,
         members,
         due_time: due_time.format("%H:%M").to_string(),

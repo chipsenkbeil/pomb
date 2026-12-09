@@ -3,7 +3,7 @@ use std::fmt;
 
 use chrono::{DateTime, Datelike, Days, FixedOffset, Months, NaiveDate, Utc};
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use utoipa::ToSchema;
 use webauthn_rs::prelude::Passkey;
@@ -155,10 +155,47 @@ pub const DEFAULT_MEMBER_KEY: &str = "default_member";
 pub const DEFAULT_MEMBER_RESPONSIBLE_KEY: &str = "default_member_responsible";
 
 /// Wire name of "no default member".
-pub const DEFAULT_MEMBER_NONE: &str = "none";
+const DEFAULT_MEMBER_NONE: &str = "none";
 
 /// Wire name of "the task's creator is the default member".
-pub const DEFAULT_MEMBER_CREATOR: &str = "creator";
+const DEFAULT_MEMBER_CREATOR: &str = "creator";
+
+/// The member new tasks on a board start with, written on the wire as `none`, `creator` or a user
+/// id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultMember {
+    None,
+    Creator,
+    User(String),
+}
+
+impl DefaultMember {
+    /// Reads a wire name, which is a user id when it is neither `none` nor `creator`.
+    #[must_use]
+    pub fn from_wire(wire: &str) -> Self {
+        match wire {
+            DEFAULT_MEMBER_NONE => Self::None,
+            DEFAULT_MEMBER_CREATOR => Self::Creator,
+            id => Self::User(id.to_string()),
+        }
+    }
+
+    /// Returns the name the member has on the wire and in the stored config.
+    #[must_use]
+    pub fn as_wire(&self) -> &str {
+        match self {
+            Self::None => DEFAULT_MEMBER_NONE,
+            Self::Creator => DEFAULT_MEMBER_CREATOR,
+            Self::User(id) => id,
+        }
+    }
+}
+
+impl Serialize for DefaultMember {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
 
 /// Key in a board's config bag of its task numbering.
 pub const NUMBERING_KEY: &str = "numbering";
@@ -679,61 +716,58 @@ impl BoardRow {
     /// Returns how the board enforces its limits, which is warn unless the board chose refuse.
     #[must_use]
     pub fn limit_mode(&self) -> LimitMode {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| m.get(LIMIT_MODE_KEY).cloned())
+        self.config_value(LIMIT_MODE_KEY)
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default()
     }
 
-    /// Returns the board's default member as its wire name: `none`, `creator` or a user id.
-    pub fn default_member(&self) -> String {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| {
-                m.get(DEFAULT_MEMBER_KEY)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
+    /// Reads one value from the board config bag, or none when the bag is not a JSON object or
+    /// lacks the key.
+    #[must_use]
+    fn config_value(&self, key: &str) -> Option<serde_json::Value> {
+        let mut bag: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&self.config_json).ok()?;
+        bag.remove(key)
+    }
+
+    /// Returns the board's default member, which is none unless the board chose one.
+    #[must_use]
+    pub fn default_member(&self) -> DefaultMember {
+        self.config_string(DEFAULT_MEMBER_KEY)
+            .filter(|value| !value.is_empty())
+            .map_or(DefaultMember::None, |value| {
+                DefaultMember::from_wire(&value)
             })
-            .unwrap_or_else(|| DEFAULT_MEMBER_NONE.to_string())
     }
 
     /// Returns whether the default member also becomes responsible, which holds unless the board
     /// turned it off.
     pub fn default_member_responsible(&self) -> bool {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| {
-                m.get(DEFAULT_MEMBER_RESPONSIBLE_KEY)
-                    .and_then(serde_json::Value::as_bool)
-            })
+        self.config_value(DEFAULT_MEMBER_RESPONSIBLE_KEY)
+            .and_then(|value| value.as_bool())
             .unwrap_or(true)
     }
 
     /// Returns the user ids a new task created by `creator` starts with.
     pub fn default_member_ids(&self, creator: &str) -> Vec<String> {
-        match self.default_member().as_str() {
-            DEFAULT_MEMBER_NONE => Vec::new(),
-            DEFAULT_MEMBER_CREATOR => vec![creator.to_string()],
-            id => vec![id.to_string()],
+        match self.default_member() {
+            DefaultMember::None => Vec::new(),
+            DefaultMember::Creator => vec![creator.to_string()],
+            DefaultMember::User(id) => vec![id],
         }
     }
 
     /// Reads a boolean flag from the board config bag.
     pub fn config_bool(&self, key: &str) -> bool {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| m.get(key).and_then(serde_json::Value::as_bool))
+        self.config_value(key)
+            .and_then(|value| value.as_bool())
             .unwrap_or(false)
     }
 
     /// Returns the board's task numbering, or none when it has none.
     #[must_use]
     pub fn numbering(&self) -> Option<Numbering> {
-        let mut config: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&self.config_json).ok()?;
-        serde_json::from_value(config.remove(NUMBERING_KEY)?).ok()
+        serde_json::from_value(self.config_value(NUMBERING_KEY)?).ok()
     }
 
     /// Returns the board's main swimlane among `lanes`, the lane the board shows without a label.
@@ -771,13 +805,10 @@ impl BoardRow {
 
     /// Reads a string from the board config bag.
     fn config_string(&self, key: &str) -> Option<String> {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| {
-                m.get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
+        match self.config_value(key)? {
+            serde_json::Value::String(value) => Some(value),
+            _ => None,
+        }
     }
 
     /// Returns the id of the column the board marks as Blocked.
@@ -837,12 +868,8 @@ impl BoardRow {
     /// The time a date-only due date gets on this board: the `due_time` "HH:MM" entry in the config
     /// bag, 5:00 PM when unset.
     pub fn due_time(&self) -> chrono::NaiveTime {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&self.config_json)
-            .ok()
-            .and_then(|m| {
-                m.get("due_time")
-                    .and_then(|v| v.as_str().and_then(parse_due_time))
-            })
+        self.config_value("due_time")
+            .and_then(|value| value.as_str().and_then(parse_due_time))
             .unwrap_or_else(default_due_time)
     }
 }
@@ -7076,6 +7103,75 @@ mod limit_unit_tests {
         }
         assert_eq!(LimitUnit::Count.as_str(), "count");
         assert_eq!(LimitUnit::Hours.as_str(), "hours");
+    }
+}
+
+#[cfg(test)]
+mod default_member_tests {
+    use super::*;
+
+    #[test]
+    fn default_member_should_round_trip_its_wire_names() {
+        let cases = [
+            ("none", DefaultMember::None),
+            ("creator", DefaultMember::Creator),
+            ("user-7", DefaultMember::User("user-7".to_string())),
+        ];
+        for (wire, member) in cases {
+            assert_eq!(DefaultMember::from_wire(wire), member);
+            assert_eq!(member.as_wire(), wire);
+            assert_eq!(serde_json::to_value(&member).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn from_wire_should_read_an_empty_name_as_a_user_id() {
+        assert_eq!(
+            DefaultMember::from_wire(""),
+            DefaultMember::User(String::new())
+        );
+    }
+
+    fn board_with(config: &str) -> BoardRow {
+        serde_json::from_value(serde_json::json!({
+            "id": "b",
+            "name": "Board",
+            "position": 0,
+            "config_json": config,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn default_member_should_fall_back_to_none_for_an_unreadable_bag() {
+        for config in [
+            r#"{"default_member":""}"#,
+            r#"{"default_member":5}"#,
+            "{}",
+            "[1]",
+            "not json",
+        ] {
+            assert_eq!(board_with(config).default_member(), DefaultMember::None);
+        }
+    }
+
+    #[test]
+    fn default_member_responsible_should_hold_unless_the_bag_says_false() {
+        assert!(board_with(r#"{"default_member_responsible":"no"}"#).default_member_responsible());
+        assert!(board_with("not json").default_member_responsible());
+        assert!(
+            !board_with(r#"{"default_member_responsible":false}"#).default_member_responsible()
+        );
+    }
+
+    #[test]
+    fn default_member_should_read_a_stored_user_id() {
+        let board = board_with(r#"{"default_member":"u1"}"#);
+        assert_eq!(
+            board.default_member(),
+            DefaultMember::User("u1".to_string())
+        );
+        assert_eq!(board.default_member_ids("me"), vec!["u1".to_string()]);
     }
 }
 
