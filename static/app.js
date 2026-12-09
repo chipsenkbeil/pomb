@@ -13823,7 +13823,12 @@
   })();
 
   var ReportBreakdown = (function () {
-    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', swimlane: 'Swimlane' };
+    const GROUP = Object.freeze({
+      TOTAL: 'total', COLOR: 'color', LABEL: 'label', SWIMLANE: 'swimlane',
+    });
+    const GROUPS = {
+      [GROUP.TOTAL]: 'Total', [GROUP.COLOR]: 'Color', [GROUP.LABEL]: 'Label', [GROUP.SWIMLANE]: 'Swimlane',
+    };
 
     var NONE = 'none';
     var DEFAULT_RANGE_DAYS = 6;
@@ -13881,7 +13886,7 @@
         return;
       }
       const group = document.getElementById(prefix + 'group');
-      const option = group && group.querySelector('option[value="swimlane"]');
+      const option = group && group.querySelector('option[value="' + GROUP.SWIMLANE + '"]');
       if (option) option.remove();
     }
 
@@ -13952,7 +13957,7 @@
       });
       html += '</tr></thead><tbody>';
       table.rows.forEach(function (r) {
-        var dot = table.group !== 'color' ? '' : '<span class="report-color-dot"' +
+        var dot = table.group !== GROUP.COLOR ? '' : '<span class="report-color-dot"' +
           (r.value
             ? ' style="background:' + escapeHtml(r.value) + '"'
             : ' style="background:transparent;border:1px dashed #9ca3af"') + '></span> ';

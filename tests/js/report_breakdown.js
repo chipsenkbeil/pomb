@@ -68,4 +68,23 @@ check('both reports include the sidebar', ['task_count', 'time_estimate'].every(
   return fs.readFileSync('templates/' + n + '.html', 'utf8').indexOf('_report_breakdown.html') > 0;
 }), true);
 
+const template = (n) => fs.readFileSync('templates/' + n + '.html', 'utf8');
+const layoutPages = ['task_count', 'time_estimate', '_report_breakdown'];
+const layoutText = layoutPages.concat('monte_carlo').map(template).join('\n');
+const css = fs.readFileSync('static/style.css', 'utf8');
+check('report-layout-classes-on-shared-pages', [
+  ['report-layout', 'report-settings', 'report-results'].every((c) => layoutText.indexOf(c) >= 0 && css.indexOf('.' + c + ' {') >= 0),
+  /\.mc-(layout|settings|results)\b/.test(css),
+  /\bmc-(layout|settings|results)\b/.test(layoutText),
+  ['report-layout', 'report-settings', 'report-results'].every((c) => template('monte_carlo').indexOf(c) >= 0),
+], [true, false, false, true]);
+check('no-mc-class-on-shared-report-pages', layoutPages.map((n) => template(n).indexOf('mc-')), [-1, -1, -1]);
+
+const breakdownSrc = block('  var ReportBreakdown = (function () {');
+check('report-group-values-are-named-constants', [
+  /(group\s*[!=]==?\s*|case\s*)['"`]/.test(breakdownSrc),
+  /option\[value=["'\\]*(total|color|label|responsible|user|swimlane)/.test(breakdownSrc),
+  Object.keys(ReportBreakdown.GROUPS),
+], [false, false, ['total', 'color', 'label', 'swimlane']]);
+
 finish();

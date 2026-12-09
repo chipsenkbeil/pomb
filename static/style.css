@@ -4851,22 +4851,22 @@ body.dark #timer-pill.timer-pill--idle { color: var(--on-color); }
   border-top: 2px dashed var(--chart-gray);
 }
 
-/* Monte Carlo forecasting report — settings sidebar + results. */
-.mc-layout {
+/* Report layout: settings sidebar + results, shared by the report pages. */
+.report-layout {
   display: flex;
   gap: 28px;
   align-items: flex-start;
   flex-wrap: wrap;
 }
-.mc-settings {
+.report-settings {
   flex: 0 0 250px;
 }
-.mc-results {
+.report-results {
   flex: 1 1 480px;
   min-width: 0;
 }
 @media (max-width: 767px) {
-  .mc-settings {
+  .report-settings {
     flex: 1 1 100%;
   }
 }
