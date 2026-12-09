@@ -8,12 +8,12 @@ use uuid::Uuid;
 
 use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
-    Bound, COLUMNS, Db, DbResult, INBOUND_ADDRESSES, INBOUND_BY_BOARD, INBOUND_BY_HASH,
-    MAX_INBOUND_PER_BOARD, QuotaExceeded, mmap_get, mmap_insert, mmap_remove, read_in, read_one,
-    txn_mmap_get, txn_read_one, txn_refuse_stranded_board,
+    Bound, COLUMNS, Db, DbContext, DbResult, INBOUND_ADDRESSES, INBOUND_BY_BOARD, INBOUND_BY_HASH,
+    MAX_INBOUND_PER_BOARD, QuotaExceeded, TASK_COLORS, mmap_get, mmap_insert, mmap_remove, read_in,
+    read_one, txn_mmap_get, txn_read_one, txn_refuse_stranded_board,
 };
 use crate::auth::{constant_time_eq, hash_inbound_address};
-use crate::models::{ColumnRow, InboundAddressRow};
+use crate::models::{ColorRow, ColumnRow, InboundAddressRow};
 
 /// Bytes of randomness in an inbound address's secret.
 const SECRET_BYTES: usize = 32;
@@ -52,6 +52,21 @@ impl fmt::Debug for IssuedInbound {
     }
 }
 
+/// The presets a task made from mail gets, which replace the ones an address holds.
+#[derive(Clone, Debug)]
+pub struct InboundPresets {
+    /// The board color, or none for the board default.
+    pub color_id: Option<String>,
+    /// The member to assign, or none for the board's default members.
+    pub member_id: Option<String>,
+    /// The labels to add.
+    pub labels: Vec<String>,
+    /// The names of the subtasks to add.
+    pub subtasks: Vec<String>,
+    /// Whether the task names its sender.
+    pub add_sender: bool,
+}
+
 /// Refusal of an inbound address whose column is not on its board.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InboundColumnMissing;
@@ -63,6 +78,18 @@ impl fmt::Display for InboundColumnMissing {
 }
 
 impl Error for InboundColumnMissing {}
+
+/// Refusal of inbound presets whose color is not on the address's board.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InboundColorMissing;
+
+impl fmt::Display for InboundColorMissing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("unknown color")
+    }
+}
+
+impl Error for InboundColorMissing {}
 
 /// Refuses a column that is not on board `board_id`, read inside an open write transaction.
 fn txn_check_column(txn: &WriteTransaction, board_id: &str, column_id: &str) -> DbResult<()> {
@@ -150,6 +177,11 @@ impl Db {
             column_id: new.column_id,
             token_hash: hash_inbound_address(&address),
             created_at: Utc::now().to_rfc3339(),
+            color_id: None,
+            member_id: None,
+            labels: Vec::new(),
+            subtasks: Vec::new(),
+            add_sender: false,
         };
         txn_store_owned(&txn, INBOUND_ADDRESSES, &row.id, &row, OverQuota::Refuse)?;
         txn.open_table(INBOUND_BY_HASH)?
@@ -176,6 +208,40 @@ impl Db {
             .insert(row.token_hash.as_str(), id)?;
         txn.commit()?;
         Ok(Some(IssuedInbound { row, address }))
+    }
+
+    /// Replaces the presets of inbound address `id` and returns it, or [`None`] when it is
+    /// unknown.
+    pub fn set_inbound_presets(
+        &self,
+        id: &str,
+        presets: InboundPresets,
+    ) -> DbResult<Option<InboundAddressRow>> {
+        let txn = self.db.begin_write()?;
+        let held = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)
+            .context("Failed to read the inbound address")?;
+        let Some(mut row) = held else {
+            return Ok(None);
+        };
+        txn_refuse_stranded_board(&txn, &row.board_id)
+            .context("Failed to check the inbound address's board")?;
+        if let Some(color_id) = &presets.color_id {
+            let color = txn_read_one::<ColorRow>(&txn, TASK_COLORS, color_id)
+                .context("Failed to read the preset color")?;
+            match color {
+                Some(color) if color.board_id == row.board_id => {}
+                _ => return Err(Box::new(InboundColorMissing)),
+            }
+        }
+        row.color_id = presets.color_id;
+        row.member_id = presets.member_id;
+        row.labels = presets.labels;
+        row.subtasks = presets.subtasks;
+        row.add_sender = presets.add_sender;
+        txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Refuse)
+            .context("Failed to store the inbound presets")?;
+        txn.commit()?;
+        Ok(Some(row))
     }
 
     /// Deletes inbound address `id`. Returns `false` when it is unknown.

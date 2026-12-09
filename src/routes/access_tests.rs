@@ -899,6 +899,11 @@ fn body_id_cases(b: &Ids) -> Vec<(Method, String, BodyOf)> {
             Box::new(|ids: &Ids| json!({"name": "Sneak", "column_id": ids.column})),
         ),
         (
+            Method::PATCH,
+            format!("/api/inbound-addresses/{}", b.inbound),
+            Box::new(|ids: &Ids| json!({"color_id": ids.color})),
+        ),
+        (
             Method::POST,
             format!("/api/dashboards/{}/widgets", b.dashboard),
             Box::new(|ids: &Ids| {
@@ -1396,6 +1401,7 @@ fn route_of(uri: &str) -> &'static str {
         (Some("boards"), "webhooks") => "/api/boards/:id/webhooks",
         (Some("boards"), "inbound-addresses") => "/api/boards/:id/inbound-addresses",
         (Some("webhooks"), _) => "/api/webhooks/:id",
+        (Some("inbound-addresses"), _) => "/api/inbound-addresses/:id",
         other => panic!("{uri}: no route for {other:?}"),
     }
 }

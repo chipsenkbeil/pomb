@@ -76,21 +76,22 @@ use crate::db::{
     CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DevicePoll,
     DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
     ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
-    GrabRequest, InboundColumnMissing, Incoming, InstanceDb, LabelAdd, LabelRename, LargestUse,
-    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
-    MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
-    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NumberingExhausted, OpenQuestion,
-    OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove,
-    QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome,
-    Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing,
-    SessionRefused, SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome,
-    TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing,
-    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, WipHeld, WipRefused,
-    carry_fields, clean_labels, first_unarchived_lane_id, labels_event, local_day, merge_metadata,
-    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
+    GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb, LabelAdd,
+    LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
+    LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
+    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
+    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
+    NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
+    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
+    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
+    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
+    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
+    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
+    UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered,
+    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
+    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
+    release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::labels::{self, LabelSettings};
@@ -404,7 +405,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/inbound-addresses/:id",
-            delete(inbound::delete_inbound_address),
+            patch(inbound::update_inbound_address).delete(inbound::delete_inbound_address),
         )
         .route("/api/boards/:id/webhooks/test-dns", post(test_webhook_dns))
         .route(
@@ -1498,6 +1499,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Wr::Grows,
         ),
         (
+            Method::PATCH,
+            "/api/inbound-addresses/:id",
+            Rc::Entity,
+            Wr::Grows,
+        ),
+        (
             Method::DELETE,
             "/api/inbound-addresses/:id",
             Rc::Entity,
@@ -2336,6 +2343,7 @@ impl From<Box<dyn std::error::Error>> for AppError {
         if let Some(message) = in_chain::<WebhookColumnMissing>(chain)
             .map(ToString::to_string)
             .or_else(|| in_chain::<InboundColumnMissing>(chain).map(ToString::to_string))
+            .or_else(|| in_chain::<InboundColorMissing>(chain).map(ToString::to_string))
             .or_else(|| in_chain::<AgentRoleNameTaken>(chain).map(ToString::to_string))
         {
             return Self::bad_request(message);
@@ -34660,6 +34668,15 @@ An inbound address has:
   randomness (256 bits). The response to `POST /api/boards/{id}/inbound-addresses` and to
   `POST /api/inbound-addresses/{id}/rotate` carries it with its `path`, and no other response
   does. Pomb stores only the SHA-256 of the address, so it cannot show it again.
+- `color_id`, `member_id`, `labels`, `subtasks` and `add_sender`: the presets a task made from
+  mail gets, empty or false until `PATCH /api/inbound-addresses/{id}` sets them. `color_id` is a
+  color of the same board and `member_id` is the account's id, and null clears either. Deleting
+  the color clears `color_id`, and copying a palette onto the board moves it to the copied color
+  of the same value. Labels and subtask names are trimmed and blanks are dropped, and
+  repeated labels are kept once. At most 50 labels of 50 characters, and at most 200 subtask
+  names of 500 characters. A body names only
+  what changes, a bad value is a 400 and stores nothing, and every response that shows the address
+  shows them.
 
 Rotating an address makes a new secret and the old address stops working at once. Deleting the
 column an address names deletes the address. Deleting a board deletes its addresses. Addresses
@@ -35122,6 +35139,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         inbound::create_inbound_address,
         inbound::list_inbound_addresses,
         inbound::rotate_inbound_address,
+        inbound::update_inbound_address,
         inbound::delete_inbound_address,
         inbound::receive_inbound_mail,
         create_board_webhook,
@@ -35360,6 +35378,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             inbound::InboundMail,
             inbound::ReceivedMail,
             inbound::CreateInboundInput,
+            inbound::UpdateInboundInput,
             limit_groups::LimitGroupView,
             limit_groups::LimitGroupInput,
             limit_groups::LimitGroupChange,
@@ -35659,6 +35678,7 @@ mod wrapped_marker_tests {
             Box::new(QuotaExceeded::of(Quota::BoardsPerAccount, 3)),
             Box::new(WebhookColumnMissing),
             Box::new(InboundColumnMissing),
+            Box::new(InboundColorMissing),
             Box::new(AgentRoleNameTaken),
             Box::new(PaletteStrandsColor {
                 value: "custom1".to_string(),

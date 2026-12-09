@@ -2160,6 +2160,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 403, 403],
     ),
     (
+        Method::PATCH,
+        "/api/inbound-addresses/:id",
+        BoardRole::Owner,
+        [200, 403, 403],
+    ),
+    (
         Method::DELETE,
         "/api/inbound-addresses/:id",
         BoardRole::Owner,

@@ -2527,6 +2527,21 @@ pub struct InboundAddressRow {
     pub token_hash: String,
     /// RFC3339.
     pub created_at: String,
+    /// The color of the board a task made from mail gets, or none for the board default.
+    #[serde(default)]
+    pub color_id: Option<String>,
+    /// The member a task made from mail is assigned to, or none for the board's default members.
+    #[serde(default)]
+    pub member_id: Option<String>,
+    /// The labels a task made from mail gets.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The names of the subtasks a task made from mail gets.
+    #[serde(default)]
+    pub subtasks: Vec<String>,
+    /// Whether a task made from mail names its sender.
+    #[serde(default)]
+    pub add_sender: bool,
 }
 
 impl fmt::Debug for InboundAddressRow {
@@ -2539,6 +2554,11 @@ impl fmt::Debug for InboundAddressRow {
             .field("column_id", &self.column_id)
             .field("token_hash", &"<redacted>")
             .field("created_at", &self.created_at)
+            .field("color_id", &self.color_id)
+            .field("member_id", &self.member_id)
+            .field("labels", &self.labels)
+            .field("subtasks", &self.subtasks)
+            .field("add_sender", &self.add_sender)
             .finish()
     }
 }

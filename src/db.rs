@@ -92,7 +92,10 @@ use self::events::txn_remove_events;
 pub use self::events::{EventRead, MAX_EVENTS_PER_BOARD};
 pub use self::files::{AttachmentFiles, Incoming};
 pub use self::import::{AccountImport, BoardImport, FileImport, TaskImport, TemplateImport};
-pub use self::inbound::{InboundColumnMissing, IssuedInbound, MAX_PREFIX_CHARS, NewInbound};
+pub use self::inbound::{
+    InboundColorMissing, InboundColumnMissing, InboundPresets, IssuedInbound, MAX_PREFIX_CHARS,
+    NewInbound,
+};
 use self::inbound::{txn_drop_inbound, txn_remove_inbound};
 pub use self::instance::{InstanceDb, RootAdminDb, SettingsDb};
 pub use self::limit_groups::{ColumnMove, GroupWrite};
@@ -1347,7 +1350,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 124;
+pub const SCHEMA_VERSION: u64 = 125;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1478,6 +1481,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "192a42681a385d77e68a5ec30d01cd992122d2da77a88ac5e1739d893d1d64f8",
     "a43db864950b614d9e90ff00c69cb813394fdffcd13f6f8c6756442cb713a758",
     "eac525e6afa3346a52a5b076ce246b15c0687992b61a85e092b239a480d03633",
+    "653d861b1567a5cfc57148e5f7f68e21b2252729660ae0ee815267b48544ad68",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -8982,6 +8986,31 @@ impl Db {
                     txn_store_task(&txn, &mut tasks_tbl, &task, OverQuota::Allow, Actor::SYSTEM)?;
                 }
             }
+            for inbound_id in txn_mmap_get(&txn, INBOUND_BY_BOARD, target_board_id)
+                .context("Failed to list the board's inbound addresses")?
+            {
+                let Some(mut address) =
+                    txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, &inbound_id)
+                        .context("Failed to read an inbound address")?
+                else {
+                    continue;
+                };
+                let Some(color_id) = address.color_id.as_deref() else {
+                    continue;
+                };
+                address.color_id = old_value_by_id
+                    .get(color_id)
+                    .and_then(|value| new_id_by_value.get(value))
+                    .cloned();
+                txn_store_owned(
+                    &txn,
+                    INBOUND_ADDRESSES,
+                    &inbound_id,
+                    &address,
+                    OverQuota::Allow,
+                )
+                .context("Failed to move the preset color")?;
+            }
         }
         txn.commit()?;
         Ok(copies.len())
@@ -9711,6 +9740,27 @@ impl Db {
         let in_use = board_color_uses_in(&txn, &color.board_id, id)?;
         if in_use > 0 {
             return Ok(ColorDeleteOutcome::RefusedInUse(in_use));
+        }
+        for inbound_id in txn_mmap_get(&txn, INBOUND_BY_BOARD, &color.board_id)
+            .context("Failed to list the board's inbound addresses")?
+        {
+            let Some(mut address) =
+                txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, &inbound_id)
+                    .context("Failed to read an inbound address")?
+            else {
+                continue;
+            };
+            if address.color_id.as_deref() == Some(id) {
+                address.color_id = None;
+                txn_store_owned(
+                    &txn,
+                    INBOUND_ADDRESSES,
+                    &inbound_id,
+                    &address,
+                    OverQuota::Allow,
+                )
+                .context("Failed to clear the preset color")?;
+            }
         }
         txn_remove_owned::<ColorRow>(&txn, TASK_COLORS, id)?;
         mmap_remove(&txn, COLORS_BY_BOARD, &color.board_id, id)?;

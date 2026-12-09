@@ -11,7 +11,8 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, call_bearer, held_disk, none_mode};
 use crate::auth::{hash_inbound_address, new_api_token_record};
 use crate::db::{
-    AccountAction, AdminActionOutcome, Db, MAX_INBOUND_PER_BOARD, NewInbound, OwnerChange,
+    AccountAction, AdminActionOutcome, ColorDeleteOutcome, Db, MAX_INBOUND_PER_BOARD, NewInbound,
+    OwnerChange,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::limit::Limits;
@@ -142,6 +143,232 @@ async fn address_should_be_created_listed_rotated_and_deleted() {
         .admin("DELETE", &format!("/api/inbound-addresses/{id}"), None)
         .await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn inbound_address_should_store_and_return_its_presets() {
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Presets")).await;
+    let id = text(&created, "id").to_string();
+    assert_eq!(created.body["color_id"], Value::Null);
+    assert_eq!(created.body["member_id"], Value::Null);
+    assert_eq!(created.body["labels"], json!([]));
+    assert_eq!(created.body["subtasks"], json!([]));
+    assert_eq!(created.body["add_sender"], json!(false));
+
+    // Store every preset in one patch
+    let color = fx.db.list_colors(&fx.board).expect("colors")[0].id.clone();
+    let uri = format!("/api/inbound-addresses/{id}");
+    let patched = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({
+                "color_id": color,
+                "member_id": fx.admin.as_str(),
+                "labels": ["mail", "triage"],
+                "subtasks": ["Reply", "File"],
+                "add_sender": true,
+            })),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    let expected = json!({
+        "color_id": color,
+        "member_id": fx.admin.as_str(),
+        "labels": ["mail", "triage"],
+        "subtasks": ["Reply", "File"],
+        "add_sender": true,
+    });
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(patched.body[key], expected[key], "{key}");
+    }
+
+    // The list and rotate views return them
+    let listed = fx.list().await;
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(listed.body[0][key], expected[key], "{key}");
+    }
+    let rotated = fx.rotate(&id).await;
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(rotated.body[key], expected[key], "{key}");
+    }
+
+    // A patch that names one field keeps the rest
+    let renamed = fx
+        .admin("PATCH", &uri, Some(json!({"labels": ["only"]})))
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(renamed.body["labels"], json!(["only"]));
+    assert_eq!(renamed.body["color_id"], json!(color));
+    assert_eq!(renamed.body["subtasks"], json!(["Reply", "File"]));
+    assert_eq!(renamed.body["add_sender"], json!(true));
+
+    // A null color and member clear them
+    let cleared = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"color_id": null, "member_id": null})),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(cleared.body["color_id"], Value::Null);
+    assert_eq!(cleared.body["member_id"], Value::Null);
+    assert_eq!(cleared.body["labels"], json!(["only"]));
+
+    // An unknown address answers 404
+    let missing = fx
+        .admin(
+            "PATCH",
+            "/api/inbound-addresses/nope",
+            Some(json!({"add_sender": true})),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn inbound_preset_update_should_refuse_an_unknown_color_member_or_label() {
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Strict")).await;
+    let id = text(&created, "id").to_string();
+    let uri = format!("/api/inbound-addresses/{id}");
+    let other = fx.db.create_board(&fx.admin, "Other").expect("board");
+    let foreign = fx.db.list_colors(&other).expect("colors")[0].id.clone();
+    let stranger = fx.db.create_user("stranger").expect("stranger");
+    let many: Vec<String> = (0..51).map(|n| format!("label-{n}")).collect();
+    let refused = [
+        json!({"color_id": "nope"}),
+        json!({"color_id": foreign}),
+        json!({"member_id": stranger.as_str()}),
+        json!({"labels": ["x".repeat(51)]}),
+        json!({"labels": many}),
+        json!({"subtasks": vec!["x"; 201]}),
+        json!({"subtasks": ["y".repeat(501)]}),
+        json!({"add_sender": true, "labels": ["x".repeat(51)]}),
+    ];
+
+    // Every bad body answers 400
+    for body in refused {
+        let reply = fx.admin("PATCH", &uri, Some(body.clone())).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{body}: {}",
+            reply.body
+        );
+    }
+
+    // None of them stored anything
+    let listed = fx.list().await;
+    assert_eq!(listed.body[0]["color_id"], Value::Null);
+    assert_eq!(listed.body[0]["member_id"], Value::Null);
+    assert_eq!(listed.body[0]["labels"], json!([]));
+    assert_eq!(listed.body[0]["subtasks"], json!([]));
+    assert_eq!(listed.body[0]["add_sender"], json!(false));
+}
+
+#[tokio::test]
+async fn inbound_preset_update_should_accept_the_limits_and_drop_blank_entries() {
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Limits")).await;
+    let uri = format!("/api/inbound-addresses/{}", text(&created, "id"));
+    let labels: Vec<String> = (0..49).map(|n| format!("label-{n}")).collect();
+    let mut at_limit = labels.clone();
+    at_limit.push("x".repeat(50));
+    let mut names = vec!["y".repeat(500)];
+    names.extend((1..200).map(|n| format!("step {n}")));
+
+    // The most labels and subtasks of the longest names are stored
+    let full = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"labels": at_limit, "subtasks": names})),
+        )
+        .await;
+    assert_eq!(full.status, StatusCode::OK, "{}", full.body);
+    assert_eq!(full.body["labels"].as_array().expect("labels").len(), 50);
+    assert_eq!(
+        full.body["subtasks"].as_array().expect("subtasks").len(),
+        200
+    );
+
+    // Blanks, padding and repeats are cleaned away
+    let cleaned = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"labels": [" mail ", "", "mail"], "subtasks": ["", " Reply "]})),
+        )
+        .await;
+    assert_eq!(cleaned.status, StatusCode::OK, "{}", cleaned.body);
+    assert_eq!(cleaned.body["labels"], json!(["mail"]));
+    assert_eq!(cleaned.body["subtasks"], json!(["Reply"]));
+}
+
+#[tokio::test]
+async fn copying_a_palette_should_move_the_preset_color_to_the_new_color() {
+    let fx = Fixture::new();
+
+    // Set a palette color on a new address
+    let created = fx.create(fx.address("Copied")).await;
+    let uri = format!("/api/inbound-addresses/{}", text(&created, "id"));
+    let old = fx.db.list_colors(&fx.board).expect("colors")[0].clone();
+    let set = fx
+        .admin("PATCH", &uri, Some(json!({"color_id": old.id})))
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let source = fx.db.create_board(&fx.admin, "Source").expect("board");
+
+    // Copy the palette of another board over this one
+    let copy_uri = format!("/api/boards/{}/colors/copy-from", fx.board);
+    let copied = fx
+        .admin("POST", &copy_uri, Some(json!({"source_board_id": source})))
+        .await;
+    assert_eq!(copied.status, StatusCode::OK, "{}", copied.body);
+
+    // The address names the new color of the same value
+    let listed = fx.list().await;
+    let now = listed.body[0]["color_id"].as_str().expect("color_id");
+    let renewed = fx
+        .db
+        .list_colors(&fx.board)
+        .expect("colors")
+        .into_iter()
+        .find(|color| color.id == now)
+        .expect("the preset color is in the palette");
+    assert_ne!(renewed.id, old.id);
+    assert_eq!(renewed.value, old.value);
+}
+
+#[tokio::test]
+async fn deleting_a_preset_color_should_clear_it_from_the_address() {
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Colored")).await;
+    let uri = format!("/api/inbound-addresses/{}", text(&created, "id"));
+    let color = fx
+        .db
+        .list_colors(&fx.board)
+        .expect("colors")
+        .into_iter()
+        .find(|color| !color.is_default)
+        .expect("a color that is not the default");
+
+    // Set a palette color on the address
+    let set = fx
+        .admin("PATCH", &uri, Some(json!({"color_id": color.id})))
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+
+    // Delete the color
+    let deleted = fx.db.delete_color(&color.id).expect("delete");
+    assert!(matches!(deleted, ColorDeleteOutcome::Deleted));
+
+    // The address no longer names it
+    let listed = fx.list().await;
+    assert_eq!(listed.body[0]["color_id"], Value::Null);
 }
 
 #[tokio::test]
@@ -359,6 +586,11 @@ async fn addresses_should_need_the_inbound_manage_permission() {
         ("GET", board_uri.as_str(), None),
         ("POST", board_uri.as_str(), Some(fx.address("Sneaky"))),
         ("POST", rotate_uri.as_str(), None),
+        (
+            "PATCH",
+            delete_uri.as_str(),
+            Some(json!({"add_sender": true})),
+        ),
         ("DELETE", delete_uri.as_str(), None),
     ] {
         let reply = fx.send(&fx.work_token, method, uri, body).await;
@@ -373,6 +605,7 @@ async fn addresses_should_need_the_inbound_manage_permission() {
             .is_some()
     );
     assert_eq!(fx.list().await.body.as_array().expect("array").len(), 1);
+    assert_eq!(fx.list().await.body[0]["add_sender"], json!(false));
 }
 
 #[tokio::test]

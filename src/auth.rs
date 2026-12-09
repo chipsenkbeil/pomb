@@ -1442,6 +1442,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::InboundManage,
     ),
     (
+        Method::PATCH,
+        "/api/inbound-addresses/:id",
+        Permission::InboundManage,
+    ),
+    (
         Method::DELETE,
         "/api/inbound-addresses/:id",
         Permission::InboundManage,

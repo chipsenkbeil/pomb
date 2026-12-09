@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    AppError, WipWarning, apply_default_members, check_board_column, ensure_entry_allowed,
-    first_open_swimlane, found, new_task_color, new_task_placement, parse_body, required,
+    AppError, WipWarning, apply_default_members, check_board_column, check_members, de_opt_opt,
+    ensure_entry_allowed, first_open_swimlane, found, new_task_color, new_task_placement,
+    parse_body, required,
 };
 use crate::db::{
-    AccountDb, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement, OwnedColumn,
-    PublicDb, WipCheck, push_column_event,
+    AccountDb, InboundPresets, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement,
+    OwnedColumn, PublicDb, WipCheck, clean_labels, push_column_event,
 };
 use crate::limit::{ClientIp, IpScope, rate_limited_response};
 use crate::models::{Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, TaskRow, TextCap};
@@ -42,6 +43,16 @@ pub(crate) struct InboundAddressView {
     column_id: String,
     /// RFC3339.
     created_at: String,
+    /// The color of the board a task made from mail gets, or null for the board default.
+    color_id: Option<String>,
+    /// The member a task made from mail is assigned to, or null for the board's default members.
+    member_id: Option<String>,
+    /// The labels a task made from mail gets.
+    labels: Vec<String>,
+    /// The names of the subtasks a task made from mail gets.
+    subtasks: Vec<String>,
+    /// Whether a task made from mail names its sender.
+    add_sender: bool,
 }
 
 impl From<InboundAddressRow> for InboundAddressView {
@@ -53,6 +64,11 @@ impl From<InboundAddressRow> for InboundAddressView {
             prefix: row.prefix,
             column_id: row.column_id,
             created_at: row.created_at,
+            color_id: row.color_id,
+            member_id: row.member_id,
+            labels: row.labels,
+            subtasks: row.subtasks,
+            add_sender: row.add_sender,
         }
     }
 }
@@ -229,6 +245,124 @@ pub(crate) async fn rotate_inbound_address(
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("inbound address not found"))?;
     Ok(Json(IssuedInboundView::from(issued)))
+}
+
+/// The body that changes an inbound address's presets.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct UpdateInboundInput {
+    /// A color of the address's board. Null clears it, and absent leaves it unchanged.
+    #[serde(default, deserialize_with = "de_opt_opt")]
+    #[schema(value_type = Option<String>)]
+    color_id: Option<Option<String>>,
+    /// The account's member id. Null clears it, and absent leaves it unchanged.
+    #[serde(default, deserialize_with = "de_opt_opt")]
+    #[schema(value_type = Option<String>)]
+    member_id: Option<Option<String>>,
+    /// Replaces the labels, at most 50 of at most 50 characters each. Absent leaves them
+    /// unchanged.
+    labels: Option<Vec<String>>,
+    /// Replaces the subtask names, at most 200 of at most 500 characters each. Absent leaves them
+    /// unchanged.
+    subtasks: Option<Vec<String>>,
+    /// Whether a task made from mail names its sender. Absent leaves it unchanged.
+    add_sender: Option<bool>,
+}
+
+/// Returns `color_id` when it names a color of board `board_id`, or a 400.
+fn check_color(account: &AccountDb, board_id: &str, color_id: String) -> Result<String, AppError> {
+    account
+        .color(&color_id)
+        .map_err(AppError::from)?
+        .filter(|color| color.row().board_id == board_id)
+        .map(|_| color_id)
+        .ok_or_else(|| AppError::bad_request("unknown color"))
+}
+
+/// Returns `labels` trimmed, with blanks and repeats dropped, or a 400 when one is overlong or
+/// there are too many.
+fn check_preset_labels(labels: &[String]) -> Result<Vec<String>, AppError> {
+    let labels = clean_labels(labels);
+    TextCap::LABELS.check_count(&labels)?;
+    for label in &labels {
+        TextCap::LABEL.check(label)?;
+    }
+    Ok(labels)
+}
+
+/// Returns `subtasks` trimmed, with blank names dropped, or a 400 when one is overlong or there
+/// are too many.
+fn check_preset_subtasks(subtasks: Vec<String>) -> Result<Vec<String>, AppError> {
+    let subtasks: Vec<String> = subtasks
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    TextCap::SUBTASK_TEMPLATE_NAMES.check_count(&subtasks)?;
+    for name in &subtasks {
+        TextCap::SUBTASK_NAME.check(name)?;
+    }
+    Ok(subtasks)
+}
+
+/// Changes the presets of an inbound address, which a task made from its mail gets. Send only what
+/// changes.
+#[utoipa::path(
+    patch,
+    path = "/api/inbound-addresses/{id}",
+    operation_id = "update_inbound_address",
+    tag = "Inbound",
+    params(("id" = String, Path, description = "Inbound address id")),
+    request_body = UpdateInboundInput,
+    responses(
+        (status = 200, description = "The updated inbound address", body = InboundAddressView),
+        (status = 400, description = "A color_id that is not a color of the address's board, a member_id that is not the account, too many labels or subtasks, or a label or subtask name that is too long"),
+        (status = 403, description = "`permission_denied`: the token lacks `inbound.manage`"),
+        (status = 404, description = "inbound address not found"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+pub(crate) async fn update_inbound_address(
+    account: AccountDb,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<InboundAddressView>, AppError> {
+    let input: UpdateInboundInput = parse_body(&headers, body).await?;
+    let stored = found(account.inbound_address(&id), "inbound address not found")?;
+    let held = stored.row();
+    let color_id = match input.color_id {
+        None => held.color_id.clone(),
+        Some(None) => None,
+        Some(Some(color_id)) => Some(check_color(&account, &held.board_id, color_id)?),
+    };
+    let member_id = match input.member_id {
+        None => held.member_id.clone(),
+        Some(None) => None,
+        Some(Some(member_id)) => {
+            check_members(&account, std::slice::from_ref(&member_id))?;
+            Some(member_id)
+        }
+    };
+    let labels = match input.labels {
+        None => held.labels.clone(),
+        Some(labels) => check_preset_labels(&labels)?,
+    };
+    let subtasks = match input.subtasks {
+        None => held.subtasks.clone(),
+        Some(subtasks) => check_preset_subtasks(subtasks)?,
+    };
+    let presets = InboundPresets {
+        color_id,
+        member_id,
+        labels,
+        subtasks,
+        add_sender: input.add_sender.unwrap_or(held.add_sender),
+    };
+    let updated = account
+        .set_inbound_presets(&stored, presets)
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("inbound address not found"))?;
+    Ok(Json(InboundAddressView::from(updated)))
 }
 
 /// Deletes an inbound address, so mail sent to it creates nothing.

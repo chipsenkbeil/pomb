@@ -22,18 +22,18 @@ use super::{
     ColumnKind, ColumnMove, ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db,
     DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
     ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
-    GroupWrite, INBOUND_ADDRESSES, Incoming, IssuedInbound, LINKS_BY_TARGET, LabelAdd, LabelRename,
-    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome, MemberSet,
-    MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook,
-    NewWidget, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
-    PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
-    Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
-    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in,
-    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
-    task_role_in,
+    GroupWrite, INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, LINKS_BY_TARGET,
+    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
+    LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
+    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome,
+    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome,
+    RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing,
+    SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
+    WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in, link_event_target,
+    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -3099,6 +3099,15 @@ impl AccountDb {
     /// Gives an inbound address a new secret and returns the new address.
     pub fn rotate_inbound(&self, address: &OwnedInbound) -> DbResult<Option<IssuedInbound>> {
         self.db.rotate_inbound(&address.row().id)
+    }
+
+    /// Replaces the presets of an inbound address and returns it, or [`None`] when it is unknown.
+    pub fn set_inbound_presets(
+        &self,
+        address: &OwnedInbound,
+        presets: InboundPresets,
+    ) -> DbResult<Option<InboundAddressRow>> {
+        self.db.set_inbound_presets(&address.row().id, presets)
     }
 
     /// Deletes an inbound address.

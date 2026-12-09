@@ -1689,6 +1689,7 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/boards/:id/inbound-addresses") => {
             json!({"name": "New", "column_id": body_ids.column})
         }
+        (&Method::PATCH, "/api/inbound-addresses/:id") => json!({"add_sender": true}),
         (&Method::POST, "/api/boards/:id/save-as-template") => json!({"name": "Saved"}),
         (&Method::POST, "/api/boards/:id/colors") => json!({"value": "yellow"}),
         (&Method::POST, "/api/boards/:id/calendar-feeds") => json!({"label": "Sneak"}),
