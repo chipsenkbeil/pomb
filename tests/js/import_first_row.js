@@ -63,7 +63,9 @@ const table = parseCsv(text);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const shown = (host) => {
-  const [grid, count, button] = host.children;
+  const [columns, summary] = host.children;
+  const grid = columns.children[0];
+  const [count, button] = summary.children;
   return {
     selects: grid.children[0].children.map((cell) => cell.children[0].value),
     heads: grid.children[1].children.map((cell) => cell.textContent),
@@ -79,7 +81,7 @@ const shown = (host) => {
   check('header_row_names_the_columns_the_rest_are_the_tasks', header.rows, [['One', 'first', 'extra'], ['Two', 'second'], ['Three']]);
 
   const headerHost = element('div');
-  renderImportMapping(headerHost, table, IMPORT_FIRST_ROW.HEADER, () => Promise.resolve({ created: 0, skipped: [] }), () => {});
+  renderImportMapping(headerHost, table, IMPORT_FIRST_ROW.HEADER, () => Promise.resolve({ created: 0, skipped: [] }), () => {}, () => {});
   const headerView = shown(headerHost);
   check('header_row_names_the_columns_the_grid_heads_are_the_file_header', headerView.heads, ['Alpha', 'Beta']);
   check('header_row_names_the_columns_the_preview_leaves_the_header_out',
@@ -94,7 +96,7 @@ const shown = (host) => {
     [{ name: 'Alpha', description: 'Beta' }, { name: 'One', description: 'first' }, { name: 'Two', description: 'second' }, { name: 'Three' }]);
 
   const dataHost = element('div');
-  renderImportMapping(dataHost, table, IMPORT_FIRST_ROW.DATA, () => Promise.resolve({ created: 0, skipped: [] }), () => {});
+  renderImportMapping(dataHost, table, IMPORT_FIRST_ROW.DATA, () => Promise.resolve({ created: 0, skipped: [] }), () => {}, () => {});
   const dataView = shown(dataHost);
   check('data_row_keeps_the_first_task_the_grid_heads_are_generated', dataView.heads, ['Column 1', 'Column 2', 'Column 3']);
   check('data_row_keeps_the_first_task_every_select_presets_ignore_column',
@@ -113,6 +115,11 @@ const shown = (host) => {
     input.listeners.change();
     await tick();
   };
+  const nameFirstColumn = () => {
+    const select = mappingHost.children[0].children[0].children[0].children[0].children[0];
+    select.value = IMPORT_KEY.NAME;
+    select.listeners.change();
+  };
   const choose = (radio) => {
     headerRadio.checked = radio === headerRadio;
     dataRadio.checked = radio === dataRadio;
@@ -124,8 +131,13 @@ const shown = (host) => {
     [firstRowHost.hidden, headerRadio.checked, shown(mappingHost).heads, shown(mappingHost).count],
     [false, true, ['Alpha', 'Beta'], '0 tasks will be created']);
 
-  mappingHost.children[0].children[0].children[0].children[0].value = IMPORT_KEY.NAME;
-  mappingHost.children[0].children[0].children[0].children[0].listeners.change();
+  const [, , navigation] = mappingHost.children;
+  navigation.children[1].listeners.click();
+  check('first_row_choice_redraws_the_preview_the_choice_hides_after_the_first_step', firstRowHost.hidden, true);
+  navigation.children[0].listeners.click();
+  check('first_row_choice_redraws_the_preview_back_shows_the_choice_again', firstRowHost.hidden, false);
+
+  nameFirstColumn();
   check('first_row_choice_redraws_the_preview_the_header_count_leaves_the_header_out',
     shown(mappingHost).count, '3 tasks will be created');
 
@@ -135,8 +147,7 @@ const shown = (host) => {
     [switched.heads, switched.preview[0], switched.selects], [['Column 1', 'Column 2', 'Column 3'], ['Alpha', 'Beta', ''], [IMPORT_IGNORED, IMPORT_IGNORED, IMPORT_IGNORED]]);
   check('first_row_choice_redraws_the_preview_data_row_redraws_the_count', switched.count, '0 tasks will be created');
 
-  mappingHost.children[0].children[0].children[0].children[0].value = IMPORT_KEY.NAME;
-  mappingHost.children[0].children[0].children[0].children[0].listeners.change();
+  nameFirstColumn();
   check('first_row_choice_redraws_the_preview_data_row_counts_the_first_row_as_a_task',
     shown(mappingHost).count, '4 tasks will be created');
 
@@ -145,9 +156,8 @@ const shown = (host) => {
     shown(mappingHost).heads, ['Alpha', 'Beta']);
 
   choose(dataRadio);
-  mappingHost.children[0].children[0].children[0].children[0].value = IMPORT_KEY.NAME;
-  mappingHost.children[0].children[0].children[0].children[0].listeners.change();
-  mappingHost.children[2].listeners.click();
+  nameFirstColumn();
+  mappingHost.children[1].children[1].listeners.click();
   await tick();
   check('first_row_choice_redraws_the_preview_data_row_sends_the_first_row_as_a_task',
     apiCalls[0].body.rows.map((row) => row.name), ['Alpha', 'One', 'Two', 'Three']);

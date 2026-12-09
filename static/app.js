@@ -4360,34 +4360,72 @@
     return grid;
   };
 
-  const renderImportMapping = (host, table, firstRow, send, done) => {
+  const IMPORT_STEP = Object.freeze({ FIRST_ROW: 'first-row', COLUMNS: 'columns', SUMMARY: 'summary' });
+  const IMPORT_STEP_ORDER = Object.freeze([IMPORT_STEP.FIRST_ROW, IMPORT_STEP.COLUMNS, IMPORT_STEP.SUMMARY]);
+
+  const importButton = (label, className) => {
+    const button = document.createElement('button');
+    button.className = className;
+    button.textContent = label;
+    return button;
+  };
+
+  const renderImportMapping = (host, table, firstRow, send, done, showFirstRow) => {
     const split = splitFirstRow(table, firstRow);
     const mapping = autoMatchHeaders(split.header);
-    const count = document.createElement('p');
-    const button = document.createElement('button');
-    button.className = 'btn btn-primary';
+    let step = IMPORT_STEP.FIRST_ROW;
     let sending = false;
+    const columns = document.createElement('div');
+    const summary = document.createElement('div');
+    const nav = document.createElement('div');
+    nav.className = 'import-nav';
+    const count = document.createElement('p');
+    const finish = importButton('Finish import', 'btn btn-primary');
+    const back = importButton('Back', 'btn');
+    const next = importButton('Next', 'btn btn-primary');
+    const hasName = () => mapping.includes(IMPORT_KEY.NAME);
     const refresh = () => {
+      const picking = step === IMPORT_STEP.COLUMNS && !hasName();
+      grid.children[0].hidden = step === IMPORT_STEP.FIRST_ROW;
+      columns.hidden = step === IMPORT_STEP.SUMMARY;
+      summary.hidden = step !== IMPORT_STEP.SUMMARY;
+      back.hidden = step === IMPORT_STEP.FIRST_ROW;
+      back.disabled = sending;
+      next.hidden = step === IMPORT_STEP.SUMMARY;
+      next.disabled = picking;
+      next.textContent = picking ? 'Choose a Name column' : 'Next';
       count.textContent = importMappingCount(split, mapping);
-      button.disabled = sending || !mapping.includes(IMPORT_KEY.NAME);
-      button.textContent = mapping.includes(IMPORT_KEY.NAME) ? 'Import' : 'Choose a Name column';
+      finish.disabled = sending || !hasName();
+      showFirstRow(step === IMPORT_STEP.FIRST_ROW);
+    };
+    const go = (offset) => {
+      step = IMPORT_STEP_ORDER[IMPORT_STEP_ORDER.indexOf(step) + offset];
+      refresh();
     };
     const grid = importMappingGrid(split, mapping, (index, picked) => {
       mapping[index] = picked;
       refresh();
     });
-    button.addEventListener('click', () => {
+    back.addEventListener('click', () => go(-1));
+    next.addEventListener('click', () => go(1));
+    finish.addEventListener('click', () => {
+      if (sending) return;
       sending = true;
       refresh();
       send(rowsFromMapping(split, mapping))
         .then((body) => done(importSummary(body)))
         .catch((err) => done('Could not import: ' + err.message));
     });
+    columns.appendChild(grid);
+    summary.appendChild(count);
+    summary.appendChild(finish);
+    nav.appendChild(back);
+    nav.appendChild(next);
     refresh();
     host.textContent = '';
-    host.appendChild(grid);
-    host.appendChild(count);
-    host.appendChild(button);
+    host.appendChild(columns);
+    host.appendChild(summary);
+    host.appendChild(nav);
     host.hidden = false;
   };
 
@@ -4418,7 +4456,9 @@
 
     const showMapping = () => {
       const firstRow = dataRadio.checked ? IMPORT_FIRST_ROW.DATA : IMPORT_FIRST_ROW.HEADER;
-      renderImportMapping(mappingHost, pending, firstRow, sendMapped, showMapped);
+      renderImportMapping(mappingHost, pending, firstRow, sendMapped, showMapped, (shown) => {
+        firstRowHost.hidden = !shown;
+      });
     };
 
     const send = (rows) => api('/api/boards/' + encodeURIComponent(boardId()) + '/import', 'POST', { rows: rows })
@@ -4463,7 +4503,6 @@
           headerRadio.checked = true;
           dataRadio.checked = false;
           showMapping();
-          firstRowHost.hidden = false;
           return '';
         })
         .catch((err) => 'Could not import: ' + err.message)

@@ -274,22 +274,30 @@ const IMPORT_KEY = Object.freeze({
   DUE_AT: 'due_at',
   ESTIMATE_HOURS: 'estimate_hours',
   POINTS: 'points',
+  RESPONSIBLE: 'responsible',
+  MEMBERS: 'members',
+  SUBTASKS: 'subtasks',
 });
 const IMPORT_IGNORED = '';
 
 const IMPORT_FIELDS = Object.freeze([
   { label: 'Name', key: IMPORT_KEY.NAME, header: 'Task' },
-  { label: 'Description', key: IMPORT_KEY.DESCRIPTION, header: 'Description' },
   { label: 'Column', key: IMPORT_KEY.COLUMN, header: 'Column' },
   { label: 'Swimlane', key: IMPORT_KEY.SWIMLANE, header: 'Swimlane' },
+  { label: 'Description', key: IMPORT_KEY.DESCRIPTION, header: 'Description' },
   { label: 'Color', key: IMPORT_KEY.COLOR, header: 'Color' },
+  { label: 'Responsible', key: IMPORT_KEY.RESPONSIBLE },
+  { label: 'Members', key: IMPORT_KEY.MEMBERS },
+  { label: 'Time estimate (hours)', key: IMPORT_KEY.ESTIMATE_HOURS, header: 'Estimate (h)' },
+  { label: 'Subtasks', key: IMPORT_KEY.SUBTASKS },
   { label: 'Labels', key: IMPORT_KEY.LABELS, header: 'Labels' },
-  { label: 'Due date', key: IMPORT_KEY.DUE_AT, header: 'Due date' },
-  { label: 'Estimate (h)', key: IMPORT_KEY.ESTIMATE_HOURS, header: 'Estimate (h)' },
+  { label: 'Due dates', key: IMPORT_KEY.DUE_AT, header: 'Due date' },
   { label: 'Points', key: IMPORT_KEY.POINTS, header: 'Points' },
 ]);
 
-const IMPORT_HEADERS = Object.freeze(Object.fromEntries(IMPORT_FIELDS.map((f) => [f.header, f.key])));
+const IMPORT_HEADERS = Object.freeze(Object.fromEntries(
+  IMPORT_FIELDS.filter((f) => f.header).map((f) => [f.header, f.key]),
+));
 
 const importColumns = (table) => {
   const header = table.length ? table[0].map((h) => h.trim()) : [];
@@ -348,7 +356,7 @@ const autoMatchHeaders = (headerRow) => {
   const taken = new Set();
   return headerRow.map((header) => {
     const wanted = importHeaderKey(header);
-    const field = IMPORT_FIELDS.find((f) => importHeaderKey(f.label) === wanted);
+    const field = IMPORT_FIELDS.find((f) => importHeaderKey(f.label) === wanted || (f.header && importHeaderKey(f.header) === wanted));
     if (!field || taken.has(field.key)) return IMPORT_IGNORED;
     taken.add(field.key);
     return field.key;

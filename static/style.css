@@ -9147,6 +9147,8 @@ body.dark .task-modal .tm-child-done .tm-child-column {
 #import-dialog .import-first-row { display: flex; gap: 0.75rem; align-items: center; margin-top: 0.5rem; }
 #import-dialog .import-first-row[hidden] { display: none; }
 #import-dialog .import-mapping { margin-top: 0.5rem; overflow-x: auto; }
+#import-dialog .import-mapping [hidden] { display: none; }
+#import-dialog .import-mapping .import-nav { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.5rem; }
 #import-dialog .import-mapping th { text-align: left; }
 #import-dialog .import-mapping td, #import-dialog .import-mapping th { padding: 0.15rem 0.4rem; white-space: nowrap; }
 #import-dialog .import-result { margin-top: 0.5rem; max-height: 220px; overflow-y: auto; white-space: pre-line; }

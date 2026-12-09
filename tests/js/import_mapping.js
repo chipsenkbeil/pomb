@@ -62,10 +62,15 @@ const table = parseCsv(text);
 const open = (send, done) => {
   const host = element('div');
   host.hidden = true;
-  renderImportMapping(host, table, IMPORT_FIRST_ROW.HEADER, send, done);
-  const [grid, count, button] = host.children;
-  return { host, grid, count, button, selects: grid.children[0].children.map((cell) => cell.children[0]) };
+  renderImportMapping(host, table, IMPORT_FIRST_ROW.HEADER, send, done, () => {});
+  const [columns, summary, nav] = host.children;
+  const grid = columns.children[0];
+  const [count, button] = summary.children;
+  const [back, next] = nav.children;
+  return { host, grid, count, button, back, next, selects: grid.children[0].children.map((cell) => cell.children[0]) };
 };
+const firstSelect = (host) => host.children[0].children[0].children[0].children[0].children[0];
+const finishButton = (host) => host.children[1].children[1];
 const choose = (select, value) => {
   select.value = value;
   select.listeners.change();
@@ -111,8 +116,9 @@ const choose = (select, value) => {
 
   sent = [];
   const guarded = open(send, () => {});
-  check('nothing_is_sent_until_the_mapping_is_confirmed_the_import_button_waits_for_a_name',
-    [guarded.button.disabled, guarded.button.textContent], [true, 'Choose a Name column']);
+  guarded.next.listeners.click();
+  check('nothing_is_sent_until_the_mapping_is_confirmed_next_waits_for_a_name',
+    [guarded.next.disabled, guarded.next.textContent], [true, 'Choose a Name column']);
 
   const failing = [];
   const broken = open(() => Promise.reject(new Error('boom')), (message) => failing.push(message));
@@ -136,8 +142,8 @@ const choose = (select, value) => {
   check('mapping_count_counts_rows_with_a_name_no_name_column_counts_zero', named.count.textContent, '0 tasks will be created');
   choose(named.selects[0], IMPORT_KEY.NAME);
   check('mapping_count_counts_rows_with_a_name_skips_rows_with_no_name', named.count.textContent, '6 tasks will be created');
-  check('mapping_count_counts_rows_with_a_name_the_button_enables_with_a_name',
-    [named.button.disabled, named.button.textContent], [false, 'Import']);
+  check('mapping_count_counts_rows_with_a_name_finish_import_enables_with_a_name',
+    [named.button.disabled, named.button.textContent], [false, 'Finish import']);
   choose(named.selects[1], IMPORT_KEY.NAME);
   choose(named.selects[0], IMPORT_IGNORED);
   check('mapping_count_counts_rows_with_a_name_follows_the_name_column', named.count.textContent, '3 tasks will be created');
@@ -145,8 +151,8 @@ const choose = (select, value) => {
     named.selects[0].children.map((option) => [option.value, option.textContent]),
     [[IMPORT_IGNORED, 'Ignore column']].concat(IMPORT_FIELDS.map((field) => [field.key, field.label])));
   const lone = element('div');
-  renderImportMapping(lone, [['Name'], ['Solo']], IMPORT_FIRST_ROW.HEADER, send, () => {});
-  check('mapping_count_counts_rows_with_a_name_a_lone_task_reads_singular', lone.children[1].textContent, '1 task will be created');
+  renderImportMapping(lone, [['Name'], ['Solo']], IMPORT_FIRST_ROW.HEADER, send, () => {}, () => {});
+  check('mapping_count_counts_rows_with_a_name_a_lone_task_reads_singular', lone.children[1].children[0].textContent, '1 task will be created');
 
   const wide = [['Name', 'Notes', 'Points', 'Labels'], ['A', 'n', '4', 'x, y'], ['B', 'm', 'oops', '']];
   check('ignored_columns_leave_the_field_empty_every_other_field_is_filled',
@@ -186,14 +192,14 @@ const choose = (select, value) => {
   await pick(text);
   check('nothing_is_sent_until_the_mapping_is_confirmed_a_picked_file_shows_the_mapping_and_posts_nothing',
     [mappingHost.hidden, mappingHost.children.length, result.textContent, apiCalls.length], [false, 3, '', 0]);
-  choose(mappingHost.children[0].children[0].children[0].children[0], IMPORT_KEY.NAME);
-  mappingHost.children[2].listeners.click();
+  choose(firstSelect(mappingHost), IMPORT_KEY.NAME);
+  finishButton(mappingHost).listeners.click();
   await tick();
   check('nothing_is_sent_until_the_mapping_is_confirmed_pressing_import_posts_once_and_hides_the_step',
     [apiCalls.length, apiCalls[0].path, mappingHost.hidden, result.textContent], [1, '/api/boards/b1/import', true, 'Created 7 tasks']);
   await pick(text);
-  choose(mappingHost.children[0].children[0].children[0].children[0], IMPORT_KEY.NAME);
-  mappingHost.children[2].listeners.click();
+  choose(firstSelect(mappingHost), IMPORT_KEY.NAME);
+  finishButton(mappingHost).listeners.click();
   input.files = [{ name: 'g.csv', text: () => Promise.resolve('Task,Column\r\nOne,Todo\r\n') }];
   input.listeners.change();
   await tick();
