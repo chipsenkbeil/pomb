@@ -7,8 +7,8 @@ use super::usage::{OverQuota, txn_board_bytes, txn_count_usage, txn_refuse_over_
 use super::{
     ACTIVE_TIMER, BOARD_MEMBERS, BOARDS, BOARDS_BY_MEMBER, BOARDS_BY_OWNER, COLUMNS, Db, DbResult,
     MEMBERS_BY_BOARD, Reads, RoleDenied, TASKS, USERNAMES, USERS, index_in, mmap_insert,
-    mmap_remove, read_in, txn_clear_timer_if, txn_mmap_get, txn_read_one, txn_refuse_over_quota,
-    txn_store_board, write_one,
+    mmap_remove, read_in, txn_clear_timer_if, txn_mmap_get, txn_prune_token_sets, txn_read_one,
+    txn_refuse_over_quota, txn_store_board, write_one,
 };
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, BoardMemberRow, BoardRole, BoardRow, ColumnRow, Quota,
@@ -135,14 +135,25 @@ pub(crate) fn txn_has_memberships(txn: &WriteTransaction, account: &str) -> DbRe
 }
 
 /// Deletes the member row of `account` on `board_id` and its index entries inside an open write
-/// transaction.
-fn txn_unjoin(txn: &WriteTransaction, board_id: &str, account: &str) -> DbResult<bool> {
+/// transaction, and returns whether the account held a row.
+fn txn_drop_member_row(txn: &WriteTransaction, board_id: &str, account: &str) -> DbResult<bool> {
     let removed = txn
         .open_table(BOARD_MEMBERS)?
         .remove(member_key(board_id, account).as_str())?
         .is_some();
     mmap_remove(txn, MEMBERS_BY_BOARD, board_id, account)?;
     mmap_remove(txn, BOARDS_BY_MEMBER, account, board_id)?;
+    Ok(removed)
+}
+
+/// Removes the member row of `account` on `board_id` as a leave, so the board also leaves every
+/// token and device request of the account, inside an open write transaction. It returns whether
+/// the account held a row.
+fn txn_unjoin(txn: &WriteTransaction, board_id: &str, account: &str) -> DbResult<bool> {
+    let removed = txn_drop_member_row(txn, board_id, account)?;
+    if removed {
+        txn_prune_token_sets(txn, account, board_id)?;
+    }
     Ok(removed)
 }
 
@@ -285,7 +296,7 @@ impl Db {
         mmap_insert(&txn, BOARDS_BY_OWNER, &user.id, board_id)?;
         txn_count_usage(&txn, &previous, 0, bytes)?;
         txn_count_usage(&txn, &user.id, bytes, 0)?;
-        txn_unjoin(&txn, board_id, &user.id)?;
+        txn_drop_member_row(&txn, board_id, &user.id)?;
         txn_remove_grants_of_board(&txn, board_id)?;
         let row = BoardMemberRow {
             board_id: board_id.to_string(),
@@ -358,11 +369,19 @@ fn txn_clear_timer_on_board(txn: &WriteTransaction, account: &str, board_id: &st
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use redb::ReadableTableMetadata;
 
     use super::*;
-    use crate::db::AdminActionOutcome;
-    use crate::models::TimerMode;
+    use crate::auth::new_api_token_record;
+    use crate::db::{
+        API_TOKENS, AdminActionOutcome, DEVICE_AUTHS, DEVICES_BY_ACCOUNT, SUSPENDED_TOKENS,
+        move_row_to,
+    };
+    use crate::models::{
+        ApiTokenRecord, AuthScope, BoardAccess, DeviceAuthRow, DeviceAuthStatus, TimerMode,
+    };
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -504,6 +523,130 @@ mod tests {
                 .expect("remove")
         );
         assert_eq!(rows_left(&fx.db), (0, 0, 0));
+    }
+
+    fn boards_of(ids: &[&str]) -> BoardAccess {
+        BoardAccess::Only(
+            ids.iter()
+                .map(|id| (*id).to_string())
+                .collect::<BTreeSet<_>>(),
+        )
+    }
+
+    fn store_tokens_and_device(fx: &Fixture, boards: &BoardAccess) -> [String; 2] {
+        let (mut token, _) = new_api_token_record(&fx.friend, "agent", AuthScope::Read, None);
+        token.boards = boards.clone();
+        fx.db.create_api_token(&token).expect("token");
+        let (mut suspended, _) = new_api_token_record(&fx.friend, "away", AuthScope::Read, None);
+        suspended.boards = boards.clone();
+        fx.db.create_api_token(&suspended).expect("token");
+        let now = Utc::now().timestamp();
+        let request = DeviceAuthRow {
+            device_code_hash: "pending-device".to_string(),
+            user_code: "BCDFGHJK".to_string(),
+            client_name: "agent".to_string(),
+            scope: AuthScope::Read,
+            permissions: AuthScope::Read.permissions(),
+            boards: boards.clone(),
+            status: DeviceAuthStatus::Pending,
+            created_at: now,
+            expires_at: now + Db::DEVICE_CODE_TTL_SECONDS,
+            last_poll_at: None,
+            token_expires_at: None,
+            account_id: Some(fx.friend.as_str().to_string()),
+            client_network: None,
+            role_id: None,
+            requested_role: None,
+            requested_boards: Vec::new(),
+            requested_hours: None,
+            reason: None,
+            preset: None,
+        };
+        let txn = fx.db.db.begin_write().expect("write");
+        move_row_to(
+            &txn,
+            API_TOKENS,
+            &suspended.id,
+            SUSPENDED_TOKENS,
+            &suspended.id,
+        )
+        .expect("suspend");
+        write_one(&txn, DEVICE_AUTHS, "pending-device", &request).expect("device");
+        mmap_insert(
+            &txn,
+            DEVICES_BY_ACCOUNT,
+            fx.friend.as_str(),
+            "pending-device",
+        )
+        .expect("index");
+        txn.commit().expect("commit");
+        [token.id, suspended.id]
+    }
+
+    fn boards_held(fx: &Fixture, ids: &[String; 2]) -> [BoardAccess; 3] {
+        let txn = fx.db.db.begin_read().expect("read");
+        let token = |table, id: &str| -> BoardAccess {
+            read_in::<ApiTokenRecord>(&txn, table, id)
+                .expect("read")
+                .expect("token")
+                .boards
+        };
+        let request = read_in::<DeviceAuthRow>(&txn, DEVICE_AUTHS, "pending-device")
+            .expect("read")
+            .expect("request");
+        [
+            token(API_TOKENS, &ids[0]),
+            token(SUSPENDED_TOKENS, &ids[1]),
+            request.boards,
+        ]
+    }
+
+    #[test]
+    fn leaving_a_board_should_drop_it_from_the_members_tokens() {
+        let fx = fixture();
+
+        // Join a second board and store tokens and a device request that hold both
+        let own = fx.db.create_board(&fx.friend, "Mine").expect("board");
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let ids = store_tokens_and_device(&fx, &boards_of(&[&own, &fx.board]));
+
+        // Leave the joined board and check that only the owned one stays
+        fx.db
+            .remove_board_member(&fx.board, &fx.friend)
+            .expect("remove");
+        let kept = boards_of(&[&own]);
+        assert_eq!(
+            boards_held(&fx, &ids),
+            [kept.clone(), kept.clone(), kept.clone()]
+        );
+
+        // Rejoin and check that the board does not come back
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("rejoin");
+        assert_eq!(boards_held(&fx, &ids), [kept.clone(), kept.clone(), kept]);
+    }
+
+    #[test]
+    fn change_board_owner_should_keep_the_board_in_the_new_owners_tokens() {
+        let fx = fixture();
+
+        // Store tokens and a device request that hold the board the member joined
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let ids = store_tokens_and_device(&fx, &boards_of(&[&fx.board]));
+
+        // Hand the board to the member and check that its tokens keep it
+        let outcome = fx
+            .db
+            .change_board_owner(&fx.board, &fx.owner, "bob")
+            .expect("change");
+        assert!(matches!(outcome, OwnerChange::Changed(_)));
+        let kept = boards_of(&[&fx.board]);
+        assert_eq!(boards_held(&fx, &ids), [kept.clone(), kept.clone(), kept]);
     }
 
     #[test]

@@ -6818,7 +6818,11 @@ fn txn_join_token_set(txn: &WriteTransaction, token_id: &str, board_id: &str) ->
 }
 
 /// Removes board `board_id` from the set of every token and device request of `owner`.
-fn txn_prune_token_sets(txn: &WriteTransaction, owner: &str, board_id: &str) -> DbResult<()> {
+pub(crate) fn txn_prune_token_sets(
+    txn: &WriteTransaction,
+    owner: &str,
+    board_id: &str,
+) -> DbResult<()> {
     for token_id in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, owner)? {
         for table in [API_TOKENS, SUSPENDED_TOKENS] {
             let Some(mut token) = txn_read_one::<ApiTokenRecord>(txn, table, &token_id)? else {
