@@ -4297,12 +4297,20 @@
     return lines.join('\n');
   };
 
-  const importFromText = (text, send) => {
-    const table = parseCsv(text);
+  const IMPORT_EXCEL_NAME = /\.xls$/i;
+  const IMPORT_NOT_EXCEL = 'This file is not a Pomb Excel export.';
+
+  const importFromTable = (table, send) => {
     if (needsImportMapping(table)) return Promise.resolve({ table: table });
     const parsed = importRowsFromTable(table);
     if (parsed.error) return Promise.resolve(parsed.error);
     return send(parsed.rows).then(importSummary);
+  };
+
+  const importFromFile = (name, text, send) => {
+    if (!IMPORT_EXCEL_NAME.test(name)) return importFromTable(parseCsv(text), send);
+    const table = parseExcelTable(text);
+    return table ? importFromTable(table, send) : Promise.resolve(IMPORT_NOT_EXCEL);
   };
 
   const IMPORT_PREVIEW_ROWS = 5;
@@ -4448,7 +4456,7 @@
       firstRowHost.hidden = true;
       result.textContent = 'Reading ' + file.name + '...';
       file.text()
-        .then((text) => importFromText(text, send))
+        .then((text) => importFromFile(file.name, text, send))
         .then((outcome) => {
           if (typeof outcome === 'string') return outcome;
           pending = outcome.table;

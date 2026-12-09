@@ -1,7 +1,7 @@
 const { slice } = require('./support/slice.js');
 
 const {
-  parseCsv, needsImportMapping, IMPORT_FIELDS, IMPORT_KEY, IMPORT_IGNORED, autoMatchHeaders, rowsFromMapping,
+  parseCsv, parseExcelTable, needsImportMapping, IMPORT_FIELDS, IMPORT_KEY, IMPORT_IGNORED, autoMatchHeaders, rowsFromMapping,
   importRowsFromTable, IMPORT_FIRST_ROW, splitFirstRow,
 } = require('../../static/pure.js');
 const { check, finish } = require('./support/check.js');
@@ -52,8 +52,9 @@ const errorMessage = (message) => message;
 const window = { location: { reload: () => {} } };
 
 eval(slice('  const importSummary = ', '  function openTimeLogView')
-  + '\nglobalThis.under = { importFromText, renderImportMapping, initImportDialog, openImportDialog };');
-const { importFromText, renderImportMapping, initImportDialog, openImportDialog } = globalThis.under;
+  + '\nglobalThis.under = { importFromFile, renderImportMapping, initImportDialog, openImportDialog };');
+const { importFromFile, renderImportMapping, initImportDialog, openImportDialog } = globalThis.under;
+const importFromText = (body, send) => importFromFile('f.csv', body, send);
 
 const text = 'Title,Details,Points,Notes\r\nOne,first,2,x\r\n,blank,3,y\r\nThree,third,,z\r\nFour,,,\r\nFive,,,\r\nSix,,,\r\nSeven,,,\r\n';
 const table = parseCsv(text);
@@ -172,8 +173,8 @@ const choose = (select, value) => {
   const result = dialog['import-result'];
   const input = dialog['import-file'];
   const tick = () => new Promise((resolve) => setImmediate(resolve));
-  const pick = async (body) => {
-    input.files = [{ name: 'f.csv', text: () => Promise.resolve(body) }];
+  const pick = async (body, name = 'f.csv') => {
+    input.files = [{ name, text: () => Promise.resolve(body) }];
     input.listeners.change();
     await tick();
   };
@@ -202,6 +203,9 @@ const choose = (select, value) => {
   await pick('Task,Column\r\nOne,Todo\r\n');
   check('nothing_is_sent_until_the_mapping_is_confirmed_a_second_file_replaces_the_first_mapping',
     [mappingHost.hidden, mappingHost.children.length, result.textContent, apiCalls.length], [true, 0, 'Created 1 task', 3]);
+  await pick('Task,Column\r\nOne,Todo\r\n', 'b.xls');
+  check('a_picked_xls_is_read_as_an_excel_table_a_csv_body_named_xls_is_refused_and_posts_nothing',
+    [mappingHost.hidden, result.textContent, apiCalls.length], [true, 'This file is not a Pomb Excel export.', 3]);
 
   check('headers_match_by_name_ignoring_case_matches_labels_without_case_or_punctuation',
     autoMatchHeaders(['NAME', ' due-DATE ', 'estimate h', 'Swim lane', 'colour', 'Points!']),

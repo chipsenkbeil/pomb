@@ -1,13 +1,10 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const fn = (start) => {
-  const from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  return src.slice(from, src.indexOf('\n  };\n', from) + '\n  };\n'.length);
-};
+const { slice } = require('./support/slice.js');
 
-const { parseCsv, importRowsFromTable, needsImportMapping } = require('../../static/pure.js');
-const importSummary = eval('(' + fn('  const importSummary = ').replace(/^\s*const importSummary = /, '').replace(/;\s*$/, '') + ')');
-const importFromText = eval('(' + fn('  const importFromText = ').replace(/^\s*const importFromText = /, '').replace(/;\s*$/, '') + ')');
+const { parseCsv, parseExcelTable, importRowsFromTable, needsImportMapping } = require('../../static/pure.js');
+eval(slice('  const importSummary = ', '  const IMPORT_PREVIEW_ROWS')
+  + '\nglobalThis.under = { importSummary, importFromFile };');
+const { importSummary, importFromFile } = globalThis.under;
+const importFromText = (text, send) => importFromFile('f.csv', text, send);
 
 const { check, finish } = require('./support/check.js');
 
