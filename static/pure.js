@@ -337,7 +337,17 @@ const autoMatchHeaders = (headerRow) => {
   });
 };
 
-const rowsFromMapping = (table, mapping) => table.slice(1).map((cells) => {
+const IMPORT_FIRST_ROW = Object.freeze({ HEADER: 'header', DATA: 'data' });
+
+const splitFirstRow = (table, firstRow) => {
+  if (firstRow === IMPORT_FIRST_ROW.DATA) {
+    const width = table.reduce((widest, cells) => Math.max(widest, cells.length), 0);
+    return { header: Array.from({ length: width }, (_, index) => 'Column ' + (index + 1)), rows: table };
+  }
+  return { header: table[0], rows: table.slice(1) };
+};
+
+const rowsFromMapping = (split, mapping) => split.rows.map((cells) => {
   const row = { name: '' };
   mapping.forEach((key, index) => {
     if (key !== IMPORT_IGNORED) setImportField(row, key, cells[index] || '');
@@ -882,5 +892,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
 }

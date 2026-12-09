@@ -4308,8 +4308,8 @@
   const IMPORT_PREVIEW_ROWS = 5;
   const IMPORT_IGNORE = 'Ignore column';
 
-  const importMappingCount = (table, mapping) => {
-    const count = rowsFromMapping(table, mapping).filter((row) => row.name !== '').length;
+  const importMappingCount = (split, mapping) => {
+    const count = rowsFromMapping(split, mapping).filter((row) => row.name !== '').length;
     return count + (count === 1 ? ' task' : ' tasks') + ' will be created';
   };
 
@@ -4326,7 +4326,7 @@
     return select;
   };
 
-  const importMappingGrid = (table, mapping, onPick) => {
+  const importMappingGrid = (split, mapping, onPick) => {
     const grid = document.createElement('table');
     const selects = document.createElement('tr');
     const heads = document.createElement('tr');
@@ -4335,12 +4335,12 @@
       cell.appendChild(importMappingSelect(key, (picked) => onPick(index, picked)));
       selects.appendChild(cell);
       const head = document.createElement('th');
-      head.textContent = table[0][index];
+      head.textContent = split.header[index];
       heads.appendChild(head);
     });
     grid.appendChild(selects);
     grid.appendChild(heads);
-    table.slice(1, 1 + IMPORT_PREVIEW_ROWS).forEach((cells) => {
+    split.rows.slice(0, IMPORT_PREVIEW_ROWS).forEach((cells) => {
       const line = document.createElement('tr');
       mapping.forEach((_, index) => {
         const cell = document.createElement('td');
@@ -4352,25 +4352,26 @@
     return grid;
   };
 
-  const renderImportMapping = (host, table, send, done) => {
-    const mapping = autoMatchHeaders(table[0]);
+  const renderImportMapping = (host, table, firstRow, send, done) => {
+    const split = splitFirstRow(table, firstRow);
+    const mapping = autoMatchHeaders(split.header);
     const count = document.createElement('p');
     const button = document.createElement('button');
     button.className = 'btn btn-primary';
     let sending = false;
     const refresh = () => {
-      count.textContent = importMappingCount(table, mapping);
+      count.textContent = importMappingCount(split, mapping);
       button.disabled = sending || !mapping.includes(IMPORT_KEY.NAME);
       button.textContent = mapping.includes(IMPORT_KEY.NAME) ? 'Import' : 'Choose a Name column';
     };
-    const grid = importMappingGrid(table, mapping, (index, picked) => {
+    const grid = importMappingGrid(split, mapping, (index, picked) => {
       mapping[index] = picked;
       refresh();
     });
     button.addEventListener('click', () => {
       sending = true;
       refresh();
-      send(rowsFromMapping(table, mapping))
+      send(rowsFromMapping(split, mapping))
         .then((body) => done(importSummary(body)))
         .catch((err) => done('Could not import: ' + err.message));
     });
@@ -4389,6 +4390,7 @@
     const mapping = document.getElementById('import-mapping');
     mapping.textContent = '';
     mapping.hidden = true;
+    document.getElementById('import-first-row').hidden = true;
     overlay.hidden = false;
   };
 
@@ -4399,8 +4401,17 @@
     const input = document.getElementById('import-file');
     const result = document.getElementById('import-result');
     const mappingHost = document.getElementById('import-mapping');
+    const firstRowHost = document.getElementById('import-first-row');
+    const headerRadio = document.getElementById('import-first-row-header');
+    const dataRadio = document.getElementById('import-first-row-data');
     let busy = false;
     let created = 0;
+    let pending = null;
+
+    const showMapping = () => {
+      const firstRow = dataRadio.checked ? IMPORT_FIRST_ROW.DATA : IMPORT_FIRST_ROW.HEADER;
+      renderImportMapping(mappingHost, pending, firstRow, sendMapped, showMapped);
+    };
 
     const send = (rows) => api('/api/boards/' + encodeURIComponent(boardId()) + '/import', 'POST', { rows: rows })
       .then((res) => {
@@ -4414,13 +4425,18 @@
 
     const sendMapped = (rows) => {
       busy = true;
+      headerRadio.disabled = true;
+      dataRadio.disabled = true;
       return send(rows).finally(() => {
         busy = false;
+        headerRadio.disabled = false;
+        dataRadio.disabled = false;
       });
     };
 
     const showMapped = (message) => {
       mappingHost.hidden = true;
+      firstRowHost.hidden = true;
       result.textContent = message;
     };
 
@@ -4429,12 +4445,17 @@
       busy = true;
       mappingHost.textContent = '';
       mappingHost.hidden = true;
+      firstRowHost.hidden = true;
       result.textContent = 'Reading ' + file.name + '...';
       file.text()
         .then((text) => importFromText(text, send))
         .then((outcome) => {
           if (typeof outcome === 'string') return outcome;
-          renderImportMapping(mappingHost, outcome.table, sendMapped, showMapped);
+          pending = outcome.table;
+          headerRadio.checked = true;
+          dataRadio.checked = false;
+          showMapping();
+          firstRowHost.hidden = false;
           return '';
         })
         .catch((err) => 'Could not import: ' + err.message)
@@ -4444,6 +4465,11 @@
         });
     };
 
+    [headerRadio, dataRadio].forEach((radio) => {
+      radio.addEventListener('change', () => {
+        if (!busy && pending) showMapping();
+      });
+    });
     document.getElementById('import-choose').addEventListener('click', () => input.click());
     input.addEventListener('change', () => {
       take(input.files[0]);

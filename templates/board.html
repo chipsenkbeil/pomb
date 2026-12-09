@@ -862,6 +862,11 @@
       <button type="button" class="btn" id="import-choose">Choose file</button>
       <input type="file" id="import-file" accept=".csv" hidden>
     </div>
+    <div id="import-first-row" class="import-first-row" hidden>
+      <span>First row</span>
+      <label><input type="radio" name="import-first-row" id="import-first-row-header" checked> Header row</label>
+      <label><input type="radio" name="import-first-row" id="import-first-row-data"> Data row</label>
+    </div>
     <div id="import-mapping" class="import-mapping" hidden></div>
     <div id="import-result" class="import-result" aria-live="polite"></div>
   </div>

@@ -2,7 +2,7 @@ const { slice } = require('./support/slice.js');
 
 const {
   parseCsv, needsImportMapping, IMPORT_FIELDS, IMPORT_KEY, IMPORT_IGNORED, autoMatchHeaders, rowsFromMapping,
-  importRowsFromTable,
+  importRowsFromTable, IMPORT_FIRST_ROW, splitFirstRow,
 } = require('../../static/pure.js');
 const { check, finish } = require('./support/check.js');
 
@@ -28,7 +28,17 @@ const element = (tag) => {
   return el;
 };
 const dialog = {};
-['import-dialog', 'import-drop', 'import-file', 'import-result', 'import-mapping', 'import-choose'].forEach((id) => {
+[
+  'import-dialog',
+  'import-drop',
+  'import-file',
+  'import-result',
+  'import-mapping',
+  'import-choose',
+  'import-first-row',
+  'import-first-row-header',
+  'import-first-row-data',
+].forEach((id) => {
   dialog[id] = element('div');
 });
 const document = { createElement: element, getElementById: (id) => dialog[id] };
@@ -51,7 +61,7 @@ const table = parseCsv(text);
 const open = (send, done) => {
   const host = element('div');
   host.hidden = true;
-  renderImportMapping(host, table, send, done);
+  renderImportMapping(host, table, IMPORT_FIRST_ROW.HEADER, send, done);
   const [grid, count, button] = host.children;
   return { host, grid, count, button, selects: grid.children[0].children.map((cell) => cell.children[0]) };
 };
@@ -134,18 +144,18 @@ const choose = (select, value) => {
     named.selects[0].children.map((option) => [option.value, option.textContent]),
     [[IMPORT_IGNORED, 'Ignore column']].concat(IMPORT_FIELDS.map((field) => [field.key, field.label])));
   const lone = element('div');
-  renderImportMapping(lone, [['Name'], ['Solo']], send, () => {});
+  renderImportMapping(lone, [['Name'], ['Solo']], IMPORT_FIRST_ROW.HEADER, send, () => {});
   check('mapping_count_counts_rows_with_a_name_a_lone_task_reads_singular', lone.children[1].textContent, '1 task will be created');
 
   const wide = [['Name', 'Notes', 'Points', 'Labels'], ['A', 'n', '4', 'x, y'], ['B', 'm', 'oops', '']];
   check('ignored_columns_leave_the_field_empty_every_other_field_is_filled',
-    rowsFromMapping(wide, [IMPORT_KEY.NAME, IMPORT_KEY.DESCRIPTION, IMPORT_KEY.POINTS, IMPORT_KEY.LABELS]),
+    rowsFromMapping(splitFirstRow(wide, IMPORT_FIRST_ROW.HEADER), [IMPORT_KEY.NAME, IMPORT_KEY.DESCRIPTION, IMPORT_KEY.POINTS, IMPORT_KEY.LABELS]),
     [{ name: 'A', description: 'n', points: 4, labels: ['x', 'y'] }, { name: 'B', description: 'm' }]);
   check('ignored_columns_leave_the_field_empty_an_ignored_column_stays_out',
-    rowsFromMapping(wide, [IMPORT_KEY.NAME, IMPORT_IGNORED, IMPORT_KEY.POINTS, IMPORT_IGNORED]),
+    rowsFromMapping(splitFirstRow(wide, IMPORT_FIRST_ROW.HEADER), [IMPORT_KEY.NAME, IMPORT_IGNORED, IMPORT_KEY.POINTS, IMPORT_IGNORED]),
     [{ name: 'A', points: 4 }, { name: 'B' }]);
   check('ignored_columns_leave_the_field_empty_reads_cells_like_an_export',
-    rowsFromMapping([['n', 'd'], ['A', '2026-12-01 09:30 PM']], [IMPORT_KEY.NAME, IMPORT_KEY.DUE_AT]),
+    rowsFromMapping(splitFirstRow([['n', 'd'], ['A', '2026-12-01 09:30 PM']], IMPORT_FIRST_ROW.HEADER), [IMPORT_KEY.NAME, IMPORT_KEY.DUE_AT]),
     [{ name: 'A', due_at: '2026-12-01 21:30' }]);
   check('ignored_columns_leave_the_field_empty_the_export_path_reads_the_same_cell',
     importRowsFromTable([['Task', 'Due date'], ['A', '2026-12-01 09:30 PM']]).rows,
