@@ -3571,6 +3571,24 @@ struct CardCircle {
     idle: bool,
 }
 
+/// The members and settings that card circles are drawn from, loaded once per view.
+struct CircleContext {
+    /// The account's members.
+    users: Vec<UserRow>,
+    /// The account's settings.
+    settings: Settings,
+}
+
+impl CircleContext {
+    /// Loads the members and the settings of the account.
+    fn load(db: &AccountDb) -> Result<Self, AppError> {
+        Ok(Self {
+            users: db.list_users().map_err(AppError::from)?,
+            settings: db.settings().map_err(AppError::from)?,
+        })
+    }
+}
+
 impl CardCircle {
     /// Returns the circle of the member `id`, or none when no such member is listed.
     fn member(users: &[UserRow], settings: &Settings, id: &str, idle: bool) -> Option<Self> {
@@ -3591,14 +3609,13 @@ impl CardCircle {
     /// role is `role` or else the role of the agent's token. A member no longer listed has none.
     fn of_holder(
         db: &AccountDb,
-        users: &[UserRow],
-        settings: &Settings,
+        context: &CircleContext,
         holder: &OwnerHolder,
         role: Option<String>,
         idle: bool,
     ) -> Result<Option<Self>, AppError> {
         Ok(match holder {
-            OwnerHolder::Human { id } => Self::member(users, settings, id, idle),
+            OwnerHolder::Human { id } => Self::member(&context.users, &context.settings, id, idle),
             OwnerHolder::Agent { token_id, name } => {
                 let role = match (role, token_id) {
                     (Some(role), _) => role,
@@ -3635,12 +3652,33 @@ struct MemberChip {
 }
 
 /// The leases a timed take offers in the side panel, as seconds and the label shown.
-const PANEL_LEASES: &[(i64, &str)] = &[
-    (3600, "1 hour"),
-    (14400, "4 hours"),
-    (28800, "8 hours"),
-    (86400, "24 hours"),
+const PANEL_LEASES: &[PanelLease] = &[
+    PanelLease {
+        secs: 3600,
+        label: "1 hour",
+    },
+    PanelLease {
+        secs: 14400,
+        label: "4 hours",
+    },
+    PanelLease {
+        secs: 28800,
+        label: "8 hours",
+    },
+    PanelLease {
+        secs: 86400,
+        label: "24 hours",
+    },
 ];
+
+/// One lease a timed take offers.
+#[derive(Copy, Clone, Debug)]
+struct PanelLease {
+    /// How long the lease lasts, in seconds.
+    secs: i64,
+    /// The label shown on the take button.
+    label: &'static str,
+}
 
 /// The button that takes an owner or a seat in the side panel.
 #[derive(Clone, Debug)]
@@ -3710,7 +3748,7 @@ const PANEL_NO_LEASE: &str = "No lease, stays until released";
 
 /// How long the owner's lease lasts.
 #[derive(Clone, Debug)]
-enum PanelLease {
+enum PanelLeaseState {
     /// When the lease ended before an answer.
     Lapsed,
     /// The lease ends at this time.
@@ -3719,7 +3757,7 @@ enum PanelLease {
     Open,
 }
 
-impl fmt::Display for PanelLease {
+impl fmt::Display for PanelLeaseState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Lapsed => f.write_str("Lease lapsed"),
@@ -3737,7 +3775,7 @@ struct PanelOwner {
     /// The owner's name, or `No owner` while the card has none.
     name: String,
     /// How long the lease lasts, or none while the card has no owner.
-    lease: Option<PanelLease>,
+    lease: Option<PanelLeaseState>,
     /// The time of day the holder took the card, or none while it is unknown.
     owner_since: Option<LocalTime>,
     /// The fence a release sends, set only while the signed-in member holds the card.
@@ -3811,8 +3849,7 @@ impl SidePanel {
             takes_owner,
         } = access;
         let now = Utc::now();
-        let users = db.list_users().map_err(AppError::from)?;
-        let settings = db.settings().map_err(AppError::from)?;
+        let context = CircleContext::load(db)?;
         let live_agent =
             |holder: &OwnerHolder, live: bool| live && matches!(holder, OwnerHolder::Agent { .. });
         let owner = row.face_owner();
@@ -3827,8 +3864,7 @@ impl SidePanel {
         let circle = match &owner {
             Some(owner) => CardCircle::of_holder(
                 db,
-                &users,
-                &settings,
+                &context,
                 &owner.holder,
                 owner.role.clone().or(claim_role),
                 !live,
@@ -3842,9 +3878,9 @@ impl SidePanel {
         let lease = owner
             .as_ref()
             .map(|owner| match (&owner.lease_expires_at, live) {
-                (_, false) => PanelLease::Lapsed,
-                (Some(end), true) => PanelLease::Until(LocalTime::of(Shape::DateTime, end)),
-                (None, true) => PanelLease::Open,
+                (_, false) => PanelLeaseState::Lapsed,
+                (Some(end), true) => PanelLeaseState::Until(LocalTime::of(Shape::DateTime, end)),
+                (None, true) => PanelLeaseState::Open,
             });
         let owner_since = owner
             .as_ref()
@@ -3858,14 +3894,9 @@ impl SidePanel {
         let mut seats = Vec::with_capacity(row.seats.len());
         for seat in &row.seats {
             let circle = match &seat.holder {
-                Some(holder) => CardCircle::of_holder(
-                    db,
-                    &users,
-                    &settings,
-                    holder,
-                    Some(seat.role.clone()),
-                    false,
-                )?,
+                Some(holder) => {
+                    CardCircle::of_holder(db, &context, holder, Some(seat.role.clone()), false)?
+                }
                 None => None,
             };
             let busy = seat.is_busy(now);
@@ -4851,10 +4882,9 @@ impl TaskView {
         if owner.is_none() && seats.is_empty() {
             return Ok(());
         }
-        let users = db.list_users().map_err(AppError::from)?;
-        let settings = db.settings().map_err(AppError::from)?;
+        let context = CircleContext::load(db)?;
         let circle = |holder: &OwnerHolder, role: Option<String>, idle: bool| {
-            CardCircle::of_holder(db, &users, &settings, holder, role, idle)
+            CardCircle::of_holder(db, &context, holder, role, idle)
         };
         if let Some(owner) = owner {
             let claim_role = row
@@ -6141,7 +6171,7 @@ struct ModalTemplate {
     /// The owner and seat groups of the side panel.
     panel: SidePanel,
     /// The leases a timed take offers.
-    leases: &'static [(i64, &'static str)],
+    leases: &'static [PanelLease],
     /// The standard roles a new seat can take.
     seat_roles: Vec<&'static str>,
     /// The board's "user" custom fields, editable in the dialog.

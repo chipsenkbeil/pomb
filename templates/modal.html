@@ -325,7 +325,7 @@
             {% if let Some(take) = panel.owner.take %}<button type="button" class="tm-side-btn" data-owner-act="owner-take"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }}</button>
             <details class="tm-take-menu">
               <summary>Timed</summary>
-              {% for lease in leases %}<button type="button" class="tm-side-btn" data-owner-act="owner-take" data-ttl="{{ lease.0 }}"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }} for {{ lease.1 }}</button>{% endfor %}
+              {% for lease in leases %}<button type="button" class="tm-side-btn" data-owner-act="owner-take" data-ttl="{{ lease.secs }}"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }} for {{ lease.label }}</button>{% endfor %}
             </details>{% endif %}
             <div class="tm-field-error" id="tm-owner-error" role="alert" hidden></div>
           </div>

@@ -13055,7 +13055,14 @@ async fn the_modal_should_offer_take_with_a_timed_menu_on_an_unowned_task() {
     let html = modal_html(&fx, &id).await;
     assert!(html.contains(r#"id="tm-group-owner""#));
     assert!(html.contains(r#"data-owner-act="owner-take">Take</button>"#));
-    assert!(html.contains(r#"data-ttl="14400""#));
+    for (secs, label) in [
+        (3600, "1 hour"),
+        (14400, "4 hours"),
+        (28800, "8 hours"),
+        (86400, "24 hours"),
+    ] {
+        assert!(html.contains(&format!(r#"data-ttl="{secs}">Take for {label}</button>"#)));
+    }
     assert!(!html.contains(r#"data-owner-act="release""#));
     assert!(html.contains("No owner"));
 }
