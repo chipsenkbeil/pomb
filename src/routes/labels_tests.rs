@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -391,6 +394,81 @@ async fn a_single_card_render_should_keep_its_stripe_and_flag() {
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(html.contains("--hl-stripe: #b8461f"), "{html}");
     assert!(html.contains("data-flag-label=\"needs:human\""), "{html}");
+}
+
+const FLAG_PATH: &str = "M2 1v10M2 1h7l-2 2.5L9 6H2";
+
+#[tokio::test]
+async fn flag_path_should_live_in_one_template() {
+    // Collect every template that spells out the flag path
+    let mut holders = Vec::new();
+    let mut pending = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("templates")];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("templates dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if fs::read_to_string(&path)
+                .expect("read template")
+                .contains(FLAG_PATH)
+            {
+                holders.push(path.file_name().expect("file name").to_owned());
+            }
+        }
+    }
+    assert_eq!(holders, ["flag.html"]);
+
+    // Render a board with one flagged card
+    let fx = Fixture::new();
+    fx.task_with(&[NEEDS_HUMAN_LABEL]).await;
+    let body = json!({"highlights": [{"label": NEEDS_HUMAN_LABEL, "color": "#b8461f"}]});
+    assert_eq!(fx.put(Who::Session, body).await.0, StatusCode::OK);
+    let html = fx.board_html().await;
+
+    // Both callers keep their exact markup
+    assert_eq!(html.matches(FLAG_PATH).count(), 2, "{html}");
+    let card_flag = format!(
+        "<svg class=\"card-flag\" data-flag-label=\"{NEEDS_HUMAN_LABEL}\" width=\"13\" height=\"13\" viewBox=\"0 0 12 12\" role=\"img\" aria-label=\"{NEEDS_HUMAN_LABEL}\"><title>{NEEDS_HUMAN_LABEL}</title><path d=\"{FLAG_PATH}\" fill=\"#b8461f\" stroke=\"#b8461f\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/></svg>"
+    );
+    assert!(html.contains(&card_flag), "{html}");
+    let column_mark = format!(
+        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"{FLAG_PATH}\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/></svg> <span class=\"columnHeader-markCount\">"
+    );
+    assert!(html.contains(&column_mark), "{html}");
+}
+
+#[tokio::test]
+async fn labels_tab_should_render_row_template() {
+    // Render the tab with one added label
+    let fx = Fixture::new();
+    let body = json!({"added": ["idea"]});
+    assert_eq!(fx.put(Who::Session, body).await.0, StatusCode::OK);
+    let uri = format!("/b/{}/settings/labels", fx.board);
+    let (status, html) = fx.call(Who::Session, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+
+    // The template row holds the placeholder values
+    for template_row in [
+        "<template id=\"bl-row-template\"><tr class=\"bl-row\" data-label=\"\" data-cards=\"0\">",
+        "aria-label=\"Highlight \"",
+        "aria-label=\" color\" value=\"\" hidden>",
+        "aria-label=\"Remove \">Remove</button>",
+    ] {
+        assert!(html.contains(template_row), "{template_row}: {html}");
+    }
+
+    // The template and the served row come from one macro
+    for part in [
+        "class=\"bl-row\"",
+        "class=\"bl-name\"",
+        "class=\"bl-cards\"",
+        "class=\"bl-highlight\"",
+        "class=\"bl-on\"",
+        "class=\"bl-color\"",
+        "class=\"kf-btn kf-btn-link bl-remove\"",
+    ] {
+        assert_eq!(html.matches(part).count(), 2, "{part}: {html}");
+    }
 }
 
 #[test]

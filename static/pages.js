@@ -3873,43 +3873,15 @@
       });
     }
     function build(label) {
-      var row = document.createElement('tr');
-      row.className = 'bl-row';
+      var row = document.getElementById('bl-row-template').content.querySelector('.bl-row').cloneNode(true);
       row.dataset.label = label;
       row.dataset.cards = '0';
-      var name = document.createElement('td');
-      name.className = 'bl-name';
-      name.textContent = label;
-      var cards = document.createElement('td');
-      cards.className = 'bl-cards';
-      cards.textContent = '0';
-      var cell = document.createElement('td');
-      var highlight = document.createElement('div');
-      highlight.className = 'bl-highlight';
-      var on = document.createElement('input');
-      on.type = 'checkbox';
-      on.className = 'bl-on';
-      on.setAttribute('aria-label', 'Highlight ' + label);
-      var color = document.createElement('input');
-      color.type = 'color';
-      color.className = 'bl-color';
+      row.querySelector('.bl-name').textContent = label;
+      row.querySelector('.bl-on').setAttribute('aria-label', 'Highlight ' + label);
+      var color = row.querySelector('.bl-color');
       color.value = palette[rows().length % palette.length];
-      color.hidden = true;
       color.setAttribute('aria-label', label + ' color');
-      highlight.appendChild(on);
-      highlight.appendChild(color);
-      cell.appendChild(highlight);
-      var last = document.createElement('td');
-      var remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'kf-btn kf-btn-link bl-remove';
-      remove.textContent = 'Remove';
-      remove.setAttribute('aria-label', 'Remove ' + label);
-      last.appendChild(remove);
-      row.appendChild(name);
-      row.appendChild(cards);
-      row.appendChild(cell);
-      row.appendChild(last);
+      row.querySelector('.bl-remove').setAttribute('aria-label', 'Remove ' + label);
       return row;
     }
     body.addEventListener('change', function (event) {

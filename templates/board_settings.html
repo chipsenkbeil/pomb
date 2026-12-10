@@ -1,4 +1,17 @@
 {% extends "shell.html" %}
+{%- macro label_row(name, cards, color, highlighted, removable) -%}
+<tr class="bl-row" data-label="{{ name }}" data-cards="{{ cards }}">
+  <td class="bl-name">{{ name }}</td>
+  <td class="bl-cards">{{ cards }}</td>
+  <td>
+    <div class="bl-highlight">
+      <input type="checkbox" class="bl-on" aria-label="Highlight {{ name }}"{% if highlighted %} checked{% endif %}>
+      <input type="color" class="bl-color" aria-label="{{ name }} color" value="{{ color }}"{% if !highlighted %} hidden{% endif %}>
+    </div>
+  </td>
+  <td>{% if removable %}<button type="button" class="kf-btn kf-btn-link bl-remove" aria-label="Remove {{ name }}">Remove</button>{% endif %}</td>
+</tr>
+{%- endmacro -%}
 {% block title %}Board settings: {{ board_name }} | Pomb{% endblock %}
 {% block body_attrs %}{% if chrome.dark %} class="dark"{% endif %}{% endblock %}
 {% block shell_title %}Board settings: {{ board_name }}{% endblock %}
@@ -643,20 +656,11 @@
           <thead><tr><th>Label</th><th>Cards</th><th>Highlight</th><th></th></tr></thead>
           <tbody id="bl-rows">
             {% for row in labels_tab.rows %}
-            <tr class="bl-row" data-label="{{ row.name }}" data-cards="{{ row.cards }}">
-              <td class="bl-name">{{ row.name }}</td>
-              <td class="bl-cards">{{ row.cards }}</td>
-              <td>
-                <div class="bl-highlight">
-                  <input type="checkbox" class="bl-on" aria-label="Highlight {{ row.name }}"{% if row.highlighted %} checked{% endif %}>
-                  <input type="color" class="bl-color" aria-label="{{ row.name }} color" value="{{ row.color }}"{% if !row.highlighted %} hidden{% endif %}>
-                </div>
-              </td>
-              <td>{% if row.removable %}<button type="button" class="kf-btn kf-btn-link bl-remove" aria-label="Remove {{ row.name }}">Remove</button>{% endif %}</td>
-            </tr>
+            {% call label_row(row.name, row.cards, row.color, row.highlighted, row.removable) %}
             {% endfor %}
           </tbody>
         </table>
+        <template id="bl-row-template">{% call label_row("", 0, "", false, true) %}</template>
         <form id="bl-add" class="settings-form bl-add" novalidate>
           <input type="text" id="bl-add-name" maxlength="50" placeholder="Add label" aria-label="New label">
           <button type="submit" class="kf-btn kf-btn-success">Add label</button>
