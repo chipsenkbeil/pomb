@@ -2078,6 +2078,16 @@ pub trait ColumnTask {
     /// Returns the id of the column the task sits in.
     #[must_use]
     fn column(&self) -> &str;
+
+    /// Returns the task's estimate in hours, `None` when unset.
+    #[must_use]
+    fn estimate_hours(&self) -> Option<f64>;
+
+    /// Returns the task's estimate in whole minutes, 0 when unset.
+    #[must_use]
+    fn estimate_minutes(&self) -> i64 {
+        (self.estimate_hours().unwrap_or(0.0) * 60.0).round() as i64
+    }
 }
 
 impl ColumnTask for TaskRow {
@@ -2087,6 +2097,10 @@ impl ColumnTask for TaskRow {
 
     fn column(&self) -> &str {
         &self.column_id
+    }
+
+    fn estimate_hours(&self) -> Option<f64> {
+        self.estimate_hours
     }
 }
 
@@ -2101,6 +2115,10 @@ where
     fn column(&self) -> &str {
         (**self).column()
     }
+
+    fn estimate_hours(&self) -> Option<f64> {
+        (**self).estimate_hours()
+    }
 }
 
 impl ColumnTask for TaskCard {
@@ -2110,6 +2128,10 @@ impl ColumnTask for TaskCard {
 
     fn column(&self) -> &str {
         &self.column_id
+    }
+
+    fn estimate_hours(&self) -> Option<f64> {
+        self.estimate_hours
     }
 }
 
@@ -6738,6 +6760,42 @@ mod hours_tests {
         }
         assert_eq!(Hours::DEFAULT.get(), 1);
         assert_eq!(Hours::MAX.get(), 8);
+    }
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+
+    fn row_with_estimate(estimate_hours: Option<f64>) -> TaskRow {
+        let mut row: TaskRow = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "column_id": "c",
+            "swimlane_id": null,
+            "name": "n",
+            "description": "",
+            "size": 1,
+            "position": 0.0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "completed_at": null,
+            "total_minutes": 0,
+        }))
+        .unwrap();
+        row.estimate_hours = estimate_hours;
+        row
+    }
+
+    #[test]
+    fn task_row_should_report_estimate_minutes() {
+        // An unset estimate counts as nothing
+        assert_eq!(row_with_estimate(None).estimate_minutes(), 0);
+
+        // Whole and fractional hours convert to minutes
+        assert_eq!(row_with_estimate(Some(1.5)).estimate_minutes(), 90);
+
+        // A fractional hour rounds to the nearest minute
+        assert_eq!(row_with_estimate(Some(0.0083)).estimate_minutes(), 0);
+        assert_eq!(row_with_estimate(Some(0.0084)).estimate_minutes(), 1);
     }
 }
 

@@ -139,9 +139,9 @@ use crate::models::{
     AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, AgentRoleRow,
     ApiTokenRecord, AttachmentVersion, AuthScope, BLOCKED_COLUMN_KEY, BLOCKED_KIND, BackupSettings,
     BackupStatus, BinRow, BoardAccess, BoardFeed, BoardRole, BoardRow, BoardTemplateRow, ColorRow,
-    ColumnRow, ColumnStage, CommentQuestion, CommentReaction, CoverChange, DeviceAuthRow,
-    DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier, EventChange,
-    ExportTemplate, FieldDefRow, HistoryKind, Hours, InboundAddressRow, InstanceMode,
+    ColumnRow, ColumnStage, ColumnTask, CommentQuestion, CommentReaction, CoverChange,
+    DeviceAuthRow, DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier,
+    EventChange, ExportTemplate, FieldDefRow, HistoryKind, Hours, InboundAddressRow, InstanceMode,
     InstanceSettings, LaneLimit, LimitMode, LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS,
     MAX_EXPORT_TEMPLATES, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
@@ -6309,14 +6309,13 @@ fn txn_wip_refusal(
         && target.wip_limit_applies(points_board)
     {
         if target.wip_limit_in_hours() {
-            let minutes =
-                |task: &TaskRow| (task.estimate_hours.unwrap_or(0.0) * 60.0).round() as i64;
             let held: i64 = txn_wip_cards(txn, &target.id)?
                 .iter()
                 .filter(|other| other.id != task.id)
-                .map(minutes)
+                .map(ColumnTask::estimate_minutes)
                 .sum();
-            if minutes(task) > 0 && held + minutes(task) > limit * 60 {
+            let added = task.estimate_minutes();
+            if added > 0 && held + added > limit * 60 {
                 return Ok(Some(WipRefused::Column {
                     held: WipHeld::Minutes(held),
                     limit,
@@ -6366,10 +6365,7 @@ fn txn_board_over_wip(txn: &WriteTransaction, board_id: &str) -> DbResult<Option
         }
         let held = txn_wip_cards(txn, &column.id)?;
         if column.wip_limit_in_hours() {
-            let minutes: i64 = held
-                .iter()
-                .map(|task| (task.estimate_hours.unwrap_or(0.0) * 60.0).round() as i64)
-                .sum();
+            let minutes: i64 = held.iter().map(ColumnTask::estimate_minutes).sum();
             if minutes > limit * 60 {
                 let held = WipHeld::Minutes(minutes);
                 return Ok(Some(WipRefused::Column { held, limit }));

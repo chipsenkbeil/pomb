@@ -2478,6 +2478,10 @@ impl ColumnTask for CellTask {
     fn column(&self) -> &str {
         &self.column_id
     }
+
+    fn estimate_hours(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// One page of `GET /api/boards/{id}/tasks`.
@@ -4644,7 +4648,7 @@ impl TaskView {
             member_chips: Vec::new(),
             labels: row.labels.clone(),
             labels_json: serde_json::to_string(&row.labels).unwrap_or_else(|_| "[]".to_string()),
-            estimate_minutes: estimate_minutes(row.estimate_hours),
+            estimate_minutes: row.estimate_minutes(),
             due_display: None,
             added_display: format_added(row.column_entered_at.as_deref(), &row.created_at),
             display: TaskCardDisplay::default(),
@@ -6734,7 +6738,7 @@ fn board_template(
                 })
                 .count();
             let estimate_total: i64 = column_work_tasks(&tasks, &col.id)
-                .map(|t| estimate_minutes(t.estimate_hours))
+                .map(|t| t.estimate_minutes())
                 .sum();
 
             // The warning is a *violation*, so it fires only when the used amount exceeds the
@@ -11694,12 +11698,6 @@ fn estimate_hours_to_size(hours: f64, pomodoro_minutes: u32) -> i64 {
     ((hours * 60.0 / pomodoro_minutes).round() as i64).clamp(1, 4)
 }
 
-/// Render an hour estimate KanbanFlow-style: "4h", "1h 30m", "30m".
-/// Returns an hour estimate in whole minutes, 0 when unset.
-fn estimate_minutes(hours: Option<f64>) -> i64 {
-    hours.map_or(0, |h| (h * 60.0).round() as i64)
-}
-
 /// Formats an "Estimated hours" column sum: "0h" when empty, else as [`format_estimate_hours`].
 /// `static/app.js` mirrors this in `formatColumnHours`.
 fn format_column_hours(minutes: i64) -> String {
@@ -12982,7 +12980,7 @@ fn run_bulk_move(
         }
     }
     let position = if ColumnSettings::from_column(column.row()).archiving {
-        f64::from(u32::MAX)
+        placement_index(NewTaskPlacement::Bottom)
     } else {
         match run.input.position {
             Some(position) => position,
