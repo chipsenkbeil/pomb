@@ -561,6 +561,7 @@ mod tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         let txn = fx.db.db.begin_write().expect("write");
         move_row_to(

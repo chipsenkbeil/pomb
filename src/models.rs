@@ -6365,6 +6365,26 @@ pub struct DeviceAuthRow {
     /// permissions or a role.
     #[serde(default)]
     pub preset: Option<String>,
+    /// The tokens the request asks for, in request order. Empty for a request that asks for one
+    /// token through `scope`, `permissions` and `requested_role`.
+    #[serde(default)]
+    pub grants: Vec<DeviceGrantRow>,
+}
+
+/// One token a device request asks for, among several.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceGrantRow {
+    /// The name the issued token takes, unique among the request's grants ignoring case.
+    pub name: String,
+    /// The scope the grant asks for, the label of `permissions`.
+    pub scope: AuthScope,
+    /// The permissions the grant asks for.
+    pub permissions: BTreeSet<Permission>,
+    /// The name of the standard role the grant asked for, absent for a grant that asked for a
+    /// preset.
+    pub requested_role: Option<String>,
+    /// The agent role the owner approved the grant as. Absent until the approval sets it.
+    pub role_id: Option<String>,
 }
 
 /// A named API token for agent/script access. The raw token is shown once

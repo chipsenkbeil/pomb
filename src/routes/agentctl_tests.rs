@@ -4060,6 +4060,7 @@ async fn device_pairing_should_report_denied_expired_and_unknown_codes() {
         requested_hours: None,
         reason: None,
         preset: None,
+        grants: Vec::new(),
     };
     fx.db.create_device_auth(&row, now).expect("insert");
     let (status, text) = poll_device(&fx, expired_code).await;
@@ -4157,6 +4158,7 @@ async fn device_pairing_should_limit_pending_requests_wrong_codes_and_clean_up()
         requested_hours: None,
         reason: None,
         preset: None,
+        grants: Vec::new(),
     };
     fx.db.create_device_auth(&stale, now).expect("insert");
     assert_eq!(poll_device(&fx, "stale").await.0, StatusCode::GONE);
@@ -6094,7 +6096,13 @@ async fn start_device_with(
         .expect("object")
         .extend(extra.as_object().expect("object").clone());
     let (status, started) = start_device(fx, body).await;
-    let row = started["user_code"].as_str().map(|code| {
+    let row = stored_device_row(fx, &started);
+    (status, started, row)
+}
+
+/// Reads the pending device request that the start reply `started` names, when it names one.
+fn stored_device_row(fx: &Fixture, started: &Value) -> Option<DeviceAuthRow> {
+    started["user_code"].as_str().map(|code| {
         fx.db
             .pending_device_auth(
                 &crate::auth::normalize_user_code(code),
@@ -6102,8 +6110,21 @@ async fn start_device_with(
             )
             .expect("read")
             .expect("row")
-    });
-    (status, started, row)
+    })
+}
+
+/// Builds a device request body that asks for `grants`, with `extra` merged in.
+fn grants_body(grants: Value, extra: Value) -> Value {
+    let mut body = json!({"client_name": "agentctl on laptop", "grants": grants});
+    body.as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
+    body
+}
+
+/// Reads the permissions of the standard role called `name`.
+fn role_permissions(name: &str) -> BTreeSet<Permission> {
+    named_standard_role(name).permissions()
 }
 
 #[tokio::test]
@@ -6125,6 +6146,143 @@ async fn device_request_should_store_boards_expiry_hours_and_reason() {
     assert!(plain.requested_boards.is_empty());
     assert_eq!(plain.requested_hours, None);
     assert_eq!(plain.reason, None);
+    assert!(plain.grants.is_empty());
+}
+
+#[tokio::test]
+async fn device_request_should_store_a_list_of_grants() {
+    let (_dir, fx) = fixture();
+    let body = grants_body(
+        json!([
+            {"name": " Worker ", "preset": "work"},
+            {"name": "Planner", "role": "planner"},
+            {"name": "Reader", "preset": "read"},
+            {"name": "Lead", "role": "lead"},
+        ]),
+        json!({}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let row = stored_device_row(&fx, &started).expect("row");
+
+    let names: Vec<_> = row.grants.iter().map(|grant| grant.name.as_str()).collect();
+    assert_eq!(names, ["Worker", "Planner", "Reader", "Lead"]);
+    let worker = &row.grants[0];
+    assert_eq!(worker.scope, AuthScope::Work);
+    assert_eq!(worker.permissions, Preset::Work.permissions());
+    assert_eq!(worker.requested_role, None);
+    assert_eq!(worker.role_id, None);
+    let planner = &row.grants[1];
+    assert_eq!(planner.permissions, role_permissions("planner"));
+    assert_eq!(planner.requested_role.as_deref(), Some("planner"));
+    assert_eq!(planner.role_id, None);
+    assert_eq!(row.grants[2].scope, AuthScope::Read);
+    assert_eq!(row.grants[3].permissions, role_permissions("lead"));
+
+    let union: BTreeSet<Permission> = row
+        .grants
+        .iter()
+        .flat_map(|grant| grant.permissions.iter().copied())
+        .collect();
+    assert_eq!(row.permissions, union);
+    assert_eq!(row.scope, AuthScope::label_of(&union));
+    assert_eq!(row.preset, None);
+    assert_eq!(row.requested_role, None);
+    assert_eq!(row.role_id, None);
+}
+
+#[tokio::test]
+async fn device_request_should_refuse_a_grants_list() {
+    let (_dir, fx) = fixture();
+    let five: Vec<Value> = (0..5)
+        .map(|n| json!({"name": format!("grant {n}"), "preset": "read"}))
+        .collect();
+    for (grants, refusal) in [
+        (json!([]), "grants must hold 1-4 entries"),
+        (json!(five), "grants must hold 1-4 entries"),
+        (
+            json!([{"name": "Lead", "role": "lead"}, {"name": " lead ", "preset": "read"}]),
+            "grant names must differ",
+        ),
+        (
+            json!([{"name": "n".repeat(81), "preset": "read"}]),
+            "a grant name must be 1-80 characters",
+        ),
+        (
+            json!([{"name": "  ", "preset": "read"}]),
+            "a grant name must be 1-80 characters",
+        ),
+        (
+            json!([{"preset": "read"}]),
+            "a grant name must be 1-80 characters",
+        ),
+        (
+            json!([{"name": "a", "preset": "read", "role": "lead"}]),
+            "send exactly one of preset and role in each grant",
+        ),
+        (
+            json!([{"name": "a"}]),
+            "send exactly one of preset and role in each grant",
+        ),
+        (
+            json!([{"name": "a", "preset": "root"}]),
+            "preset must be read, work, lead or admin",
+        ),
+        (
+            json!([{"name": "a", "role": "boss"}]),
+            "role must be one of",
+        ),
+    ] {
+        let (status, body) = start_device(&fx, grants_body(grants.clone(), json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{grants}: {body}");
+        let message = body["message"].as_str().expect("message");
+        assert!(message.contains(refusal), "{grants}: {message}");
+    }
+    let edge = json!([{"name": "n".repeat(80), "preset": "read"}]);
+    let (status, body) = start_device(&fx, grants_body(edge, json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn device_request_should_refuse_grants_sent_with() {
+    let (_dir, fx) = fixture();
+    for extra in [
+        json!({"scopes": ["read"]}),
+        json!({"scopes": []}),
+        json!({"preset": "read"}),
+        json!({"permissions": ["tasks.read"]}),
+        json!({"role": "lead"}),
+    ] {
+        let body = grants_body(json!([{"name": "a", "preset": "read"}]), extra.clone());
+        let (status, body) = start_device(&fx, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}: {body}");
+        let message = body["message"].as_str().expect("message");
+        assert!(
+            message.contains("send either grants or one of"),
+            "{extra}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn device_request_should_refuse_more_than_a_day_when_any_grant_holds_delete() {
+    let (_dir, fx) = fixture();
+    let grants = json!([{"name": "a", "preset": "read"}, {"name": "b", "preset": "admin"}]);
+    let long = grants_body(grants.clone(), json!({"expires_in_hours": 25}));
+    let (status, body) = start_device(&fx, long).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["message"].as_str().expect("message");
+    assert!(
+        message.contains("expires_in_hours must be at most 24"),
+        "{message}"
+    );
+    let safe = json!([{"name": "a", "preset": "read"}, {"name": "b", "preset": "work"}]);
+    let longer = grants_body(safe, json!({"expires_in_hours": 25}));
+    let (status, body) = start_device(&fx, longer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let day = grants_body(grants, json!({"expires_in_hours": 24}));
+    let (status, body) = start_device(&fx, day).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -7014,6 +7172,7 @@ async fn approving_should_refuse_the_role_of_another_account() {
         requested_hours: None,
         reason: None,
         preset: None,
+        grants: Vec::new(),
     };
     let form = DeviceApproveForm {
         user_code: "BCDFGHJK".into(),
@@ -7081,6 +7240,7 @@ async fn device_grant_should_refuse_boards_outside_the_request() {
         requested_hours: None,
         reason: None,
         preset: None,
+        grants: Vec::new(),
     };
     let form = |boards: Option<Vec<String>>| DeviceApproveForm {
         user_code: "BCDFGHJK".into(),

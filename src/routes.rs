@@ -30718,6 +30718,24 @@ const DEFAULT_DEVICE_HOURS: i64 = 2_160;
 /// 1 day.
 const DELETE_DEVICE_HOURS: i64 = 24;
 
+/// The most grants one device request may ask for.
+const MAX_DEVICE_GRANTS: usize = 4;
+
+/// One token a device request asks for among several.
+#[derive(Deserialize, ToSchema)]
+struct DeviceGrantInput {
+    /// The issued token's name, 1-80 characters and unique among the request's grants ignoring
+    /// case. Required.
+    #[schema(value_type = String, required = true)]
+    name: Option<String>,
+    /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin". Send exactly
+    /// one of `preset` and `role`.
+    preset: Option<String>,
+    /// The name of a standard role: "planner", "implementer", "reviewer", "verifier", "release"
+    /// or "lead". Requests that role's permissions.
+    role: Option<String>,
+}
+
 /// A device request makes a root token, which the approving browser session grants. The approver
 /// may issue it as an agent role, drop permissions and limit boards, but never beyond what the
 /// request asks: a role holding a permission the request lacks, or a board outside it, is refused.
@@ -30741,6 +30759,15 @@ struct DeviceAuthInput {
     /// approver's role of that name. An unknown name gets 400, as does a role sent with `scopes`,
     /// `preset` or `permissions`.
     role: Option<String>,
+    /// One to 4 tokens the request asks for at once, each with its own name and a preset or a
+    /// standard role. Send it instead of `scopes`, `preset`, `permissions` and `role`, which a
+    /// request with `grants` may not carry. `client_name` still names the client to the approver,
+    /// and `boards`, `expires_in_hours` and `reason` apply to every grant, so the 24-hour cap on a
+    /// permanent delete permission applies when any grant holds one. An empty list, more than 4
+    /// grants, a grant name that is blank, over 80 characters or repeated ignoring case, and a
+    /// grant that sets both or neither of `preset` and `role` or names an unknown one each get a
+    /// 400.
+    grants: Option<Vec<DeviceGrantInput>>,
     /// The names of the boards the token needs, at most 50. The approval matches them against the
     /// approver's boards, so a name that matches none is shown and skipped, never an error, and
     /// the token reaches only the matches. Absent or empty asks for every board, including boards
@@ -30803,7 +30830,7 @@ struct DeviceTokenResponse {
     security(()),
     responses(
         (status = 200, description = "Codes for the device", body = DeviceAuthResponse),
-        (status = 400, description = "Bad client_name or scopes, an unknown role, a role sent with scopes, preset or permissions, `expires_in_hours` outside 1 to 8760 or over 24 when the request holds a permanent delete permission (one only the admin preset holds), more than 50 `boards`, a board name over 200 characters, or a `reason` over 200 characters"),
+        (status = 400, description = "Bad client_name or scopes, an unknown role, a role sent with scopes, preset or permissions, `grants` sent with scopes, preset, permissions or role, an empty `grants` list or one of more than 4, a grant name that is blank, over 80 characters or repeated ignoring case, a grant that sets both or neither of preset and role or names an unknown one, `expires_in_hours` outside 1 to 8760 or over 24 when the request holds a permanent delete permission (one only the admin preset holds), more than 50 `boards`, a board name over 200 characters, or a `reason` over 200 characters"),
         (status = 429, description = "`rate_limited`: 5 device requests from this client network, or 1000 in all, already wait for approval, or more than 10 starts a minute came from one client IP"),
     ),
 )]
@@ -30815,41 +30842,48 @@ async fn start_device_auth(
     body: Bytes,
 ) -> Result<Json<DeviceAuthResponse>, AppError> {
     let input: DeviceAuthInput = parse_body(&headers, body).await?;
-    let client_name = input
-        .client_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && name.len() <= 80)
+    let client_name = device_name(input.client_name.as_deref())
         .ok_or_else(|| AppError::bad_request("client_name must be 1-80 characters"))?
         .to_string();
-    let (scope, permissions) = match input.role.as_deref() {
-        Some(name) => {
-            if input.scopes.is_some() || input.preset.is_some() || input.permissions.is_some() {
+    let (scope, permissions, grants) = match input.grants {
+        Some(grants) => {
+            if input.scopes.is_some()
+                || input.preset.is_some()
+                || input.permissions.is_some()
+                || input.role.is_some()
+            {
                 return Err(AppError::bad_request(
-                    "send exactly one of scopes, preset, permissions and role",
+                    "send either grants or one of scopes, preset, permissions and role",
                 ));
             }
-            let role = STANDARD_ROLES
+            let grants = submitted_grants(grants)?;
+            let permissions: BTreeSet<Permission> = grants
                 .iter()
-                .find(|role| role.name == name)
-                .ok_or_else(|| {
-                    AppError::bad_request(format!(
-                        "role must be one of {}",
-                        STANDARD_ROLES
-                            .iter()
-                            .map(|role| role.name)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                })?;
-            let permissions = role.permissions();
-            (AuthScope::label_of(&permissions), permissions)
+                .flat_map(|grant| grant.permissions.iter().copied())
+                .collect();
+            (AuthScope::label_of(&permissions), permissions, grants)
         }
-        None => submitted_permissions(
-            &input.scopes.unwrap_or_default(),
-            input.preset.as_deref(),
-            input.permissions.as_deref(),
-        )?,
+        None => {
+            let (scope, permissions) = match input.role.as_deref() {
+                Some(name) => {
+                    if input.scopes.is_some()
+                        || input.preset.is_some()
+                        || input.permissions.is_some()
+                    {
+                        return Err(AppError::bad_request(
+                            "send exactly one of scopes, preset, permissions and role",
+                        ));
+                    }
+                    standard_role_grant(name)?
+                }
+                None => submitted_permissions(
+                    &input.scopes.unwrap_or_default(),
+                    input.preset.as_deref(),
+                    input.permissions.as_deref(),
+                )?,
+            };
+            (scope, permissions, Vec::new())
+        }
     };
     let requested_boards = requested_board_names(input.boards)?;
     let requested_hours = match input.expires_in_hours {
@@ -30874,8 +30908,11 @@ async fn start_device_auth(
     }
     let now = Utc::now().timestamp();
     let device_code = auth::generate_device_code();
-    let preset = grant_preset(scope, input.role.is_some() || input.permissions.is_some())
-        .map(|preset| preset.name().to_string());
+    let preset = grant_preset(
+        scope,
+        input.role.is_some() || input.permissions.is_some() || !grants.is_empty(),
+    )
+    .map(|preset| preset.name().to_string());
     let mut row = DeviceAuthRow {
         device_code_hash: auth::hash_device_code(&device_code),
         user_code: auth::generate_user_code(),
@@ -30896,6 +30933,7 @@ async fn start_device_auth(
         requested_hours,
         reason,
         preset,
+        grants,
     };
 
     // A user-code collision among live requests is astronomically rare;
@@ -30925,6 +30963,77 @@ async fn start_device_auth(
         }
     }
     Err(AppError::internal("could not draw a free user code"))
+}
+
+/// Trims a device request's client or grant name and keeps it when it holds 1 to 80 characters.
+fn device_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty() && name.len() <= 80)
+}
+
+/// Reads the permissions of the standard role called `name`.
+fn standard_role_grant(name: &str) -> Result<(AuthScope, BTreeSet<Permission>), AppError> {
+    let role = STANDARD_ROLES
+        .iter()
+        .find(|role| role.name == name)
+        .ok_or_else(|| {
+            AppError::bad_request(format!(
+                "role must be one of {}",
+                STANDARD_ROLES
+                    .iter()
+                    .map(|role| role.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+    let permissions = role.permissions();
+    Ok((AuthScope::label_of(&permissions), permissions))
+}
+
+/// Reads the grants of a device request into rows in request order, each holding what its preset or
+/// standard role names. It refuses a list that is empty or past the cap, and a name that is not
+/// 1 to 80 characters or repeats another ignoring case.
+fn submitted_grants(grants: Vec<DeviceGrantInput>) -> Result<Vec<DeviceGrantRow>, AppError> {
+    if grants.is_empty() || grants.len() > MAX_DEVICE_GRANTS {
+        return Err(AppError::bad_request(format!(
+            "grants must hold 1-{MAX_DEVICE_GRANTS} entries"
+        )));
+    }
+    let mut names = BTreeSet::new();
+    let mut rows = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let name = device_name(grant.name.as_deref())
+            .ok_or_else(|| AppError::bad_request("a grant name must be 1-80 characters"))?;
+        if !names.insert(name.to_lowercase()) {
+            return Err(AppError::bad_request(
+                "grant names must differ, ignoring case",
+            ));
+        }
+        let (scope, permissions, requested_role) =
+            match (grant.preset.as_deref(), grant.role.as_deref()) {
+                (Some(preset), None) => {
+                    let (scope, permissions) = named_grant(Some(preset), None)?;
+                    (scope, permissions, None)
+                }
+                (None, Some(role)) => {
+                    let (scope, permissions) = standard_role_grant(role)?;
+                    (scope, permissions, Some(role.to_string()))
+                }
+                _ => {
+                    return Err(AppError::bad_request(
+                        "send exactly one of preset and role in each grant",
+                    ));
+                }
+            };
+        rows.push(DeviceGrantRow {
+            name: name.to_string(),
+            scope,
+            permissions,
+            requested_role,
+            role_id: None,
+        });
+    }
+    Ok(rows)
 }
 
 /// Trims the board names of a device request, drops the blank and repeated ones and refuses a list

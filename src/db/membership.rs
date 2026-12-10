@@ -821,6 +821,7 @@ mod tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         let txn = fx.db.db.begin_write().expect("write");
         move_row_to(
@@ -887,6 +888,7 @@ mod tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         fx.db.create_device_auth(&request, now).expect("request");
         let grant = DeviceGrant {

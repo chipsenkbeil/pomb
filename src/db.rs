@@ -1350,7 +1350,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 126;
+pub const SCHEMA_VERSION: u64 = 127;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1483,6 +1483,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "eac525e6afa3346a52a5b076ce246b15c0687992b61a85e092b239a480d03633",
     "653d861b1567a5cfc57148e5f7f68e21b2252729660ae0ee815267b48544ad68",
     "74d0c6fef35d4f0898d0c2661659f05b51ab9c5532d74500cfe439d761415c60",
+    "12e08aa82ce7d926c63f395df55501312f95d8c39e51bee370686639d40469cf",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -17278,6 +17279,7 @@ mod schema_version_tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         let value = serde_json::to_value(&device).expect("json");
         put_raw(&path, DEVICE_AUTHS, &device.device_code_hash, &value);
@@ -18292,6 +18294,7 @@ mod schema_version_tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         let value = serde_json::to_value(&device).expect("json");
         put_raw(path, DEVICE_AUTHS, &device.device_code_hash, &value);
@@ -18728,6 +18731,7 @@ mod schema_version_tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         };
         put_raw(
             &path,
@@ -18812,6 +18816,7 @@ mod schema_version_tests {
                 requested_hours: None,
                 reason: None,
                 preset: None,
+                grants: Vec::new(),
             };
             let value = serde_json::to_value(&row).expect("json");
             put_raw(&path, DEVICE_AUTHS, &row.device_code_hash, &value);
@@ -19753,11 +19758,11 @@ mod schema_fingerprint_tests {
     use crate::models::{
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
         BoardMemberRow, BoardRole, BoardWidgetData, BreakActivity, ColumnDisplay, DashboardRow,
-        DashboardWidget, DiskLimits, DisplayMode, FieldColumn, InviteRow, LimitGroup,
-        NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings, PruneStatus,
-        QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind, RepeatWeekday,
-        Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode,
-        WebhookEvent, WeekStart, WidgetData, WidgetDisplay, WidgetFilter,
+        DashboardWidget, DeviceGrantRow, DiskLimits, DisplayMode, FieldColumn, InviteRow,
+        LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings,
+        PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind,
+        RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat,
+        TimerMode, WebhookEvent, WeekStart, WidgetData, WidgetDisplay, WidgetFilter,
     };
     use crate::permissions::StandardKey;
 
@@ -20132,6 +20137,7 @@ mod schema_fingerprint_tests {
             shape::<DashboardWidget>("DashboardWidget"),
             shape::<StandardKey>("StandardKey"),
             shape::<DeviceAuthRow>("DeviceAuthRow"),
+            shape::<DeviceGrantRow>("DeviceGrantRow"),
             shape::<DiskLimits>("DiskLimits"),
             shape::<DisplayMode>("DisplayMode"),
             shape::<ExportTemplate>("ExportTemplate"),
@@ -21246,6 +21252,7 @@ mod device_tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         }
     }
 
@@ -21529,6 +21536,7 @@ mod token_index_tests {
             requested_hours: None,
             reason: None,
             preset: None,
+            grants: Vec::new(),
         }
     }
 
