@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::http::StatusCode;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -12,7 +14,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, call_bearer, held_disk, none_mode};
 use crate::auth::{hash_inbound_address, new_api_token_record};
 use crate::db::{
-    AccountAction, AdminActionOutcome, ColorDeleteOutcome, Db, InboundPresets,
+    AccountAction, AccountSlot, AdminActionOutcome, ColorDeleteOutcome, Db, InboundPresets,
     MAX_INBOUND_PER_BOARD, NewInbound, NewTaskPlacement, OwnerChange,
 };
 use crate::disk::{DiskGuard, DiskProbe};
@@ -26,6 +28,7 @@ const DESCRIPTION_CAP_BYTES: usize = 64 * 1024;
 struct Fixture {
     _dir: tempfile::TempDir,
     app: axum::Router,
+    state: AppState,
     db: Db,
     admin: AccountId,
     token: String,
@@ -63,10 +66,11 @@ impl Fixture {
             Some(disk) => state.with_disk(disk),
             None => state.with_disk(held_disk(&db)),
         };
-        let app = router(state);
+        let app = router(state.clone());
         Self {
             _dir: dir,
             app,
+            state,
             db,
             admin,
             token,
@@ -1562,13 +1566,13 @@ async fn posts_past_the_rate_of_one_address_should_get_429_with_retry_after() {
 async fn post_over_the_body_cap_should_get_413_and_create_nothing() {
     let fx = Fixture::new();
     let address = fx.issue().await;
-    let big = json!({"subject": "Big", "text": "x".repeat(1024 * 1024 + 1)});
+    let big = json!({"subject": "Big", "text": "x".repeat(8 * 1024 * 1024 + 1)});
     let sent = post_json(&fx.app, &address, &big).await;
     assert_eq!(sent.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", sent.body);
     assert!(fx.tasks().is_empty());
     let padded = format!(
         "{{\"subject\":\"Big\",\"text\":\"{}\"}}",
-        "x".repeat(2 * 1024 * 1024)
+        "x".repeat(9 * 1024 * 1024)
     );
     let sent = post_mail(
         &fx.app,
@@ -1660,7 +1664,7 @@ async fn post_with_a_declared_length_over_the_cap_should_get_413_before_the_body
         .method("POST")
         .uri(format!("/api/inbound/{address}"))
         .header("content-type", "application/json")
-        .header("content-length", (2 * 1024 * 1024).to_string())
+        .header("content-length", (9 * 1024 * 1024).to_string())
         .body(axum::body::Body::from("{}"))
         .expect("request");
     let response = fx.app.clone().oneshot(request).await.expect("oneshot");
@@ -1672,10 +1676,270 @@ async fn post_with_a_declared_length_over_the_cap_should_get_413_before_the_body
 async fn post_between_the_browser_body_limit_and_the_inbound_cap_should_create_a_task() {
     let fx = Fixture::new();
     let address = fx.issue().await;
-    let mail = json!({"subject": "Medium", "text": "x".repeat(500 * 1024)});
+    let mail = json!({"subject": "Medium", "text": "x".repeat(4 * 1024 * 1024)});
     let sent = post_json(&fx.app, &address, &mail).await;
     assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
     assert_eq!(fx.tasks().len(), 1);
+}
+
+/// Returns the attachment of a mail that carries `bytes` as `name`.
+fn file(name: &str, bytes: &[u8]) -> Value {
+    json!({"name": name, "content": STANDARD.encode(bytes)})
+}
+
+impl Fixture {
+    /// Returns the names and bytes of the files on the only task a mail made.
+    fn stored_files(&self) -> Vec<(String, Vec<u8>)> {
+        let tasks = self.tasks();
+        assert_eq!(tasks.len(), 1);
+        tasks[0]
+            .attachments
+            .iter()
+            .map(|attachment| {
+                let bytes = self
+                    .db
+                    .read_attachment_data(&attachment.id)
+                    .expect("read")
+                    .expect("bytes");
+                (attachment.name.clone(), bytes)
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn post_should_add_the_attachments_the_filters_let_through() {
+    // Store an allow list and a deny list on the address
+    let fx = Fixture::new();
+    let (_, address) = fx
+        .issue_with(json!({
+            "attachment_allow": ["*.pdf", "report-*"],
+            "attachment_deny": ["*SECRET*"],
+        }))
+        .await;
+
+    // Post two files that pass, one in the field names of another service, and two that do not
+    let named_otherwise = json!({
+        "FileName": "report-1.txt",
+        "Content": STANDARD.encode(b"report bytes"),
+        "mime": "text/plain",
+    });
+    let mail = json!({
+        "subject": "Files",
+        "attachments": [
+            file("Invoice.PDF", b"invoice bytes"),
+            named_otherwise,
+            file("notes.txt", b"not on the allow list"),
+            file("secret.pdf", b"on the deny list"),
+        ],
+    });
+    let sent = post_json(&fx.app, &address, &mail).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+
+    // Only the two that pass are on the task, with their bytes and types, added by the email actor
+    let tasks = fx.tasks();
+    assert_eq!(sent.body["task_id"], json!(tasks[0].id));
+    assert_eq!(
+        fx.stored_files(),
+        vec![
+            ("Invoice.PDF".to_string(), b"invoice bytes".to_vec()),
+            ("report-1.txt".to_string(), b"report bytes".to_vec()),
+        ]
+    );
+    let mimes: Vec<&str> = tasks[0]
+        .attachments
+        .iter()
+        .map(|attachment| attachment.mime.as_str())
+        .collect();
+    assert_eq!(mimes, ["application/octet-stream", "text/plain"]);
+    assert!(
+        tasks[0]
+            .attachments
+            .iter()
+            .all(|attachment| attachment.uploaded_by == "email")
+    );
+}
+
+#[tokio::test]
+async fn post_should_skip_an_oversized_or_unwanted_attachment_and_still_create_the_task() {
+    // Deny executables on the address
+    let fx = Fixture::new();
+    let (_, address) = fx.issue_with(json!({"attachment_deny": ["*.exe"]})).await;
+
+    // Post a good file, then one of each kind that cannot be taken, then a good file again
+    let past_the_json_cap = vec![0_u8; 5 * 1024 * 1024 + 1];
+    let mail = json!({
+        "subject": "Mixed",
+        "attachments": [
+            file("first.txt", b"first"),
+            file("setup.EXE", b"filtered"),
+            file("huge.bin", &past_the_json_cap),
+            {"name": "broken.txt", "content": "@@ not base64 @@"},
+            file("first.txt", b"a duplicate name"),
+            file("   ", b"a blank name"),
+            {"name": "empty.txt"},
+            file("last.txt", b"last"),
+        ],
+    });
+    let sent = post_json(&fx.app, &address, &mail).await;
+
+    // The mail still made its task, and only the two good files are on it
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    assert_eq!(sent.body["task_id"], json!(fx.tasks()[0].id));
+    assert_eq!(
+        fx.stored_files(),
+        vec![
+            ("first.txt".to_string(), b"first".to_vec()),
+            ("last.txt".to_string(), b"last".to_vec()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn post_with_more_attachments_than_a_task_may_hold_should_get_400_and_create_nothing() {
+    // Post a list one past the most attachments a task may hold, each entry empty
+    let fx = Fixture::new();
+    let address = fx.issue().await;
+    let entries = vec!["{}"; 1001].join(",");
+    let body = format!("{{\"subject\":\"Many\",\"attachments\":[{entries}]}}");
+    let sent = post_mail(
+        &fx.app,
+        &address,
+        Some("application/json"),
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{}", sent.body);
+    assert!(fx.tasks().is_empty());
+
+    // The list at the limit is taken
+    let entries = vec!["{}"; 1000].join(",");
+    let body = format!("{{\"subject\":\"Many\",\"attachments\":[{entries}]}}");
+    let sent = post_mail(
+        &fx.app,
+        &address,
+        Some("application/json"),
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    assert_eq!(fx.tasks().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn post_should_get_503_and_create_nothing_while_the_owner_holds_every_upload_slot() {
+    // Hold every upload slot of the address's owner
+    let fx = Fixture::new();
+    let address = fx.issue().await;
+    let _held = fx
+        .state
+        .account_slot(AccountSlot::Upload, fx.admin.as_str())
+        .acquire_many_owned(AppState::UPLOADS_PER_ACCOUNT_AT_ONCE as u32)
+        .await
+        .expect("slot");
+
+    // A post waits for a slot, then is refused as busy before anything is created
+    let sent = post_json(&fx.app, &address, &json!({"subject": "Waiting"})).await;
+    assert_eq!(
+        sent.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        sent.body
+    );
+    assert!(fx.tasks().is_empty());
+}
+
+#[tokio::test]
+async fn post_should_skip_a_file_over_the_instance_attachment_limit_and_still_create_the_task() {
+    // Lower the instance's attachment limit to 1 MiB, under the 5 MiB JSON cap
+    let fx = Fixture::new();
+    let address = fx.issue().await;
+    fx.db
+        .update_instance_settings(|settings| settings.disk.max_attachment_mib = 1)
+        .expect("settings");
+
+    // A file just over the limit is skipped and one at the limit is stored
+    let mail = json!({
+        "subject": "Limit",
+        "attachments": [
+            file("over.bin", &vec![1_u8; 1024 * 1024 + 1]),
+            file("at.bin", &vec![2_u8; 1024 * 1024]),
+        ],
+    });
+    let sent = post_json(&fx.app, &address, &mail).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    let files = fx.stored_files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, "at.bin");
+}
+
+#[tokio::test]
+async fn post_attachments_should_count_toward_the_owner_storage_quota() {
+    // Give a member an address on an instance that holds each member to 1 MiB
+    let fx = Fixture::new();
+    let member = fx.db.create_user("bob").expect("member");
+    let board = fx.db.create_board(&member, "Bob mail").expect("board");
+    let column = fx.db.create_column(&board, "Inbox", None).expect("column");
+    let account = fx.db.account(&member);
+    let address = account
+        .create_inbound(
+            &account.board(&board).expect("read").expect("board"),
+            NewInbound {
+                board_id: board.clone(),
+                name: "Bob".to_string(),
+                prefix: String::new(),
+                column_id: column,
+            },
+        )
+        .expect("address")
+        .address;
+    fx.db
+        .update_instance_settings(|settings| {
+            settings.mode = InstanceMode::Multi;
+            settings.quotas.stored_mib_per_account = 1;
+        })
+        .expect("settings");
+    let held = || fx.db.stored_bytes_by_account().expect("usage")[member.as_str()];
+
+    // A mail with no files sets the base the next mail grows from
+    let sent = post_json(&fx.app, &address, &json!({"subject": "Bare"})).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    let before = held();
+
+    // A file that fits is stored, a second one that would pass 1 MiB is skipped, and a small one
+    // after it is stored
+    let mail = json!({
+        "subject": "Files",
+        "attachments": [
+            file("fits.bin", &vec![1_u8; 600 * 1024]),
+            file("too-much.bin", &vec![2_u8; 600 * 1024]),
+            file("small.txt", b"small"),
+        ],
+    });
+    let sent = post_json(&fx.app, &address, &mail).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    let task = fx
+        .db
+        .board_tasks(&board)
+        .expect("tasks")
+        .into_iter()
+        .find(|task| task.name == "Files")
+        .expect("task");
+    let names: Vec<&str> = task
+        .attachments
+        .iter()
+        .map(|attachment| attachment.name.as_str())
+        .collect();
+    assert_eq!(names, ["fits.bin", "small.txt"]);
+
+    // The stored bytes grew by at least the two stored files and stay within the quota
+    let stored = 600 * 1024 + "small".len() as u64;
+    let after = held();
+    assert!(
+        after >= before + stored,
+        "{before} bytes grew to {after}, less than the {stored} the files hold"
+    );
+    assert!(after <= 1024 * 1024, "{after} bytes passed the 1 MiB quota");
 }
 
 #[tokio::test]

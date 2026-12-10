@@ -6,22 +6,24 @@ use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::{
-    AppError, WipWarning, apply_default_members, check_board_column, check_members, de_opt_opt,
-    ensure_entry_allowed, first_open_swimlane, found, new_task_color, new_task_placement,
-    parse_body, required,
+    AppError, Slot, WipWarning, apply_default_members, check_board_column, check_members,
+    de_opt_opt, decode_json_file, ensure_entry_allowed, first_open_swimlane, found, new_task_color,
+    new_task_placement, parse_body, required, upload_identity,
 };
 use crate::db::{
     AccountDb, InboundPresets, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement,
-    OwnedColumn, PublicDb, WipCheck, clean_labels, push_column_event,
+    OwnedColumn, OwnedTask, PublicDb, WipCheck, clean_labels, push_column_event,
 };
 use crate::limit::{ClientIp, IpScope, rate_limited_response};
 use crate::models::{
-    Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, Subtask, TaskRow, TextCap,
+    Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, Quotas, Subtask, TaskAttachment,
+    TaskRow, TextCap,
 };
 use crate::text::cut_to_bytes;
 use crate::{AppState, api_error};
@@ -453,8 +455,12 @@ pub(crate) async fn delete_inbound_address(
     }
 }
 
-/// Largest request body an inbound address takes, in bytes.
-const MAX_INBOUND_BODY_BYTES: usize = 1024 * 1024;
+/// Largest request body an inbound address takes, in bytes, which leaves room for attachments
+/// that travel inside the JSON as base64.
+const MAX_INBOUND_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most attachments one mail lists, the most any task may hold.
+const MAX_INBOUND_ATTACHMENTS: usize = Quotas::MAX_ATTACHMENTS_PER_TASK as usize;
 
 /// Most bytes of an address the receiving route looks up (a longer one cannot be a stored address).
 const MAX_ADDRESS_BYTES: usize = 128;
@@ -487,6 +493,63 @@ pub(crate) struct InboundMail {
     /// `wip_warning`.
     #[serde(default)]
     force: bool,
+    /// The files of the mail. Each one the address's allow and deny lists let through is added
+    /// to the new task, and a file that cannot be taken is skipped without failing the mail.
+    #[serde(default, deserialize_with = "de_attachments")]
+    attachments: Vec<InboundAttachment>,
+}
+
+/// Reads the `attachments` of a mail, refusing a list of more than the most attachments a task
+/// may hold before it is held whole in memory.
+fn de_attachments<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<InboundAttachment>, D::Error> {
+    struct Capped;
+
+    impl<'de> Visitor<'de> for Capped {
+        type Value = Vec<InboundAttachment>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "a list of at most {MAX_INBOUND_ATTACHMENTS} attachments")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut files = Vec::new();
+            while let Some(file) = seq.next_element()? {
+                if files.len() >= MAX_INBOUND_ATTACHMENTS {
+                    return Err(de::Error::custom(format!(
+                        "at most {MAX_INBOUND_ATTACHMENTS} attachments"
+                    )));
+                }
+                files.push(file);
+            }
+            Ok(files)
+        }
+    }
+
+    deserializer.deserialize_seq(Capped)
+}
+
+/// One file of a forwarded mail, in the field names of the common inbound-mail services.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub(crate) struct InboundAttachment {
+    /// The file name, which the address's allow and deny patterns match without regard to case.
+    /// A blank name skips the file.
+    #[serde(
+        default,
+        alias = "Name",
+        alias = "file_name",
+        alias = "filename",
+        alias = "FileName"
+    )]
+    name: Option<String>,
+    /// The file's bytes as standard base64. A file that does not decode, or is over the smaller
+    /// of the 5 MiB JSON upload limit and the instance's attachment limit, is skipped.
+    #[serde(default, alias = "Content", alias = "data")]
+    content: Option<String>,
+    /// The file's MIME type, `application/octet-stream` when absent or blank.
+    #[serde(default, alias = "ContentType", alias = "mime", alias = "type")]
+    content_type: Option<String>,
 }
 
 /// The task a mail made.
@@ -669,10 +732,11 @@ async fn read_capped(headers: &HeaderMap, body: Body) -> Result<Bytes, AppError>
         (status = 400, description = "The body is not a JSON object of the mail fields"),
         (status = 404, description = "No inbound address has this address, which is also the answer for a rotated or deleted one"),
         (status = 409, description = "`quota_exceeded`: the owner's board or storage quota is full. `wip_limit_reached`: the column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true"),
-        (status = 413, description = "The body is over 1 MiB, and nothing was created"),
+        (status = 413, description = "The body is over 8 MiB, and nothing was created"),
         (status = 415, description = "The body is not `application/json`"),
         (status = 422, description = "`column_rule`: the column's entry rules refuse the task"),
         (status = 429, description = "`rate_limited`: the address or the client sent too many posts (wait `Retry-After` seconds)"),
+        (status = 503, description = "`busy`: no upload slot freed up in time, and nothing was created"),
         (status = 507, description = "`storage_full`: the database or its disk is full"),
     ),
     security(()),
@@ -702,13 +766,25 @@ pub(crate) async fn receive_inbound_mail(
     if let Err(refusal) = state.limits.check_inbound(&grant.row().id) {
         return Ok(rate_limited_response(refusal));
     }
-    let mail = read_mail(&headers, body).await?;
     let account = public.inbound_account(&grant);
+    let slot = match Slot::Upload(account.account_id().as_str())
+        .acquire(&state)
+        .await
+    {
+        Ok(slot) => slot,
+        Err(busy) => return Ok(*busy),
+    };
+    let mail = read_mail(&headers, body).await?;
     let Some(column) = account
         .column(&grant.row().column_id)
         .map_err(AppError::from)?
     else {
         return Ok(api_error::route_not_found(uri).await);
+    };
+    let attachment_limit = if mail.attachments.is_empty() {
+        0
+    } else {
+        account.max_attachment_bytes().map_err(AppError::from)?
     };
     let (row, placement) = mail_task(&account, &column, grant.row(), &mail)?;
     let created = account
@@ -721,6 +797,14 @@ pub(crate) async fn receive_inbound_mail(
         )
         .map_err(AppError::from)?
         .map_err(AppError::bad_request)?;
+    if !mail.attachments.is_empty()
+        && let Some(task) = account.task(&created.id).map_err(AppError::from)?
+    {
+        for file in &mail.attachments {
+            store_attachment(&account, &task, grant.row(), file, attachment_limit);
+        }
+    }
+    drop(slot);
     let received = ReceivedMail {
         task_id: created.id,
         wip_warning: created.over.map(WipWarning::from),
@@ -728,7 +812,71 @@ pub(crate) async fn receive_inbound_mail(
     Ok((StatusCode::CREATED, Json(received)).into_response())
 }
 
-/// Reads the body of a forwarded mail, which must be `application/json` and is read up to 1 MiB.
+/// Returns whether `name` matches `pattern`, ignoring ASCII case, where `*` stands for any run of
+/// characters and no other character is special. A pattern full of `*` cannot take exponential
+/// time.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let name: Vec<char> = name.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut at_pattern, mut at_name) = (0, 0);
+    let mut resume: Option<(usize, usize)> = None;
+    while at_name < name.len() {
+        match pattern.get(at_pattern) {
+            Some('*') => {
+                resume = Some((at_pattern, at_name));
+                at_pattern += 1;
+            }
+            Some(c) if *c == name[at_name] => {
+                at_pattern += 1;
+                at_name += 1;
+            }
+            _ => {
+                let Some((star, from)) = resume else {
+                    return false;
+                };
+                resume = Some((star, from + 1));
+                at_pattern = star + 1;
+                at_name = from + 1;
+            }
+        }
+    }
+    pattern[at_pattern..].iter().all(|c| *c == '*')
+}
+
+/// Returns whether `address` takes a file called `name`: its allow list is empty or has a pattern
+/// that matches, and no pattern of its deny list matches.
+fn attachment_wanted(address: &InboundAddressRow, name: &str) -> bool {
+    let matches = |patterns: &[String]| patterns.iter().any(|pattern| name_matches(pattern, name));
+    (address.attachment_allow.is_empty() || matches(&address.attachment_allow))
+        && !matches(&address.attachment_deny)
+}
+
+/// Stores `file` on `task` and returns it, or returns [`None`] and stores nothing when the file has
+/// no usable name, is filtered out by `address`, does not decode, is over `limit` or the JSON
+/// upload limit, or is refused by the task's attachment room or the store. The task exists
+/// already, so a refusal never fails the mail.
+fn store_attachment(
+    account: &AccountDb,
+    task: &OwnedTask,
+    address: &InboundAddressRow,
+    file: &InboundAttachment,
+    limit: u64,
+) -> Option<TaskAttachment> {
+    let (name, mime) = upload_identity(file.name.as_deref()?, file.content_type.as_deref()).ok()?;
+    if !attachment_wanted(address, &name) {
+        return None;
+    }
+    let bytes = decode_json_file(file.content.as_deref()?, limit).ok()?;
+    account
+        .check_attachment_room(task, &name, bytes.len() as u64)
+        .ok()?;
+    account
+        .add_attachment(task, &name, &mime, &bytes, email_actor())
+        .ok()
+        .flatten()
+}
+
+/// Reads the body of a forwarded mail, which must be `application/json` and is read up to 8 MiB.
 async fn read_mail(headers: &HeaderMap, body: Body) -> Result<InboundMail, AppError> {
     let is_json = headers
         .get(CONTENT_TYPE)
@@ -896,5 +1044,69 @@ mod tests {
             };
             assert_eq!(row.color_id.as_deref(), Some(default.id.as_str()), "{gone}");
         }
+    }
+
+    #[test]
+    fn name_matches_should_match_wildcards_case_insensitively() {
+        // A star stands for any run of characters, the empty run included
+        assert!(name_matches("*.pdf", "report.pdf"));
+        assert!(name_matches("report-*", "report-"));
+        assert!(name_matches("a*b*c", "a--b--c"));
+        assert!(name_matches("a*b*c", "abc"));
+        assert!(!name_matches("a*b*c", "a--c--b"));
+        assert!(!name_matches("*.pdf", "report.pdf.exe"));
+
+        // Case never matters, and no other character is special
+        assert!(name_matches("*.PDF", "Report.pdf"));
+        assert!(name_matches("report.PDF", "REPORT.pdf"));
+        assert!(!name_matches("report.pdf", "reportxpdf"));
+        assert!(!name_matches("a?c", "abc"));
+        assert!(name_matches("a?c", "a?c"));
+        assert!(!name_matches("[a]", "a"));
+
+        // A pattern of stars alone matches any name, and a literal one only itself
+        assert!(name_matches("*", "anything.bin"));
+        assert!(name_matches("***", ""));
+        assert!(name_matches("exact.txt", "exact.txt"));
+        assert!(!name_matches("exact.txt", "exact.txt2"));
+        assert!(!name_matches("", "a"));
+
+        // A pattern full of stars that cannot match gives up at once
+        let pattern = format!("{}b", "a*".repeat(50));
+        let name = "a".repeat(250);
+        assert!(!name_matches(&pattern, &name));
+    }
+
+    #[test]
+    fn attachment_wanted_should_take_the_allow_list_then_drop_the_deny_list() {
+        // Open a database with an address that has no patterns
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("inbound.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let admin = db.create_user("admin").expect("admin");
+        let board = db.create_board(&admin, "Mail").expect("board");
+        let column_id = db.create_column(&board, "Inbox", None).expect("column");
+        let issued = db
+            .create_inbound(NewInbound {
+                board_id: board,
+                name: "Mail".to_string(),
+                prefix: String::new(),
+                column_id,
+            })
+            .expect("address");
+        let mut address = issued.row;
+        assert!(attachment_wanted(&address, "any.bin"));
+
+        // The deny list drops a match, and the allow list then keeps only its matches
+        address.attachment_deny = vec!["*.EXE".to_string()];
+        assert!(!attachment_wanted(&address, "run.exe"));
+        assert!(attachment_wanted(&address, "run.txt"));
+        address.attachment_allow = vec!["*.pdf".to_string(), "report-*".to_string()];
+        assert!(attachment_wanted(&address, "a.PDF"));
+        assert!(attachment_wanted(&address, "report-1.txt"));
+        assert!(!attachment_wanted(&address, "notes.txt"));
+
+        address.attachment_deny = vec!["*secret*".to_string()];
+        assert!(!attachment_wanted(&address, "secret.pdf"));
     }
 }

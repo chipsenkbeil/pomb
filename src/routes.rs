@@ -34853,12 +34853,24 @@ are not part of a board export or archive.
 
 `POST /api/inbound/{address}` is the endpoint an inbound-mail service posts to. The address in the
 path is the only credential, so it takes no token or cookie. The body is a JSON object of at most
-1 MiB with `subject` (`Subject`), `text` (`TextBody`, `body-plain`,
-`text_body`), `html` (`HtmlBody`, `body-html`, `html_body`) and `from` (`From`, `sender`, `Sender`),
-all optional. The post makes one task in the address's column: the subject is its name (the first
-line, at most 500 characters, or `(no subject)`), and the text is its description, cut to 64 KiB.
-With no text, the description is the text of the HTML. The task follows the board's usual defaults,
-quotas and column entry rules.
+8 MiB with `subject` (`Subject`), `text` (`TextBody`, `body-plain`,
+`text_body`), `html` (`HtmlBody`, `body-html`, `html_body`), `from` (`From`, `sender`, `Sender`)
+and `attachments`, all optional. The post makes one task in the address's column: the subject is
+its name (the first line, at most 500 characters, or `(no subject)`), and the text is its
+description, cut to 64 KiB. With no text, the description is the text of the HTML. The task follows
+the board's usual defaults, quotas and column entry rules.
+
+`attachments` is a list of files, each with `name` (`Name`, `file_name`, `filename`, `FileName`),
+`content` (`Content`, `data`) as standard base64 and `content_type` (`ContentType`, `mime`,
+`type`, `application/octet-stream` when absent), at most 1000 of them, and a longer list is a 400
+that creates nothing. A post holds one of the owner's upload slots while it is read and stored,
+and answers 503 `busy` when none frees up. A file is added to the new task when its name
+passes the address's `attachment_allow` and `attachment_deny` patterns, without regard to case.
+A file is skipped, and the task is still made with a 201, when its name is blank or filtered out,
+its content is missing or is not base64, it is over the smaller of 5 MiB and the instance's
+attachment limit once decoded, or the task cannot hold it: its name repeats an earlier file's, the
+task holds its most attachments or the owner's stored-bytes quota is full. The files that are added
+count toward the owner's stored-bytes quota like any upload.
 
 The task also gets the address's presets. Its color, its member (joined to the board's default
 members), its labels in their stored order and its subtasks, not done, are applied before the
@@ -35553,6 +35565,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             UpdateFieldInput,
             inbound::InboundAddressView,
             inbound::IssuedInboundView,
+            inbound::InboundAttachment,
             inbound::InboundMail,
             inbound::ReceivedMail,
             inbound::CreateInboundInput,
