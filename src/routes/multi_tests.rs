@@ -540,6 +540,7 @@ async fn device_poll_should_deny_a_request_approved_before_a_recovery() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        grants: Vec::new(),
     };
     let now = chrono::Utc::now().timestamp();
     assert!(
@@ -756,6 +757,7 @@ async fn delete_account_should_remove_every_owned_row() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        grants: Vec::new(),
     };
     assert!(
         owned
@@ -2117,6 +2119,7 @@ async fn device_poll_should_deny_a_suspended_approver() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        grants: Vec::new(),
     };
     let now = chrono::Utc::now().timestamp();
     assert!(

@@ -315,16 +315,19 @@
     const expiryMenu = mountChoiceMenu(document.getElementById('device-expiry'), defaultHours, TokenForm.deviceExpiryChoices(Number(pickerBox.dataset.requestedHours), defaultHours, maxHours));
     var catalog = [];
     var picker = null;
-    loadJson('/api/v1/agent-roles')
-      .catch(function () { return []; })
-      .then(function (roles) {
-        return loadJson('/api/v1/auth/permissions').then(function (all) {
-          catalog = TokenForm.deviceCatalog(all, requested);
-          picker = mountPermissionPicker(pickerBox, catalog, TokenForm.deviceRoles(all, roles, requested), { requested: requested });
-          picker.start(requested, pickerBox.dataset.role || null);
-        });
-      })
-      .catch(function (ex) { pickerBox.textContent = 'Could not load permissions: ' + ex.message; });
+    const forGrants = pickerBox.dataset.grants === '1';
+    if (!forGrants) {
+      loadJson('/api/v1/agent-roles')
+        .catch(function () { return []; })
+        .then(function (roles) {
+          return loadJson('/api/v1/auth/permissions').then(function (all) {
+            catalog = TokenForm.deviceCatalog(all, requested);
+            picker = mountPermissionPicker(pickerBox, catalog, TokenForm.deviceRoles(all, roles, requested), { requested: requested });
+            picker.start(requested, pickerBox.dataset.role || null);
+          });
+        })
+        .catch(function (ex) { pickerBox.textContent = 'Could not load permissions: ' + ex.message; });
+    }
     loadJson('/api/boards')
       .then(function (boards) { boardPicker.setBoards(TokenForm.deviceBoards(boards, pickerBox.dataset.boardIds)); })
       .catch(function (ex) { error.textContent = 'Could not load boards: ' + ex.message; error.hidden = false; });
@@ -337,16 +340,20 @@
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       window.pombPasskey.attempt(error, 'Could not approve: ', function () {
-        if (!picker) throw new Error('the permissions have not loaded');
+        if (!forGrants && !picker) throw new Error('the permissions have not loaded');
         var chosen = boardPicker.value();
-        var fields = TokenForm.deviceFields(catalog, {
+        var fields = forGrants ? TokenForm.deviceGrantFields({
+          userCode: form.elements.user_code.value,
+          boards: chosen,
+          expiryHours: expiryMenu.value(),
+        }) : TokenForm.deviceFields(catalog, {
           userCode: form.elements.user_code.value,
           ticked: picker.held(),
           roleId: picker.roleId(),
           boards: chosen,
           expiryHours: expiryMenu.value(),
         });
-        if (!fields.some(function (field) { return field[0] === 'permissions'; })) throw new Error('tick at least one permission');
+        if (!forGrants && !fields.some(function (field) { return field[0] === 'permissions'; })) throw new Error('tick at least one permission');
         if (chosen !== null && !chosen.length) throw new Error('pick at least one board');
         return window.pombPasskey.fetch('/device/approve', {
           method: 'POST',
@@ -783,6 +790,12 @@
       });
       (form.boards || []).forEach(function (id) { fields.push(['boards', id]); });
       if (form.roleId) fields.push(['role_id', form.roleId]);
+      fields.push(['expires_in_hours', form.expiryHours > 0 ? String(form.expiryHours) : 'never']);
+      return fields;
+    },
+    deviceGrantFields: function (form) {
+      var fields = [['user_code', form.userCode]];
+      (form.boards || []).forEach(function (id) { fields.push(['boards', id]); });
       fields.push(['expires_in_hours', form.expiryHours > 0 ? String(form.expiryHours) : 'never']);
       return fields;
     },

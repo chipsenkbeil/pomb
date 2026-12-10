@@ -1228,6 +1228,18 @@ pub struct DeviceGrant {
     pub expires_at: Option<i64>,
     /// The agent role the token is issued as, or [`None`] for a token issued as no role.
     pub role_id: Option<String>,
+    /// What the owner approved for each grant of a request that asks for several tokens, in
+    /// request order. Empty for a request that asks for one token.
+    pub grants: Vec<DeviceGrantApproval>,
+}
+
+/// What the owner approved for one grant of a device request.
+#[derive(Clone, Debug)]
+pub struct DeviceGrantApproval {
+    /// The permissions the grant's token gets.
+    pub permissions: BTreeSet<Permission>,
+    /// The agent role the grant's token is issued as, or [`None`] for a token issued as no role.
+    pub role_id: Option<String>,
 }
 
 /// Typed outcome for [`Db::claim_first_passkey`].
@@ -12178,6 +12190,19 @@ impl Db {
                 Some((key, mut row)) => {
                     row.status = match grant {
                         Some(grant) => {
+                            if grant.grants.len() != row.grants.len() {
+                                return Err(format!(
+                                    "the approval holds {} grants for a request of {}",
+                                    grant.grants.len(),
+                                    row.grants.len()
+                                )
+                                .into());
+                            }
+                            for (stored, approved) in row.grants.iter_mut().zip(&grant.grants) {
+                                stored.scope = AuthScope::label_of(&approved.permissions);
+                                stored.permissions.clone_from(&approved.permissions);
+                                stored.role_id.clone_from(&approved.role_id);
+                            }
                             row.scope = grant.scope;
                             row.permissions = grant.permissions.clone();
                             row.boards = grant.boards.clone();
@@ -21228,7 +21253,7 @@ mod session_tests {
 mod device_tests {
     use super::*;
     use crate::auth::new_api_token_record;
-    use crate::models::BoardAccess;
+    use crate::models::{BoardAccess, DeviceGrantRow};
 
     /// Returns a pending request from `network`, numbered `n` for its codes.
     fn request(n: usize, network: &str, now: i64) -> DeviceAuthRow {
@@ -21380,6 +21405,7 @@ mod device_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            grants: Vec::new(),
         };
         assert!(
             db.decide_device_auth(&admin, &asked.user_code, Some(&grant), now)
@@ -21391,6 +21417,80 @@ mod device_tests {
         assert!(stored.scope == AuthScope::Read);
         assert!(stored.permissions == AuthScope::Read.permissions());
         assert!(stored.boards == BoardAccess::All);
+    }
+
+    #[test]
+    fn decide_device_auth_should_store_each_grant_approval_and_refuse_a_miscounted_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Db::connect(dir.path().join("devices.redb").to_str().expect("utf8")).expect("connect");
+        let admin = db.create_user("admin").expect("admin");
+        let now = Utc::now().timestamp();
+        let grant_row = |name: &str| DeviceGrantRow {
+            name: name.to_string(),
+            scope: AuthScope::Work,
+            permissions: AuthScope::Work.permissions(),
+            requested_role: None,
+            role_id: None,
+        };
+
+        // Store a request of two grants
+        let asked = DeviceAuthRow {
+            grants: vec![grant_row("one"), grant_row("two")],
+            ..request(0, "a network", now)
+        };
+        assert!(matches!(
+            db.create_device_auth(&asked, now).expect("create"),
+            DeviceAuthCreateOutcome::Created
+        ));
+        let approval = |role: Option<&str>| DeviceGrantApproval {
+            permissions: AuthScope::Read.permissions(),
+            role_id: role.map(str::to_string),
+        };
+        let mut grant = DeviceGrant {
+            scope: AuthScope::Read,
+            permissions: AuthScope::Read.permissions(),
+            boards: BoardAccess::All,
+            expires_at: None,
+            role_id: None,
+            grants: vec![approval(None)],
+        };
+
+        // One approval for two grants is refused and the request stays pending
+        db.decide_device_auth(&admin, &asked.user_code, Some(&grant), now)
+            .expect_err("one approval for two grants");
+        let pending: DeviceAuthRow = read_one(&db.db, DEVICE_AUTHS, &asked.device_code_hash)
+            .expect("read")
+            .expect("request");
+        assert!(pending.status == DeviceAuthStatus::Pending);
+
+        // One approval per grant lands on its own grant row
+        grant.grants = vec![approval(Some("role-a")), approval(None)];
+        assert!(
+            db.decide_device_auth(&admin, &asked.user_code, Some(&grant), now)
+                .expect("approve")
+        );
+        let stored: DeviceAuthRow = read_one(&db.db, DEVICE_AUTHS, &asked.device_code_hash)
+            .expect("read")
+            .expect("request");
+        let ids: Vec<_> = stored
+            .grants
+            .iter()
+            .map(|grant| grant.role_id.as_deref())
+            .collect();
+        assert_eq!(ids, [Some("role-a"), None]);
+        assert!(
+            stored
+                .grants
+                .iter()
+                .all(|grant| grant.scope == AuthScope::Read)
+        );
+        assert!(
+            stored
+                .grants
+                .iter()
+                .all(|grant| grant.permissions == AuthScope::Read.permissions())
+        );
     }
 
     #[test]
@@ -21411,6 +21511,7 @@ mod device_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            grants: Vec::new(),
         };
         assert!(
             db.decide_device_auth(&admin, &approved.user_code, Some(&grant), now)
@@ -22004,6 +22105,7 @@ mod token_index_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            grants: Vec::new(),
         };
         assert!(
             db.decide_device_auth(&admin, "BCDFGHJK", Some(&grant), now)

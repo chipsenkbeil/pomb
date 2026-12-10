@@ -897,6 +897,7 @@ mod tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            grants: Vec::new(),
         };
         assert!(
             fx.db

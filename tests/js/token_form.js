@@ -208,6 +208,12 @@ check('the device fields post never for zero hours',
 check('the device fields post no boards for all boards and no role id for no role',
   TokenForm.deviceFields(catalog, { userCode: 'X', ticked: [], boards: null, roleId: null, expiryHours: 24 }),
   [['user_code', 'X'], ['permissions_listed', '1'], ['expires_in_hours', '24']]);
+check('the device grant fields post the boards and the expiry and no permission or role',
+  TokenForm.deviceGrantFields({ userCode: 'ABCD-EFGH', boards: ['b1', 'b2'], expiryHours: 8, permissions: ['tasks.read'], roleId: 'r1' }),
+  [['user_code', 'ABCD-EFGH'], ['boards', 'b1'], ['boards', 'b2'], ['expires_in_hours', '8']]);
+check('the device grant fields post never for zero hours and no boards for all boards',
+  TokenForm.deviceGrantFields({ userCode: 'X', boards: null, expiryHours: 0 }),
+  [['user_code', 'X'], ['expires_in_hours', 'never']]);
 const deviceChoices = (requested, defaultHours = 2160, maxHours = 8760) => TokenForm
   .deviceExpiryChoices(requested, defaultHours, maxHours)(day)
   .map((choice) => [choice.value, choice.label, choice.ends]);

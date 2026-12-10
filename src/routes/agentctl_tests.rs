@@ -13,7 +13,7 @@ use super::test_support::{
     make_epic, make_plain, named_standard_role, refuse_over_limits,
 };
 use super::{ApiDoc, DeviceApproveForm, ErrorCode, child_refusal, device_grant, router};
-use crate::auth::new_api_token_record;
+use crate::auth::{hash_device_code, new_api_token_record, normalize_user_code};
 use crate::db::{
     BootstrapToken, ChildTokenRefusal, Db, FencedWrite, LinkAddOutcome, MAX_API_TOKENS_PER_ACCOUNT,
     NewComment,
@@ -21,8 +21,9 @@ use crate::db::{
 use crate::limit::Limits;
 use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
-    DeviceAuthRow, DeviceAuthStatus, FieldDefRow, FieldKind, FieldOwner, HistoryKind, Hours,
-    LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR, TimeEntryRow, TimerMode,
+    DeviceAuthRow, DeviceAuthStatus, DeviceGrantRow, FieldDefRow, FieldKind, FieldOwner,
+    HistoryKind, Hours, LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR,
+    TimeEntryRow, TimerMode,
 };
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -6564,6 +6565,232 @@ async fn device_page_should_name_the_preset_of_an_exact_preset_request() {
         );
         assert!(!page.contains("with custom permissions"), "{page}");
     }
+}
+
+/// Reads the approved device request that the start reply `started` names, through a poll that
+/// mints a throwaway token.
+fn approved_device_row(fx: &Fixture, started: &Value) -> DeviceAuthRow {
+    let device_code = started["device_code"].as_str().expect("device_code");
+    let mut seen = None;
+    fx.db
+        .poll_device_auth(
+            &hash_device_code(device_code),
+            chrono::Utc::now().timestamp(),
+            |row| {
+                seen = Some(row.clone());
+                new_api_token_record(&fx.user_id, "throwaway", AuthScope::Read, None).0
+            },
+        )
+        .expect("poll");
+    seen.expect("an approved row")
+}
+
+#[tokio::test]
+async fn device_approval_should_list_every_grant() {
+    let (_dir, fx) = fixture();
+
+    // Start a request of two grants, one named with markup
+    let body = grants_body(
+        json!([
+            {"name": "Worker", "preset": "work"},
+            {"name": "Scout <&> one", "role": "planner"},
+        ]),
+        json!({}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let (status, page) =
+        form_post(&fx, As::Admin, "/device", &format!("user_code={user_code}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    // The page lists each grant with its own permissions and one Approve and one Deny
+    assert!(page.contains("wants 2 API tokens"), "{page}");
+    let worker_at = page.find("<strong>Worker</strong>").expect("worker");
+    let scout_at = page
+        .find("<strong>Scout &lt;&amp;&gt; one</strong> (role planner)")
+        .expect("escaped scout");
+    assert!(worker_at < scout_at, "{page}");
+    assert!(!page.contains("Scout <&>"), "{page}");
+    let (worker, scout) = (&page[worker_at..scout_at], &page[scout_at..]);
+    assert!(worker.contains(Permission::TasksClaim.description()));
+    assert!(!worker.contains(Permission::LabelsManage.description()));
+    assert!(scout.contains(Permission::LabelsManage.description()));
+    assert!(!scout.contains(Permission::TasksClaim.description()));
+    assert_eq!(page.matches(">Approve</button>").count(), 1, "{page}");
+    assert_eq!(page.matches(">Deny</button>").count(), 1, "{page}");
+    assert!(
+        page.contains("class=\"perm-picker\" hidden data-grants=\"1\""),
+        "{page}"
+    );
+
+    // Denying leaves the request denied and issues no token
+    let (status, denied) = form_post(
+        &fx,
+        As::Admin,
+        "/device/deny",
+        &format!("user_code={user_code}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{denied}");
+    assert!(denied.contains("Denied."), "{denied}");
+    let still_pending = fx
+        .db
+        .pending_device_auth(
+            &normalize_user_code(user_code),
+            chrono::Utc::now().timestamp(),
+        )
+        .expect("read");
+    assert!(still_pending.is_none());
+    let device_code = started["device_code"].as_str().expect("device_code");
+    let (status, text) = poll_device(&fx, device_code).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::FORBIDDEN, "access_denied")
+    );
+    assert!(
+        fx.db
+            .list_api_tokens()
+            .expect("tokens")
+            .iter()
+            .all(|token| token.name != "agentctl on laptop")
+    );
+}
+
+#[tokio::test]
+async fn device_approval_should_give_each_grant() {
+    let (_dir, fx) = fixture();
+
+    // Start a request of three grants under shared boards and expiry
+    let planner = role_of(&fx, "planner", &["tasks.create"]);
+    let other = fx.db.create_board(&fx.user_id, "Other").expect("board");
+    let body = grants_body(
+        json!([
+            {"name": "Worker", "preset": "work"},
+            {"name": "Planner", "role": "planner"},
+            {"name": "Builder", "role": "implementer"},
+        ]),
+        json!({"boards": ["Agentctl"], "expires_in_hours": 8}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+
+    // A board or expiry beyond the request is refused and the request stays pending
+    for (extra, refusal) in [
+        (
+            format!("&boards={other}"),
+            "never widened beyond the request",
+        ),
+        (
+            "&expires_in_hours=9".to_string(),
+            "never lengthened beyond the request",
+        ),
+    ] {
+        let (status, page) = form_post(
+            &fx,
+            As::Admin,
+            "/device/approve",
+            &format!("user_code={user_code}{extra}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}: {page}");
+        assert!(page.contains(refusal), "{extra}: {page}");
+        assert!(stored_device_row(&fx, &started).is_some(), "{extra}");
+    }
+
+    // A permission or role field sent with the approval is ignored
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!(
+            "user_code={user_code}&permissions_listed=1&permissions=boards.delete&role_id={}&boards={}&expires_in_hours=2",
+            planner.id, fx.board_id
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    // The row holds the shared boards and expiry and one approval per grant
+    let row = approved_device_row(&fx, &started);
+    assert_eq!(
+        row.boards,
+        BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]))
+    );
+    let expires = row.token_expires_at.expect("expires");
+    assert!((expires - (chrono::Utc::now().timestamp() + 2 * SECONDS_PER_HOUR)).abs() < 60);
+    assert_eq!(row.role_id, None);
+
+    let [worker, narrowed, builder] = row.grants.as_slice() else {
+        panic!("three grants: {:?}", row.grants);
+    };
+    assert_eq!(worker.role_id, None);
+    assert_eq!(worker.permissions, Preset::Work.permissions());
+    assert_eq!(narrowed.role_id.as_deref(), Some(planner.id.as_str()));
+    assert!(narrowed.permissions.contains(&Permission::TasksCreate));
+    assert!(!narrowed.permissions.contains(&Permission::TasksEdit));
+    assert!(narrowed.permissions.is_subset(&role_permissions("planner")));
+    assert_eq!(builder.role_id, None);
+    assert_eq!(builder.permissions, role_permissions("implementer"));
+
+    // The row's permissions are the union of the grants and omit boards.delete
+    let union: BTreeSet<Permission> = row
+        .grants
+        .iter()
+        .flat_map(|grant| grant.permissions.iter().copied())
+        .collect();
+    assert_eq!(row.permissions, union);
+    assert!(!row.permissions.contains(&Permission::BoardsDelete));
+}
+
+#[tokio::test]
+async fn device_grant_should_refuse_a_grant_its_role_gives_nothing_of() {
+    let (_dir, fx) = fixture();
+
+    // A request whose one grant asks for more than its role gives
+    role_of(&fx, "planner", &["tasks.read"]);
+    let account = fx.db.account(&fx.user_id);
+    let now = chrono::Utc::now().timestamp();
+    let row = DeviceAuthRow {
+        device_code_hash: "hash".into(),
+        user_code: "BCDFGHJK".into(),
+        client_name: "limited".into(),
+        scope: AuthScope::Work,
+        permissions: BTreeSet::from([Permission::TasksCreate]),
+        boards: BoardAccess::All,
+        status: DeviceAuthStatus::Pending,
+        created_at: now,
+        expires_at: now + 600,
+        last_poll_at: None,
+        token_expires_at: None,
+        account_id: None,
+        client_network: None,
+        role_id: None,
+        requested_role: None,
+        requested_boards: Vec::new(),
+        requested_hours: None,
+        reason: None,
+        preset: None,
+        grants: vec![DeviceGrantRow {
+            name: "Odd one".into(),
+            scope: AuthScope::Work,
+            permissions: BTreeSet::from([Permission::TasksCreate]),
+            requested_role: Some("planner".into()),
+            role_id: None,
+        }],
+    };
+
+    // The approval is refused and names the grant and its role
+    let form = DeviceApproveForm {
+        user_code: "BCDFGHJK".into(),
+        ..Default::default()
+    };
+    let refused = device_grant(&account, &row, &form, now).expect_err("an empty grant");
+    assert!(
+        refused.contains("Odd one") && refused.contains("planner"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]

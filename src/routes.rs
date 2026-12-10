@@ -73,8 +73,8 @@ use crate::db::{
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
     BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal, ClaimOutcome,
     ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch,
-    CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DevicePoll,
-    DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval,
+    DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
     ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
     GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb, LabelAdd,
     LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
@@ -30744,9 +30744,10 @@ struct DeviceGrantInput {
     role: Option<String>,
 }
 
-/// A device request makes a root token, which the approving browser session grants. The approver
-/// may issue it as an agent role, drop permissions and limit boards, but never beyond what the
-/// request asks: a role holding a permission the request lacks, or a board outside it, is refused.
+/// A device request makes a root token, which the approving browser session grants. For a request
+/// of one token the approver may issue it as an agent role, drop permissions and limit boards, but
+/// never beyond what the request asks: a role holding a permission the request lacks, or a board
+/// outside it, is refused.
 /// Creating, listing and revoking hand-made tokens stays browser-only, and a token holding
 /// `tokens.issue` may issue narrower children.
 #[derive(Deserialize, ToSchema)]
@@ -30774,7 +30775,10 @@ struct DeviceAuthInput {
     /// permanent delete permission applies when any grant holds one. An empty list, more than 4
     /// grants, a grant name that is blank, over 80 characters or repeated ignoring case, and a
     /// grant that sets both or neither of `preset` and `role` or names an unknown one each get a
-    /// 400.
+    /// 400. The approver approves or denies every grant together and may only narrow the boards
+    /// and the expiry. A grant that names a standard role is issued as the approver's role of that
+    /// name when there is one, cut to the permissions that role gives, and the whole approval is
+    /// refused when that leaves a grant with none.
     grants: Option<Vec<DeviceGrantInput>>,
     /// The names of the boards the token needs, at most 50. The approval matches them against the
     /// approver's boards, so a name that matches none is shown and skipped, never an error, and
@@ -31205,6 +31209,8 @@ struct DeviceTemplate {
     requested_role: Option<String>,
     /// What each requested permission allows, in plain words.
     permission_lines: Vec<&'static str>,
+    /// The tokens the request asks for, or empty for a request of one token.
+    grants: Vec<DeviceGrantLine>,
     /// The boards of the account the request names, or empty for every board.
     matched_boards: Vec<String>,
     /// The ids of `matched_boards`, comma separated, which the edit picker is limited to.
@@ -31218,6 +31224,16 @@ struct DeviceTemplate {
     /// The expiry the approval gets when the owner changes nothing, in plain words.
     expiry_text: String,
     error: Option<String>,
+}
+
+/// One token of a grants request as the approval page lists it.
+struct DeviceGrantLine {
+    /// The name the issued token takes.
+    name: String,
+    /// The standard role the grant named, whether or not the account holds it.
+    role: Option<String>,
+    /// What each permission of the grant allows, in plain words.
+    permission_lines: Vec<&'static str>,
 }
 
 /// Returns whether `permissions` holds a permanent delete (one only the admin preset holds), which
@@ -31289,6 +31305,7 @@ impl DeviceTemplate {
             reason: None,
             requested_role: None,
             permission_lines: Vec::new(),
+            grants: Vec::new(),
             matched_boards: Vec::new(),
             matched_board_ids: String::new(),
             skipped_boards: Vec::new(),
@@ -31327,6 +31344,19 @@ impl DeviceTemplate {
                 .permissions
                 .iter()
                 .map(|permission| permission.description())
+                .collect(),
+            grants: row
+                .grants
+                .iter()
+                .map(|grant| DeviceGrantLine {
+                    name: grant.name.clone(),
+                    role: grant.requested_role.clone(),
+                    permission_lines: grant
+                        .permissions
+                        .iter()
+                        .map(|permission| permission.description())
+                        .collect(),
+                })
                 .collect(),
             matched_boards: Vec::new(),
             matched_board_ids: String::new(),
@@ -31393,48 +31423,25 @@ impl DeviceTemplate {
 /// and an expiry that is not 1 to 8760 hours or `never`, is longer than the request, or is `never`
 /// for a request that names hours. A missing field means the requested permissions, or the role's
 /// when one is chosen, the requested boards and the default expiry for those permissions, cut to
-/// the requested hours.
+/// the requested hours. A request of several grants ignores the permission and role fields and
+/// approves each grant through [`approve_grants`], so its approval holds their union.
 fn device_grant(
     db: &AccountDb,
     row: &DeviceAuthRow,
     form: &DeviceApproveForm,
     now: i64,
 ) -> Result<DeviceGrant, String> {
-    let role = match form.role_id.as_deref() {
-        Some(id) => Some(
-            db.agent_role(id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "Choose a role of your account.".to_string())?,
-        ),
-        None => None,
-    };
-    let template = role
-        .as_ref()
-        .map(|role| Permission::with_required(&role.permissions));
-    let permissions = match (&form.permissions, &template) {
-        (None, None) => row.permissions.clone(),
-        (None, Some(template)) => template.clone(),
-        (Some(names), _) => names
+    let (permissions, role_id, grants) = if row.grants.is_empty() {
+        let (permissions, role_id) = device_permissions(db, row, form)?;
+        (permissions, role_id, Vec::new())
+    } else {
+        let grants = approve_grants(db, &row.grants)?;
+        let union = grants
             .iter()
-            .map(|name| {
-                Permission::named(name).ok_or_else(|| format!("Unknown permission: {name}."))
-            })
-            .collect::<Result<BTreeSet<_>, _>>()?,
+            .flat_map(|grant| grant.permissions.iter().copied())
+            .collect();
+        (union, None, grants)
     };
-    if let Some(extra) = permissions.difference(&row.permissions).next() {
-        return Err(format!(
-            "Permissions can be lowered but never raised above the request: it does not ask for {}.",
-            extra.name()
-        ));
-    }
-    if let Some(template) = &template
-        && let Some(extra) = permissions.difference(template).next()
-    {
-        return Err(format!("The role gives no {}.", extra.name()));
-    }
-    if permissions.is_empty() {
-        return Err("Grant at least one permission.".to_string());
-    }
     let requested = device_requested_boards(db, row)?;
     let boards = match &form.boards {
         None => requested.clone(),
@@ -31483,8 +31490,94 @@ fn device_grant(
         permissions,
         boards,
         expires_at: hours.map(|hours| now + hours * SECONDS_PER_HOUR),
-        role_id: role.map(|role| role.id),
+        role_id,
+        grants,
     })
+}
+
+/// Returns what the owner approves for each of `grants`, which the approval form cannot change.
+/// A grant whose requested role the account holds gets that role's id and the permissions it asks
+/// for that the role gives, so a role edited to hold less narrows the grant and never widens it. A
+/// grant whose role gives none of its permissions refuses the approval, and a grant with no
+/// matching role keeps its permissions and no role.
+fn approve_grants(
+    db: &AccountDb,
+    grants: &[DeviceGrantRow],
+) -> Result<Vec<DeviceGrantApproval>, String> {
+    let roles = db.list_agent_roles().map_err(|error| error.to_string())?;
+    grants
+        .iter()
+        .map(|grant| {
+            let role = grant
+                .requested_role
+                .as_ref()
+                .and_then(|name| roles.iter().find(|role| &role.name == name));
+            let Some(role) = role else {
+                return Ok(DeviceGrantApproval {
+                    permissions: grant.permissions.clone(),
+                    role_id: None,
+                });
+            };
+            let template = Permission::with_required(&role.permissions);
+            let permissions: BTreeSet<Permission> =
+                grant.permissions.intersection(&template).copied().collect();
+            if permissions.is_empty() {
+                return Err(format!(
+                    "Your {} role gives none of the permissions that {} asks for.",
+                    role.name, grant.name
+                ));
+            }
+            Ok(DeviceGrantApproval {
+                permissions,
+                role_id: Some(role.id.clone()),
+            })
+        })
+        .collect()
+}
+
+/// Returns the permissions and the role id that the approval form picks for a request of one
+/// token.
+fn device_permissions(
+    db: &AccountDb,
+    row: &DeviceAuthRow,
+    form: &DeviceApproveForm,
+) -> Result<(BTreeSet<Permission>, Option<String>), String> {
+    let role = match form.role_id.as_deref() {
+        Some(id) => Some(
+            db.agent_role(id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "Choose a role of your account.".to_string())?,
+        ),
+        None => None,
+    };
+    let template = role
+        .as_ref()
+        .map(|role| Permission::with_required(&role.permissions));
+    let permissions = match (&form.permissions, &template) {
+        (None, None) => row.permissions.clone(),
+        (None, Some(template)) => template.clone(),
+        (Some(names), _) => names
+            .iter()
+            .map(|name| {
+                Permission::named(name).ok_or_else(|| format!("Unknown permission: {name}."))
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?,
+    };
+    if let Some(extra) = permissions.difference(&row.permissions).next() {
+        return Err(format!(
+            "Permissions can be lowered but never raised above the request: it does not ask for {}.",
+            extra.name()
+        ));
+    }
+    if let Some(template) = &template
+        && let Some(extra) = permissions.difference(template).next()
+    {
+        return Err(format!("The role gives no {}.", extra.name()));
+    }
+    if permissions.is_empty() {
+        return Err("Grant at least one permission.".to_string());
+    }
+    Ok((permissions, role.map(|role| role.id)))
 }
 
 /// The device page while too many wrong codes were typed recently.
