@@ -1672,17 +1672,22 @@
       else if (act === 'watch') toggleColumnWatched(id);
     });
 
-    function toggleColumnWatched(id) {
-      var th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
-      var watch = !(th && th.dataset.watched === '1');
-      api('/api/columns/' + encodeURIComponent(id), 'PATCH', { watched: watch })
-        .then(function (res) {
-          return res.text().then(function () {
+    function patchColumn(id, body) {
+      api('/api/columns/' + encodeURIComponent(id), 'PATCH', body)
+        .then((res) => {
+          // Drain the body first so the reload does not abort it.
+          return res.text().then(() => {
             if (res.ok) window.location.reload();
             else toast('Could not update the column.');
           });
         })
-        .catch(function () { toast('Could not update the column.'); });
+        .catch(() => { toast('Could not update the column.'); });
+    }
+
+    function toggleColumnWatched(id) {
+      var th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
+      var watch = !(th && th.dataset.watched === '1');
+      patchColumn(id, { watched: watch });
     }
 
     // flip a column's collapsed state (persisted per board via the
@@ -1690,15 +1695,7 @@
     function toggleColumnCollapsed(id) {
       var th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
       var collapse = !(th && th.dataset.collapsed === '1');
-      api('/api/columns/' + encodeURIComponent(id), 'PATCH', { collapsed: collapse })
-        .then(function (res) {
-          // Drain the body first so the reload does not abort it.
-          return res.text().then(function () {
-            if (res.ok) window.location.reload();
-            else toast('Could not update the column.');
-          });
-        })
-        .catch(function () { toast('Could not update the column.'); });
+      patchColumn(id, { collapsed: collapse });
     }
 
     // "Show details" — popover centred under the column header,
