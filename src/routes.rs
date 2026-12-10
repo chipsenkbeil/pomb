@@ -18894,7 +18894,7 @@ fn picker_candidates(
 ) -> Result<LinkPickerTemplate, AppError> {
     let budget = std::time::Duration::from_secs(SEARCH_BUDGET_SECS);
     let page = run_search(account, terms, usize::MAX, 0, budget)?;
-    let mut reads = account.unrestricted_link_reads().map_err(AppError::from)?;
+    let mut reads = account.unrecorded_link_reads().map_err(AppError::from)?;
     let own_links = reads.task_links(id).map_err(AppError::from)?;
     let umbrella = reads.umbrella(&own_links).map_err(AppError::from)?;
     let excluded = match mode {

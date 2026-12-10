@@ -2632,12 +2632,9 @@ impl AccountDb {
         Ok(move |links: &[TaskLink]| reads.blocked(links))
     }
 
-    /// Returns [`LinkReads`] that find every task of the account, whatever the token's set, and
-    /// record no board as used. Only the ids of what they find may leave the server, for a check
-    /// that a link the token asks for would be refused.
-    pub fn unrestricted_link_reads(&self) -> DbResult<LinkReads> {
+    /// Returns [`LinkReads`] that read the token's own boards and record no board as used.
+    pub fn unrecorded_link_reads(&self) -> DbResult<LinkReads> {
         Ok(LinkReads {
-            access: BoardAccess::All,
             record_use: false,
             ..self.link_reads()?
         })

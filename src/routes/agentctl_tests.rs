@@ -11622,6 +11622,54 @@ async fn a_board_limited_token_should_never_see_unreadable_boards_in_the_link_pi
 }
 
 #[tokio::test]
+async fn limited_token_picker_should_not_infer_hidden_links() {
+    // Create a card, a hidden epic on a second board and a candidate
+    let (_dir, fx) = fixture();
+    let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let other_board = board["id"].as_str().expect("board id").to_string();
+    let (_, columns) = call(
+        &fx,
+        "GET",
+        &format!("/api/boards/{other_board}/columns"),
+        None,
+    )
+    .await;
+    let other_column = columns[0]["id"].as_str().expect("column").to_string();
+    let card = create_epic(&fx, "Card").await;
+    let hidden = create(
+        &fx,
+        json!({"column_id": other_column, "name": "Hidden", "kind": "epic"}),
+    )
+    .await;
+    let candidate = create_epic(&fx, "Candidate").await;
+
+    // Put the candidate under a hidden epic that sits under the card
+    let (status, body) = link(&fx, &hidden, "parent", &card).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = link(&fx, &candidate, "parent", &hidden).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Limit a token to the first board
+    let (mut record, limited) = new_api_token_record(&fx.user_id, "limited", AuthScope::Read, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+
+    // Offer the candidate to the limited token and refuse it to the admin in both modes
+    for mode in ["child", "parent"] {
+        let query = format!("mode={mode}");
+        assert!(
+            !picker_ids(&fx, &card, &query).await.contains(&candidate),
+            "{mode}: the admin sees the hidden link"
+        );
+        let uri = format!("/api/tasks/{card}/link-picker?{query}");
+        let (status, html) = request(&fx, As::Bearer(&limited), "GET", &uri, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains(&candidate), "{mode}: {html}");
+        assert!(!html.contains(&hidden), "{mode}: {html}");
+    }
+}
+
+#[tokio::test]
 async fn the_link_picker_should_list_the_tasks_a_parent_link_would_accept() {
     let (_dir, fx) = fixture();
     let card = create_epic(&fx, "Card").await;
@@ -14024,7 +14072,7 @@ async fn the_link_picker_should_list_admissible_cards_past_the_first_hundred_hit
 }
 
 #[tokio::test]
-async fn a_board_limited_token_should_not_be_offered_cards_the_server_refuses_to_link() {
+async fn a_board_limited_token_should_be_offered_cards_its_hidden_links_refuse_at_save() {
     let (_dir, fx) = fixture();
     let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
     let hidden_board = board["id"].as_str().expect("board id").to_string();
@@ -14079,20 +14127,34 @@ async fn a_board_limited_token_should_not_be_offered_cards_the_server_refuses_to
 
     let html = limited_picker(&fx, &limited, &card, "child").await;
     assert!(html.contains(&free), "{html}");
-    for refused in [&held, &below] {
+    for offered in [&held, &below] {
         assert!(
-            !html.contains(refused.as_str()),
-            "a card whose umbrella is hidden is not offered as a child: {html}"
+            html.contains(offered.as_str()),
+            "a card whose umbrella is hidden is offered as a child: {html}"
         );
     }
+    assert!(!html.contains("Secret"), "{html}");
+    assert!(!html.contains("Ops"), "{html}");
     let html = limited_picker(&fx, &limited, &card, "parent").await;
     assert!(html.contains(&free), "{html}");
     assert!(
-        !html.contains(&below),
-        "a card under a hidden child is not offered as an umbrella: {html}"
+        html.contains(&below),
+        "a card under a hidden child is offered as an umbrella: {html}"
     );
     assert!(!html.contains("Secret"), "{html}");
     assert!(!html.contains("Ops"), "{html}");
+
+    // Refuse each offered link at save without naming the hidden board
+    let (_, writer) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
+    for (kind, target) in [("child", &held), ("child", &below), ("parent", &below)] {
+        let uri = format!("/api/tasks/{card}/links");
+        let body = json!({"kind": kind, "target_id": target});
+        let (status, text) =
+            request(&fx, As::Bearer(&writer), "POST", &uri, Some(body), true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind} {target}: {text}");
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(!text.contains("Ops"), "{text}");
+    }
 
     let uri = format!("/api/tasks/{card}/link-picker?mode=child");
     let (_, owner_html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
