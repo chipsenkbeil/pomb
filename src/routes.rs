@@ -30820,11 +30820,27 @@ struct DeviceTokenInput {
 
 #[derive(serde::Serialize, ToSchema)]
 struct DeviceTokenResponse {
-    /// The raw "pomb_..." token, returned once.
+    /// The raw "pomb_..." token of the first of `tokens`, returned once.
     token: String,
     name: String,
     /// The preset the token holds exactly, or null when its permissions match no preset. Read
     /// `permissions` for what the token can do.
+    scope: Option<&'static str>,
+    /// The wire name of every permission the token holds.
+    permissions: Vec<&'static str>,
+    /// Every token the request issued, one per grant in request order, or one token for a request
+    /// without grants. The fields above repeat the first.
+    tokens: Vec<DeviceIssuedToken>,
+}
+
+/// One token a device request issued.
+#[derive(Clone, serde::Serialize, ToSchema)]
+struct DeviceIssuedToken {
+    /// The raw "pomb_..." token, returned once.
+    token: String,
+    /// The name of the grant, or the client name for a request without grants.
+    name: String,
+    /// The preset the token holds exactly, or null when its permissions match no preset.
     scope: Option<&'static str>,
     /// The wire name of every permission the token holds.
     permissions: Vec<&'static str>,
@@ -31086,8 +31102,37 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
-/// Polls for the token of a device-pairing request. The token holds what the approver granted,
+/// Builds the token records an approved device request mints with their raw tokens, one per grant
+/// in grant order, or one named after the client for a request without grants.
+fn device_token_records(row: &DeviceAuthRow) -> Vec<(ApiTokenRecord, String)> {
+    let account = row
+        .account_id
+        .as_deref()
+        .map_or_else(AccountId::ownerless, AccountId::new);
+    let mint = |name: &str, scope, permissions: &BTreeSet<Permission>, preset: Option<String>| {
+        let (mut record, raw) =
+            auth::new_api_token_record(&account, name, scope, row.token_expires_at);
+        record.permissions = permissions.clone();
+        record.preset = preset;
+        record.boards = row.boards.clone();
+        (record, raw)
+    };
+    if row.grants.is_empty() {
+        let preset = row.preset.clone().filter(|name| {
+            Preset::named(name).is_some_and(|preset| preset.permissions() == row.permissions)
+        });
+        return vec![mint(&row.client_name, row.scope, &row.permissions, preset)];
+    }
+    row.grants
+        .iter()
+        .map(|grant| mint(&grant.name, grant.scope, &grant.permissions, None))
+        .collect()
+}
+
+/// Polls for the tokens of a device-pairing request. Each token holds what the approver granted,
 /// which may be less than requested, and is issued as the agent role the approver chose, if any.
+/// A request of grants returns one token per grant in `tokens`, in request order, or none at all.
+/// The top-level `token`, `name`, `scope` and `permissions` repeat the first of them.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/device/token",
@@ -31096,12 +31141,12 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     request_body = DeviceTokenInput,
     security(()),
     responses(
-        (status = 200, description = "Approved: the new API token, returned once", body = DeviceTokenResponse),
+        (status = 200, description = "Approved: the new API tokens, returned once, one per grant in `tokens`", body = DeviceTokenResponse),
         (status = 400, description = "`invalid_request`: device_code is required, or `invalid_grant`: unknown or already used"),
         (status = 403, description = "`access_denied`: the person denied the request"),
         (status = 410, description = "`device_code_expired`: not approved within expires_in_seconds"),
         (status = 428, description = "`authorization_pending`: not approved yet, poll again later"),
-        (status = 409, description = "`quota_exceeded`: the approving account holds 50 tokens already, so the request stays approved until one is revoked"),
+        (status = 409, description = "`quota_exceeded`: the tokens to issue would take the approving account past 50, so no token is issued and the request stays approved until one is revoked"),
         (status = 429, description = "`slow_down`: polled sooner than interval_seconds after the previous poll, so wait longer"),
     ),
 )]
@@ -31116,35 +31161,39 @@ async fn poll_device_token(
         .filter(|code| !code.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("device_code is required"))?;
     let now = Utc::now().timestamp();
-    let mut raw_token = String::new();
+    let mut raw_tokens = Vec::new();
     let poll = public
         .poll_device_auth(&auth::hash_device_code(device_code.trim()), now, |row| {
-            let account = row
-                .account_id
-                .as_deref()
-                .map_or_else(AccountId::ownerless, AccountId::new);
-            let (mut record, raw) = auth::new_api_token_record(
-                &account,
-                &row.client_name,
-                row.scope,
-                row.token_expires_at,
-            );
-            record.permissions = row.permissions.clone();
-            record.preset = row.preset.clone().filter(|name| {
-                Preset::named(name).is_some_and(|preset| preset.permissions() == row.permissions)
-            });
-            record.boards = row.boards.clone();
-            raw_token = raw;
-            record
+            let (records, raws) = device_token_records(row).into_iter().unzip();
+            raw_tokens = raws;
+            records
         })
         .map_err(AppError::from)?;
     match poll {
-        DevicePoll::Issued(record) => Ok(Json(DeviceTokenResponse {
-            token: raw_token,
-            name: record.name,
-            scope: AuthScope::exact_of(&record.permissions).map(AuthScope::as_str),
-            permissions: record.permissions.iter().map(|p| p.name()).collect(),
-        })),
+        DevicePoll::Issued(records) => {
+            let tokens: Vec<DeviceIssuedToken> = records
+                .into_iter()
+                .zip(raw_tokens)
+                .map(|(record, token)| DeviceIssuedToken {
+                    token,
+                    name: record.name,
+                    scope: AuthScope::exact_of(&record.permissions).map(AuthScope::as_str),
+                    permissions: record.permissions.iter().map(|p| p.name()).collect(),
+                })
+                .collect();
+            let Some(first) = tokens.first().cloned() else {
+                return Err(
+                    AppError::bad_request("invalid_grant").with_code(ErrorCode::InvalidGrant)
+                );
+            };
+            Ok(Json(DeviceTokenResponse {
+                token: first.token,
+                name: first.name,
+                scope: first.scope,
+                permissions: first.permissions,
+                tokens,
+            }))
+        }
         DevicePoll::Pending => Err(AppError::with_status(
             StatusCode::PRECONDITION_REQUIRED,
             "authorization_pending",
@@ -35727,6 +35776,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             DeviceAuthResponse,
             DeviceTokenInput,
             DeviceTokenResponse,
+            DeviceIssuedToken,
             CeremonyOptions,
             SetupOptionsInput,
             RegisterPasskeyInput,

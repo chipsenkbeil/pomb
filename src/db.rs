@@ -1198,8 +1198,9 @@ pub enum DeviceAuthCreateOutcome {
 /// Typed outcome for [`Db::poll_device_auth`].
 #[derive(Clone, Debug)]
 pub enum DevicePoll {
-    /// Approved: this token record was stored and the code is spent.
-    Issued(Box<ApiTokenRecord>),
+    /// Approved: these token records, one per grant in grant order, were stored and the code is
+    /// spent.
+    Issued(Vec<ApiTokenRecord>),
     Pending,
     /// When the owner denied the pairing.
     Denied,
@@ -5376,26 +5377,65 @@ fn txn_role_token_ids(
     Ok(ids)
 }
 
-/// Stamps `record` as issued as agent role `role_id` of its account, with the role's current name and
-/// the next `agent-N` label, inside an open write transaction. Returns `false`, writing nothing,
-/// when the account holds no such role.
-fn txn_issue_as_role(
-    txn: &WriteTransaction,
-    record: &mut ApiTokenRecord,
-    role_id: &str,
-) -> DbResult<bool> {
-    let role = txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, role_id)?
-        .filter(|role| role.account_id == record.account_id);
-    let Some(mut role) = role else {
-        return Ok(false);
-    };
+/// Stamps `record` as issued as agent `role`, with the role's name and the next `agent-N` label,
+/// and counts the issue on `role`.
+fn issue_as_role(record: &mut ApiTokenRecord, role: &mut AgentRoleRow) {
     role.issued += 1;
     record.role_id = Some(role.id.clone());
     record.role_name = Some(role.name.clone());
     record.label = Some(format!("agent-{}", role.issued));
     record.preset = None;
-    write_one(txn, AGENT_ROLES, role_id, &role)?;
-    Ok(true)
+}
+
+/// Stores the `records` an approved device request minted, in grant order, inside an open write
+/// transaction. Answers [`DevicePoll::TooManyTokens`] when they would pass the per-account token
+/// cap and [`DevicePoll::Denied`] when any grant's role is gone, writing nothing in either case.
+fn txn_issue_device_tokens(
+    txn: &WriteTransaction,
+    row: &DeviceAuthRow,
+    account: &AccountId,
+    mut records: Vec<ApiTokenRecord>,
+) -> DbResult<DevicePoll> {
+    // Refuse past the cap and list each token's role
+    if let Some(refusal) = txn_token_cap_reached(txn, account.as_str(), records.len())
+        .context("Failed to check the token cap")?
+    {
+        return Ok(DevicePoll::TooManyTokens(refusal));
+    }
+    let role_ids: Vec<Option<&str>> = if row.grants.is_empty() {
+        vec![row.role_id.as_deref()]
+    } else {
+        row.grants
+            .iter()
+            .map(|grant| grant.role_id.as_deref())
+            .collect()
+    };
+
+    // Resolve every role before any write
+    let mut roles = BTreeMap::new();
+    for role_id in role_ids.iter().flatten().copied() {
+        let role = txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, role_id)
+            .context("Failed to read the agent role")?
+            .filter(|role| role.account_id == account.as_str());
+        let Some(role) = role else {
+            return Ok(DevicePoll::Denied);
+        };
+        roles.insert(role_id, role);
+    }
+
+    // Stamp each token with its role, then store the roles and the tokens
+    for (record, role_id) in records.iter_mut().zip(role_ids) {
+        if let Some(role) = role_id.and_then(|id| roles.get_mut(id)) {
+            issue_as_role(record, role);
+        }
+    }
+    for role in roles.values() {
+        write_one(txn, AGENT_ROLES, &role.id, role).context("Failed to store the agent role")?;
+    }
+    for record in &records {
+        txn_store_token(txn, record).context("Failed to store the device token")?;
+    }
+    Ok(DevicePoll::Issued(records))
 }
 
 /// Stores a new `token` when its account is active, below the per-account token cap and holds no
@@ -5408,7 +5448,7 @@ fn txn_create_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<
         return Err(ACCOUNT_NOT_ACTIVE.into());
     }
     if token.parent_id.is_none()
-        && let Some(refusal) = txn_token_cap_reached(txn, &token.account_id)?
+        && let Some(refusal) = txn_token_cap_reached(txn, &token.account_id, 1)?
     {
         return Err(Box::new(refusal));
     }
@@ -6203,22 +6243,30 @@ pub const MAX_TEMPLATE_ROW_BYTES: usize = 8_388_608;
 /// Most bytes the snapshot of one board copy may take, 64 MiB.
 pub const MAX_BOARD_COPY_BYTES: usize = 67_108_864;
 
-/// Returns the refusal of a token for `account` while it holds [`MAX_API_TOKENS_PER_ACCOUNT`]
-/// tokens made by hand, read inside that write's transaction. A token another token issued does
-/// not count.
-fn txn_token_cap_reached(txn: &WriteTransaction, account: &str) -> DbResult<Option<QuotaExceeded>> {
-    Ok(token_cap_refusal(&txn_account_tokens(txn, account)?))
+/// Returns the refusal of `adding` more tokens for `account` when they would take it past
+/// [`MAX_API_TOKENS_PER_ACCOUNT`] tokens made by hand, read inside that write's transaction. A
+/// token another token issued does not count.
+fn txn_token_cap_reached(
+    txn: &WriteTransaction,
+    account: &str,
+    adding: usize,
+) -> DbResult<Option<QuotaExceeded>> {
+    Ok(token_cap_refusal(
+        &txn_account_tokens(txn, account)?,
+        adding,
+    ))
 }
 
-/// Returns the refusal of another token made by hand when `tokens`, those of one account, hold
-/// [`MAX_API_TOKENS_PER_ACCOUNT`] of them. A token another token issued does not count.
+/// Returns the refusal of `adding` more tokens made by hand when `tokens`, those of one account,
+/// would then pass [`MAX_API_TOKENS_PER_ACCOUNT`] of them. A token another token issued does not
+/// count.
 #[must_use]
-fn token_cap_refusal(tokens: &[ApiTokenRecord]) -> Option<QuotaExceeded> {
+fn token_cap_refusal(tokens: &[ApiTokenRecord], adding: usize) -> Option<QuotaExceeded> {
     let held = tokens
         .iter()
         .filter(|token| token.parent_id.is_none())
         .count();
-    (held >= MAX_API_TOKENS_PER_ACCOUNT).then_some(QuotaExceeded {
+    (held + adding > MAX_API_TOKENS_PER_ACCOUNT).then_some(QuotaExceeded {
         bound: Bound::ApiTokens,
         limit: MAX_API_TOKENS_PER_ACCOUNT as u64,
     })
@@ -12226,8 +12274,9 @@ impl Db {
     }
 
     /// Answer one token poll in one transaction. An approved request has
-    /// `mint` build its token, which is stored while the request is marked
-    /// spent; every poll records its time for the interval check.
+    /// `mint` build one token per grant, or one token for a request without
+    /// grants, which are stored while the request is marked spent; every poll
+    /// records its time for the interval check.
     pub fn poll_device_auth<F>(
         &self,
         device_code_hash: &str,
@@ -12235,7 +12284,7 @@ impl Db {
         mint: F,
     ) -> DbResult<DevicePoll>
     where
-        F: FnOnce(&DeviceAuthRow) -> ApiTokenRecord,
+        F: FnOnce(&DeviceAuthRow) -> Vec<ApiTokenRecord>,
     {
         let txn = self.db.begin_write()?;
         let poll = {
@@ -12267,19 +12316,15 @@ impl Db {
                         DevicePoll::Denied
                     }
                     DeviceAuthStatus::Approved => {
-                        let mut record = mint(&row);
-                        if let Some(refusal) = txn_token_cap_reached(&txn, &record.account_id)? {
-                            DevicePoll::TooManyTokens(refusal)
-                        } else if let Some(role_id) = row.role_id.as_deref()
-                            && !txn_issue_as_role(&txn, &mut record, role_id)?
-                        {
-                            row.status = DeviceAuthStatus::Denied;
-                            DevicePoll::Denied
-                        } else {
-                            txn_store_token(&txn, &record)?;
-                            row.status = DeviceAuthStatus::Issued;
-                            DevicePoll::Issued(Box::new(record))
+                        let records = mint(&row);
+                        let poll = txn_issue_device_tokens(&txn, &row, &approver, records)
+                            .context("Failed to issue the device tokens")?;
+                        match poll {
+                            DevicePoll::Issued(_) => row.status = DeviceAuthStatus::Issued,
+                            DevicePoll::Denied => row.status = DeviceAuthStatus::Denied,
+                            _ => {}
                         }
+                        poll
                     }
                     DeviceAuthStatus::Issued => DevicePoll::Invalid,
                 }
@@ -21555,8 +21600,9 @@ mod device_tests {
         let txn = db.db.begin_write().expect("write");
         write_one(&txn, DEVICE_AUTHS, &approved.device_code_hash, &approved).expect("request");
         txn.commit().expect("commit");
-        let mint =
-            |row: &DeviceAuthRow| new_api_token_record(&admin, &row.client_name, row.scope, None).0;
+        let mint = |row: &DeviceAuthRow| {
+            vec![new_api_token_record(&admin, &row.client_name, row.scope, None).0]
+        };
 
         let poll = db
             .poll_device_auth(&approved.device_code_hash, now, mint)
@@ -21571,6 +21617,194 @@ mod device_tests {
             .poll_device_auth(&approved.device_code_hash, now, mint)
             .expect("poll");
         assert!(matches!(again, DevicePoll::SlowDown), "{again:?}");
+    }
+
+    /// Stores request `n` of `grants` as approved by `admin` and returns it.
+    fn store_approved_grants(
+        db: &Db,
+        admin: &AccountId,
+        n: usize,
+        grants: Vec<DeviceGrantRow>,
+        now: i64,
+    ) -> DeviceAuthRow {
+        let approved = DeviceAuthRow {
+            status: DeviceAuthStatus::Approved,
+            account_id: Some(admin.as_str().to_string()),
+            grants,
+            ..request(n, "a network", now)
+        };
+        let txn = db.db.begin_write().expect("write");
+        write_one(&txn, DEVICE_AUTHS, &approved.device_code_hash, &approved).expect("request");
+        txn.commit().expect("commit");
+        approved
+    }
+
+    fn grant_of(name: &str, role: Option<&AgentRoleRow>) -> DeviceGrantRow {
+        DeviceGrantRow {
+            name: name.to_string(),
+            scope: AuthScope::Read,
+            permissions: AuthScope::Read.permissions(),
+            requested_role: None,
+            role_id: role.map(|role| role.id.clone()),
+        }
+    }
+
+    /// Mints one read token per grant of `row`, named by the grant.
+    fn mint_per_grant(admin: &AccountId, row: &DeviceAuthRow) -> Vec<ApiTokenRecord> {
+        row.grants
+            .iter()
+            .map(|grant| new_api_token_record(admin, &grant.name, grant.scope, None).0)
+            .collect()
+    }
+
+    fn role_issued(db: &Db, role: &AgentRoleRow) -> u64 {
+        read_one::<AgentRoleRow>(&db.db, AGENT_ROLES, &role.id)
+            .expect("read")
+            .expect("role")
+            .issued
+    }
+
+    #[test]
+    fn device_poll_should_keep_a_grant_request_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Db::connect(dir.path().join("devices.redb").to_str().expect("utf8")).expect("connect");
+
+        // Hold one token fewer than the cap
+        let admin = db.create_user("admin").expect("admin");
+        let role = db
+            .create_agent_role(admin.as_str(), "scout", AuthScope::Read.permissions())
+            .expect("role");
+        for n in 0..MAX_API_TOKENS_PER_ACCOUNT - 1 {
+            let (record, _) = new_api_token_record(&admin, &format!("t{n}"), AuthScope::Read, None);
+            db.create_api_token(&record).expect("token");
+        }
+        let now = Utc::now().timestamp();
+
+        // Two grants would take the account one past the cap
+        let over = store_approved_grants(
+            &db,
+            &admin,
+            0,
+            vec![grant_of("one", Some(&role)), grant_of("two", None)],
+            now,
+        );
+        let poll = db
+            .poll_device_auth(&over.device_code_hash, now, |row| {
+                mint_per_grant(&admin, row)
+            })
+            .expect("poll");
+        assert!(matches!(poll, DevicePoll::TooManyTokens(_)), "{poll:?}");
+
+        // Nothing was stored, no role counted an issue and the request stays approved
+        let held = db.list_account_api_tokens(&admin).expect("tokens").len();
+        assert_eq!(held, MAX_API_TOKENS_PER_ACCOUNT - 1);
+        assert_eq!(role_issued(&db, &role), 0);
+        let stored: DeviceAuthRow = read_one(&db.db, DEVICE_AUTHS, &over.device_code_hash)
+            .expect("read")
+            .expect("request");
+        assert_eq!(stored.status, DeviceAuthStatus::Approved);
+
+        // A request of one grant fills the cap exactly and is issued
+        let fits = store_approved_grants(&db, &admin, 1, vec![grant_of("one", Some(&role))], now);
+        let poll = db
+            .poll_device_auth(&fits.device_code_hash, now, |row| {
+                mint_per_grant(&admin, row)
+            })
+            .expect("poll");
+        assert!(
+            matches!(&poll, DevicePoll::Issued(records) if records.len() == 1),
+            "{poll:?}"
+        );
+        assert_eq!(role_issued(&db, &role), 1);
+    }
+
+    #[test]
+    fn device_poll_should_deny_a_grant_request_whose_role_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Db::connect(dir.path().join("devices.redb").to_str().expect("utf8")).expect("connect");
+
+        // Approve two grants, then delete the role of the second
+        let admin = db.create_user("admin").expect("admin");
+        let kept = db
+            .create_agent_role(admin.as_str(), "kept", AuthScope::Read.permissions())
+            .expect("role");
+        let gone = db
+            .create_agent_role(admin.as_str(), "gone", AuthScope::Read.permissions())
+            .expect("role");
+        let now = Utc::now().timestamp();
+        let row = store_approved_grants(
+            &db,
+            &admin,
+            0,
+            vec![grant_of("one", Some(&kept)), grant_of("two", Some(&gone))],
+            now,
+        );
+        db.delete_agent_role(admin.as_str(), &gone.id)
+            .expect("delete");
+
+        // The poll is denied and writes no token and no role count
+        let poll = db
+            .poll_device_auth(&row.device_code_hash, now, |row| {
+                mint_per_grant(&admin, row)
+            })
+            .expect("poll");
+
+        assert!(matches!(poll, DevicePoll::Denied), "{poll:?}");
+        assert!(
+            db.list_account_api_tokens(&admin)
+                .expect("tokens")
+                .is_empty()
+        );
+        assert_eq!(role_issued(&db, &kept), 0);
+        let stored: DeviceAuthRow = read_one(&db.db, DEVICE_AUTHS, &row.device_code_hash)
+            .expect("read")
+            .expect("request");
+        assert_eq!(stored.status, DeviceAuthStatus::Denied);
+    }
+
+    #[test]
+    fn device_poll_should_count_each_grant_that_shares_a_role() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Db::connect(dir.path().join("devices.redb").to_str().expect("utf8")).expect("connect");
+
+        // Approve three grants, two of them as one role
+        let admin = db.create_user("admin").expect("admin");
+        let role = db
+            .create_agent_role(admin.as_str(), "scout", AuthScope::Read.permissions())
+            .expect("role");
+        let now = Utc::now().timestamp();
+        let row = store_approved_grants(
+            &db,
+            &admin,
+            0,
+            vec![
+                grant_of("one", Some(&role)),
+                grant_of("two", None),
+                grant_of("three", Some(&role)),
+            ],
+            now,
+        );
+
+        let poll = db
+            .poll_device_auth(&row.device_code_hash, now, |row| {
+                mint_per_grant(&admin, row)
+            })
+            .expect("poll");
+
+        // Each grant of the role counts an issue and takes the next label
+        let DevicePoll::Issued(records) = &poll else {
+            panic!("issued: {poll:?}");
+        };
+        let labels: Vec<_> = records
+            .iter()
+            .map(|record| record.label.as_deref())
+            .collect();
+        assert_eq!(labels, [Some("agent-1"), None, Some("agent-2")]);
+        assert_eq!(role_issued(&db, &role), 2);
+        assert_eq!(db.list_account_api_tokens(&admin).expect("tokens").len(), 3);
     }
 }
 

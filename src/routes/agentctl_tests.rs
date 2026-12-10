@@ -3975,6 +3975,15 @@ async fn device_pairing_should_issue_a_named_revocable_token_once_after_approval
     assert_eq!(issued["name"], "agentctl on laptop");
     assert_eq!(issued["scope"], "read");
     let token = issued["token"].as_str().expect("token").to_string();
+    assert_eq!(
+        issued["tokens"],
+        json!([{
+            "token": issued["token"],
+            "name": issued["name"],
+            "scope": issued["scope"],
+            "permissions": issued["permissions"],
+        }])
+    );
     assert!(token.starts_with("pomb_"));
     let (status, text) = poll_device(&fx, &other_code).await;
     assert_eq!(
@@ -4018,6 +4027,125 @@ async fn device_pairing_should_issue_a_named_revocable_token_once_after_approval
         listed.contains("agentctl on laptop"),
         "visible in Settings → API tokens"
     );
+}
+
+#[tokio::test]
+async fn device_poll_should_return_one_token_per_grant() {
+    let (_dir, fx) = fixture();
+
+    // Approve a request of a preset grant and a role grant
+    let role = role_of(&fx, "planner", &["tasks.create"]);
+    let body = grants_body(
+        json!([
+            {"name": "Worker", "preset": "work"},
+            {"name": "Planner", "role": "planner"},
+        ]),
+        json!({}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let device_code = started["device_code"].as_str().expect("device_code");
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!("user_code={user_code}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    // One token per grant comes back in request order, and the top level repeats the first
+    let (status, text) = poll_device(&fx, device_code).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let polled: Value = serde_json::from_str(&text).expect("json");
+    let tokens = polled["tokens"].as_array().expect("tokens");
+    let names: Vec<_> = tokens
+        .iter()
+        .map(|token| token["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Worker", "Planner"]);
+    let work_names: Vec<_> = Preset::Work
+        .permissions()
+        .iter()
+        .map(|permission| permission.name())
+        .collect();
+    assert_eq!(tokens[0]["scope"], "work");
+    assert_eq!(tokens[0]["permissions"], json!(work_names));
+    for field in ["token", "name", "scope", "permissions"] {
+        assert_eq!(polled[field], tokens[0][field], "{field}");
+    }
+
+    // Each token authenticates as its grant, and the role grant carries its role
+    let worker = whoami_as(&fx, tokens[0]["token"].as_str().expect("token")).await;
+    assert_eq!(worker["name"], "Worker");
+    assert_eq!(worker["role_name"], Value::Null);
+    let planner = whoami_as(&fx, tokens[1]["token"].as_str().expect("token")).await;
+    assert_eq!(planner["name"], "Planner");
+    assert_eq!(planner["role_name"], "planner");
+    assert_eq!(planner["label"], "agent-1");
+    assert!(
+        tokens[1]["permissions"]
+            .as_array()
+            .expect("permissions")
+            .contains(&json!("tasks.create"))
+    );
+    let stored = fx
+        .db
+        .list_api_tokens()
+        .expect("tokens")
+        .into_iter()
+        .find(|token| token.name == "Planner")
+        .expect("planner token");
+    assert_eq!(stored.role_id.as_deref(), Some(role.id.as_str()));
+
+    // The code is spent
+    let (status, text) = poll_device(&fx, device_code).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn device_poll_should_refuse_a_grant_request_past_the_token_cap() {
+    let (_dir, fx) = fixture();
+
+    // Hold one token fewer than the cap, so two grants pass it
+    for n in 0..MAX_API_TOKENS_PER_ACCOUNT - 2 {
+        let (record, _) =
+            new_api_token_record(&fx.user_id, &format!("t{n}"), AuthScope::Read, None);
+        fx.db.create_api_token(&record).expect("token");
+    }
+    let held = fx.db.list_api_tokens().expect("tokens").len();
+    assert_eq!(held, MAX_API_TOKENS_PER_ACCOUNT - 1);
+    let body = grants_body(
+        json!([
+            {"name": "Worker", "preset": "work"},
+            {"name": "Scout", "preset": "read"},
+        ]),
+        json!({}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!("user_code={user_code}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    // The poll answers quota_exceeded and stores neither token
+    let device_code = started["device_code"].as_str().expect("device_code");
+    let (status, text) = poll_device(&fx, device_code).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::CONFLICT, "quota_exceeded")
+    );
+    assert_eq!(fx.db.list_api_tokens().expect("tokens").len(), held);
 }
 
 #[tokio::test]
@@ -6578,7 +6706,7 @@ fn approved_device_row(fx: &Fixture, started: &Value) -> DeviceAuthRow {
             chrono::Utc::now().timestamp(),
             |row| {
                 seen = Some(row.clone());
-                new_api_token_record(&fx.user_id, "throwaway", AuthScope::Read, None).0
+                vec![new_api_token_record(&fx.user_id, "throwaway", AuthScope::Read, None).0]
             },
         )
         .expect("poll");

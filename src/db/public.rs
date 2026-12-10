@@ -247,7 +247,7 @@ impl PublicDb {
         self.db.create_device_auth(row, now)
     }
 
-    /// Answers one token poll, having `mint` build the token of an approved request.
+    /// Answers one token poll, having `mint` build the tokens of an approved request.
     pub fn poll_device_auth<F>(
         &self,
         device_code_hash: &str,
@@ -255,7 +255,7 @@ impl PublicDb {
         mint: F,
     ) -> DbResult<DevicePoll>
     where
-        F: FnOnce(&DeviceAuthRow) -> ApiTokenRecord,
+        F: FnOnce(&DeviceAuthRow) -> Vec<ApiTokenRecord>,
     {
         self.db.poll_device_auth(device_code_hash, now, mint)
     }
