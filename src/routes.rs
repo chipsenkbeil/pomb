@@ -3557,12 +3557,8 @@ fn is_hex_color(color: &str) -> bool {
 /// initials.
 #[derive(Clone, Debug, Default)]
 struct CardCircle {
-    /// The text on the circle: the member's avatar text or the agent role's initials.
-    text: String,
-    /// The inline style that sets a member's avatar colours, empty for an agent.
-    style: String,
-    /// Where a member's uploaded avatar image is served from.
-    image: Option<String>,
+    /// How the circle draws: a member's avatar, or an agent role's initials on the default colours.
+    avatar: AvatarView,
     /// The name shown on hover: the member's display name or the agent's name.
     title: String,
     /// Whether an agent holds the circle, which draws the agent mark.
@@ -3596,9 +3592,7 @@ impl CardCircle {
         let name = settings.display_name(&user.username);
         let avatar = AvatarView::of(settings, &name);
         Some(Self {
-            text: avatar.text,
-            style: avatar.style,
-            image: avatar.image,
+            avatar,
             title: name,
             agent: false,
             idle,
@@ -3633,9 +3627,11 @@ impl CardCircle {
     /// Returns the circle of the agent `name` sitting as `role`, with the role's initials.
     fn agent(role: &str, name: &str, idle: bool) -> Self {
         Self {
-            text: user_initials(&role.replace(['-', '_'], " ")),
-            style: String::new(),
-            image: None,
+            avatar: AvatarView {
+                text: user_initials(&role.replace(['-', '_'], " ")),
+                style: String::new(),
+                image: None,
+            },
             title: name.to_string(),
             agent: true,
             idle,

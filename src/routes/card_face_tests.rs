@@ -211,6 +211,25 @@ async fn card_face_should_use_role_initials_and_mark_for_an_agent_owner() {
 }
 
 #[tokio::test]
+async fn card_face_should_draw_an_uploaded_avatar_image_in_the_owner_circle() {
+    let fx = Fixture::new();
+    fx.db
+        .set_avatar_image(&fx.account, b"image")
+        .expect("avatar image");
+    let task = fx.task().await;
+    fx.browse("POST", &format!("/api/tasks/{task}/owner"), Some(json!({})))
+        .await;
+
+    let html = fx.face(&task).await;
+    assert!(
+        html.contains(
+            "card-circle-owner\" title=\"admin\" style=\"\"><img src=\"/api/avatar?v=1\" alt=\"\"></span>"
+        ),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn card_face_should_grey_an_idle_owner() {
     let fx = Fixture::new();
     let task = fx.task().await;
