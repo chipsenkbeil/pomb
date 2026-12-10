@@ -28212,6 +28212,14 @@ struct InboundListItem {
     subtasks: String,
     /// Whether a task made from mail names its sender.
     add_sender: bool,
+    /// The attachment name patterns to take as a JSON array.
+    attachment_allow: String,
+    /// The attachment name patterns to leave out as a JSON array.
+    attachment_deny: String,
+    /// Whether a line break of an HTML body is kept.
+    html_line_breaks: bool,
+    /// Whether the text made from the HTML body is preferred.
+    html_over_text: bool,
 }
 
 /// Returns the rows the Add task from email tab lists for board `board_id`.
@@ -28237,6 +28245,10 @@ fn inbound_list(
             labels: serde_json::to_string(&address.labels).unwrap_or_default(),
             subtasks: serde_json::to_string(&address.subtasks).unwrap_or_default(),
             add_sender: address.add_sender,
+            attachment_allow: serde_json::to_string(&address.attachment_allow).unwrap_or_default(),
+            attachment_deny: serde_json::to_string(&address.attachment_deny).unwrap_or_default(),
+            html_line_breaks: address.html_line_breaks,
+            html_over_text: address.html_over_text,
         })
         .collect())
 }

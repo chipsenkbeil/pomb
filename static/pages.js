@@ -3561,6 +3561,11 @@
     const settingsLabels = document.getElementById('ib-settings-labels');
     const settingsSubtasks = document.getElementById('ib-settings-subtasks');
     const settingsSender = document.getElementById('ib-settings-sender');
+    const settingsAllow = document.getElementById('ib-settings-allow');
+    const settingsDeny = document.getElementById('ib-settings-deny');
+    const settingsLineBreaks = document.getElementById('ib-settings-line-breaks');
+    const settingsHtmlFirst = document.getElementById('ib-settings-html-first');
+    const settingsLines = (box) => box.value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line);
     let settingsId = null;
     copy.addEventListener('click', () => {
       value.select();
@@ -3621,6 +3626,10 @@
         [...settingsLabels.options].forEach((option) => { option.selected = labels.includes(option.value); });
         settingsSubtasks.value = JSON.parse(row.dataset.subtasks).join('\n');
         settingsSender.checked = row.dataset.addSender === 'true';
+        settingsAllow.value = JSON.parse(row.dataset.attachmentAllow).join('\n');
+        settingsDeny.value = JSON.parse(row.dataset.attachmentDeny).join('\n');
+        settingsLineBreaks.checked = row.dataset.htmlLineBreaks === 'true';
+        settingsHtmlFirst.checked = row.dataset.htmlOverText === 'true';
         settingsOverlay.hidden = false;
         settingsColor.focus();
       });
@@ -3632,8 +3641,12 @@
         color_id: settingsColor.value || null,
         member_id: settingsMember.value || null,
         labels: [...settingsLabels.selectedOptions].map((option) => option.value),
-        subtasks: settingsSubtasks.value.split(/\r?\n/).map((line) => line.trim()).filter((line) => line),
+        subtasks: settingsLines(settingsSubtasks),
         add_sender: settingsSender.checked,
+        attachment_allow: settingsLines(settingsAllow),
+        attachment_deny: settingsLines(settingsDeny),
+        html_line_breaks: settingsLineBreaks.checked,
+        html_over_text: settingsHtmlFirst.checked,
       })
         .then(() => { window.location.reload(); })
         .catch(fail);

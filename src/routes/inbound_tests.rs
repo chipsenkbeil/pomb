@@ -1006,6 +1006,69 @@ async fn settings_tab_should_offer_the_task_settings_of_each_address() {
     assert!(html.contains("id=\"ib-settings-save\""));
 }
 
+#[tokio::test]
+async fn settings_tab_should_offer_the_advanced_inbound_settings() {
+    let fx = Browser::new();
+
+    // Store one address with no settings and one with the advanced settings
+    fx.db
+        .create_inbound(NewInbound {
+            board_id: fx.board.clone(),
+            name: "Plain".to_string(),
+            prefix: String::new(),
+            column_id: fx.column.clone(),
+        })
+        .expect("address");
+    let issued = fx
+        .db
+        .create_inbound(NewInbound {
+            board_id: fx.board.clone(),
+            name: "Support".to_string(),
+            prefix: String::new(),
+            column_id: fx.column.clone(),
+        })
+        .expect("address");
+    fx.db
+        .set_inbound_presets(
+            &issued.row.id,
+            InboundPresets {
+                color_id: None,
+                member_id: None,
+                labels: Vec::new(),
+                subtasks: Vec::new(),
+                add_sender: false,
+                attachment_allow: vec!["*.pdf".to_string(), "Tom & Jerry*".to_string()],
+                attachment_deny: vec!["*.exe".to_string()],
+                html_line_breaks: true,
+                html_over_text: false,
+            },
+        )
+        .expect("store")
+        .expect("address");
+
+    // Open the settings page
+    let page = fx.page().await;
+    assert_eq!(page.status, StatusCode::OK);
+    let html = page.body.as_str().expect("html");
+
+    // The rows carry their lists, escaped, and their switches
+    assert!(html.contains(
+        "data-attachment-allow=\"[&quot;*.pdf&quot;,&quot;Tom &amp; Jerry*&quot;]\" data-attachment-deny=\"[&quot;*.exe&quot;]\" data-html-line-breaks=\"true\" data-html-over-text=\"false\""
+    ));
+    assert!(html.contains(
+        "data-attachment-allow=\"[]\" data-attachment-deny=\"[]\" data-html-line-breaks=\"false\" data-html-over-text=\"false\""
+    ));
+
+    // The dialog has an Advanced section with the four controls
+    assert!(html.contains("<h3>Advanced</h3>"));
+    assert!(html.contains("<textarea id=\"ib-settings-allow\""));
+    assert!(html.contains("<textarea id=\"ib-settings-deny\""));
+    assert!(html.contains("Attachment whitelist"));
+    assert!(html.contains("Attachment blacklist"));
+    assert!(html.contains("<input type=\"checkbox\" id=\"ib-settings-line-breaks\">"));
+    assert!(html.contains("<input type=\"checkbox\" id=\"ib-settings-html-first\">"));
+}
+
 struct Sent {
     status: StatusCode,
     retry_after: Option<String>,

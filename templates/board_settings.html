@@ -673,7 +673,7 @@
           <thead><tr><th>Name</th><th>Prefix</th><th>Column</th><th></th></tr></thead>
           <tbody>
             {% for a in inbound %}
-            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}" data-color-id="{{ a.color_id }}" data-member-id="{{ a.member_id }}" data-labels="{{ a.labels }}" data-subtasks="{{ a.subtasks }}" data-add-sender="{{ a.add_sender }}">
+            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}" data-color-id="{{ a.color_id }}" data-member-id="{{ a.member_id }}" data-labels="{{ a.labels }}" data-subtasks="{{ a.subtasks }}" data-add-sender="{{ a.add_sender }}" data-attachment-allow="{{ a.attachment_allow }}" data-attachment-deny="{{ a.attachment_deny }}" data-html-line-breaks="{{ a.html_line_breaks }}" data-html-over-text="{{ a.html_over_text }}">
               <td class="ib-name">{{ a.name }}</td>
               <td class="ib-prefix">{% if a.prefix.is_empty() %}<span class="settings-hint">none</span>{% else %}<code>{{ a.prefix }}</code>{% endif %}</td>
               <td class="ib-column">{{ a.column }}</td>
@@ -854,6 +854,16 @@
       <textarea id="ib-settings-subtasks" rows="4" placeholder="One per line"></textarea>
     </label>
     <label class="check-label"><input type="checkbox" id="ib-settings-sender"> Add the sender address to the description</label>
+    <h3>Advanced</h3>
+    <label class="dlg-field"><span>Attachment whitelist</span>
+      <textarea id="ib-settings-allow" rows="3" placeholder="One pattern per line"></textarea>
+    </label>
+    <label class="dlg-field"><span>Attachment blacklist</span>
+      <textarea id="ib-settings-deny" rows="3" placeholder="One pattern per line"></textarea>
+    </label>
+    <p class="settings-hint">A * matches any run of characters.</p>
+    <label class="check-label"><input type="checkbox" id="ib-settings-line-breaks"> Keep line breaks of an HTML mail</label>
+    <label class="check-label"><input type="checkbox" id="ib-settings-html-first"> Prefer the HTML body over the text body</label>
     <div class="dlg-actions">
       <button type="button" class="btn" data-close-dialog>Cancel</button>
       <button type="button" class="btn btn-primary" id="ib-settings-save">Save</button>
