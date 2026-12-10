@@ -68,7 +68,7 @@ local function case(name, body)
 end
 
 local function jj_calls(fix)
-    return table.concat(testenv.calls(fix.work, "jj"), "\n")
+    return table.concat(jjenv.calls(fix.work, "jj"), "\n")
 end
 
 case("stage copies the tracked and new files but not the ignored ones", function(fix, kind)

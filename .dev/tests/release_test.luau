@@ -210,7 +210,7 @@ jjenv.case("release should commit only the version bump on the remote main", fun
     t.eq(gates(fix), ALL_GATES)
     t.ok(out:find("Pomb sha: " .. head, 1, true), out)
     t.ok(out:find("sha256-stubhash", 1, true), out)
-    local calls = table.concat(testenv.calls(fix.repo, "jj"), "\n")
+    local calls = table.concat(jjenv.calls(fix.repo, "jj"), "\n")
     t.eq(calls:find("tag list", 1, true) ~= nil, kind == jjenv.Kind.JJ)
     done(fix)
 end)

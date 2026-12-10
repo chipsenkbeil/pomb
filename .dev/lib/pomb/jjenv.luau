@@ -96,4 +96,15 @@ function M.install(work)
     script(bin .. "/git", GIT_LOGGER, subs)
 end
 
+---Read the calls the fixture's `jj` or `git` logged, in order, none when it never ran.
+---@param work the path given to `install`
+---@param name the command whose log to read
+function M.calls(work: string, name: Kind): { string }
+    local lines = {}
+    for line in (fs.read(work .. "/bin/" .. name .. ".log") or ""):gmatch("([^\n]*)\n") do
+        table.insert(lines, line)
+    end
+    return lines
+end
+
 return M

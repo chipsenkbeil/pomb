@@ -49,7 +49,7 @@ local function helper(fix, name, ...)
 end
 
 local function jj_calls(fix)
-    return table.concat(testenv.calls(fix.work, "jj"), "\n")
+    return table.concat(jjenv.calls(fix.work, "jj"), "\n")
 end
 
 local function remote_main(fix)
@@ -104,6 +104,14 @@ case("push_main refuses a Claude-Session trailer and reads commits through git",
     t.ok(err:find("Claude-Session", 1, true), err)
     t.eq(jj_calls(fix), "")
     t.eq(remote_main(fix), git(fix.work, "rev-parse", "HEAD~1"))
+    fs.remove(fix.dir, { recursive = true })
+end)
+
+t.test("jjenv calls returns one entry per logged call in order", function()
+    local fix = fixture(Kind.JJ)
+    assert(devos.run({ fix.work .. "/bin/jj", "--no-pager", "first" }) == 0)
+    assert(devos.run({ fix.work .. "/bin/jj", "--no-pager", "second" }) == 0)
+    t.eq(jjenv.calls(fix.work, "jj"), { "--no-pager first", "--no-pager second" })
     fs.remove(fix.dir, { recursive = true })
 end)
 

@@ -116,7 +116,7 @@ local function verify_on_release_fixture(kind, args, ssh_for, setup)
     })
     local text = assert(fs.read(both))
     local curl = fs.read(dir .. "/curl.log")
-    local jj = kind == Kind.JJ and table.concat(testenv.calls(work, "jj"), "\n") or ""
+    local jj = kind == Kind.JJ and table.concat(jjenv.calls(work, "jj"), "\n") or ""
     fs.remove(dir, { recursive = true })
     return code, text, curl, jj
 end
