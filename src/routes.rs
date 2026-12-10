@@ -23288,6 +23288,10 @@ struct TaskSummary {
     closed: bool,
     labels: Vec<String>,
     member_ids: Vec<String>,
+    /// Id of the task's color, or null when it has none.
+    color_id: Option<String>,
+    /// The task's subtasks in their stored order, each with its done flag.
+    subtasks: Vec<Subtask>,
     /// The one actor the task is the responsibility of, or null. A member is one of `member_ids`,
     /// and a session is a name that stays on the task after its token expires.
     responsible: Option<Responsible>,
@@ -23338,6 +23342,8 @@ impl TaskSummary {
             closed: task.closed,
             labels: task.labels,
             member_ids: task.member_ids,
+            color_id: task.color_id,
+            subtasks: task.subtasks,
             responsible: task.responsible,
             metadata: task.metadata,
             blocked,

@@ -9752,6 +9752,67 @@ async fn board_task_list_should_filter_by_color_and_page_the_matches() {
 }
 
 #[tokio::test]
+async fn board_task_list_should_carry_color_and_subtasks() {
+    let (_dir, fx) = fixture();
+
+    // Make one task with a color and one with neither color nor subtasks
+    let colors = colors_of(&fx, &fx.board_id).await;
+    let red = colors[0]["id"].as_str().expect("id").to_string();
+    let rich = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Rich", "color_id": red}),
+    )
+    .await;
+    let bare = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Bare", "size": 1}),
+    )
+    .await;
+
+    // Give the coloured task two subtasks and tick the first
+    let first = subtask_as(&fx, As::Admin, &rich, "First").await;
+    subtask_as(&fx, As::Admin, &rich, "Second").await;
+    let (status, body) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{rich}/subtasks/{first}"),
+        Some(json!({"done": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // List the column through the paged endpoint
+    let uri = format!(
+        "/api/boards/{}/tasks?column_id={}",
+        fx.board_id, fx.col_todo
+    );
+    let (status, list) = call_list(&fx, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let by_id = |id: &str| {
+        list.as_array()
+            .expect("array")
+            .iter()
+            .find(|task| task["id"] == id)
+            .expect("listed")
+    };
+
+    // The coloured task carries its color and its subtasks in stored order
+    let rich = by_id(&rich);
+    assert_eq!(rich["color_id"], json!(red));
+    let subtasks = rich["subtasks"].as_array().expect("subtasks");
+    let shape: Vec<_> = subtasks
+        .iter()
+        .map(|sub| (sub["name"].as_str().expect("name"), sub["done"].as_bool()))
+        .collect();
+    assert_eq!(shape, [("First", Some(true)), ("Second", Some(false))]);
+
+    // The bare task carries a null color and no subtasks
+    let bare = by_id(&bare);
+    assert_eq!(bare.get("color_id"), Some(&Value::Null));
+    assert_eq!(bare["subtasks"], json!([]));
+}
+
+#[tokio::test]
 async fn column_entered_at_should_follow_the_task_across_columns_only() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
