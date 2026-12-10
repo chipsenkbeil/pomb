@@ -4009,12 +4009,6 @@ history_kinds! {
 }
 
 impl HistoryKind {
-    /// Returns the kind a name is, or [`None`] for a name no kind has.
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
-    }
-
     /// Returns the readable label of the kind.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -6735,7 +6729,6 @@ mod history_kind_tests {
         for kind in HistoryKind::ALL {
             let json = serde_json::to_string(&kind).expect("serialise");
             assert_eq!(json, format!("\"{}\"", kind.as_str()));
-            assert_eq!(HistoryKind::parse(kind.as_str()), Some(kind));
         }
     }
 
@@ -6749,12 +6742,6 @@ mod history_kind_tests {
                 kind
             );
         }
-    }
-
-    #[test]
-    fn parse_should_refuse_a_name_no_kind_has() {
-        assert_eq!(HistoryKind::parse("brand_new_kind"), None);
-        assert_eq!(HistoryKind::parse(""), None);
     }
 
     #[test]

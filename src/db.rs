@@ -13664,7 +13664,8 @@ impl Db {
     }
 
     /// Deletes a time entry and writes a `time_deleted` event on its task, if the task exists, in
-    /// one write, past the stored-bytes quota so a full account can still free space. Returns false when the entry does not exist.
+    /// one write, past the stored-bytes quota so a full account can still free space. Returns false
+    /// when the entry does not exist.
     pub fn delete_entry(&self, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
         if !Self::delete_entry_in(&txn, entry_id, actor)? {
@@ -14596,8 +14597,8 @@ impl Db {
     }
 
     /// Updates a time entry (date/time, task reassignment, note, labels) and writes a
-    /// `time_edited` event on its task and, when it moved, on the task it left, in one write.
-    /// An empty `task_id` makes it task-less. Returns false when the entry does not exist; the task
+    /// `time_edited` event on its task and, when it moved, on the task it left, in one write. An
+    /// empty `task_id` makes it task-less. Returns false when the entry does not exist; the task
     /// must exist (checked by the caller).
     pub fn update_entry(
         &self,
