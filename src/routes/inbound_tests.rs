@@ -1118,6 +1118,14 @@ impl Fixture {
             .expect("seed");
     }
 
+    fn described(&self, subject: &str) -> String {
+        self.tasks()
+            .into_iter()
+            .find(|task| task.name == subject)
+            .expect("task")
+            .description
+    }
+
     fn mailed(&self) -> Vec<TaskRow> {
         let mut tasks = self.tasks();
         tasks.retain(|task| task.name != "Seed");
@@ -1364,6 +1372,58 @@ async fn post_should_use_the_text_of_the_html_body_when_there_is_no_text_body() 
     for refused in ["alert", "color", "<", "&amp;"] {
         assert!(!description.contains(refused), "{description}");
     }
+}
+
+#[tokio::test]
+async fn post_with_html_line_breaks_should_keep_paragraphs_on_their_own_lines() {
+    let fx = Fixture::new();
+    let (_, address) = fx.issue_with(json!({"html_line_breaks": true})).await;
+    let plain = fx.issue().await;
+
+    // Paragraphs, list items, divisions and every br form each end a line
+    let html = "<p>One</p><p>Two</p><UL><li>A</li><li>B</li></UL>a<br>b<br/>c<BR /><DIV>d</DIV>e";
+
+    // Other tags and near misses of the break tags stay a space
+    let near = "<pre>x</pre>y</divx>z<p:x>w</p:x>u</br>v";
+
+    // Post each mail to the address with the switch on, and the last to a default address
+    let mails = [
+        (&address, "Breaks", html),
+        (&address, "Near", near),
+        (&plain, "Off", html),
+    ];
+    for (to, subject, body) in mails {
+        let sent = post_json(&fx.app, to, &json!({"subject": subject, "html": body})).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{subject}: {}", sent.body);
+    }
+
+    // The switch keeps the lines, and an address without it joins them as before
+    assert_eq!(fx.described("Breaks"), "One\nTwo\nA\nB\na\nb\nc\nd\ne");
+    assert_eq!(fx.described("Near"), "x y z w u v");
+    assert_eq!(fx.described("Off"), "One  Two   A  B  a b c  d e");
+}
+
+#[tokio::test]
+async fn post_with_html_over_text_should_use_the_html_body_despite_a_text_body() {
+    let fx = Fixture::new();
+    let (_, address) = fx.issue_with(json!({"html_over_text": true})).await;
+    let plain = fx.issue().await;
+
+    // Mails with both bodies, and one whose html holds no text of its own
+    let rich = json!({"subject": "Rich", "text": "Plain", "html": "<p>Rich</p>"});
+    let empty = json!({"subject": "Empty", "text": "Plain", "html": "<br><p></p>"});
+    let off = json!({"subject": "Off", "text": "Plain", "html": "<p>Rich</p>"});
+
+    // Post each mail to the address with the switch on, and the last to a default address
+    for (to, mail) in [(&address, rich), (&address, empty), (&plain, off)] {
+        let sent = post_json(&fx.app, to, &mail).await;
+        assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    }
+
+    // The html wins unless it is empty, and an address without the switch keeps the text
+    assert_eq!(fx.described("Rich"), "Rich");
+    assert_eq!(fx.described("Empty"), "Plain");
+    assert_eq!(fx.described("Off"), "Plain");
 }
 
 #[tokio::test]

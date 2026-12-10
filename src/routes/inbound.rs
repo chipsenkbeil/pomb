@@ -521,9 +521,31 @@ fn task_name(subject: Option<&str>) -> String {
     }
 }
 
+/// Returns whether `tag`, the text after a `<`, ends a line of text: a `br` tag or the closing tag
+/// of a paragraph, division, list item, table row or heading.
+fn breaks_line(tag: &str) -> bool {
+    let (closing, rest) = match tag.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, tag),
+    };
+    let (name, after) = rest.split_at(
+        rest.find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len()),
+    );
+    if !after.starts_with(['>', '/']) && !after.starts_with(char::is_whitespace) {
+        return false;
+    }
+    match name {
+        "br" => !closing,
+        "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => closing,
+        _ => false,
+    }
+}
+
 /// Returns the plain text of an HTML body: its script and style blocks dropped, its tags removed
-/// and its common entities decoded.
-fn text_of_html(html: &str) -> String {
+/// and its common entities decoded. With `keep_breaks` a tag that ends a line leaves a newline
+/// where any other tag leaves a space.
+fn text_of_html(html: &str, keep_breaks: bool) -> String {
     const BLOCKS: [&str; 2] = ["script", "style"];
     let lower = html.to_ascii_lowercase();
     let mut unclosed = [false; BLOCKS.len()];
@@ -547,7 +569,11 @@ fn text_of_html(html: &str) -> String {
         });
         match skipped.or_else(|| html[open..].find('>').map(|end| open + end + 1)) {
             Some(end) => {
-                text.push(' ');
+                text.push(if keep_breaks && breaks_line(&lower[open + 1..]) {
+                    '\n'
+                } else {
+                    ' '
+                });
                 at = end;
             }
             None => at = html.len(),
@@ -581,13 +607,20 @@ fn sender_of(mail: &InboundMail) -> Option<String> {
 }
 
 /// Returns the description a mail makes: its plain-text body, else the text of its HTML body,
-/// then a `From:` line for `sender`, all within the description cap with the body cut first.
-fn description_of(mail: &InboundMail, sender: Option<&str>) -> String {
+/// then a `From:` line for `sender`, all within the description cap with the body cut first. The
+/// HTML body comes first when `address` prefers it and it holds text, and keeps its line breaks
+/// when `address` asks for them.
+fn description_of(mail: &InboundMail, address: &InboundAddressRow, sender: Option<&str>) -> String {
     let text = mail.text.as_deref().map(str::trim).unwrap_or_default();
-    let body = if text.is_empty() {
-        text_of_html(mail.html.as_deref().unwrap_or_default())
-    } else {
-        text.to_string()
+    let from_html = (address.html_over_text || text.is_empty()).then(|| {
+        text_of_html(
+            mail.html.as_deref().unwrap_or_default(),
+            address.html_line_breaks,
+        )
+    });
+    let body = match from_html {
+        Some(html) if !html.is_empty() => html,
+        _ => text.to_string(),
     };
     let cap = limit_of(TextCap::DESCRIPTION);
     let Some(sender) = sender else {
@@ -745,7 +778,7 @@ fn mail_task(
         color_id.as_deref(),
     );
     let sender = address.add_sender.then(|| sender_of(mail)).flatten();
-    row.description = description_of(mail, sender.as_deref());
+    row.description = description_of(mail, address, sender.as_deref());
     for def in account.list_fields(&board_id).map_err(AppError::from)? {
         if let Some(default) = def.default {
             row.fields.entry(def.key).or_insert(default);
