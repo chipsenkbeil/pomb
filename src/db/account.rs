@@ -1023,6 +1023,62 @@ impl AccountDb {
             .collect())
     }
 
+    /// Returns the boards in the token's set that the account owns or joined and `names` names,
+    /// the owned ones first. A joined board is left out when an owned board has its name, and each
+    /// joined board comes with the username of its owner.
+    pub fn boards_named(&self, names: &[String]) -> DbResult<Vec<(BoardRow, Option<String>)>> {
+        let named: Vec<_> = self
+            .list_reachable_boards()
+            .context("Failed to list the boards the token reaches")?
+            .into_iter()
+            .filter(|(board, _)| names.contains(&board.name))
+            .collect();
+        let owned_names: HashSet<String> = named
+            .iter()
+            .filter(|(_, role)| role.is_owner())
+            .map(|(board, _)| board.name.clone())
+            .collect();
+        let mut matched = Vec::new();
+        for (board, role) in named {
+            if role.is_owner() {
+                matched.push((board, None));
+            } else if !owned_names.contains(&board.name) {
+                let owner = self.owner_username(&board.id)?;
+                matched.push((board, owner));
+            }
+        }
+        Ok(matched)
+    }
+
+    /// Returns the id and the owner's username of every board in the token's set that the account
+    /// joined without owning.
+    pub fn joined_board_owners(&self) -> DbResult<Vec<(String, String)>> {
+        let mut owners = Vec::new();
+        for (board, role) in self
+            .list_reachable_boards()
+            .context("Failed to list the boards the token reaches")?
+        {
+            if role.is_owner() {
+                continue;
+            }
+            if let Some(owner) = self.owner_username(&board.id)? {
+                owners.push((board.id, owner));
+            }
+        }
+        Ok(owners)
+    }
+
+    /// Returns the username of the owner of board `id`, when the owner's account exists.
+    fn owner_username(&self, id: &str) -> DbResult<Option<String>> {
+        Ok(self
+            .db
+            .board_members(id)
+            .context("Failed to read the members of the board")?
+            .into_iter()
+            .find(|member| member.role.is_owner())
+            .map(|member| member.user.username))
+    }
+
     /// Returns every account on the board with its role, the owner first.
     pub fn board_members(&self, board: &OwnedBoard) -> DbResult<Vec<BoardMember>> {
         self.db.board_members(&board.row().id)

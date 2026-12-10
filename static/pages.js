@@ -329,7 +329,10 @@
         .catch(function (ex) { pickerBox.textContent = 'Could not load permissions: ' + ex.message; });
     }
     loadJson('/api/boards')
-      .then(function (boards) { boardPicker.setBoards(TokenForm.deviceBoards(boards, pickerBox.dataset.boardIds)); })
+      .then((boards) => {
+        const owners = pickerBox.dataset.boardOwners ? JSON.parse(pickerBox.dataset.boardOwners) : {};
+        boardPicker.setBoards(TokenForm.deviceBoards(boards, pickerBox.dataset.boardIds, owners));
+      })
       .catch(function (ex) { error.textContent = 'Could not load boards: ' + ex.message; error.hidden = false; });
     var edit = document.getElementById('device-edit');
     var toggle = document.getElementById('device-edit-toggle');
@@ -771,11 +774,14 @@
     deviceCatalog: function (catalog, requested) {
       return catalog.filter(function (item) { return requested.indexOf(item.name) >= 0; });
     },
-    deviceBoards: function (boards, ids) {
-      const owned = boards.filter((board) => board.role === 'owner');
-      if (!ids) return owned;
+    deviceBoards: function (boards, ids, owners) {
+      const known = owners || {};
+      const named = boards.map((board) => (known[board.id]
+        ? Object.assign({}, board, { name: board.name + ' (owned by ' + known[board.id] + ')' })
+        : board));
+      if (!ids) return named;
       const allowed = ids.split(',');
-      return owned.filter((board) => allowed.includes(board.id));
+      return named.filter((board) => allowed.includes(board.id));
     },
     deviceRoles: function (catalog, roles, requested) {
       var needed = TokenForm.required(catalog);

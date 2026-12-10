@@ -30849,10 +30849,12 @@ struct DeviceIssuedToken {
 /// Starts device pairing (RFC 8628). No auth: the device shows `user_code` and the person approves
 /// it at `verification_url` while logged in, where they pick the role to act as, the permissions,
 /// the boards and the expiry within the request. A token issued as a role carries the role's name
-/// and `agent-N` label, which `GET /api/v1/auth/whoami` shows. Approval covers only boards the approver owns, not boards the approver joined, and skips a board name the
-/// approver lacks. It refuses a request whose board names match none of the approver's boards with
-/// 400 and issues no token. The approval page reports that none of the boards the request names
-/// belongs to the approver.
+/// and `agent-N` label, which `GET /api/v1/auth/whoami` shows. Approval covers the boards the
+/// approver owns and the boards the approver joined, each held to the approver's role on it, and
+/// skips a board name the approver lacks. A name matches an owned board before any joined one, and
+/// the approval page shows the owner beside each joined board. It refuses a request whose board
+/// names match none of the approver's boards with 400 and issues no token. The approval page
+/// reports that none of the boards the request names belongs to the approver.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/device",
@@ -31268,6 +31270,9 @@ struct DeviceTemplate {
     matched_boards: Vec<String>,
     /// The ids of `matched_boards`, comma separated, which the edit picker is limited to.
     matched_board_ids: String,
+    /// A JSON object from the id of each joined board in the token's reach to its owner's username,
+    /// which the edit picker labels the board with.
+    joined_board_owners: String,
     /// The names in the request that match no board of the account.
     skipped_boards: Vec<String>,
     /// Whether the request names no boards, which means every board, later ones included.
@@ -31309,18 +31314,18 @@ fn device_default_hours(row: &DeviceAuthRow) -> i64 {
     })
 }
 
-/// Returns the boards of `db` that `row` asks for by name, or every board when it names none. Names
-/// that match no board of the account are skipped, and a request whose names match none is refused.
+/// Returns the boards of `db`, owned or joined, that `row` asks for by name, or every board when it
+/// names none. A name matches an owned board before any joined one, names that match no board of
+/// the account are skipped, and a request whose names match none is refused.
 fn device_requested_boards(db: &AccountDb, row: &DeviceAuthRow) -> Result<BoardAccess, String> {
     if row.requested_boards.is_empty() {
         return Ok(row.boards.clone());
     }
     let ids: BTreeSet<String> = db
-        .list_boards()
+        .boards_named(&row.requested_boards)
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|board| row.requested_boards.contains(&board.name))
-        .map(|board| board.id)
+        .map(|(board, _)| board.id)
         .collect();
     if ids.is_empty() {
         return Err("None of the boards the request names is a board of yours.".to_string());
@@ -31361,6 +31366,7 @@ impl DeviceTemplate {
             grants: Vec::new(),
             matched_boards: Vec::new(),
             matched_board_ids: String::new(),
+            joined_board_owners: String::new(),
             skipped_boards: Vec::new(),
             every_board: false,
             no_board_match: false,
@@ -31413,6 +31419,7 @@ impl DeviceTemplate {
                 .collect(),
             matched_boards: Vec::new(),
             matched_board_ids: String::new(),
+            joined_board_owners: String::new(),
             skipped_boards: Vec::new(),
             every_board: row.requested_boards.is_empty(),
             no_board_match: false,
@@ -31422,32 +31429,45 @@ impl DeviceTemplate {
         }
     }
 
-    /// Returns the page listing the boards of `db` that `row` names and the names it skips.
+    /// Returns the page listing the boards of `db`, owned or joined, that `row` names and the names
+    /// it skips, with the owner's username beside each joined board.
     fn with_boards(mut self, db: &AccountDb, row: &DeviceAuthRow) -> Result<Self, AppError> {
         if row.requested_boards.is_empty() {
             return Ok(self);
         }
-        let boards = db.list_boards().map_err(AppError::from)?;
-        let matched: Vec<_> = boards
-            .iter()
-            .filter(|board| row.requested_boards.contains(&board.name))
-            .collect();
+        let matched = db
+            .boards_named(&row.requested_boards)
+            .map_err(AppError::from)?;
         self.skipped_boards = row
             .requested_boards
             .iter()
-            .filter(|name| !matched.iter().any(|board| &board.name == *name))
+            .filter(|name| !matched.iter().any(|(board, _)| &board.name == *name))
             .cloned()
             .collect();
         self.matched_board_ids = matched
             .iter()
-            .map(|board| board.id.as_str())
+            .map(|(board, _)| board.id.as_str())
             .collect::<Vec<_>>()
             .join(",");
         self.no_board_match = matched.is_empty();
         self.matched_boards = matched
             .into_iter()
-            .map(|board| board.name.clone())
+            .map(|(board, owner)| match owner {
+                Some(owner) => format!("{} (owned by {owner})", board.name),
+                None => board.name,
+            })
             .collect();
+        Ok(self)
+    }
+
+    /// Returns the page carrying the owner of each board `db` joined, for the edit picker's labels.
+    fn with_joined_owners(mut self, db: &AccountDb) -> Result<Self, AppError> {
+        let owners: BTreeMap<String, String> = db
+            .joined_board_owners()
+            .map_err(AppError::from)?
+            .into_iter()
+            .collect();
+        self.joined_board_owners = serde_json::to_string(&owners).unwrap_or_default();
         Ok(self)
     }
 
@@ -31500,12 +31520,12 @@ fn device_grant(
         None => requested.clone(),
         Some(ids) => {
             for id in ids {
-                let owned = match db.board_exists(id) {
-                    Ok(owned) => owned,
-                    Err(error) if error.is::<RoleDenied>() => false,
+                let held = match db.holds_board(id) {
+                    Ok(held) => held,
+                    Err(error) if error.is::<BoardDenied>() => false,
                     Err(error) => return Err(error.to_string()),
                 };
-                if !owned {
+                if !held {
                     return Err("Choose boards of your account.".to_string());
                 }
             }
@@ -31712,6 +31732,7 @@ async fn device_lookup(
         Some(row) => Ok(DeviceTemplate::with("confirm", &row)
             .with_role(&account, &row)?
             .with_boards(&account, &row)?
+            .with_joined_owners(&account)?
             .into_response()),
         None => {
             // An already-decided code is not a guess; only codes that
@@ -31800,6 +31821,7 @@ fn device_decide(
                 let page = DeviceTemplate::with("confirm", row)
                     .with_role(db, row)?
                     .with_boards(db, row)?
+                    .with_joined_owners(db)?
                     .with_error(&message);
                 return Ok((StatusCode::BAD_REQUEST, page).into_response());
             }

@@ -7060,20 +7060,185 @@ async fn refused_approval(fx: &Fixture, boards: Value, form: &str) -> RefusedApp
 }
 
 #[tokio::test]
-async fn device_approval_should_refuse_a_joined_board_the_approver_does_not_own() {
+async fn device_approval_should_grant_a_joined_board_the_approver_holds() {
     let (_dir, fx) = fixture();
 
-    // Give the approver a board they only joined
+    // Give the approver a board they only joined, as a viewer
+    let host = fx.db.create_user("host").expect("user");
+    let joined = fx.db.create_board(&host, "Joined").expect("board");
+    fx.db
+        .set_board_member(&joined, "admin", BoardRole::Viewer)
+        .expect("join");
+
+    // Approve a request that names the joined board
+    let (status, started, _) =
+        start_device_with(&fx, json!({"scopes": ["admin"], "boards": ["Joined"]})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let (status, page) =
+        form_post(&fx, As::Admin, "/device", &format!("user_code={user_code}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Joined (owned by host)"), "{page}");
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!("user_code={user_code}&boards={joined}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (status, body) = poll_device(&fx, started["device_code"].as_str().expect("code")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = serde_json::from_str::<Value>(&body).expect("json")["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    // Check the token's set holds the joined board and nothing else
+    let (status, whoami) = request(
+        &fx,
+        As::Bearer(&token),
+        "GET",
+        "/api/v1/auth/whoami",
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{whoami}");
+    let whoami: Value = serde_json::from_str(&whoami).expect("json");
+    let boards = whoami["boards"].as_array().expect("boards");
+    assert_eq!(boards.len(), 1, "{whoami}");
+    assert_eq!(boards[0]["id"], joined.to_string());
+
+    // Check the token reads the board through the viewer role
+    let (status, columns) = request(
+        &fx,
+        As::Bearer(&token),
+        "GET",
+        &format!("/api/boards/{joined}/columns"),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{columns}");
+
+    // Check the viewer role still refuses the write the admin preset allows
+    let column = json!({"board_id": joined.to_string(), "name": "Nope"});
+    let (status, refused) = request(
+        &fx,
+        As::Bearer(&token),
+        "POST",
+        "/api/columns",
+        Some(column),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+}
+
+#[tokio::test]
+async fn device_page_should_carry_the_owner_of_a_joined_board_for_the_picker() {
+    let (_dir, fx) = fixture();
+
+    // Join a board of another account
     let host = fx.db.create_user("host").expect("user");
     let joined = fx.db.create_board(&host, "Joined").expect("board");
     fx.db
         .set_board_member(&joined, "admin", BoardRole::Member)
         .expect("join");
 
+    // Start a device request that names no boards
+    let (status, started, _) = start_device_with(&fx, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+
+    // Check the page carries the owner of the joined board
+    let (status, page) =
+        form_post(&fx, As::Admin, "/device", &format!("user_code={user_code}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(
+        page.contains(&format!(
+            "data-board-owners=\"{{&quot;{joined}&quot;:&quot;host&quot;}}\""
+        )),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn device_approval_should_prefer_an_owned_board_to_a_joined_one_of_the_same_name() {
+    let (_dir, fx) = fixture();
+
+    // Let a stranger add the approver to a board named like the approver's own
+    let host = fx.db.create_user("host").expect("user");
+    let squat = fx.db.create_board(&host, "Agentctl").expect("board");
+    fx.db
+        .set_board_member(&squat, "admin", BoardRole::Member)
+        .expect("join");
+
+    // Approve a request that names that board, with no narrowing
+    let (status, started, _) = start_device_with(&fx, json!({"boards": ["Agentctl"]})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let (status, page) =
+        form_post(&fx, As::Admin, "/device", &format!("user_code={user_code}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(!page.contains("owned by host"), "{page}");
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!("user_code={user_code}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (status, body) = poll_device(&fx, started["device_code"].as_str().expect("code")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = serde_json::from_str::<Value>(&body).expect("json")["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    // Check the token's set holds the owned board only
+    let (status, whoami) = request(
+        &fx,
+        As::Bearer(&token),
+        "GET",
+        "/api/v1/auth/whoami",
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{whoami}");
+    let whoami: Value = serde_json::from_str(&whoami).expect("json");
+    let boards = whoami["boards"].as_array().expect("boards");
+    assert_eq!(boards.len(), 1, "{whoami}");
+    assert_eq!(boards[0]["id"], fx.board_id);
+
+    // Check the token cannot reach the stranger's board
+    let (status, refused) = request(
+        &fx,
+        As::Bearer(&token),
+        "GET",
+        &format!("/api/boards/{squat}/columns"),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+}
+
+#[tokio::test]
+async fn device_approval_should_refuse_a_board_the_approver_does_not_hold() {
+    let (_dir, fx) = fixture();
+
+    // Make a board of another account that the approver never joined
+    let host = fx.db.create_user("host").expect("user");
+    let stranger = fx.db.create_board(&host, "Stranger").expect("board");
+
     let refused = refused_approval(
         &fx,
-        json!(["Agentctl", "Joined"]),
-        &format!("boards={joined}"),
+        json!(["Agentctl", "Stranger"]),
+        &format!("boards={stranger}"),
     )
     .await;
     assert_eq!(
