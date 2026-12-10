@@ -56,6 +56,16 @@ pub(crate) struct InboundAddressView {
     subtasks: Vec<String>,
     /// Whether a task made from mail names its sender.
     add_sender: bool,
+    /// The file name patterns an attachment must match to be taken, where `*` matches any run of
+    /// characters, or an empty list to take every attachment.
+    attachment_allow: Vec<String>,
+    /// The file name patterns that leave an attachment out, where `*` matches any run of
+    /// characters.
+    attachment_deny: Vec<String>,
+    /// Whether the text made from an HTML body keeps its line breaks.
+    html_line_breaks: bool,
+    /// Whether the text made from the HTML body is preferred over the text body.
+    html_over_text: bool,
 }
 
 impl From<InboundAddressRow> for InboundAddressView {
@@ -72,6 +82,10 @@ impl From<InboundAddressRow> for InboundAddressView {
             labels: row.labels,
             subtasks: row.subtasks,
             add_sender: row.add_sender,
+            attachment_allow: row.attachment_allow,
+            attachment_deny: row.attachment_deny,
+            html_line_breaks: row.html_line_breaks,
+            html_over_text: row.html_over_text,
         }
     }
 }
@@ -269,6 +283,17 @@ pub(crate) struct UpdateInboundInput {
     subtasks: Option<Vec<String>>,
     /// Whether a task made from mail names its sender. Absent leaves it unchanged.
     add_sender: Option<bool>,
+    /// Replaces the allow patterns, at most 20 of at most 100 characters each. Absent leaves them
+    /// unchanged.
+    attachment_allow: Option<Vec<String>>,
+    /// Replaces the deny patterns, at most 20 of at most 100 characters each. Absent leaves them
+    /// unchanged.
+    attachment_deny: Option<Vec<String>>,
+    /// Whether the text made from an HTML body keeps its line breaks. Absent leaves it unchanged.
+    html_line_breaks: Option<bool>,
+    /// Whether the text made from the HTML body is preferred over the text body. Absent leaves it
+    /// unchanged.
+    html_over_text: Option<bool>,
 }
 
 /// Returns `color_id` when it names a color of board `board_id`, or a 400.
@@ -307,6 +332,28 @@ fn check_preset_subtasks(subtasks: Vec<String>) -> Result<Vec<String>, AppError>
     Ok(subtasks)
 }
 
+/// Returns `patterns` trimmed, with blanks and repeats dropped, or a 400 naming `field` when one
+/// is overlong or there are too many.
+fn check_attachment_patterns(
+    field: &'static str,
+    patterns: &[String],
+) -> Result<Vec<String>, AppError> {
+    let patterns = clean_labels(patterns);
+    TextCap {
+        field,
+        ..TextCap::INBOUND_PATTERNS
+    }
+    .check_count(&patterns)?;
+    for pattern in &patterns {
+        TextCap {
+            field,
+            ..TextCap::INBOUND_PATTERN
+        }
+        .check(pattern)?;
+    }
+    Ok(patterns)
+}
+
 /// Changes the presets of an inbound address, which a task made from its mail gets. Send only what
 /// changes.
 #[utoipa::path(
@@ -318,7 +365,7 @@ fn check_preset_subtasks(subtasks: Vec<String>) -> Result<Vec<String>, AppError>
     request_body = UpdateInboundInput,
     responses(
         (status = 200, description = "The updated inbound address", body = InboundAddressView),
-        (status = 400, description = "A color_id that is not a color of the address's board, a member_id that is not the account, too many labels or subtasks, or a label or subtask name that is too long"),
+        (status = 400, description = "A color_id that is not a color of the address's board, a member_id that is not the account, too many labels, subtasks or attachment patterns, or a label, subtask name or attachment pattern that is too long"),
         (status = 403, description = "`permission_denied`: the token lacks `inbound.manage`"),
         (status = 404, description = "inbound address not found"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -354,12 +401,24 @@ pub(crate) async fn update_inbound_address(
         None => held.subtasks.clone(),
         Some(subtasks) => check_preset_subtasks(subtasks)?,
     };
+    let attachment_allow = match input.attachment_allow {
+        None => held.attachment_allow.clone(),
+        Some(patterns) => check_attachment_patterns("attachment_allow", &patterns)?,
+    };
+    let attachment_deny = match input.attachment_deny {
+        None => held.attachment_deny.clone(),
+        Some(patterns) => check_attachment_patterns("attachment_deny", &patterns)?,
+    };
     let presets = InboundPresets {
         color_id,
         member_id,
         labels,
         subtasks,
         add_sender: input.add_sender.unwrap_or(held.add_sender),
+        attachment_allow,
+        attachment_deny,
+        html_line_breaks: input.html_line_breaks.unwrap_or(held.html_line_breaks),
+        html_over_text: input.html_over_text.unwrap_or(held.html_over_text),
     };
     let updated = account
         .set_inbound_presets(&stored, presets)

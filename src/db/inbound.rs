@@ -65,6 +65,14 @@ pub struct InboundPresets {
     pub subtasks: Vec<String>,
     /// Whether the task names its sender.
     pub add_sender: bool,
+    /// The file name patterns an attachment must match, or empty to take every one.
+    pub attachment_allow: Vec<String>,
+    /// The file name patterns that leave an attachment out.
+    pub attachment_deny: Vec<String>,
+    /// Whether the text made from an HTML body keeps its line breaks.
+    pub html_line_breaks: bool,
+    /// Whether the text made from the HTML body is preferred over the text body.
+    pub html_over_text: bool,
 }
 
 /// Refusal of an inbound address whose column is not on its board.
@@ -182,6 +190,10 @@ impl Db {
             labels: Vec::new(),
             subtasks: Vec::new(),
             add_sender: false,
+            attachment_allow: Vec::new(),
+            attachment_deny: Vec::new(),
+            html_line_breaks: false,
+            html_over_text: false,
         };
         txn_store_owned(&txn, INBOUND_ADDRESSES, &row.id, &row, OverQuota::Refuse)?;
         txn.open_table(INBOUND_BY_HASH)?
@@ -238,6 +250,10 @@ impl Db {
         row.labels = presets.labels;
         row.subtasks = presets.subtasks;
         row.add_sender = presets.add_sender;
+        row.attachment_allow = presets.attachment_allow;
+        row.attachment_deny = presets.attachment_deny;
+        row.html_line_breaks = presets.html_line_breaks;
+        row.html_over_text = presets.html_over_text;
         txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Refuse)
             .context("Failed to store the inbound presets")?;
         txn.commit()?;

@@ -409,6 +409,12 @@ impl TextCap {
     pub const FULL_NAME: Self = Self::chars("full_name", 80);
     /// An inbound address's name.
     pub const INBOUND_NAME: Self = Self::chars("name", 100);
+    /// One attachment file name pattern of an inbound address. A caller renames the field to the
+    /// list it checks.
+    pub const INBOUND_PATTERN: Self = Self::chars("attachment_patterns", 100);
+    /// Most attachment file name patterns in one list of an inbound address. A caller renames the
+    /// field to the list it checks.
+    pub const INBOUND_PATTERNS: Self = Self::items("attachment_patterns", 20);
     /// One preset reason a timer may stop early, in the account settings, as long as the Timer
     /// settings reason editor allows. A reason typed when stopping is a [`TextCap::STOP_REASON`].
     pub const INTERRUPT_REASON: Self = Self::chars("interrupt_reasons", 80);
@@ -2542,6 +2548,20 @@ pub struct InboundAddressRow {
     /// Whether a task made from mail names its sender.
     #[serde(default)]
     pub add_sender: bool,
+    /// The file name patterns an attachment must match to be taken, where `*` matches any run of
+    /// characters, or empty to take every attachment.
+    #[serde(default)]
+    pub attachment_allow: Vec<String>,
+    /// The file name patterns that leave an attachment out, where `*` matches any run of
+    /// characters.
+    #[serde(default)]
+    pub attachment_deny: Vec<String>,
+    /// Whether a line break of an HTML body is kept in the text made from it.
+    #[serde(default)]
+    pub html_line_breaks: bool,
+    /// Whether the text made from the HTML body is preferred over the text body.
+    #[serde(default)]
+    pub html_over_text: bool,
 }
 
 impl fmt::Debug for InboundAddressRow {
@@ -2559,6 +2579,10 @@ impl fmt::Debug for InboundAddressRow {
             .field("labels", &self.labels)
             .field("subtasks", &self.subtasks)
             .field("add_sender", &self.add_sender)
+            .field("attachment_allow", &self.attachment_allow)
+            .field("attachment_deny", &self.attachment_deny)
+            .field("html_line_breaks", &self.html_line_breaks)
+            .field("html_over_text", &self.html_over_text)
             .finish()
     }
 }

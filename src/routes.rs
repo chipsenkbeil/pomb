@@ -34704,6 +34704,13 @@ An inbound address has:
   names of 500 characters. A body names only
   what changes, a bad value is a 400 and stores nothing, and every response that shows the address
   shows them.
+- `attachment_allow` and `attachment_deny`: lists of file name patterns, empty until the same
+  `PATCH` sets them, where `*` matches any run of characters. Patterns are trimmed and blanks are
+  dropped, and repeated patterns are kept once. At most 20 patterns of 100 characters each, and a
+  list past either cap is a 400 that names the list.
+- `html_line_breaks` and `html_over_text`: two switches for reading an HTML body, false until the
+  same `PATCH` sets them. `html_line_breaks` keeps the line breaks of the HTML in the text made
+  from it, and `html_over_text` prefers the text made from the HTML body over the text body.
 
 Rotating an address makes a new secret and the old address stops working at once. Deleting the
 column an address names deletes the address. Deleting a board deletes its addresses. Addresses

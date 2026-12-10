@@ -313,6 +313,139 @@ async fn inbound_preset_update_should_accept_the_limits_and_drop_blank_entries()
 }
 
 #[tokio::test]
+async fn inbound_address_should_store_its_attachment_filters_and_html_switches() {
+    // Create an address that starts with no filters
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Filters")).await;
+    let id = text(&created, "id").to_string();
+    assert_eq!(created.body["attachment_allow"], json!([]));
+    assert_eq!(created.body["attachment_deny"], json!([]));
+    assert_eq!(created.body["html_line_breaks"], json!(false));
+    assert_eq!(created.body["html_over_text"], json!(false));
+
+    // Store every filter and switch in one patch, cleaned the way labels are
+    let uri = format!("/api/inbound-addresses/{id}");
+    let patched = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({
+                "attachment_allow": [" *.pdf ", "", "*.pdf", "report-*"],
+                "attachment_deny": ["*.exe"],
+                "html_line_breaks": true,
+                "html_over_text": true,
+            })),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    let expected = json!({
+        "attachment_allow": ["*.pdf", "report-*"],
+        "attachment_deny": ["*.exe"],
+        "html_line_breaks": true,
+        "html_over_text": true,
+    });
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(patched.body[key], expected[key], "{key}");
+    }
+
+    // The list and rotate views return them
+    let listed = fx.list().await;
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(listed.body[0][key], expected[key], "{key}");
+    }
+    let rotated = fx.rotate(&id).await;
+    for key in expected.as_object().expect("object").keys() {
+        assert_eq!(rotated.body[key], expected[key], "{key}");
+    }
+
+    // A patch that names one field keeps the rest
+    let kept = fx
+        .admin("PATCH", &uri, Some(json!({"attachment_deny": []})))
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.body["attachment_deny"], json!([]));
+    assert_eq!(kept.body["attachment_allow"], expected["attachment_allow"]);
+    assert_eq!(kept.body["html_line_breaks"], json!(true));
+    assert_eq!(kept.body["html_over_text"], json!(true));
+
+    // The switches turn off again
+    let off = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"html_line_breaks": false, "html_over_text": false})),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(off.body["html_line_breaks"], json!(false));
+    assert_eq!(off.body["html_over_text"], json!(false));
+    assert_eq!(off.body["attachment_allow"], expected["attachment_allow"]);
+}
+
+#[tokio::test]
+async fn inbound_filter_update_should_refuse_too_many_or_too_long_patterns() {
+    // Store one pattern and a label to check against later
+    let fx = Fixture::new();
+    let created = fx.create(fx.address("Capped")).await;
+    let uri = format!("/api/inbound-addresses/{}", text(&created, "id"));
+    let kept = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"attachment_allow": ["*.pdf"], "labels": ["kept"]})),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let many: Vec<String> = (0..21).map(|n| format!("file-{n}-*")).collect();
+    let refused = [
+        ("attachment_allow", json!(many)),
+        ("attachment_deny", json!(many)),
+        ("attachment_allow", json!(["x".repeat(101)])),
+        ("attachment_deny", json!(["x".repeat(101)])),
+    ];
+
+    // Every bad list answers 400 and names its field, with the rest of the body unstored
+    for (field, list) in refused {
+        let body = json!({
+            field: list,
+            "labels": ["changed"],
+            "add_sender": true,
+            "html_over_text": true,
+        });
+        let reply = fx.admin("PATCH", &uri, Some(body)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{field}: {}",
+            reply.body
+        );
+        let message = reply.body["message"].as_str().expect("message");
+        assert!(message.starts_with(field), "{field}: {message}");
+    }
+    let listed = fx.list().await;
+    assert_eq!(listed.body[0]["attachment_allow"], json!(["*.pdf"]));
+    assert_eq!(listed.body[0]["attachment_deny"], json!([]));
+    assert_eq!(listed.body[0]["labels"], json!(["kept"]));
+    assert_eq!(listed.body[0]["add_sender"], json!(false));
+    assert_eq!(listed.body[0]["html_over_text"], json!(false));
+
+    // The most patterns of the longest length are stored
+    let at_limit: Vec<String> = (0..20)
+        .map(|n| format!("{n:02}{}", "x".repeat(98)))
+        .collect();
+    let full = fx
+        .admin(
+            "PATCH",
+            &uri,
+            Some(json!({"attachment_allow": at_limit, "attachment_deny": at_limit})),
+        )
+        .await;
+    assert_eq!(full.status, StatusCode::OK, "{}", full.body);
+    assert_eq!(full.body["attachment_allow"], json!(at_limit));
+    assert_eq!(full.body["attachment_deny"], json!(at_limit));
+}
+
+#[tokio::test]
 async fn copying_a_palette_should_move_the_preset_color_to_the_new_color() {
     let fx = Fixture::new();
 
@@ -831,6 +964,10 @@ async fn settings_tab_should_offer_the_task_settings_of_each_address() {
                 labels: vec!["triage".to_string(), "gone".to_string()],
                 subtasks: vec!["Reply".to_string(), "Tom & Jerry".to_string()],
                 add_sender: true,
+                attachment_allow: Vec::new(),
+                attachment_deny: Vec::new(),
+                html_line_breaks: false,
+                html_over_text: false,
             },
         )
         .expect("store")
@@ -1158,6 +1295,10 @@ async fn post_should_ignore_presets_the_board_no_longer_has() {
             labels: held.labels.clone(),
             subtasks: held.subtasks.clone(),
             add_sender: held.add_sender,
+            attachment_allow: held.attachment_allow.clone(),
+            attachment_deny: held.attachment_deny.clone(),
+            html_line_breaks: held.html_line_breaks,
+            html_over_text: held.html_over_text,
         };
         fx.db
             .set_inbound_presets(&id, stale)
