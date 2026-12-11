@@ -8,7 +8,7 @@ local function trimmed(out)
 end
 
 return dev_command({
-    summary = "Run the test archive in user, mount and network namespaces, Linux only.",
+    summary = "Emulate the Nix build in user, mount and network namespaces, Linux only. The real, sandboxed build is dev nixbuild.",
     positional = true,
     pass_unknown = true,
     args = { { name = "args", list = true, rest = true, help = "words for cargo nextest" } },

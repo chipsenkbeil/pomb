@@ -392,11 +392,26 @@ Example:
 dev lock serde --precise 1.0.200
 ```
 
+### dev nixbuild
+
+Build the tree with the real derivation recipe in `.dev/nix/pomb.nix`, which
+uses the nixpkgs rev that homelab's `flake.lock` pins, and run its check phase.
+It refuses a host with no `nix`, builds with the Nix sandbox on, and returns
+the exit code of `nix build`. Its ci pipeline, `.ci/nixbuild.lua`, has no
+trigger, so it runs only when you name it with `dev --remote nixbuild`.
+
+Example:
+
+```sh
+dev --remote nixbuild
+```
+
 ### dev nixcheck
 
-Run the test archive in user, mount and network namespaces with only the
-tools the Nix derivation provides on `PATH`, so a missing tool fails before
-release. Linux only. Arguments after `--` go to nextest.
+Emulate the Nix build: run the test archive in user, mount and network
+namespaces with only the tools the Nix derivation provides on `PATH`, so a
+missing tool fails before release. Linux only. Arguments after `--` go to
+nextest. `dev nixbuild` is the real build.
 
 Example:
 
