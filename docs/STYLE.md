@@ -1253,3 +1253,27 @@ db.rename_token(&id, name).context("Failed to rename the token")?;
 // Bad
 db.rename_token(&id, name).map_err(|error| format!("Failed to rename the token: {error}"))?;
 ```
+
+### P26. Mark an inline SVG icon by what it is
+
+A decorative icon, one inside a control that has an `aria-label` or visible
+text, carries `aria-hidden="true"` and `focusable="false"`, plus `width`,
+`height`, `viewBox` and `currentColor` for its fill or stroke. A `class` goes on
+the svg only when a rule in `static/style.css` targets it, such as `ico-kebab`,
+and it never marks decoration. A meaningful icon with no text beside it has
+`role="img"`, an `aria-label` and a `<title>`, and no `aria-hidden`. It may carry
+its own colour, as the `flag` macro in `templates/flag.html` does.
+
+Review
+
+```html
+<!-- Good -->
+<button type="button" aria-label="Color options">
+  <svg class="ico-kebab" width="4" height="16" viewBox="0 0 4 16" fill="currentColor" aria-hidden="true" focusable="false">...</svg>
+</button>
+
+<!-- Bad -->
+<button type="button" aria-label="Color options">
+  <svg width="4" height="16" viewBox="0 0 4 16" aria-hidden="true">...</svg>
+</button>
+```
