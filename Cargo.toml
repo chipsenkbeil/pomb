@@ -38,6 +38,7 @@ disallowed_types = "deny"                  # coding C-X7: clippy.toml type bans
 
 [dependencies]
 ammonia = "4.2.4"
+anyhow = "1"
 askama = { version = "0.12", default-features = false, features = ["humansize", "num-traits", "urlencode"] }
 askama_axum = { version = "0.4", default-features = false }
 axum = "0.7"

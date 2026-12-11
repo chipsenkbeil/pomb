@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{
-    AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, Error, LabelArgs, LinkArgs,
-    LinkKind, LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, resolve, run,
+    AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, LabelArgs, LinkArgs, LinkKind,
+    LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status, report, resolve, run, usage,
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
 use crate::client::Client;
@@ -249,21 +249,21 @@ impl Server {
         }
     }
 
-    async fn run(&self, args: BoardArgs, now: DateTime<Utc>) -> Result<String, Error> {
+    async fn run(&self, args: BoardArgs, now: DateTime<Utc>) -> anyhow::Result<String> {
         let client = Client::new(&self.url, self.token.clone());
         tokio::task::spawn_blocking(move || run(&client, &args, now))
             .await
             .expect("join")
     }
 
-    async fn write(&self, args: BoardArgs) -> Result<String, Error> {
+    async fn write(&self, args: BoardArgs) -> anyhow::Result<String> {
         let client = Client::new(&self.url, self.admin.clone());
         tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
             .await
             .expect("join")
     }
 
-    async fn write_together(&self, all: Vec<BoardArgs>) -> Vec<Result<String, Error>> {
+    async fn write_together(&self, all: Vec<BoardArgs>) -> Vec<anyhow::Result<String>> {
         let barrier = Arc::new(Barrier::new(all.len()));
         let handles: Vec<_> = all
             .into_iter()
@@ -401,9 +401,9 @@ fn short(id: &str) -> &str {
     &id[..8]
 }
 
-fn failure(result: Result<String, Error>) -> (i32, String) {
+fn failure(result: anyhow::Result<String>) -> (i32, String) {
     let error = result.expect_err("an error");
-    (error.exit_code(), error.to_string())
+    (exit_status(&error), error.root_cause().to_string())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -833,6 +833,7 @@ fn board_show_should_refuse_an_id_prefix_that_names_two_cards() {
         resolve(&cards, word)
             .map(|card| card.task.id.clone())
             .unwrap_err()
+            .root_cause()
             .to_string()
     };
     assert_eq!(
@@ -966,7 +967,7 @@ async fn board_cli_should_never_print_the_token_when_the_server_answers_401() {
         .await
         .expect("join")
         .expect_err("401");
-    let text = error.to_string();
+    let text = error.root_cause().to_string();
     assert!(text.starts_with("pomb answered 401: "), "{text}");
     assert_without(wrong, &[&text, &format!("{error:?}")]);
 }
@@ -983,7 +984,7 @@ async fn board_cli_should_never_print_the_token_when_the_server_is_unreachable()
         .await
         .expect("join")
         .expect_err("closed port");
-    let text = error.to_string();
+    let text = error.root_cause().to_string();
     assert!(
         text.starts_with(&format!("request to {url}/api/boards failed: ")),
         "{text}"
@@ -1110,6 +1111,35 @@ async fn board_move_should_print_the_servers_reason_when_it_refuses() {
     let (code, text) = failure(server.write(move_to(short(&ids.docs), "Shipped")).await);
     assert_eq!(code, 1);
     assert!(text.contains("409") && text.contains("WIP"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_request_should_print_its_context_and_cause() {
+    let server = start().await;
+    let ids = server.seed().await;
+    server
+        .db
+        .set_column_wip(&server.shipped, Some(1))
+        .expect("wip");
+    refuse_over_limits(&server.db, &server.board_id);
+    let error = server
+        .write(move_to(short(&ids.docs), "Shipped"))
+        .await
+        .expect_err("refused");
+    let line = report(&error);
+    assert!(line.starts_with("pomb: Failed to move the card"), "{line}");
+    assert!(
+        line.contains("pomb answered 409") && line.contains("WIP"),
+        "{line}"
+    );
+    assert!(!line.contains('\n'), "{line}");
+    assert_without(&server.admin, &[&line, &format!("{error:?}")]);
+}
+
+#[test]
+fn usage_error_should_exit_with_status_two() {
+    let error = usage("unknown size 5".to_string()).context("Failed to read the size");
+    assert_eq!(exit_status(&error), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -33,21 +34,6 @@ const URL_VAR: &str = "POMB_URL";
 /// Environment variable holding the API token.
 const TOKEN_VAR: &str = "POMB_API_TOKEN";
 
-/// Why a request to a running server failed, as a message with the token already redacted.
-#[derive(Debug)]
-pub struct Error(
-    /// The message, with the token already redacted.
-    String,
-);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
 /// A blocking client of a running Pomb server, signed in with an API token.
 pub struct Client {
     /// The agent that holds the timeouts and the TLS setup.
@@ -71,19 +57,19 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] naming the variable that is unset or empty.
-    pub fn from_env() -> Result<Self, Error> {
+    /// Returns an error naming the variable that is unset or empty.
+    pub fn from_env() -> anyhow::Result<Self> {
         Self::from_vars(std::env::var(URL_VAR).ok(), std::env::var(TOKEN_VAR).ok())
     }
 
     /// Builds a client from the values of the two variables, `None` when unset.
-    fn from_vars(url: Option<String>, token: Option<String>) -> Result<Self, Error> {
-        let url = url
-            .filter(|url| !url.is_empty())
-            .ok_or_else(|| Error(format!("{URL_VAR} is not set")))?;
-        let token = token
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| Error(format!("{TOKEN_VAR} is not set")))?;
+    fn from_vars(url: Option<String>, token: Option<String>) -> anyhow::Result<Self> {
+        let Some(url) = url.filter(|url| !url.is_empty()) else {
+            return Err(anyhow::anyhow!("{URL_VAR} is not set"));
+        };
+        let Some(token) = token.filter(|token| !token.is_empty()) else {
+            return Err(anyhow::anyhow!("{TOKEN_VAR} is not set"));
+        };
         Ok(Self::new(&url, token))
     }
 
@@ -113,9 +99,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the server cannot be reached, answers with a status of 400 or
+    /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
-    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.get(url));
         self.read(&url, request.call())
     }
@@ -124,9 +110,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the server cannot be reached, answers with a status of 400 or
+    /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
-    pub fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T, Error> {
+    pub fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.post(url));
         self.read(&url, request.send_json(body))
     }
@@ -135,9 +121,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the server cannot be reached, answers with a status of 400 or
+    /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
-    pub fn patch<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T, Error> {
+    pub fn patch<T: DeserializeOwned>(&self, path: &str, body: &Value) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.patch(url));
         self.read(&url, request.send_json(body))
     }
@@ -147,14 +133,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the server cannot be reached, answers with a status of 400 or
+    /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
     pub fn post_bytes<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, &str)],
         bytes: &[u8],
-    ) -> Result<T, Error> {
+    ) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.post(url));
         let request = request
             .query_pairs(query.iter().copied())
@@ -180,9 +166,10 @@ impl Client {
         &self,
         url: &str,
         outcome: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-    ) -> Result<T, Error> {
-        let mut response =
-            outcome.map_err(|err| self.fail(format!("request to {url} failed: {err}")))?;
+    ) -> anyhow::Result<T> {
+        let mut response = outcome
+            .map_err(|err| self.fail(format!("request to {url} failed: {err}")))
+            .context("Failed to send the request")?;
         let status = response.status().as_u16();
         if status >= FIRST_ERROR_STATUS {
             let body = response.body_mut().read_to_string().unwrap_or_default();
@@ -200,9 +187,9 @@ impl Client {
             })
     }
 
-    /// Wraps `text` in an [`Error`] with the token replaced.
-    fn fail(&self, text: String) -> Error {
-        Error(text.replace(&self.token, REDACTED))
+    /// Wraps `text` in an error with the token replaced.
+    fn fail(&self, text: String) -> anyhow::Error {
+        anyhow::anyhow!(text.replace(&self.token, REDACTED))
     }
 }
 

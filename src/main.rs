@@ -61,6 +61,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context;
 use auth::{AuthChoice, AuthMode, SignIn};
 use board_cli::BoardArgs;
 use clap::parser::ValueSource;
@@ -402,7 +403,7 @@ fn run_archive(top_level_path: Option<PathBuf>, args: ArchiveArgs) {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     let matches = Args::command().get_matches();
     let public_url_source = PublicUrlSource::of(&matches);
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
@@ -417,10 +418,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Catch SIGTERM and SIGINT first, before the database opens, so a stop during startup still
     // closes the file cleanly.
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = tokio::runtime::Runtime::new().context("Failed to start the async runtime")?;
     let signals = {
         let _context = runtime.enter();
-        ShutdownSignals::install()?
+        ShutdownSignals::install().context("Failed to listen for stop signals")?
     };
     let database_path = args.database_path.unwrap_or_else(default_database_path);
     let public_url = match normalize_public_url(args.public_url.as_deref()) {
@@ -513,7 +514,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trust_proxy: args.trust_proxy,
     };
     let store = db.close_watch();
-    runtime.block_on(serve(listener, &database_path, db, config, signals))?;
+    runtime
+        .block_on(serve(listener, &database_path, db, config, signals))
+        .context("Failed to serve requests")?;
 
     // Blocking tasks keep their `Db` clones until they finish, so give them the drain bound, then
     // check that redb closed the file before claiming a clean stop
@@ -556,7 +559,7 @@ async fn serve(
     db: Db,
     config: ServeConfig,
     mut signals: ShutdownSignals,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> anyhow::Result<()> {
     let bootstrap_token = config.bootstrap_token;
     if bootstrap_token.is_some() {
         println!(
@@ -566,7 +569,11 @@ async fn serve(
     }
     let mode = config.sign_in.mode();
     if let SignIn::Passkey(relying_party) = &config.sign_in
-        && db.passkey_count()? == 0
+        && db
+            .passkey_count()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+            .context("Failed to count the passkeys")?
+            == 0
     {
         relying_party.announce_setup_code();
     }
@@ -585,7 +592,9 @@ async fn serve(
     let app = routes::router(state.with_public_url(config.public_url));
     println!(
         "pomb listening on http://{} with {mode} in {} mode (database: {})",
-        listener.local_addr()?,
+        listener
+            .local_addr()
+            .context("Failed to read the listening address")?,
         config.mode,
         database_path.display()
     );
@@ -609,7 +618,7 @@ async fn serve(
         }
     });
     tokio::select! {
-        result = server.into_future() => result?,
+        result = server.into_future() => result.context("Failed to run the server")?,
         message = async {
             let _ = stop_count.wait_for(|count| *count >= 1).await;
             tokio::select! {
