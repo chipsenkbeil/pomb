@@ -15157,6 +15157,34 @@ async fn a_work_token_should_get_403_naming_epics_manage_on_close_and_reopen_but
     assert_eq!(detail["closed"], false);
 }
 
+#[tokio::test]
+async fn browser_token_as_lead_role_should_close_an_epic() {
+    let (_dir, fx) = fixture();
+
+    // Find the lead standard role the token acts as
+    let (epic, _) = epic_with_children(&fx, 0).await;
+    let role = fx
+        .db
+        .ensure_standard_roles(fx.user_id.as_str(), &[])
+        .expect("ensure")
+        .expect("no board to recheck")
+        .roles
+        .into_iter()
+        .find(|role| role.name == "lead")
+        .expect("lead role");
+
+    // Mint a token as that role in the browser
+    let (status, token) = mint(&fx, json!({"name": "as-lead", "role_id": role.id})).await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let raw = raw_of(&token);
+
+    // Close the epic with it and read the stored row
+    let (status, detail) = post_epic(&fx, As::Bearer(&raw), &epic, "close").await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["closed"], true);
+    assert_eq!(stored(&fx, &epic)["closed"], true);
+}
+
 async fn move_as(fx: &Fixture, who: As<'_>, task: &str, column: &str) -> (StatusCode, Value) {
     let uri = format!("/api/tasks/{task}/move");
     let body = json!({"column_id": column, "position": 0});

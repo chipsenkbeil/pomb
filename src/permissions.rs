@@ -343,6 +343,7 @@ pub const STANDARD_ROLES: &[StandardRole] = &[
             Permission::SeatsManage,
             Permission::SeatsTake,
             Permission::CommentsDecideLocked,
+            Permission::EpicsManage,
         ],
     },
 ];
@@ -658,6 +659,16 @@ mod tests {
     }
 
     #[test]
+    fn lead_role_should_hold_epics_manage() {
+        let lead = STANDARD_ROLES
+            .iter()
+            .find(|role| role.key == StandardKey::Lead)
+            .expect("lead")
+            .permissions();
+        assert!(lead.contains(&Permission::EpicsManage));
+    }
+
+    #[test]
     fn lead_role_should_hold_every_standard_role_permission() {
         let lead = STANDARD_ROLES
             .iter()
@@ -724,6 +735,7 @@ mod tests {
                 "seats.manage",
                 "seats.take",
                 "comments.decide_locked",
+                "epics.manage",
             ],
         ];
         assert_eq!(STANDARD_ROLES.len(), listed.len());

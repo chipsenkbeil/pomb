@@ -1293,6 +1293,7 @@ async fn child_of_an_upgraded_lead_role_should_hold_links_delete() {
     let mut held = lead.permissions.clone();
     held.remove(&Permission::LinksDelete);
     held.remove(&Permission::CommentsDecideLocked);
+    held.remove(&Permission::EpicsManage);
     fx.db
         .update_agent_role(fx.alice.as_str(), &lead.id, None, Some(held))
         .expect("update");
@@ -3075,7 +3076,6 @@ async fn lead_role_token_should_run_the_cards_and_be_refused_the_board_structure
             format!("/api/boards/{board}/save-as-template"),
             "templates.save",
         ),
-        ("POST", format!("/api/tasks/{task}/close"), "epics.manage"),
     ];
     for (method, uri, permission) in refused {
         let reply = call_as(method, uri.clone(), Some(json!({}))).await;
@@ -3091,23 +3091,29 @@ async fn lead_role_token_should_run_the_cards_and_be_refused_the_board_structure
             reply.body
         );
     }
-    let reply = call_as(
-        "PATCH",
-        format!("/api/tasks/{task}"),
-        Some(json!({"kind": "task"})),
-    )
-    .await;
-    assert_eq!(
-        (reply.status, reply.code.as_deref()),
-        (StatusCode::FORBIDDEN, Some("permission_denied")),
-        "{}",
-        reply.body
-    );
-    assert!(
-        reply.body.to_string().contains("epics.manage"),
-        "{}",
-        reply.body
-    );
+    let epic_steps = [
+        (
+            "PATCH",
+            format!("/api/tasks/{task}"),
+            json!({"kind": "epic"}),
+        ),
+        ("POST", format!("/api/tasks/{task}/close"), json!({})),
+        ("POST", format!("/api/tasks/{task}/reopen"), json!({})),
+        (
+            "PATCH",
+            format!("/api/tasks/{task}"),
+            json!({"kind": "task"}),
+        ),
+    ];
+    for (method, uri, body) in epic_steps {
+        let reply = call_as(method, uri.clone(), Some(body)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "{method} {uri}: {}",
+            reply.body
+        );
+    }
 }
 
 fn lead_set_issuer(fx: &Fixture) -> String {

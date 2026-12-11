@@ -1325,7 +1325,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 128;
+pub const SCHEMA_VERSION: u64 = 129;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1459,6 +1459,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "653d861b1567a5cfc57148e5f7f68e21b2252729660ae0ee815267b48544ad68",
     "74d0c6fef35d4f0898d0c2661659f05b51ab9c5532d74500cfe439d761415c60",
     "12e08aa82ce7d926c63f395df55501312f95d8c39e51bee370686639d40469cf",
+    "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
 ];
 
@@ -1704,6 +1705,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 120) {
         txn_recount_usage(txn).context("Failed to count the dashboards")?;
     }
+    if from.is_none_or(|version| version < 129) {
+        grant_lead_role_epics_manage(txn)?;
+    }
     Ok(())
 }
 
@@ -1819,7 +1823,42 @@ fn grant_lead_role_links_delete(txn: &WriteTransaction) -> DbResult<()> {
         .filter(|standard| standard.key == StandardKey::Lead)
         .flat_map(|standard| standard.permissions())
         .map(Permission::name)
-        .filter(|name| *name != added && *name != Permission::CommentsDecideLocked.name())
+        .filter(|name| {
+            *name != added
+                && *name != Permission::CommentsDecideLocked.name()
+                && *name != Permission::EpicsManage.name()
+        })
+        .collect();
+    rewrite_rows(txn, AGENT_ROLES, |_, role| {
+        if role.get("standard") != Some(&lead_key) {
+            return false;
+        }
+        let Some(held) = role
+            .get_mut("permissions")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return false;
+        };
+        let names: BTreeSet<&str> = held.iter().filter_map(serde_json::Value::as_str).collect();
+        if names != old || names.len() != held.len() {
+            return false;
+        }
+        held.push(serde_json::Value::from(added));
+        true
+    })
+}
+
+/// Adds `epics.manage` to each stored role whose standard key is lead and whose permissions are
+/// exactly the lead standard role without it, and leaves any other role as the owner set it.
+fn grant_lead_role_epics_manage(txn: &WriteTransaction) -> DbResult<()> {
+    let added = Permission::EpicsManage.name();
+    let lead_key = serde_json::json!(StandardKey::Lead);
+    let old: BTreeSet<&str> = STANDARD_ROLES
+        .iter()
+        .filter(|standard| standard.key == StandardKey::Lead)
+        .flat_map(|standard| standard.permissions())
+        .map(Permission::name)
+        .filter(|name| *name != added)
         .collect();
     rewrite_rows(txn, AGENT_ROLES, |_, role| {
         if role.get("standard") != Some(&lead_key) {
@@ -1852,7 +1891,7 @@ fn grant_lead_decide_locked(txn: &WriteTransaction) -> DbResult<()> {
         .filter(|standard| standard.key == StandardKey::Lead)
         .flat_map(|standard| standard.permissions())
         .map(Permission::name)
-        .filter(|name| *name != added)
+        .filter(|name| *name != added && *name != Permission::EpicsManage.name())
         .collect();
 
     // Grant it to each lead role that still holds exactly that set
@@ -17633,6 +17672,7 @@ mod schema_version_tests {
                             | Permission::SeatsTake
                             | Permission::LinksDelete
                             | Permission::CommentsDecideLocked
+                            | Permission::EpicsManage
                             | Permission::NotificationsRead
                             | Permission::RolesRead
                     )
@@ -17673,6 +17713,7 @@ mod schema_version_tests {
         let mut untouched_held = role(&untouched).permissions;
         untouched_held.remove(&Permission::LinksDelete);
         untouched_held.remove(&Permission::CommentsDecideLocked);
+        untouched_held.remove(&Permission::EpicsManage);
         assert_eq!(untouched_held, widened);
         assert_eq!(role(&owned).permissions, split_edited);
         assert_eq!(role(&other).permissions, split_other);
@@ -17947,6 +17988,7 @@ mod schema_version_tests {
             let mut held = lead_role_permissions();
             held.remove(&Permission::LinksDelete);
             held.remove(&Permission::CommentsDecideLocked);
+            held.remove(&Permission::EpicsManage);
             edit(&mut held);
             db.update_agent_role(account.as_str(), &role.id, None, Some(held))
                 .expect("update");
@@ -18000,6 +18042,66 @@ mod schema_version_tests {
         assert_eq!(stripped, rows_of(&path, AGENT_ROLES));
     }
 
+    /// A version-128 file whose owner's lead role holds the lead standard role without
+    /// `epics.manage`, after `edit` changes it, plus its path and the role's id.
+    fn version_128_file_with_lead_role(
+        edit: impl FnOnce(&mut BTreeSet<Permission>),
+    ) -> (tempfile::TempDir, String, String) {
+        let (dir, path) = temp_path();
+        let role = {
+            let db = Db::connect(&path).expect("connect");
+            let account = db.create_user("owner").expect("account");
+            let role = db
+                .list_agent_roles(account.as_str())
+                .expect("roles")
+                .into_iter()
+                .find(|role| role.name == "lead")
+                .expect("lead");
+            let mut held = lead_role_permissions();
+            held.remove(&Permission::EpicsManage);
+            edit(&mut held);
+            db.update_agent_role(account.as_str(), &role.id, None, Some(held))
+                .expect("update");
+            role.id
+        };
+        stamp(&path, 128);
+        (dir, path, role)
+    }
+
+    #[test]
+    fn open_should_give_a_lead_role_row_epics_manage() {
+        let (_dir, path, role) = version_128_file_with_lead_role(|_| {});
+        assert!(!holds_named(&path, AGENT_ROLES, &role, "epics.manage"));
+
+        drop(Db::connect(&path).expect("open version 128"));
+        assert!(holds_named(&path, AGENT_ROLES, &role, "epics.manage"));
+    }
+
+    #[test]
+    fn open_should_keep_an_edited_lead_role_without_epics_manage() {
+        let (_dir, path, role) = version_128_file_with_lead_role(|held| {
+            held.remove(&Permission::TasksBin);
+        });
+        let before = rows_of(&path, AGENT_ROLES);
+
+        drop(Db::connect(&path).expect("open version 128"));
+        assert_eq!(before, rows_of(&path, AGENT_ROLES));
+        assert!(!holds_named(&path, AGENT_ROLES, &role, "epics.manage"));
+    }
+
+    #[test]
+    fn open_should_give_a_version_98_lead_role_row_every_later_permission() {
+        let (_dir, path, role) = version_98_file_with_lead_role(|_| {});
+        for name in ["links.delete", "comments.decide_locked", "epics.manage"] {
+            assert!(!holds_named(&path, AGENT_ROLES, &role, name), "{name}");
+        }
+
+        drop(Db::connect(&path).expect("open version 98"));
+        for name in ["links.delete", "comments.decide_locked", "epics.manage"] {
+            assert!(holds_named(&path, AGENT_ROLES, &role, name), "{name}");
+        }
+    }
+
     /// A version-105 file whose owner's lead role holds the lead standard role without
     /// `comments.decide_locked`, after `edit` changes it, with a token issued as that role, plus
     /// its path, the role's id and the token's id.
@@ -18018,6 +18120,7 @@ mod schema_version_tests {
                 .expect("lead");
             let mut held = lead_role_permissions();
             held.remove(&Permission::CommentsDecideLocked);
+            held.remove(&Permission::EpicsManage);
             edit(&mut held);
             db.update_agent_role(account.as_str(), &role.id, None, Some(held))
                 .expect("update");
@@ -18117,7 +18220,10 @@ mod schema_version_tests {
         // Strip the permission from the stored rows and stamp the file back to version 105
         let strip = |object: &mut serde_json::Map<String, serde_json::Value>| {
             let held = object["permissions"].as_array_mut().expect("permissions");
-            held.retain(|name| name != Permission::CommentsDecideLocked.name());
+            held.retain(|name| {
+                name != Permission::CommentsDecideLocked.name()
+                    && name != Permission::EpicsManage.name()
+            });
         };
         edit_raw(&path, AGENT_ROLES, &role, strip);
         edit_raw(&path, SUSPENDED_TOKENS, &token, strip);
@@ -18504,6 +18610,7 @@ mod schema_version_tests {
                 let mut held = role(id).permissions;
                 held.remove(&Permission::LinksDelete);
                 held.remove(&Permission::CommentsDecideLocked);
+                held.remove(&Permission::EpicsManage);
                 assert_eq!(held, upgraded, "{name}");
             }
             assert_eq!(role(&roles.edited).permissions, edited);
