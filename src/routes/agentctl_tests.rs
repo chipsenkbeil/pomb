@@ -7,13 +7,16 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
-use super::server::passkey_mode;
+use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, drop_seeded_roles, held_disk,
     make_epic, make_plain, named_standard_role, refuse_over_limits, store_claim,
 };
-use super::{ApiDoc, DeviceApproveForm, ErrorCode, child_refusal, device_grant, router};
-use crate::auth::{hash_device_code, new_api_token_record, normalize_user_code};
+use super::{
+    ApiDoc, Conversion, DeviceApproveForm, ErrorCode, KindChange, UpdateFieldInput, child_refusal,
+    device_grant, plan_field_update, router,
+};
+use crate::auth::{ROUTE_PERMISSIONS, hash_device_code, new_api_token_record, normalize_user_code};
 use crate::db::{
     BootstrapToken, ChildTokenRefusal, Db, FencedWrite, LinkAddOutcome, MAX_API_TOKENS_PER_ACCOUNT,
     NewComment,
@@ -23,7 +26,7 @@ use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
     DeviceAuthRow, DeviceAuthStatus, DeviceGrantRow, FieldDefRow, FieldKind, FieldOwner,
     HistoryKind, Hours, LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR,
-    TimeEntryRow, TimerMode,
+    TaskComment, TaskRow, TimeEntryRow, TimerMode,
 };
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -65,7 +68,7 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
         app: router(
             AppState::new(db.clone(), None, passkey_mode())
                 .with_disk(held_disk(&db))
-                .with_limits(super::server::unthrottled_limits()),
+                .with_limits(unthrottled_limits()),
         ),
         db,
         user_id,
@@ -1035,7 +1038,7 @@ fn stored_rows_without_new_fields_should_still_deserialize() {
         "created_at": "2026-09-01T10:00:00Z", "completed_at": null,
         "total_minutes": 0,
     });
-    let task: crate::models::TaskRow = serde_json::from_value(row).expect("old row");
+    let task: TaskRow = serde_json::from_value(row).expect("old row");
     assert_eq!(task.updated_at, None);
     assert_eq!(task.last_updated(), "2026-09-01T10:00:00Z");
     assert_eq!(task.metadata, None);
@@ -3431,7 +3434,7 @@ fn stored_rows_without_claims_or_fields_should_still_deserialize() {
         "created_at": "2026-09-01T10:00:00Z", "completed_at": null,
         "total_minutes": 0,
     });
-    let task: crate::models::TaskRow = serde_json::from_value(row).expect("old row");
+    let task: TaskRow = serde_json::from_value(row).expect("old row");
     assert!(task.fields.is_empty());
     assert!(task.claim.is_none());
     assert_eq!(task.claim_fence, 0);
@@ -3970,14 +3973,14 @@ async fn device_pairing_should_report_denied_expired_and_unknown_codes() {
 
     let now = chrono::Utc::now().timestamp();
     let expired_code = "expired-device-code";
-    let row = crate::models::DeviceAuthRow {
-        device_code_hash: crate::auth::hash_device_code(expired_code),
+    let row = DeviceAuthRow {
+        device_code_hash: hash_device_code(expired_code),
         user_code: "BCDFGHJK".into(),
         client_name: "old".into(),
         scope: AuthScope::Read,
         permissions: AuthScope::Read.permissions(),
         boards: BoardAccess::All,
-        status: crate::models::DeviceAuthStatus::Pending,
+        status: DeviceAuthStatus::Pending,
         created_at: now - 700,
         expires_at: now - 100,
         last_poll_at: None,
@@ -4068,14 +4071,14 @@ async fn a_bearer_token_should_not_approve_a_device() {
 async fn device_pairing_should_limit_pending_requests_wrong_codes_and_clean_up() {
     let (_dir, fx) = fixture();
     let now = chrono::Utc::now().timestamp();
-    let stale = crate::models::DeviceAuthRow {
-        device_code_hash: crate::auth::hash_device_code("stale"),
+    let stale = DeviceAuthRow {
+        device_code_hash: hash_device_code("stale"),
         user_code: "ZZZZZZZZ".into(),
         client_name: "stale".into(),
         scope: AuthScope::Read,
         permissions: AuthScope::Read.permissions(),
         boards: BoardAccess::All,
-        status: crate::models::DeviceAuthStatus::Pending,
+        status: DeviceAuthStatus::Pending,
         created_at: now - 3 * 86_400,
         expires_at: now - 2 * 86_400,
         last_poll_at: None,
@@ -4361,7 +4364,7 @@ async fn comments_should_record_how_they_were_written_and_their_kind() {
 fn stored_comments_without_kinds_should_read_as_user_comments() {
     let old =
         json!({"id": "c", "author": "audit", "body": "hi", "created_at": "2026-09-01T10:00:00Z"});
-    let comment: crate::models::TaskComment = serde_json::from_value(old).expect("old comment");
+    let comment: TaskComment = serde_json::from_value(old).expect("old comment");
     assert_eq!(comment.actor_kind, ActorKind::User);
     assert_eq!(comment.token_name, None);
     assert_eq!(comment.kind, None);
@@ -5861,7 +5864,7 @@ async fn a_lead_token_should_edit_columns_and_swimlanes_on_a_board_it_did_not_cr
 async fn a_work_token_should_be_refused_every_route_that_needs_a_delete_permission() {
     let (_dir, fx) = fixture();
     let work = token_with(&fx, "worker", AuthScope::Work);
-    let denied: Vec<_> = crate::auth::ROUTE_PERMISSIONS
+    let denied: Vec<_> = ROUTE_PERMISSIONS
         .iter()
         .filter(|(_, _, permission)| permission.name().ends_with(".delete"))
         .collect();
@@ -6017,10 +6020,7 @@ async fn start_device_with(
 fn stored_device_row(fx: &Fixture, started: &Value) -> Option<DeviceAuthRow> {
     started["user_code"].as_str().map(|code| {
         fx.db
-            .pending_device_auth(
-                &crate::auth::normalize_user_code(code),
-                chrono::Utc::now().timestamp(),
-            )
+            .pending_device_auth(&normalize_user_code(code), chrono::Utc::now().timestamp())
             .expect("read")
             .expect("row")
     })
@@ -7707,7 +7707,7 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
             passkey_mode(),
         )
         .with_disk(held_disk(&fx.db))
-        .with_limits(super::server::unthrottled_limits()),
+        .with_limits(unthrottled_limits()),
     );
     let response = bootstrap_app
         .oneshot(
@@ -9004,13 +9004,13 @@ fn planning_a_conversion_should_refuse_a_field_that_is_no_longer_multiline() {
         position: 0,
         created_at: String::new(),
     };
-    let input: super::UpdateFieldInput = serde_json::from_value(json!({
+    let input: UpdateFieldInput = serde_json::from_value(json!({
         "kind": "table",
         "columns": [{"key": "name", "label": "N", "kind": "text"}],
     }))
     .expect("input");
-    let change = super::KindChange::Convert(super::Conversion::Table);
-    let error = super::plan_field_update(&stored, &input, None, change, &mut [])
+    let change = KindChange::Convert(Conversion::Table);
+    let error = plan_field_update(&stored, &input, None, change, &mut [])
         .expect_err("a table cannot convert again");
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(error.message, "field \"checks\": is no longer multiline");

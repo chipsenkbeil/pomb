@@ -22,15 +22,15 @@ use super::{RouteClass, router};
 use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
 use crate::db::{
-    AccountDb, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd, FencedWrite,
-    FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
-    NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
+    AccountDb, AttachmentFiles, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd,
+    FencedWrite, FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment,
+    NewInbound, NewWebhook, NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, ExportTemplate,
-    FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode, LinkKind,
-    PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
+    AccountId, Actor, ActorKind, AuthScope, BIN_PERMANENT_DELETE_KEY, CommentQuestion, DiskLimits,
+    ExportTemplate, FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode,
+    LinkKind, PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
     SubtaskTemplate, TaskClaim, TaskKind, WebhookEvent, WidgetData,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
@@ -1306,7 +1306,7 @@ pub(crate) fn seed(
     assert!(db.delete_task(&binned, Actor::SYSTEM).expect("delete"));
     let mut allow = serde_json::Map::new();
     allow.insert(
-        crate::models::BIN_PERMANENT_DELETE_KEY.to_string(),
+        BIN_PERMANENT_DELETE_KEY.to_string(),
         serde_json::Value::Bool(true),
     );
     assert!(db.set_board_config(&board, &allow).expect("config"));
@@ -1572,7 +1572,7 @@ pub(crate) fn open(seeded: &Seeded) -> Accounts {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("access.redb");
     std::fs::copy(&seeded.path, &path).expect("copy the seeded file");
-    crate::db::AttachmentFiles::copy_beside(&seeded.path, &path);
+    AttachmentFiles::copy_beside(&seeded.path, &path);
     let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
     let state = AppState::new(db.clone(), None, passkey_mode())
         .with_disk(held_disk(&db))

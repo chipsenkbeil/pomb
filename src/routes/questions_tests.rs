@@ -4,12 +4,12 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
     store_claim,
 };
+use super::{question_age, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::{ColumnKind, Db, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite};
@@ -2657,7 +2657,7 @@ fn question_age_should_word_each_bucket_at_its_boundaries() {
         (86400, "1d ago"),
     ];
     for (seconds, words) in cases {
-        assert_eq!(super::question_age(seconds), words, "{seconds}");
+        assert_eq!(question_age(seconds), words, "{seconds}");
     }
 }
 

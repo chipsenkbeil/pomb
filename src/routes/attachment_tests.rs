@@ -4,9 +4,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::held_disk;
+use super::{is_slow, router};
 use crate::auth::new_api_token_record;
 use crate::db::{AccountSlot, Db};
 use crate::models::{AccountId, AuthScope, HistoryKind, TaskAttachment};
@@ -1290,10 +1290,7 @@ async fn replace_attachment_file_should_refuse_bytes_another_attachment_holds() 
 #[test]
 fn replace_attachment_file_should_get_the_slow_request_timeout() {
     let uri = "/api/tasks/t/attachments/a/file";
-    assert!(super::is_slow(&Method::PUT, uri));
-    assert!(!super::is_slow(&Method::GET, uri));
-    assert!(!super::is_slow(
-        &Method::PUT,
-        "/api/tasks/t/attachments/a/cover"
-    ));
+    assert!(is_slow(&Method::PUT, uri));
+    assert!(!is_slow(&Method::GET, uri));
+    assert!(!is_slow(&Method::PUT, "/api/tasks/t/attachments/a/cover"));
 }

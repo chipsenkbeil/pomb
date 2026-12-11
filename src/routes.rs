@@ -68,35 +68,38 @@ use crate::archive::{
 };
 use crate::auth::{self, AuthMode, AuthUser, CredentialKind, SignIn, TokenGrant};
 use crate::backup::{BackupFile, RunError};
+use crate::csrf::refuse_cross_origin_writes;
 use crate::db::{
     AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary, Addressee,
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
     BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
-    ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch, CommentWrite,
-    Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval, DevicePoll,
-    DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch, ColumnWatch,
+    CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval,
+    DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
     ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
-    GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb, LabelAdd,
-    LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
-    LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
-    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
-    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
-    NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
-    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
-    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
-    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
-    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
-    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UmbrellaChange, UmbrellaPart,
-    UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered,
-    WipCheck, WipHeld, WipRefused, carry_fields, clean_labels, first_unarchived_lane_id,
-    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
-    release_for_owner, round_estimate,
+    GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb,
+    LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename, LargestUse, LinkAddOutcome,
+    LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
+    MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
+    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NumberingExhausted, OpenQuestion,
+    OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor,
+    PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove,
+    QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome,
+    Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing,
+    SessionRefused, SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
+    SwimlanePatch, SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome,
+    TokenEdit, TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange, UmbrellaPart, UmbrellaRef,
+    WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck,
+    WipHeld, WipRefused, board_delete_refusal, carry_fields, clean_labels,
+    first_unarchived_lane_id, labels_event, local_day, merge_metadata, push_change_event,
+    push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
+use crate::egress::count_egress;
 use crate::labels::{self, LabelSettings};
 use crate::layouts::{Category, YOUR_BOARDS, category_of};
-use crate::limit::{ClientIp, Refusal, rate_limited_response};
+use crate::limit::{ClientIp, Refusal, ip_limits, rate_limited_response};
 use crate::models::*;
 use crate::passkey::{
     CEREMONY_TTL_SECONDS, CeremoniesFull, Enrollment, MAX_SETUP_CODE_GUESSES, PasskeyError,
@@ -107,7 +110,7 @@ use crate::rules::{self, ColumnRules, EntryRule, LabelMove};
 use crate::webhook::{HostCheck, ProbeError};
 use crate::{AppState, image, markdown, search, webhook};
 
-/// Build the full router. The auth middleware layer is added *before*
+/// Builds the full router. The auth middleware layer is added *before*
 /// `/login` and `/setup` are registered, so those two stay public.
 pub fn router(state: AppState) -> Router {
     let router = Router::new()
@@ -725,14 +728,11 @@ pub fn router(state: AppState) -> Router {
             refuse_public_writes_when_full,
         ))
         .fallback(api_error::route_not_found)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::limit::ip_limits,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), ip_limits))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            crate::csrf::refuse_cross_origin_writes,
+            refuse_cross_origin_writes,
         ))
         .layer(middleware::from_fn(time_limit))
         .layer(middleware::from_fn(api_error::json_errors))
@@ -746,10 +746,7 @@ pub fn router(state: AppState) -> Router {
                     .and(Compressible),
             ),
         )
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::egress::count_egress,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), count_egress))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers,
@@ -2367,7 +2364,7 @@ fn found<T>(
         .ok_or_else(|| AppError::not_found(message))
 }
 
-/// Parse a request body as JSON or as a form, based on Content-Type.
+/// Parses a request body as JSON or as a form, based on Content-Type.
 async fn parse_body<T: DeserializeOwned>(headers: &HeaderMap, body: Bytes) -> Result<T, AppError> {
     let content_type = headers
         .get(CONTENT_TYPE)
@@ -5569,7 +5566,7 @@ impl From<&ColorRow> for ColorView {
         Self {
             id: color.id.clone(),
             value: color.value.clone(),
-            standard_name: crate::models::STANDARD_COLORS
+            standard_name: STANDARD_COLORS
                 .iter()
                 .find(|(v, _, _, _, _)| *v == color.value)
                 .map(|(_, _, _, _, label)| label.to_string())
@@ -10391,7 +10388,7 @@ async fn create_task(
             user.actor(),
         )
         .map_err(|err| match err.to_string().as_str() {
-            crate::db::UNKNOWN_COLOR => AppError::bad_request(crate::db::UNKNOWN_COLOR),
+            UNKNOWN_COLOR => AppError::bad_request(UNKNOWN_COLOR),
             _ => AppError::from(err),
         })?
         .map_err(AppError::bad_request)?;
@@ -14984,7 +14981,7 @@ fn subtask_members_event(
     (HistoryKind::SubtaskMembersUpdated, detail)
 }
 
-/// Validate a subtask's requested due date against the task's board (a bare
+/// Validates a subtask's requested due date against the task's board (a bare
 /// date takes the board's Due date time). Outer `None` leaves it unchanged.
 fn resolve_subtask_due(
     db: &AccountDb,
@@ -18819,7 +18816,7 @@ async fn list_members(
     Ok(Json(member_details(&settings, users)))
 }
 
-/// Render one task's card fragment (used by htmx refreshes).
+/// Renders one task's card fragment (used by htmx refreshes).
 async fn task_card(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
@@ -18882,7 +18879,7 @@ async fn task_link_page(account: AccountDb, Path(id): Path<String>) -> Result<Re
     )))
 }
 
-/// Render the task-detail modal: editable fields, timer, time entries.
+/// Renders the task-detail modal: editable fields, timer, time entries.
 async fn task_modal(
     State(state): State<AppState>,
     account: AccountDb,
@@ -20563,7 +20560,7 @@ async fn create_manual_time(
     Ok(Json(IdMinutesResult { id, minutes }))
 }
 
-/// Parse a manual date + from/to range into a start DateTime and its length
+/// Parses a manual date + from/to range into a start DateTime and its length
 /// in seconds.
 /// Times are interpreted in the server's local timezone. Seconds are
 /// optional (the edit dialog's time inputs carry step="1").
@@ -20832,7 +20829,7 @@ async fn update_column(
         serde_json::from_str::<serde_json::Value>(config_json)
             .map_err(|_| AppError::bad_request("config_json must be valid JSON"))?;
     }
-    let patch = crate::db::ColumnPatch {
+    let patch = ColumnPatch {
         name,
         wip_limit: input.wip_limit,
         is_done: input.is_done,
@@ -25124,7 +25121,7 @@ async fn delete_board_api(
         let msg = e.to_string();
         if msg.contains("not found") {
             AppError::not_found(msg)
-        } else if msg == crate::db::LAST_BOARD || msg == crate::db::LAST_ACTIVE_BOARD {
+        } else if msg == LAST_BOARD || msg == LAST_ACTIVE_BOARD {
             AppError::bad_request(msg)
         } else {
             AppError::from(e)
@@ -26796,7 +26793,7 @@ async fn board_delete_page(
         })
         .map_err(AppError::from)?;
     let boards = account.list_boards().map_err(AppError::from)?;
-    let delete_refusal = crate::db::board_delete_refusal(&boards, &board.id);
+    let delete_refusal = board_delete_refusal(&boards, &board.id);
     let chrome = shell_chrome(&state, &account, &user.username)?;
     Ok(BoardDeleteTemplate {
         board_id: board.id,
@@ -35850,27 +35847,28 @@ mod tests {
     use super::SubtaskDisplay::{All, Hide, NextUnfinished, Unfinished};
     use super::docs::SKILL_VERSION;
     use super::local_time::{LocalTime, Shape};
-    use super::server::passkey_mode;
+    use super::server::{passkey_mode, unthrottled_limits};
     use super::test_support::{
         TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES, held_disk,
     };
     use super::{
         ApiDoc, AvatarView, BandView, BoardDeleteTemplate, BoardLayout, BoardTemplate, Build,
         COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead, CommentReaction,
-        CreatedWebhookView, EstimateUnit, HistoryText, MAX_COMMIT_URL_TEMPLATE_CHARS,
-        MIN_SESSION_SECS, ShellChrome, SubtaskDisplay, TaskCardDisplay, TimerSession,
-        UpdateColumnInput, UpdateTaskInput, WebhookView, build_board_export_data, build_ical_feed,
-        csv_field, done_drop_position, done_group_label, due_time_on, entry_badge,
-        estimate_hours_to_size, folds_done_subtasks, format_added, format_due,
-        format_entry_duration, format_estimate_hours, format_pomodori, format_relative_day,
-        format_time_kf, format_timeline, generate_feed_token, history_csv, ical_escape, ical_fold,
-        is_overdue, log_timer_session, needs_lane_label_column, normalize_due_input,
-        normalize_due_input_at, normalize_due_input_in, normalize_estimate_hours,
-        parse_manual_range, place_overdue_strips, reaction_pills, router, static_response,
-        subtasks_on_face, timer_status_view, version_info,
+        CreatedWebhookView, EstimateUnit, HistoryEventView, HistoryText,
+        MAX_COMMIT_URL_TEMPLATE_CHARS, MIN_SESSION_SECS, ShellChrome, SubtaskDisplay,
+        TaskCardDisplay, TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView,
+        build_board_export_data, build_ical_feed, csv_field, done_drop_position, done_group_label,
+        due_time_on, entry_badge, estimate_hours_to_size, folds_done_subtasks, format_added,
+        format_due, format_entry_duration, format_estimate_hours, format_pomodori,
+        format_relative_day, format_time_kf, format_timeline, generate_feed_token, history_csv,
+        ical_escape, ical_fold, is_overdue, log_timer_session, needs_lane_label_column,
+        normalize_due_input, normalize_due_input_at, normalize_due_input_in,
+        normalize_estimate_hours, parse_manual_range, place_overdue_strips, reaction_pills, router,
+        skips_compression, static_response, subtasks_on_face, timer_status_view, version_info,
     };
     use crate::auth::is_event_wait;
-    use crate::db::{BootstrapToken, Db, NewTimeEntry, SwimlanePatch};
+    use crate::csrf::REFUSED_BODY;
+    use crate::db::{BootstrapToken, Db, LAST_ACTIVE_BOARD, NewTimeEntry, SwimlanePatch, day_in};
     use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS};
     use crate::models::{
         AccountId, AccountRole, AccountStatus, ActiveTimer, Actor, ActorKind, ApiTokenRecord,
@@ -35878,8 +35876,9 @@ mod tests {
         EntryKind, FeedTask, FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit,
         MAX_BOARD_FEEDS, MAX_FIELD_KEY_LEN, MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule,
         RepeatWeekday, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow,
-        TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart,
+        TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart, default_due_time,
     };
+    use crate::permissions::Permission;
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
 
     const SECONDS_PER_MINUTE: i64 = 60;
@@ -36118,12 +36117,9 @@ mod tests {
             .render()
             .expect("render delete page")
         };
-        let last = render(Some(crate::db::LAST_ACTIVE_BOARD));
+        let last = render(Some(LAST_ACTIVE_BOARD));
         assert!(
-            last.contains(&format!(
-                "data-last-board=\"{}\"",
-                crate::db::LAST_ACTIVE_BOARD
-            )),
+            last.contains(&format!("data-last-board=\"{}\"", LAST_ACTIVE_BOARD)),
             "last board flagged with the refusal"
         );
         assert!(
@@ -36195,15 +36191,14 @@ mod tests {
     async fn version_endpoint_should_report_the_build_the_footer_shows() {
         let build = Build::current();
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("build-test.redb")
                 .to_str()
                 .expect("utf8 path"),
         )
         .expect("connect");
-        let state =
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db));
+        let state = AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db));
         let info = version_info(axum::extract::State(state)).await.0;
         assert_eq!(info.version, build.version);
         assert_eq!(info.build_sha, build.sha.unwrap_or("unknown"));
@@ -36286,7 +36281,7 @@ mod tests {
 
     #[test]
     fn face_subtasks_should_list_the_unfinished_ones_a_column_asks_for() {
-        let sub = |name: &str, done: bool| crate::models::Subtask {
+        let sub = |name: &str, done: bool| Subtask {
             id: name.into(),
             name: name.into(),
             done,
@@ -36349,7 +36344,7 @@ mod tests {
     fn log_timer_session_should_complete_overtime_and_log_taskless_work() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("timer.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let board = db
             .create_board(&AccountId::ownerless(), "Board")
             .expect("board");
@@ -36430,7 +36425,7 @@ mod tests {
     fn record_timer_session_should_discard_a_session_one_second_under_the_minimum() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("timer.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let account = db.account(&AccountId::ownerless());
         let now = Utc::now().timestamp();
         let pomodoro = |elapsed: i64| ActiveTimer {
@@ -36468,7 +36463,7 @@ mod tests {
     fn timer_status_should_count_a_pomodoro_on_the_day_it_started() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("timer.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let midnight = Local::now()
             .date_naive()
             .and_hms_opt(0, 0, 0)
@@ -36522,7 +36517,7 @@ mod tests {
     fn day_in_should_bucket_by_the_given_zone() {
         let chicago = FixedOffset::west_opt(5 * 3600).expect("offset");
         let utc = FixedOffset::east_opt(0).expect("offset");
-        let day = |s: &str, tz: &FixedOffset| crate::db::day_in(s, tz);
+        let day = |s: &str, tz: &FixedOffset| day_in(s, tz);
         assert_eq!(
             day("2026-10-17T00:30:00+00:00", &chicago).as_deref(),
             Some("2026-10-16")
@@ -36586,7 +36581,7 @@ mod tests {
     fn log_timer_session_should_cap_a_session_left_running_for_days() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("timer.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let board = db
             .create_board(&AccountId::ownerless(), "Board")
             .expect("board");
@@ -36845,16 +36840,14 @@ mod tests {
     #[tokio::test]
     async fn version_endpoint_should_report_build_identity() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("version-test.redb")
                 .to_str()
                 .expect("utf8 path"),
         )
         .expect("connect");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
 
         let response = app
             .oneshot(
@@ -36880,7 +36873,7 @@ mod tests {
     #[tokio::test]
     async fn response_is_gzipped_when_accepted() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("gzip-test.redb")
                 .to_str()
@@ -36895,9 +36888,7 @@ mod tests {
             db.create_task(&column, None, &format!("Task number {n}"), 1, None)
                 .expect("task");
         }
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
         let uri = format!("/api/boards/{board}/export-data");
         let fetch = |encoding: Option<&'static str>| {
             let app = app.clone();
@@ -36946,19 +36937,19 @@ mod tests {
 
     #[test]
     fn skips_compression_should_match_attachment_reads_and_event_waits() {
-        assert!(super::skips_compression(
+        assert!(skips_compression(
             &Method::GET,
             "/api/tasks/t1/attachments/a1/file"
         ));
-        assert!(super::skips_compression(
+        assert!(skips_compression(
             &Method::GET,
             "/api/boards/b1/events/wait"
         ));
-        assert!(!super::skips_compression(
+        assert!(!skips_compression(
             &Method::GET,
             "/api/tasks/t1/attachments"
         ));
-        assert!(!super::skips_compression(
+        assert!(!skips_compression(
             &Method::POST,
             "/api/tasks/t1/attachments/link"
         ));
@@ -36994,7 +36985,7 @@ mod tests {
     /// Shared fixture for the handler regression tests: a fresh temp-DB app, an admin user with a
     /// session cookie, and a board with a WIP-limited column plus a Done column.
     struct Kf221Fixture {
-        db: crate::db::Db,
+        db: Db,
         user_id: AccountId,
         app: axum::Router,
         cookie: String,
@@ -37016,7 +37007,7 @@ mod tests {
 
     fn kf221_fixture() -> (tempfile::TempDir, Kf221Fixture) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("kf221-test.redb")
                 .to_str()
@@ -37029,10 +37020,10 @@ mod tests {
         let col_wip = db.create_column(&board_id, "Wip", Some(3)).expect("column");
         let col_done = db.create_column(&board_id, "Done", None).expect("column");
         db.set_column_done(&col_done, true).expect("set done");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode())
+        let app = router(
+            AppState::new(db.clone(), None, passkey_mode())
                 .with_disk(held_disk(&db))
-                .with_limits(super::server::unthrottled_limits()),
+                .with_limits(unthrottled_limits()),
         );
         let fixture = Kf221Fixture {
             db,
@@ -37314,7 +37305,7 @@ mod tests {
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
                 .expect("body");
-            assert_eq!(&body[..], crate::csrf::REFUSED_BODY.as_bytes());
+            assert_eq!(&body[..], REFUSED_BODY.as_bytes());
         }
 
         // Bearer clients are not cookie-based: browser headers are ignored
@@ -37348,7 +37339,7 @@ mod tests {
     struct Kf420Fixture {
         _dir: tempfile::TempDir,
         path: std::path::PathBuf,
-        db: crate::db::Db,
+        db: Db,
         user_id: AccountId,
         app: axum::Router,
         cookie: String,
@@ -37358,16 +37349,14 @@ mod tests {
     fn kf420_fixture() -> Kf420Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("kf420-test.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let user_id = db.create_user("admin").expect("create user");
         let cookie = format!(
             "session={}",
             db.create_session(&user_id, "").expect("session")
         );
         let board_id = db.create_board(&user_id, "Fixture board").expect("board");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
         Kf420Fixture {
             _dir: dir,
             path,
@@ -37979,7 +37968,7 @@ mod tests {
     #[tokio::test]
     async fn update_column_should_write_nothing_when_any_field_is_invalid() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("kf422-test.redb")
                 .to_str()
@@ -37993,9 +37982,7 @@ mod tests {
         );
         let board_id = db.create_board(&user_id, "Fixture board").expect("board");
         let column_id = db.create_column(&board_id, "Wip", Some(3)).expect("column");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
         let stored = || serde_json::to_value(db.column(&column_id).expect("get")).expect("json");
         let patch = |body: &'static str| {
             Request::builder()
@@ -38092,7 +38079,7 @@ mod tests {
     /// or whatever the board sets).
     #[test]
     fn normalize_due_input_date_only_should_take_the_due_time() {
-        let due_time = crate::models::default_due_time();
+        let due_time = default_due_time();
         let norm = normalize_due_input("2026-09-30", due_time).expect("valid");
         let dt = DateTime::parse_from_rfc3339(&norm)
             .expect("normalizes to RFC3339")
@@ -38123,7 +38110,7 @@ mod tests {
     #[test]
     fn normalize_due_input_should_accept_bare_local_datetime_with_seconds() {
         for raw in ["2026-09-30T17:00:00", "2026-09-30 17:00:00"] {
-            let norm = normalize_due_input(raw, crate::models::default_due_time()).expect("valid");
+            let norm = normalize_due_input(raw, default_due_time()).expect("valid");
             let dt = DateTime::parse_from_rfc3339(&norm)
                 .expect("normalizes to RFC3339")
                 .with_timezone(&Local);
@@ -38775,7 +38762,7 @@ mod tests {
     /// Renders like [`board_grid`] after `tweak` changes the bands.
     fn board_grid_with(
         lanes: &[(&str, usize)],
-        tweak: impl FnOnce(&mut [super::BandView]),
+        tweak: impl FnOnce(&mut [BandView]),
     ) -> (usize, Vec<usize>, String) {
         render_grid(lanes, &[], true, tweak)
     }
@@ -38784,7 +38771,7 @@ mod tests {
         lanes: &[(&str, usize)],
         collapsed: &[usize],
         legend_visible: bool,
-        tweak: impl FnOnce(&mut [super::BandView]),
+        tweak: impl FnOnce(&mut [BandView]),
     ) -> (usize, Vec<usize>, String) {
         render_grid_as(lanes, collapsed, legend_visible, BoardRole::Owner, tweak)
     }
@@ -38794,7 +38781,7 @@ mod tests {
         collapsed: &[usize],
         legend_visible: bool,
         role: BoardRole,
-        tweak: impl FnOnce(&mut [super::BandView]),
+        tweak: impl FnOnce(&mut [BandView]),
     ) -> (usize, Vec<usize>, String) {
         let columns: Vec<ColumnHead> = ["Backlog", "To Do", "In Progress", "In Review", "Done"]
             .iter()
@@ -40171,7 +40158,7 @@ mod tests {
         let mut checked = 0;
         for (raw, case_zone, expected) in dst_transition_cases() {
             if case_zone == zone {
-                let got = due_as_utc(normalize_due_input(raw, crate::models::default_due_time()));
+                let got = due_as_utc(normalize_due_input(raw, default_due_time()));
                 assert_eq!(got.as_deref(), expected, "{raw} in Local {zone}");
                 checked += 1;
             }
@@ -40624,7 +40611,7 @@ mod tests {
     #[tokio::test]
     async fn statistics_best_day_should_be_null_without_pomodori() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("kf391-test.redb")
                 .to_str()
@@ -40641,9 +40628,7 @@ mod tests {
         let task_id = db
             .create_task(&column_id, None, "Task", 1, None)
             .expect("task");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
         let statistics = |app: axum::Router| {
             let cookie = cookie.clone();
             async move {
@@ -41024,7 +41009,7 @@ mod tests {
     async fn env_token_should_work_before_setup() {
         const ENV_TOKEN: &str = "pomb_kf397_env_token_for_tests";
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("kf397-test.redb")
                 .to_str()
@@ -41032,13 +41017,9 @@ mod tests {
         )
         .expect("connect");
         assert_eq!(db.user_count().expect("count"), 0, "setup not done");
-        let app = super::router(
-            crate::AppState::new(
-                db.clone(),
-                crate::db::BootstrapToken::new(ENV_TOKEN),
-                passkey_mode(),
-            )
-            .with_disk(held_disk(&db)),
+        let app = router(
+            AppState::new(db.clone(), BootstrapToken::new(ENV_TOKEN), passkey_mode())
+                .with_disk(held_disk(&db)),
         );
         let request = |method: &str, uri: &str, token: Option<&str>| {
             let mut builder = Request::builder()
@@ -41284,7 +41265,7 @@ mod tests {
     async fn cross_board_done_drop_should_use_the_target_boards_lane() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("xboard.redb");
-        let db = crate::db::Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
         let user_id = db.create_user("admin").expect("user");
         let cookie = format!(
             "session={}",
@@ -41314,9 +41295,7 @@ mod tests {
         let z = db
             .create_task(&from_col, Some(&from_lane), "Z", 1, None)
             .expect("task");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
 
         // On screen: Today [X], older [Y]; drop Z below X (index 1)
         let response = app
@@ -41351,7 +41330,7 @@ mod tests {
     #[tokio::test]
     async fn collapsed_column_should_render_count_header_and_body_name() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::Db::connect(
+        let db = Db::connect(
             dir.path()
                 .join("kf223-test.redb")
                 .to_str()
@@ -41371,9 +41350,7 @@ mod tests {
         db.set_task_due(&task, Some("2020-01-01T09:00:00Z"), None)
             .expect("due");
         db.set_column_collapsed(&col, true).expect("collapse");
-        let app = super::router(
-            crate::AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)),
-        );
+        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
 
         let response = app
             .oneshot(
@@ -43298,7 +43275,7 @@ mod tests {
             paid_by: None,
             previous_description: None,
         };
-        let view = super::HistoryEventView::new(&event);
+        let view = HistoryEventView::new(&event);
         assert_eq!(view.from, None);
         assert_eq!(view.to, Some(HistoryText("a, b".to_string())));
     }
@@ -43365,7 +43342,7 @@ mod tests {
         };
 
         // The view shows that text as it was written
-        let view = super::HistoryEventView::new(&event);
+        let view = HistoryEventView::new(&event);
         assert_eq!(
             view.detail.to_string(),
             "Set the due date to Jan 01, 2099 5:00 PM"
@@ -43801,9 +43778,9 @@ mod tests {
         assert!(last["remaining_seconds"].as_u64() <= last["total_seconds"].as_u64());
         assert!(last["elapsed_seconds"].as_i64().expect("elapsed") >= 0);
 
-        let timer = crate::models::ActiveTimer {
+        let timer = ActiveTimer {
             task_id: None,
-            mode: crate::models::TimerMode::Stopwatch,
+            mode: TimerMode::Stopwatch,
             started_at: now - 22,
             duration_secs: None,
         };
@@ -43819,9 +43796,9 @@ mod tests {
     async fn stop_should_ignore_a_session_id_this_process_never_issued() {
         let (_dir, fx) = kf221_fixture();
         let started_at = Utc::now().timestamp() - 30;
-        let timer = crate::models::ActiveTimer {
+        let timer = ActiveTimer {
             task_id: None,
-            mode: crate::models::TimerMode::Stopwatch,
+            mode: TimerMode::Stopwatch,
             started_at,
             duration_secs: None,
         };
@@ -45050,10 +45027,7 @@ mod tests {
             views.push(serde_json::from_str(&text).expect("json"));
         }
 
-        let expected: Vec<_> = crate::permissions::Permission::ALL
-            .iter()
-            .map(|p| p.name())
-            .collect();
+        let expected: Vec<_> = Permission::ALL.iter().map(|p| p.name()).collect();
         for view in &views {
             let rows = view.as_array().expect("plain array");
             let names: Vec<_> = rows

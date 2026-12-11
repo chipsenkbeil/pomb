@@ -10,7 +10,7 @@ use tower::ServiceExt as _;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, held_disk};
-use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, router};
+use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router};
 use crate::auth::new_api_token_record;
 use crate::db::{Db, NewTimeEntry};
 use crate::models::{
@@ -1835,8 +1835,8 @@ async fn account_import_should_leave_templates_out_of_a_board_restricted_token()
 
 #[test]
 fn account_import_should_get_the_slow_request_timeout() {
-    assert!(super::is_slow(&Method::POST, "/api/account/import"));
-    assert!(!super::is_slow(&Method::GET, "/api/account/import"));
+    assert!(is_slow(&Method::POST, "/api/account/import"));
+    assert!(!is_slow(&Method::GET, "/api/account/import"));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use super::test_support::{
     finish, held_disk, mint_invite, mint_token, pair, recovery_code, register, seed, session_of,
     set_up_admin, sign_in, start,
 };
-use super::{ROUTE_ACCESS, RouteClass, router};
+use super::{ACCOUNTS_DOC, ROUTE_ACCESS, RouteClass, router};
 use crate::AppState;
 use crate::auth::{
     TokenGrant, hash_invite_token, hash_session_token, new_api_token_record, normalize_user_code,
@@ -17,8 +17,8 @@ use crate::db::{
     AccountAction, AdminActionOutcome, Db, DeviceGrant, MAX_PASSKEYS_PER_ACCOUNT, NewTimeEntry,
 };
 use crate::models::{
-    AccountId, AccountStatus, AuthScope, BoardAccess, BoardRole, EntryKind, Hours,
-    InstanceSettings, InviteRow, ParentToken, Quotas, SECONDS_PER_DAY, Settings,
+    AccountId, AccountStatus, ActiveTimer, AuthScope, BoardAccess, BoardRole, EntryKind, Hours,
+    InstanceSettings, InviteRow, ParentToken, Quotas, SECONDS_PER_DAY, Settings, TimerMode,
 };
 
 /// Days since its last use for a board well past the default inactivity limit.
@@ -2218,14 +2218,14 @@ fn docs_should_name_the_pending_request_lifetime() {
     let readme = include_str!("../../README.md").replace('\n', " ");
     assert!(readme.contains(&days), "the README names {days}");
     assert!(
-        super::ACCOUNTS_DOC.replace('\n', " ").contains(&days),
+        ACCOUNTS_DOC.replace('\n', " ").contains(&days),
         "the Accounts prose names {days}"
     );
     let cap = format!("{} by default", InstanceSettings::DEFAULT_PENDING_CAP);
     assert!(readme.contains(&cap), "the README names {cap}");
     let cap = format!("{} unless set", InstanceSettings::DEFAULT_PENDING_CAP);
     assert!(
-        super::ACCOUNTS_DOC.replace('\n', " ").contains(&cap),
+        ACCOUNTS_DOC.replace('\n', " ").contains(&cap),
         "the Accounts prose names {cap}"
     );
 }
@@ -2280,9 +2280,9 @@ async fn member_token_time_should_store_the_member_handle() {
     )
     .await;
     assert_eq!(manual.status, StatusCode::OK, "{}", manual.body);
-    let timer = crate::models::ActiveTimer {
+    let timer = ActiveTimer {
         task_id: Some(ids.task.clone()),
-        mode: crate::models::TimerMode::Stopwatch,
+        mode: TimerMode::Stopwatch,
         started_at: Utc::now().timestamp() - 90,
         duration_secs: None,
     };
