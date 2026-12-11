@@ -93,9 +93,6 @@ pub struct Task {
     /// Files attached to the card.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
-    /// Lease taken before cards had an owner, live or expired.
-    #[serde(default)]
-    pub claim: Option<Claim>,
     /// Who holds the card, with the lease that ends the hold.
     #[serde(default)]
     pub owner: Option<Owner>,
@@ -164,15 +161,6 @@ pub enum Holder {
         /// Name of the agent.
         name: String,
     },
-}
-
-/// The lease on a card taken before cards had an owner.
-#[derive(Debug, Deserialize)]
-pub struct Claim {
-    /// Who holds the lease.
-    pub claimant: String,
-    /// When the lease ends, as RFC 3339.
-    pub expires_at: String,
 }
 
 /// The family of a card.

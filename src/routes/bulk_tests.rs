@@ -1,10 +1,10 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
+use super::IF_OWNER_FENCE;
 use super::test_support::{
-    Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, store_claim,
+    Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call,
 };
-use super::{IF_CLAIM_FENCE, IF_OWNER_FENCE};
 use crate::db::{
     BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook, WipCheck,
 };
@@ -599,28 +599,18 @@ async fn bulk_labels_should_remove_and_add_on_every_task_with_an_event_each() {
 }
 
 #[tokio::test]
-async fn bulk_labels_should_release_the_claim_and_drop_the_tier_labels_when_adding_needs_human() {
+async fn bulk_labels_should_drop_the_tier_labels_when_adding_needs_human() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let tier = EscalationTier::Lead.label();
     let a = labelled(&fx, &columns[0], "a", &[tier, "keep"]).await;
-    store_claim(&fx.db, &a, "me", "2999-01-01T00:00:00+00:00");
 
     // Add needs:human in bulk
     let body = json!({"task_ids": [a], "action": "labels", "add_labels": [NEEDS_HUMAN_LABEL]});
     let reply = fx.bulk(&board, body).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let handed = fx.row(&a);
-    assert!(handed.claim.is_none());
-    assert_eq!(handed.labels, ["keep", NEEDS_HUMAN_LABEL]);
-    let released = |task: &TaskRow| {
-        task.history
-            .iter()
-            .filter(|event| event.kind == HistoryKind::ClaimReleased)
-            .count()
-    };
-    assert_eq!(released(&handed), 1);
+    assert_eq!(fx.row(&a).labels, ["keep", NEEDS_HUMAN_LABEL]);
 }
 
 #[tokio::test]
@@ -1674,24 +1664,7 @@ async fn fenced_bulk(
 }
 
 #[tokio::test]
-async fn bulk_move_should_refuse_a_stale_claim_fence() {
-    let fx = Fixture::new();
-    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
-    let a = fx.task(&columns[0], "a").await;
-    let b = fx.task(&columns[0], "b").await;
-    let fence = grab_fence(&fx, &b).await;
-
-    let body = json!({"task_ids": [a, b], "action": "move", "column_id": columns[1]});
-    let reply = fenced_bulk(&fx, &board, IF_CLAIM_FENCE, fence + 1, body).await;
-
-    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
-    assert_eq!(reply.body["code"], "stale_fence", "{}", reply.body);
-    assert_eq!(fx.cell(&board, &columns[0]), ["a", "b"]);
-    assert!(fx.cell(&board, &columns[1]).is_empty());
-}
-
-#[tokio::test]
-async fn bulk_move_should_accept_the_live_claim_fence() {
+async fn bulk_move_should_accept_the_live_owner_fence() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
     fx.db.set_column_wip(&columns[1], Some(1)).expect("limit");
@@ -1705,7 +1678,7 @@ async fn bulk_move_should_accept_the_live_claim_fence() {
         "column_id": columns[1],
         "force": true,
     });
-    let reply = fenced_bulk(&fx, &board, IF_CLAIM_FENCE, fence, body).await;
+    let reply = fenced_bulk(&fx, &board, IF_OWNER_FENCE, fence, body).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(fx.cell(&board, &columns[1]), ["d", "a"]);

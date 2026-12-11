@@ -3838,23 +3838,13 @@ impl SidePanel {
         let context = CircleContext::load(db)?;
         let live_agent =
             |holder: &OwnerHolder, live: bool| live && matches!(holder, OwnerHolder::Agent { .. });
-        let owner = row.face_owner();
-        let live = row.live_owner_or_claim(now).is_some();
-        let claim_role = row
-            .owner
-            .is_none()
-            .then(|| row.live_claim().and_then(|claim| claim.role.clone()))
-            .flatten()
-            .filter(|role| !role.is_empty());
+        let owner = row.owner.clone();
+        let live = row.live_owner(now).is_some();
         let mine = live && owner.as_ref().is_some_and(|owner| &owner.holder == viewer);
         let circle = match &owner {
-            Some(owner) => CardCircle::of_holder(
-                db,
-                &context,
-                &owner.holder,
-                owner.role.clone().or(claim_role),
-                !live,
-            )?,
+            Some(owner) => {
+                CardCircle::of_holder(db, &context, &owner.holder, owner.role.clone(), !live)?
+            }
             None => None,
         };
         let take = (role.writes() && takes_owner && !mine).then(|| match &owner {
@@ -4791,7 +4781,7 @@ impl TaskView {
     ) -> Result<Self, AppError> {
         let mut view = Self::from_card(row);
         view.owner_key = row
-            .live_owner_or_claim(Utc::now())
+            .live_owner(Utc::now())
             .map(|owner| owners.key(&owner.holder))
             .unwrap_or_default();
         if unit.is_points() {
@@ -4873,7 +4863,7 @@ impl TaskView {
     /// Fills in the owner's circle, and the circles of the busy seats while the work is not done.
     fn fill_circles(&mut self, db: &AccountDb, row: &TaskCard) -> Result<(), AppError> {
         let now = Utc::now();
-        let owner = row.face_owner();
+        let owner = row.owner.as_ref();
         let seats: Vec<&Seat> = row
             .seats
             .iter()
@@ -4887,17 +4877,7 @@ impl TaskView {
             CardCircle::of_holder(db, &context, holder, role, idle)
         };
         if let Some(owner) = owner {
-            let claim_role = row
-                .owner
-                .is_none()
-                .then(|| row.live_claim().and_then(|claim| claim.role.clone()))
-                .flatten()
-                .filter(|role| !role.is_empty());
-            self.owner_circle = circle(
-                &owner.holder,
-                owner.role.clone().or(claim_role),
-                !owner.is_live(now),
-            )?;
+            self.owner_circle = circle(&owner.holder, owner.role.clone(), !owner.is_live(now))?;
         }
         for seat in seats {
             if let Some(holder) = &seat.holder
@@ -10592,8 +10572,8 @@ struct UpdateTaskInput {
     grouping_date: Option<Option<String>>,
     /// Replace the task's labels (KanbanFlow parity). Absent leaves them
     /// unchanged. A body that also holds `labels_add` or `labels_remove` is a 400. A write that
-    /// leaves the task with a `needs:human` it lacked also releases its live claim and drops its
-    /// `needs:lead` and `needs:planner` labels, in the same write.
+    /// leaves the task with a `needs:human` it lacked also drops its `needs:lead` and
+    /// `needs:planner` labels, in the same write.
     labels: Option<Vec<String>>,
     /// Labels to add to the task's current labels. The merge runs inside the write, so labels
     /// another request added meanwhile stay. Absent leaves them unchanged. Adding `needs:human`
@@ -10646,9 +10626,8 @@ struct UpdateTaskInput {
     fields: Option<Option<serde_json::Value>>,
     /// `epic` turns a task into an epic and needs only `tasks.edit`. `task` turns an epic back
     /// into a plain task, needs `epics.manage`, and is a 409 `epic_has_children` while the epic
-    /// has children unless `unlink_children` is true. `epic` is a 409 `claim_held` while the task
-    /// holds a live claim, unless the request carries that claim's `If-Claim-Fence`. Naming the
-    /// kind the task already has is a 400. Absent leaves it unchanged.
+    /// has children unless `unlink_children` is true. Naming the kind the task already has is a
+    /// 400. Absent leaves it unchanged.
     kind: Option<TaskKind>,
     /// With `kind` `task`, deletes each child's parent link to the epic in the same write. Without
     /// `kind` `task` it is a 400 when true.
@@ -10743,10 +10722,10 @@ fn patched_labels(
 /// Hands `task` to the owner with [`release_for_owner`] when its labels now hold
 /// [`NEEDS_HUMAN_LABEL`] and `before` lacked it. The caller's labels event covers the dropped tier
 /// labels.
-fn hand_over_on_needs_human(before: &[String], task: &mut TaskRow, actor: Actor<'_>) {
+fn hand_over_on_needs_human(before: &[String], task: &mut TaskRow) {
     let has = |labels: &[String]| labels.iter().any(|label| label == NEEDS_HUMAN_LABEL);
     if !has(before) && has(&task.labels) {
-        release_for_owner(task, actor);
+        release_for_owner(task);
     }
 }
 
@@ -11039,7 +11018,6 @@ fn update_history(
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = UpdateTaskInput,
@@ -11048,7 +11026,7 @@ fn update_history(
         (status = 400, description = "Invalid input, including `kind` naming the kind the task already has and `unlink_children` true without `kind` `task`"),
         (status = 403, description = "`permission_denied`: `kind` `task` needs `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the patch sets only the size or its colour"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. `epic_has_children`: `kind` `task` on an epic that has children, without `unlink_children`. `claim_held`: `kind` `epic` on a task with a live claim, without that claim's `If-Claim-Fence`"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. `epic_has_children`: `kind` `task` on an epic that has children, without `unlink_children`"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -11293,10 +11271,6 @@ async fn update_task(
                         )
                         .with_code(ErrorCode::EpicHasChildren));
                     }
-                    if let (TaskKind::Epic, None, Some(claim)) = (kind, fence, before.live_claim())
-                    {
-                        return Err(claim_conflict(claim));
-                    }
                     if unlink_children {
                         db.check_tasks_granted(&context.child_ids)?;
                     }
@@ -11381,7 +11355,7 @@ async fn update_task(
                     labels_add.as_deref(),
                     labels_remove.as_deref(),
                 );
-                hand_over_on_needs_human(&before.labels, task, actor);
+                hand_over_on_needs_human(&before.labels, task);
                 if requested_due.is_some() || requested_repeat.is_some() {
                     let due_at = match &requested_due {
                         Some(due) => due.clone(),
@@ -11742,7 +11716,6 @@ struct MoveTaskInput {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
         MoveTaskQuery,
     ),
@@ -11752,7 +11725,7 @@ struct MoveTaskInput {
         (status = 400, description = "Unknown column"),
         (status = 403, description = "`role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into this one. `permission_denied`: the task is an epic, the move crosses a Done column boundary and the token lacks `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the move stays in the task's column and swimlane"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`, only on a board whose limit mode is `refuse`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live claim holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. Without a code: the target board's numbering has no number left"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`, only on a board whose limit mode is `refuse`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live owner lease holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. Without a code: the target board's numbering has no number left"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -12438,7 +12411,7 @@ struct BulkTasksInput {
     /// `color`: the color slot id on the board.
     color_id: Option<String>,
     /// `labels`: labels to add to each task. Adding `needs:human` to a task without it also
-    /// releases its live claim and drops its `needs:lead` and `needs:planner` labels.
+    /// drops its `needs:lead` and `needs:planner` labels.
     add_labels: Option<Vec<String>>,
     /// `labels`: labels to remove from each task.
     remove_labels: Option<Vec<String>>,
@@ -12531,7 +12504,6 @@ struct BulkWipWarning {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner), checked against every named task"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner lease (see Owner), checked against every named task"),
     ),
     request_body = BulkTasksInput,
@@ -12540,7 +12512,7 @@ struct BulkWipWarning {
         (status = 400, description = "Invalid input: no tasks, too many, a repeated id, a task of another board, an unknown column or swimlane, a `color` without a known `color_id`, a `labels` change with no labels, a `members` change with no ids or an id that is not the account, a `subtasks` change with no names, a `due_dates` change without a mode or a date or with a target column of another board, a `relations` change with no links, an unknown kind, a target among the tasks, a link the tasks cannot hold or a `parent` or `child` link whose umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`permission_denied`: the token lacks the permission the action needs, or lacks `links.delete` and removes a link it did not create. `card_locked`: a task carries a locking label, or a task it links to carries one and the link is not `blocked_by` or `related`, and the token lacks `tasks.edit_locked`. `role_move_forbidden`: a `move` by a token issued as a role that the board's column rules do not let move one of the tasks out of its column into the target. `permission_denied` also covers a `move` of an epic across a Done column boundary without `epics.manage`, which refuses the whole batch"),
         (status = 404, description = "Board or task not found, or a task is in the recycle bin"),
-        (status = 409, description = "`lane_archived`: a task, or a task a relation touches, sits in an archived swimlane, or a `move` names one, which refuses the whole batch. `stale_fence`: a named task has a live claim or owner lease holding another fence, which refuses the whole batch before any write, and so does a task whose fence went stale before the write. `epic_has_open_children`: a `move` of an epic with a child that is not Done into a WIP-limited or Done column. `wip_limit_reached`: a `move` would put a task past the target column's or limit group's WIP limit on a board whose limit mode is `refuse` and `force` is not true, and no task moves"),
+        (status = 409, description = "`lane_archived`: a task, or a task a relation touches, sits in an archived swimlane, or a `move` names one, which refuses the whole batch. `stale_fence`: a named task has a live owner lease holding another fence, which refuses the whole batch before any write, and so does a task whose fence went stale before the write. `epic_has_open_children`: a `move` of an epic with a child that is not Done into a WIP-limited or Done column. `wip_limit_reached`: a `move` would put a task past the target column's or limit group's WIP limit on a board whose limit mode is `refuse` and `force` is not true, and no task moves"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -12704,7 +12676,7 @@ fn run_bulk_labels(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
         |task, _| {
             let before = task.labels.clone();
             task.labels = patched_labels(&task.labels, None, Some(&add), Some(&remove));
-            hand_over_on_needs_human(&before, task, run.actor);
+            hand_over_on_needs_human(&before, task);
             Ok(())
         },
     )
@@ -13933,8 +13905,6 @@ struct TaskDetail {
     children_total: usize,
     /// True when a `blocked_by` target sits in a column that is not Done.
     blocked: bool,
-    /// The live claim, or null when unclaimed, released, or expired.
-    claim: Option<TaskClaim>,
     /// The owner with its lease state and fence, or null when the task never had one. A lapsed or
     /// released lease keeps the owner, with `live` false.
     owner: Option<OwnerView>,
@@ -14102,7 +14072,6 @@ impl TaskDetail {
             children_total: children.len(),
             children: children.into_iter().map(ChildDetail::from).collect(),
             parent: parent.map(UmbrellaDetail::from),
-            claim: task.live_claim().cloned(),
             owner: task
                 .owner
                 .clone()
@@ -14480,9 +14449,6 @@ async fn change_task_link(
     }
 }
 
-/// Optional header on move, update, and comment requests.
-const IF_CLAIM_FENCE: &str = "if-claim-fence";
-
 /// Header that carries the fence of an owner grab: optional on move, update and comment
 /// requests, required on renew and release.
 const IF_OWNER_FENCE: &str = "if-owner-fence";
@@ -14500,17 +14466,10 @@ fn fence_header(headers: &HeaderMap, name: &str, label: &str) -> Result<Option<u
         .transpose()
 }
 
-/// Parses the optional `If-Claim-Fence` or `If-Owner-Fence` header. The fence is checked
-/// against the task's live claim or owner lease inside the write transaction.
+/// Parses the optional `If-Owner-Fence` header. The fence is checked against the task's owner
+/// lease inside the write transaction.
 fn write_fence_header(headers: &HeaderMap) -> Result<Option<u64>, AppError> {
-    let claim = fence_header(headers, IF_CLAIM_FENCE, "If-Claim-Fence")?;
-    let owner = fence_header(headers, IF_OWNER_FENCE, "If-Owner-Fence")?;
-    match (claim, owner) {
-        (Some(claim), Some(owner)) if claim != owner => Err(AppError::bad_request(
-            "If-Claim-Fence and If-Owner-Fence differ: send one",
-        )),
-        (claim, owner) => Ok(claim.or(owner)),
-    }
+    fence_header(headers, IF_OWNER_FENCE, "If-Owner-Fence")
 }
 
 fn stale_fence() -> AppError {
@@ -14527,14 +14486,6 @@ fn claim_ttl(ttl_seconds: Option<i64>) -> Result<Option<i64>, AppError> {
         )),
         ttl => Ok(ttl),
     }
-}
-
-fn claim_conflict(claim: &TaskClaim) -> AppError {
-    AppError::conflict(format!(
-        "task claimed by {} until {}",
-        claim.claimant, claim.expires_at
-    ))
-    .with_code(ErrorCode::ClaimHeld)
 }
 
 /// Closes an epic. Pomb never closes an epic when its children finish: this call does, and needs
@@ -16260,8 +16211,8 @@ struct CreateCommentInput {
     kind: Option<String>,
     /// Makes the comment a structured question. A question for the owner blocks the card: the card
     /// moves to the board's Blocked column and gains the `needs:human` label in the same write,
-    /// which also releases the card's live claim and drops its `needs:lead` and `needs:planner`
-    /// labels, until the question is answered. A question for an agent role or a member adds no label and
+    /// which also drops its `needs:lead` and `needs:planner` labels, until the question is
+    /// answered. A question for an agent role or a member adds no label and
     /// moves no card. Every part is required, except a choice's `column_id` and the addressee.
     question: Option<QuestionInput>,
 }
@@ -16501,7 +16452,6 @@ async fn list_comments(
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = CreateCommentInput,
@@ -16510,7 +16460,7 @@ async fn list_comments(
         (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`"),
         (status = 403, description = "`card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live claim holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -17128,7 +17078,6 @@ struct EscalateInput {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = EscalateInput,
@@ -17137,7 +17086,7 @@ struct EscalateInput {
         (status = 400, description = "A tier other than `lead` or `planner`, or a missing, empty or too long reason"),
         (status = 403, description = "`card_locked`: the card carries a locking label"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`stale_fence`: a live claim holds another fence"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -23124,8 +23073,6 @@ struct TaskSummary {
     metadata: Option<serde_json::Map<String, serde_json::Value>>,
     /// True when a `blocked_by` target sits in a column that is not Done.
     blocked: bool,
-    /// The live claim, or null when unclaimed, released, or expired.
-    claim: Option<TaskClaim>,
     /// The owner with its lease state and fence, or null when the task never had one. A lapsed or
     /// released lease keeps the owner, with `live` false.
     owner: Option<OwnerView>,
@@ -23141,7 +23088,6 @@ struct TaskSummary {
 impl TaskSummary {
     fn new(task: TaskRow, blocked: bool, children_total: usize, children_done: usize) -> Self {
         Self {
-            claim: task.live_claim().cloned(),
             owner: task
                 .owner
                 .clone()
@@ -25966,7 +25912,7 @@ async fn take_task_seat(
             };
             let now = Utc::now();
             let owns = row
-                .live_owner_only(now)
+                .live_owner(now)
                 .is_some_and(|owner| owner.holder.is_same_credential(&holder));
             if owns {
                 let refusal = AppError::conflict("the task's owner cannot take a seat on it")
@@ -26096,7 +26042,7 @@ async fn ask_task_seats_again(
         |_: &AskAgainInput, _| Ok::<(), AppError>(()),
         |(), holder, row| {
             let owns = row
-                .live_owner_only(Utc::now())
+                .live_owner(Utc::now())
                 .is_some_and(|owner| owner.holder == holder);
             if !owns {
                 let refusal = AppError::conflict("only the task's live owner can ask again")
@@ -34580,10 +34526,9 @@ fence. A token never takes over, and a member who grabs needs no `name`.
 
 The `fence` goes up by one on every new owner. `If-Owner-Fence: <fence>` on
 `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move` and `POST /api/tasks/{id}/comments` refuses
-the write with 409 `stale_fence` when a live owner lease or a stored claim holds a different fence.
-Without a live lease the header passes, and without the header nothing is checked. The older
-`If-Claim-Fence` header is read the same way, and a request that sends both with different values
-is a 400. People and the browser UI never send either.
+the write with 409 `stale_fence` when a live owner lease holds a different fence. Without a live
+lease the header passes, and without the header nothing is checked. People and the browser UI never
+send it.
 
 A lapsed lease is free to grab, with the name still on the task and `live` false. Lapse is checked
 on use, with no background job running. `GET /api/tasks/{id}` shows the `owner` with `live` and
@@ -35477,7 +35422,6 @@ them, which the Backups section of the settings page calls after a confirmation.
             LinkKind,
             CreateLinkInput,
             ChangeLinkInput,
-            TaskClaim,
             FieldDef,
             FieldKind,
             FieldColumn,
@@ -36698,7 +36642,6 @@ mod tests {
             updated_at: None,
             metadata: None,
             links: Vec::new(),
-            claim: None,
             claim_fence: 0,
             owner: None,
             seats: Vec::new(),

@@ -353,18 +353,6 @@ impl TextCap {
     pub const BREAK_ACTIVITY_NAME: Self = Self::chars("break_activities.name", 80);
     /// Who holds a task claim.
     pub const CLAIMANT: Self = Self::chars("claimant", 200);
-    /// The harness a task claim runs in.
-    pub const CLAIM_HARNESS: Self = Self::chars("harness", 200);
-    /// The jj change a task claim works on.
-    pub const CLAIM_JJ_CHANGE_ID: Self = Self::chars("jj_change_id", 200);
-    /// The jj workspace a task claim works in.
-    pub const CLAIM_JJ_WORKSPACE: Self = Self::chars("jj_workspace", 200);
-    /// The model a task claim runs.
-    pub const CLAIM_MODEL: Self = Self::chars("model", 200);
-    /// The role a task claim plays.
-    pub const CLAIM_ROLE: Self = Self::chars("role", 200);
-    /// The session a task claim belongs to.
-    pub const CLAIM_SESSION_ID: Self = Self::chars("session_id", 200);
     /// A color's description.
     pub const COLOR_DESCRIPTION: Self = Self::chars("description", 500);
     /// A column's name.
@@ -1222,10 +1210,6 @@ pub struct TaskRow {
     /// for rows written before links existed.
     #[serde(default)]
     pub links: Vec<TaskLink>,
-    /// The latest claim, which may have expired. Null when never claimed
-    /// or released.
-    #[serde(default)]
-    pub claim: Option<TaskClaim>,
     /// Fence of the latest successful claim; 0 when never claimed.
     #[serde(default)]
     pub claim_fence: u64,
@@ -1470,30 +1454,6 @@ fn lease_holds(end: Option<&str>, now: DateTime<Utc>) -> bool {
     end.is_none_or(|end| DateTime::parse_from_rfc3339(end).is_ok_and(|end| end > now))
 }
 
-/// Returns the owner whose lease holds at `now`, or for a live `claim` taken before the task had
-/// an owner field, the claim holder with the claim's lease. An `owner` with no `claim_fence`
-/// behind it holds nothing.
-fn live_owner_or_claim_of(
-    owner: Option<&Owner>,
-    claim_fence: u64,
-    claim: Option<&TaskClaim>,
-    now: DateTime<Utc>,
-) -> Option<Owner> {
-    if let Some(owner) = owner.filter(|owner| claim_fence > 0 && owner.is_live(now)) {
-        return Some(owner.clone());
-    }
-    let claim = claim.filter(|claim| claim.is_live(now))?;
-    owner.is_none().then(|| Owner {
-        holder: OwnerHolder::Agent {
-            token_id: None,
-            name: claim.claimant.clone(),
-        },
-        lease_expires_at: Some(claim.expires_at.clone()),
-        role: None,
-        since: None,
-    })
-}
-
 /// The one holder of a task, with the lease that lets someone else grab it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Owner {
@@ -1521,7 +1481,8 @@ impl Owner {
     }
 
     /// Returns the owner a task with these holders gets: the live claim's holder, else the
-    /// responsible actor, else the first member, else none. A claim carries its lease over.
+    /// responsible actor, else the first member, else none. A claim carries its lease over. Only
+    /// the migration of an older file and the import of an older export hold a claim.
     #[must_use]
     pub fn from_holders(
         claim: Option<&TaskClaim>,
@@ -1824,9 +1785,6 @@ pub struct TaskCard {
     /// Links this task holds: its `blocked_by` and `related` links.
     #[serde(default)]
     pub links: Vec<TaskLink>,
-    /// The latest claim, which may have expired.
-    #[serde(default)]
-    pub claim: Option<TaskClaim>,
     /// The one holder of the task, or null.
     #[serde(default)]
     pub owner: Option<Owner>,
@@ -1851,42 +1809,13 @@ impl TaskCard {
         self.kind.is_work()
     }
 
-    /// Returns the claim when its `expires_at` is not yet in the past.
+    /// Returns the owner whose lease holds at `now`. An owner with no claim fence behind it holds
+    /// nothing.
     #[must_use]
-    pub fn live_claim(&self) -> Option<&TaskClaim> {
-        self.claim
+    pub fn live_owner(&self, now: DateTime<Utc>) -> Option<&Owner> {
+        self.owner
             .as_ref()
-            .filter(|claim| claim.is_live(Utc::now()))
-    }
-
-    /// Returns the owner the card face shows: the stored owner, or for a live claim taken before
-    /// the task had an owner field, the claim holder with the claim's lease.
-    #[must_use]
-    pub fn face_owner(&self) -> Option<Owner> {
-        if self.owner.is_some() {
-            return self.owner.clone();
-        }
-        self.live_claim().map(|claim| Owner {
-            holder: OwnerHolder::Agent {
-                token_id: None,
-                name: claim.claimant.clone(),
-            },
-            lease_expires_at: Some(claim.expires_at.clone()),
-            role: None,
-            since: None,
-        })
-    }
-
-    /// Returns the live owner, or for a live claim taken before the task had an owner field, the
-    /// claim holder with the claim's lease.
-    #[must_use]
-    pub fn live_owner_or_claim(&self, now: DateTime<Utc>) -> Option<Owner> {
-        live_owner_or_claim_of(
-            self.owner.as_ref(),
-            self.claim_fence,
-            self.claim.as_ref(),
-            now,
-        )
+            .filter(|owner| self.claim_fence > 0 && owner.is_live(now))
     }
 }
 
@@ -1926,7 +1855,6 @@ impl From<&TaskRow> for TaskCard {
             kind: row.kind,
             closed: row.closed,
             links: row.links.clone(),
-            claim: row.claim.clone(),
             owner: row.owner.clone(),
             claim_fence: row.claim_fence,
             seats: row.seats.clone(),
@@ -2155,13 +2083,6 @@ impl TaskRow {
         self.kind.is_work()
     }
 
-    /// Returns the claim when its `expires_at` is not yet in the past.
-    pub fn live_claim(&self) -> Option<&TaskClaim> {
-        self.claim
-            .as_ref()
-            .filter(|claim| claim.is_live(Utc::now()))
-    }
-
     /// Replaces the members with `ids`, and keeps the responsible actor consistent with them.
     ///
     /// The first member added to a task with no responsible actor and no members becomes
@@ -2184,30 +2105,18 @@ impl TaskRow {
     }
 
     /// Returns the owner whose lease holds at `now`. An owner with no claim fence behind it holds
-    /// nothing, and a live claim with no owner does not count.
+    /// nothing.
     #[must_use]
-    pub fn live_owner_only(&self, now: DateTime<Utc>) -> Option<&Owner> {
+    pub fn live_owner(&self, now: DateTime<Utc>) -> Option<&Owner> {
         self.owner
             .as_ref()
             .filter(|owner| self.claim_fence > 0 && owner.is_live(now))
     }
 
-    /// Returns the live owner, or for a live claim taken before the task had an owner field, the
-    /// claim holder with the claim's lease.
-    #[must_use]
-    pub fn live_owner_or_claim(&self, now: DateTime<Utc>) -> Option<Owner> {
-        live_owner_or_claim_of(
-            self.owner.as_ref(),
-            self.claim_fence,
-            self.claim.as_ref(),
-            now,
-        )
-    }
-
-    /// Returns false when `fence` is given, a live claim or owner lease holds the task, and
-    /// `fence` is not the task's latest.
+    /// Returns false when `fence` is given, an owner lease holds the task, and `fence` is not the
+    /// task's latest.
     pub fn fence_allows(&self, fence: Option<u64>) -> bool {
-        let held = self.live_claim().is_some() || self.live_owner_only(Utc::now()).is_some();
+        let held = self.live_owner(Utc::now()).is_some();
         match fence {
             Some(fence) if held => self.claim_fence == fence,
             _ => true,
@@ -2247,11 +2156,7 @@ impl TaskRow {
         {
             TextCap::RESPONSIBLE_SESSION.check(name)?;
         }
-        match (&self.claim, before.and_then(|row| row.claim.as_ref())) {
-            (Some(claim), Some(held)) if claim.texts() == held.texts() => Ok(()),
-            (Some(claim), _) => claim.check_caps(),
-            (None, _) => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -2996,51 +2901,16 @@ fn check_table_row(columns: &[FieldColumn], index: usize, row: &Value) -> Result
     Ok(Value::Object(stored))
 }
 
-/// A lease on a task: who works on it, until when, and under which fence.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+/// A lease an older binary stored on a task, which a migration and an archive import map to the
+/// owner.
+#[derive(Clone, Debug, Deserialize)]
 pub struct TaskClaim {
     pub claimant: String,
-    pub role: Option<String>,
-    pub harness: Option<String>,
-    pub model: Option<String>,
-    pub jj_workspace: Option<String>,
-    pub jj_change_id: Option<String>,
-    pub session_id: Option<String>,
-    /// Per-task counter that strictly increases on every successful claim.
-    pub fence: u64,
-    /// RFC3339.
-    pub started_at: String,
-    /// RFC3339.
-    pub heartbeat_at: String,
     /// RFC3339.
     pub expires_at: String,
 }
 
 impl TaskClaim {
-    /// Returns every text the claim holds, each beside its cap.
-    #[must_use]
-    pub fn texts(&self) -> [(TextCap, Option<&str>); 7] {
-        [
-            (TextCap::CLAIMANT, Some(self.claimant.as_str())),
-            (TextCap::CLAIM_ROLE, self.role.as_deref()),
-            (TextCap::CLAIM_HARNESS, self.harness.as_deref()),
-            (TextCap::CLAIM_MODEL, self.model.as_deref()),
-            (TextCap::CLAIM_JJ_WORKSPACE, self.jj_workspace.as_deref()),
-            (TextCap::CLAIM_JJ_CHANGE_ID, self.jj_change_id.as_deref()),
-            (TextCap::CLAIM_SESSION_ID, self.session_id.as_deref()),
-        ]
-    }
-
-    /// Returns [`TooLong`] for the first text past its cap.
-    pub fn check_caps(&self) -> Result<(), TooLong> {
-        for (cap, text) in self.texts() {
-            if let Some(text) = text {
-                cap.check(text)?;
-            }
-        }
-        Ok(())
-    }
-
     /// True while `expires_at` is not in the past at `now`. An unparseable
     /// `expires_at` counts as expired.
     pub fn is_live(&self, now: DateTime<Utc>) -> bool {
@@ -3925,7 +3795,7 @@ pub const BIN_RETENTION_DAYS: i64 = 30;
 /// [`BIN_RETENTION_DAYS`] pass.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BinRow {
-    /// The task as it was deleted, its links and claim dropped.
+    /// The task as it was deleted, its links dropped.
     pub task: TaskRow,
     /// The task's time entries.
     pub entries: Vec<TimeEntryRow>,

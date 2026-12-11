@@ -362,7 +362,9 @@ struct TaskInfo {
     links: Vec<LinkInfo>,
     /// The task's history, oldest first.
     history: Vec<EventInfo>,
-    /// The latest claim, which may have expired, or null.
+    /// The latest claim of an older export, which an import maps to the owner. An export no
+    /// longer writes it.
+    #[serde(default, skip_serializing)]
     claim: Option<TaskClaim>,
     /// The fence of the latest claim, 0 when never claimed.
     claim_fence: u64,
@@ -1025,7 +1027,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
         cover_id: row.cover_id,
         links,
         history,
-        claim: row.claim,
+        claim: None,
         claim_fence: row.claim_fence,
         metadata: row.metadata,
         field_values: row.fields,
@@ -1648,6 +1650,19 @@ mod tests {
         assert_eq!(task["time_entries"][0]["minutes"], 25);
         assert_eq!(task["links"][0]["kind"], "related");
         assert!(task["history"].is_array());
+    }
+
+    #[test]
+    fn board_json_should_write_no_claim_on_a_task() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let doc = document(&archive_of(&seeded));
+        let tasks = doc["tasks"].as_array().expect("tasks");
+        assert!(!tasks.is_empty());
+        for task in tasks {
+            assert!(task.get("claim").is_none(), "{task}");
+            assert!(task.get("claim_fence").is_some(), "{task}");
+        }
     }
 
     #[test]

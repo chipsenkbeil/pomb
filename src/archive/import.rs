@@ -1363,7 +1363,6 @@ impl Builder<'_> {
             updated_at: task.updated_at,
             metadata,
             links,
-            claim: None,
             claim_fence: 0,
             seats: Vec::new(),
             cover_id,
@@ -3030,7 +3029,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_import_maps_old_export_to_owner() {
+    fn archive_import_still_maps_old_claims_to_owner() {
         let soon = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
         let mut document = base();
         let mut claimed = task("t1", "Claimed");
@@ -3538,7 +3537,6 @@ mod tests {
         });
         document["columns"][0]["settings"] = json!({"api_secret": "x", "sorting": "name"});
         let (import, _) = read(&document).expect("a board");
-        assert!(import.tasks[0].row.claim.is_none());
         assert_eq!(import.tasks[0].row.claim_fence, 0);
         assert_eq!(
             Value::Object(import.settings),

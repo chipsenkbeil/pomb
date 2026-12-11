@@ -7,15 +7,16 @@ use tower::ServiceExt;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
-    store_claim,
 };
 use super::{question_age, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
-use crate::db::{ColumnKind, Db, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite};
+use crate::db::{
+    ColumnKind, Db, GrabRequest, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite,
+};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BoardRole, CommentQuestion, EscalationTier,
-    HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, TaskRow,
+    HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, OwnerHolder, TaskRow,
 };
 
 const REVIEW_COLUMN: &str = "Review";
@@ -2193,15 +2194,13 @@ async fn a_question_that_names_the_owner_should_list_for_the_owner_only() {
     }
 }
 
-fn claim_with_tier_label(fx: &Fixture, task: &str) {
-    store_claim(&fx.db, task, "agent-7", "2999-01-01T00:00:00+00:00");
+fn with_tier_label(fx: &Fixture, task: &str) {
     fx.db
         .set_task_labels(
             task,
             &["keep".to_string(), EscalationTier::Lead.label().to_string()],
         )
         .expect("labels");
-    assert!(row(fx, task).live_claim().is_some());
 }
 
 fn count_of(task: &TaskRow, kind: HistoryKind) -> usize {
@@ -2212,47 +2211,43 @@ fn count_of(task: &TaskRow, kind: HistoryKind) -> usize {
 }
 
 #[tokio::test]
-async fn a_question_for_the_owner_should_release_the_claim_and_drop_the_tier_labels_in_one_write() {
+async fn a_question_for_the_owner_should_drop_the_tier_labels_in_one_write() {
     let fx = fixture();
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
     let before = row(&fx, &task);
 
-    // Ask the owner a question on the claimed card
+    // Ask the owner a question on the labelled card
     let (status, body) = ask(&fx, &task, question(&fx)).await;
 
     // Read the card back and count the new events
     assert_eq!(status, StatusCode::OK, "{body}");
     let after = row(&fx, &task);
-    assert!(after.claim.is_none());
     assert_eq!(after.labels, ["keep", NEEDS_HUMAN_LABEL]);
     assert_eq!(after.column_id, fx.blocked);
-    let released = count_of(&after, HistoryKind::ClaimReleased);
-    assert_eq!(released, count_of(&before, HistoryKind::ClaimReleased) + 1);
     let labelled = count_of(&after, HistoryKind::LabelsUpdated);
     assert_eq!(labelled, count_of(&before, HistoryKind::LabelsUpdated) + 1);
 }
 
 #[tokio::test]
-async fn a_question_for_an_agent_role_should_keep_the_claim_and_the_tier_label() {
+async fn a_question_for_an_agent_role_should_keep_the_tier_label() {
     let fx = fixture();
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
 
-    // Ask the lead role a question on the claimed card
+    // Ask the lead role a question on the labelled card
     let (status, body) = ask(&fx, &task, question_to(&fx, Some("lead"))).await;
 
     // Read the card back
     assert_eq!(status, StatusCode::OK, "{body}");
     let after = row(&fx, &task);
-    assert!(after.live_claim().is_some());
     assert_eq!(after.labels, ["keep", EscalationTier::Lead.label()]);
 }
 
 #[tokio::test]
-async fn a_question_refused_by_a_wip_limit_should_leave_the_claim_and_labels() {
+async fn a_question_refused_by_a_wip_limit_should_leave_the_labels() {
     let fx = fixture();
 
     // Fill the Blocked column to its limit
@@ -2284,30 +2279,36 @@ async fn a_question_refused_by_a_wip_limit_should_leave_the_claim_and_labels() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{filler}");
 
-    // Claim a card and ask the owner a question the limit refuses
+    // Label a card and ask the owner a question the limit refuses
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
     let before = row(&fx, &task);
     let (status, body) = ask(&fx, &task, question(&fx)).await;
 
     // Read the card back
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let after = row(&fx, &task);
-    assert_eq!(
-        after.claim.as_ref().map(|claim| claim.fence),
-        before.claim.as_ref().map(|claim| claim.fence)
-    );
     assert_eq!(after.labels, before.labels);
     assert_eq!(after.history.len(), before.history.len());
 }
 
 #[tokio::test]
-async fn a_question_holding_another_fence_should_leave_the_claim_and_labels() {
+async fn a_question_holding_another_fence_should_leave_the_owner_and_labels() {
     let fx = fixture();
 
-    // Claim a card and build a question guarded by the wrong fence
+    // Grab a card and build a question guarded by the wrong fence
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
+    let grab = GrabRequest {
+        holder: OwnerHolder::Agent {
+            token_id: None,
+            name: "agent-7".to_string(),
+        },
+        ttl_seconds: Some(600),
+        take_over: false,
+        role: None,
+    };
+    fx.db.grab_owner(&task, &grab, Actor::SYSTEM).expect("grab");
     let before = row(&fx, &task);
     let new = NewComment {
         author: "agent",
@@ -2332,19 +2333,17 @@ async fn a_question_holding_another_fence_should_leave_the_claim_and_labels() {
     // Read the card back
     assert!(matches!(written, QuestionWrite::StaleFence), "{written:?}");
     let after = row(&fx, &task);
-    assert_eq!(
-        after.claim.as_ref().map(|claim| claim.fence),
-        before.claim.as_ref().map(|claim| claim.fence)
-    );
+    assert_eq!(after.owner, before.owner);
+    assert_eq!(after.claim_fence, before.claim_fence);
     assert_eq!(after.labels, before.labels);
     assert_eq!(after.history.len(), before.history.len());
 }
 
 #[tokio::test]
-async fn a_labels_write_that_adds_needs_human_should_release_the_claim_and_drop_the_tier_labels() {
+async fn a_labels_write_that_adds_needs_human_should_drop_the_tier_labels() {
     let fx = fixture();
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
     let before = row(&fx, &task);
 
     // Add needs:human with a labels patch
@@ -2360,24 +2359,20 @@ async fn a_labels_write_that_adds_needs_human_should_release_the_claim_and_drop_
     // Read the card back and count the new events
     assert_eq!(status, StatusCode::OK, "{body}");
     let after = row(&fx, &task);
-    assert!(after.claim.is_none());
     assert_eq!(after.labels, ["keep", NEEDS_HUMAN_LABEL]);
-    let released = count_of(&after, HistoryKind::ClaimReleased);
-    assert_eq!(released, count_of(&before, HistoryKind::ClaimReleased) + 1);
     let labelled = count_of(&after, HistoryKind::LabelsUpdated);
     assert_eq!(labelled, count_of(&before, HistoryKind::LabelsUpdated) + 1);
 }
 
 #[tokio::test]
-async fn a_labels_write_that_keeps_needs_human_should_leave_the_claim_alone() {
+async fn a_labels_write_that_keeps_needs_human_should_leave_the_tier_label_alone() {
     let fx = fixture();
 
-    // Claim a card that already waits on the owner
+    // Take a card that already waits on the owner
     let task = card(&fx, json!({})).await;
     fx.db
         .set_task_labels(&task, &[NEEDS_HUMAN_LABEL.to_string()])
         .expect("labels");
-    store_claim(&fx.db, &task, "agent-7", "2999-01-01T00:00:00+00:00");
 
     // Replace the labels with a set that keeps needs:human
     let (status, body) = send(
@@ -2392,7 +2387,6 @@ async fn a_labels_write_that_keeps_needs_human_should_leave_the_claim_alone() {
     // Read the card back
     assert_eq!(status, StatusCode::OK, "{body}");
     let after = row(&fx, &task);
-    assert!(after.live_claim().is_some());
     assert_eq!(
         after.labels,
         [NEEDS_HUMAN_LABEL, EscalationTier::Lead.label()]
@@ -2400,12 +2394,12 @@ async fn a_labels_write_that_keeps_needs_human_should_leave_the_claim_alone() {
 }
 
 #[tokio::test]
-async fn set_task_labels_should_release_the_claim_only_when_it_adds_needs_human() {
+async fn set_task_labels_should_drop_the_tier_labels_only_when_it_adds_needs_human() {
     let fx = fixture();
     let task = card(&fx, json!({})).await;
-    claim_with_tier_label(&fx, &task);
+    with_tier_label(&fx, &task);
 
-    // Swap the tier label, which keeps the claim
+    // Swap the tier label, which keeps it
     fx.db
         .set_task_labels(
             &task,
@@ -2415,9 +2409,12 @@ async fn set_task_labels_should_release_the_claim_only_when_it_adds_needs_human(
             ],
         )
         .expect("labels");
-    assert!(row(&fx, &task).live_claim().is_some());
+    assert_eq!(
+        row(&fx, &task).labels,
+        ["keep", EscalationTier::Planner.label()]
+    );
 
-    // Add needs:human, which releases it
+    // Add needs:human, which drops it
     fx.db
         .set_task_labels(
             &task,
@@ -2428,7 +2425,6 @@ async fn set_task_labels_should_release_the_claim_only_when_it_adds_needs_human(
         )
         .expect("labels");
     let after = row(&fx, &task);
-    assert!(after.claim.is_none());
     assert_eq!(after.labels, [NEEDS_HUMAN_LABEL]);
 }
 

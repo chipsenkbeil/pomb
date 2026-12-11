@@ -4,10 +4,10 @@ use utoipa::OpenApi;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk, store_claim,
+    Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk,
     unique_token_name,
 };
-use super::{ApiDoc, router};
+use super::{ApiDoc, IF_OWNER_FENCE, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -333,15 +333,50 @@ async fn owner_stale_fence_should_be_refused() {
         .browse("PATCH", &edit, Some(&current), json!({"name": "Fresh"}))
         .await;
     assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
+}
+
+#[tokio::test]
+async fn if_claim_fence_header_should_no_longer_guard_a_write() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let grabbed = fx.grab(ALPHA, &task, "builder", Some(600)).await;
+    let fence = fence_of(&grabbed);
+    let edit = format!("/api/tasks/{task}");
     let bearer = format!("Bearer {}", fx.tokens[ALPHA]);
+
+    // A wrong If-Claim-Fence passes, as does one that is not a number
+    for claim_fence in ["99", "x"] {
+        let headers = [
+            ("authorization", bearer.as_str()),
+            ("if-claim-fence", claim_fence),
+        ];
+        let body = json!({"name": format!("Claim {claim_fence}")});
+        let written = call(&fx.app, "PATCH", &edit, &headers, Some(body)).await;
+        assert_eq!(written.status, StatusCode::OK, "{}", written.body);
+    }
+
+    // A wrong If-Owner-Fence still refuses, with or without a matching If-Claim-Fence beside it
+    for claim_fence in ["99", fence.as_str()] {
+        let headers = [
+            ("authorization", bearer.as_str()),
+            (IF_OWNER_FENCE, "99"),
+            ("if-claim-fence", claim_fence),
+        ];
+        let body = json!({"name": "Late"});
+        let refused = call(&fx.app, "PATCH", &edit, &headers, Some(body)).await;
+        assert_refused(&refused, StatusCode::CONFLICT, "stale_fence");
+    }
+
+    // The live fence in If-Owner-Fence passes beside a wrong If-Claim-Fence
     let headers = [
         ("authorization", bearer.as_str()),
-        ("if-owner-fence", "1"),
-        ("if-claim-fence", "2"),
+        (IF_OWNER_FENCE, fence.as_str()),
+        ("if-claim-fence", "99"),
     ];
-    let both = json!({"name": "Both"});
-    let clash = call(&fx.app, "PATCH", &edit, &headers, Some(both)).await;
-    assert_eq!(clash.status, StatusCode::BAD_REQUEST, "{}", clash.body);
+    let body = json!({"name": "Fresh"});
+    let fresh = call(&fx.app, "PATCH", &edit, &headers, Some(body)).await;
+    assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
+    assert_eq!(fx.detail(&task).await["name"], "Fresh");
 }
 
 #[tokio::test]
@@ -422,30 +457,6 @@ async fn owner_migrated_owner_should_not_block_a_grab_or_a_fence() {
     assert_eq!(grabbed.status, StatusCode::OK, "{}", grabbed.body);
     let detail = fx.detail(&task).await;
     assert_eq!(detail["owner"]["holder"]["name"], "builder");
-}
-
-#[tokio::test]
-async fn owner_grab_should_refuse_a_live_claim_from_before_the_owner_field() {
-    let fx = Fixture::new();
-    let task = fx.task().await;
-    let seed = |expires_at: &str| store_claim(&fx.db, &task, "builder", expires_at);
-
-    seed("2999-01-01T00:00:00+00:00");
-    let held = fx.grab(BETA, &task, "reviewer", Some(60)).await;
-    assert_refused(&held, StatusCode::CONFLICT, "owner_held");
-    let renamed = fx.grab(ALPHA, &task, "other", Some(60)).await;
-    assert_refused(&renamed, StatusCode::CONFLICT, "owner_held");
-    let own = fx.grab(ALPHA, &task, "builder", Some(600)).await;
-    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
-    assert_eq!(fence_of(&own), "1");
-    let detail = fx.detail(&task).await;
-    assert_eq!(detail["owner"]["holder"]["name"], "builder");
-    assert_eq!(detail["owner"]["live"], true);
-
-    seed("2020-01-02T00:00:00+00:00");
-    let next = fx.grab(BETA, &task, "reviewer", Some(60)).await;
-    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
-    assert_eq!(next.body["holder"]["name"], "reviewer");
 }
 
 #[tokio::test]
@@ -673,14 +684,18 @@ async fn board_list_should_show_an_owner_grabbed() {
 }
 
 #[tokio::test]
-async fn board_list_should_show_a_stored_claim_in_the_claim_field_only() {
+async fn the_task_views_should_carry_no_claim_field() {
     let fx = Fixture::new();
     let task = fx.task().await;
-    store_claim(&fx.db, &task, "builder", "2999-01-01T00:00:00+00:00");
+    let grab = fx.grab(ALPHA, &task, "builder", Some(60)).await;
+    assert_eq!(grab.status, StatusCode::OK, "{}", grab.body);
+
     let item = listed(&fx, &task).await;
-    assert!(item["owner"].is_null());
-    assert_eq!(item["claim"]["claimant"], "builder");
-    assert_eq!(item["claim"]["fence"], 1);
+    assert!(item.get("claim").is_none(), "{item}");
+    assert_eq!(item["owner"]["holder"]["name"], "builder");
+    let detail = fx.detail(&task).await;
+    assert!(detail.get("claim").is_none(), "{detail}");
+    assert_eq!(detail["owner"]["holder"]["name"], "builder");
 }
 
 #[tokio::test]

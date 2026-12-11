@@ -22,7 +22,7 @@ use crate::client::Client;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits, Owner, OwnerHolder};
-use crate::routes::test_support::{held_disk, refuse_over_limits, store_claim};
+use crate::routes::test_support::{held_disk, refuse_over_limits};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 
 const BOARD: &str = "Pomb";
@@ -542,29 +542,6 @@ async fn board_ls_should_show_no_holder_once_the_owner_lease_has_lapsed() {
     assert_eq!(
         lapsed.expect("output"),
         format!("{card}  {DOING}  unsized  -  Short lease")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn board_ls_should_fall_back_to_a_live_claim_on_a_card_with_no_owner() {
-    let server = start().await;
-    let id = server.card(&server.doing, "Old claim", None, &[]).await;
-    let end = (Utc::now() + Duration::hours(1)).to_rfc3339();
-    store_claim(&server.db, &id, "agent-5", &end);
-    let card = short(&id);
-
-    // The claim is live now, so its claimant shows
-    assert_eq!(
-        server.output(ls(None, None, None)).await,
-        format!("{card}  {DOING}  unsized  -  agent-5  Old claim")
-    );
-
-    // Two hours on the claim has lapsed, so the cell is empty
-    let later = Utc::now() + Duration::hours(2);
-    let lapsed = server.run(ls(None, None, None), later).await;
-    assert_eq!(
-        lapsed.expect("output"),
-        format!("{card}  {DOING}  unsized  -  Old claim")
     );
 }
 

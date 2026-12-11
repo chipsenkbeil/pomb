@@ -266,7 +266,6 @@ fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<
         txn_clear_timer_if(txn, &account, |task_id| task_id == id)?;
     }
     task.links.clear();
-    task.claim = None;
     let detail = format!("Task {} was deleted from column {}", task.name, column.name);
     push_event(&mut task, HistoryKind::Deleted, detail, actor);
     let row = BinRow {

@@ -1141,23 +1141,18 @@ struct Card {
 }
 
 /// Names who holds `task` at `now`: the agent's name or the member's username while the owner's
-/// lease holds, else the claimant of a live claim on a card that has no owner.
+/// lease holds.
 fn holder_of(task: &Task, usernames: &HashMap<&str, &str>, now: DateTime<Utc>) -> Option<String> {
     let live = |end: &str| DateTime::parse_from_rfc3339(end).is_ok_and(|at| at > now);
-    match &task.owner {
-        Some(owner) => (task.claim_fence > 0 && owner.lease_expires_at.as_deref().is_none_or(live))
-            .then(|| match &owner.holder {
-                Holder::Agent { name } => name.clone(),
-                Holder::Human { id } => usernames
-                    .get(id.as_str())
-                    .map_or_else(|| id.clone(), |name| (*name).to_string()),
-            }),
-        None => task
-            .claim
-            .as_ref()
-            .filter(|claim| live(&claim.expires_at))
-            .map(|claim| claim.claimant.clone()),
-    }
+    let owner = task.owner.as_ref()?;
+    (task.claim_fence > 0 && owner.lease_expires_at.as_deref().is_none_or(live)).then(|| {
+        match &owner.holder {
+            Holder::Agent { name } => name.clone(),
+            Holder::Human { id } => usernames
+                .get(id.as_str())
+                .map_or_else(|| id.clone(), |name| (*name).to_string()),
+        }
+    })
 }
 
 impl Card {

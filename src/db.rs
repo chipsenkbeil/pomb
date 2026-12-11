@@ -577,13 +577,13 @@ fn comment_is_by(comment: &TaskComment, owner: Option<&str>) -> bool {
     })
 }
 
-/// Typed outcome for a write guarded by an `If-Claim-Fence` value.
+/// Typed outcome for a write guarded by an `If-Owner-Fence` value.
 #[derive(Clone, Debug)]
 pub enum FencedWrite<T> {
     Written(T),
     /// When the task does not exist.
     NotFound,
-    /// When a live claim holds a different fence, so nothing is written.
+    /// When a live owner lease holds a different fence, so nothing is written.
     StaleFence,
 }
 
@@ -733,7 +733,7 @@ pub struct NewComment<'a> {
 pub struct MoveGuards<'a> {
     /// Detail of a `moved` history event to append.
     pub event: Option<&'a str>,
-    /// An `If-Claim-Fence` value; a live claim holding another fence
+    /// An `If-Owner-Fence` value. A live owner lease holding another fence
     /// refuses the move.
     pub fence: Option<u64>,
     /// Refuses a move into another column that already holds its
@@ -852,7 +852,7 @@ pub enum MoveOutcome {
     MovedOver(WipRefused),
     /// When the task does not exist.
     NotFound,
-    /// When a live claim holds a different fence.
+    /// When a live owner lease holds a different fence.
     StaleFence,
     /// When the epic holds `count` children that are not Done, and the target column has a WIP
     /// limit or is a Done column.
@@ -1014,7 +1014,8 @@ pub struct QuestionMove<'a> {
 /// What [`Db::post_question`] rechecks inside its write.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct QuestionGuard {
-    /// An `If-Claim-Fence` value, where a live claim holding another fence refuses the write.
+    /// An `If-Owner-Fence` value, where a live owner lease holding another fence refuses the
+    /// write.
     pub fence: Option<u64>,
     /// Whether the write refuses with [`QuestionWrite::Locked`] unless the task's newest comment is
     /// the owner's.
@@ -1028,7 +1029,7 @@ pub enum QuestionWrite {
     Done(Box<TaskComment>),
     /// When the task or the comment does not exist.
     NotFound,
-    /// When a live claim holds another fence.
+    /// When a live owner lease holds another fence.
     StaleFence,
     /// When the guard asked for the owner's comment to be the newest and it is not.
     Locked,
@@ -1098,17 +1099,9 @@ pub(crate) fn labels_event(before: &[String], after: &[String]) -> (String, Even
     (detail, change)
 }
 
-/// Hands `task` to the owner: ends its claim with a claim event, as [`Db::release_owner`] does,
-/// and drops the labels of both escalation tiers. It logs no labels event, which the caller's
-/// own labels event covers.
-pub(crate) fn release_for_owner(task: &mut TaskRow, actor: Actor<'_>) {
-    let now = Utc::now();
-    expire_claim(task, now);
-    if let Some(live) = task.claim.take() {
-        let detail = format!("Claim by {} (fence {}) released", live.claimant, live.fence);
-        end_lease(task, now);
-        push_event(task, HistoryKind::ClaimReleased, detail, actor);
-    }
+/// Hands `task` to the owner by dropping the labels of both escalation tiers. It logs no labels
+/// event, which the caller's own labels event covers.
+pub(crate) fn release_for_owner(task: &mut TaskRow) {
     task.labels.retain(|label| {
         label != EscalationTier::Lead.label() && label != EscalationTier::Planner.label()
     });
@@ -1121,7 +1114,7 @@ fn add_needs_human(task: &mut TaskRow, actor: Actor<'_>) {
         return;
     }
     let before = task.labels.clone();
-    release_for_owner(task, actor);
+    release_for_owner(task);
     task.labels.push(NEEDS_HUMAN_LABEL.to_string());
     let (detail, change) = labels_event(&before, &task.labels);
     push_change_event(task, HistoryKind::LabelsUpdated, detail, actor, change);
@@ -1332,7 +1325,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 127;
+pub const SCHEMA_VERSION: u64 = 128;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1466,6 +1459,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "653d861b1567a5cfc57148e5f7f68e21b2252729660ae0ee815267b48544ad68",
     "74d0c6fef35d4f0898d0c2661659f05b51ab9c5532d74500cfe439d761415c60",
     "12e08aa82ce7d926c63f395df55501312f95d8c39e51bee370686639d40469cf",
+    "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -4815,23 +4809,6 @@ fn link_event_target(event: &TaskEvent) -> Option<&str> {
             .find(|word| !word.is_empty())
     })
     .flatten()
-}
-
-/// Clears a stored claim whose `expires_at` has passed, appending one
-/// `claim_expired` event. Returns true when it did.
-fn expire_claim(task: &mut TaskRow, now: chrono::DateTime<Utc>) -> bool {
-    match &task.claim {
-        Some(claim) if !claim.is_live(now) => {
-            let detail = format!(
-                "Claim by {} (fence {}) expired at {}",
-                claim.claimant, claim.fence, claim.expires_at
-            );
-            task.claim = None;
-            push_event(task, HistoryKind::ClaimExpired, detail, Actor::SYSTEM);
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Ends the owner's lease at `now`, which keeps its name.
@@ -10552,7 +10529,6 @@ impl Db {
                 updated_at: Some(now),
                 metadata: None,
                 links: Vec::new(),
-                claim: None,
                 claim_fence: 0,
                 owner: None,
                 seats: seats.clone(),
@@ -10712,7 +10688,6 @@ impl Db {
             updated_at: Some(now),
             metadata: None,
             links: Vec::new(),
-            claim: None,
             claim_fence: 0,
             owner: None,
             seats: Vec::new(),
@@ -11025,7 +11000,7 @@ impl Db {
                 && clean.iter().any(|label| label == NEEDS_HUMAN_LABEL);
             task.labels = clean.clone();
             if adds_needs_human {
-                release_for_owner(task, Actor::SYSTEM);
+                release_for_owner(task);
                 let (detail, change) = labels_event(&before, &task.labels);
                 push_change_event(
                     task,
@@ -11074,7 +11049,7 @@ impl Db {
     }
 
     /// Appends a comment and its history event in one write. With a
-    /// `fence`, a live claim holding another fence refuses the write.
+    /// `fence`, a live owner lease holding another fence refuses the write.
     pub fn add_comment(
         &self,
         task_id: &str,
@@ -11131,7 +11106,7 @@ impl Db {
     /// the comment, label and move events, in one write. A question for anyone else adds no
     /// label and ignores `to`. A write with no `to` keeps the task in its column and position.
     /// The move applies the open-children refusal for an epic and the target's WIP limit as any
-    /// move does, and a refusal writes nothing. A live claim holding another fence than
+    /// move does, and a refusal writes nothing. A live owner lease holding another fence than
     /// `guard.fence` refuses the write, and `guard.owner_last` refuses it unless the newest
     /// comment is the owner's.
     pub fn post_question(
@@ -11213,7 +11188,7 @@ impl Db {
 
     /// Appends a `blocked` comment holding the reason, adds the label of `tier` and removes the
     /// label of the other tier, with the comment and label events, in one write. The task's
-    /// column stays. With a `fence`, a live claim holding another fence refuses the write.
+    /// column stays. With a `fence`, a live owner lease holding another fence refuses the write.
     pub fn escalate_task(
         &self,
         task_id: &str,
@@ -13165,10 +13140,10 @@ impl Db {
 
     /// Makes `request.holder` the owner of a task in one write transaction. A task with no live
     /// lease, or with the holder's own, is granted. A live lease of another holder is returned as
-    /// [`OwnerOutcome::Held`] unless `request.take_over` is set. A new owner gets the next fence,
-    /// ends any live claim and starts `since` now. The holder's own live lease keeps its fence and
-    /// its `since`, and changes its end and, when one is sent, its role. An epic with a child that
-    /// is not done is [`OwnerOutcome::EpicOpen`], counted in the same write.
+    /// [`OwnerOutcome::Held`] unless `request.take_over` is set. A new owner gets the next fence
+    /// and starts `since` now. The holder's own live lease keeps its fence and its `since`, and
+    /// changes its end and, when one is sent, its role. An epic with a child that is not done is
+    /// [`OwnerOutcome::EpicOpen`], counted in the same write.
     pub fn grab_owner(
         &self,
         task_id: &str,
@@ -13184,9 +13159,8 @@ impl Db {
                     );
                 }
                 let now = Utc::now();
-                let expired = expire_claim(task, now);
                 let lease = request.ttl_seconds.map(|ttl| lease_end(now, ttl));
-                if let Some(live) = task.live_owner_or_claim(now) {
+                if let Some(live) = task.live_owner(now).cloned() {
                     if live.holder.is_same_as(&request.holder) {
                         let renewed = Owner {
                             holder: request.holder.clone(),
@@ -13194,11 +13168,6 @@ impl Db {
                             role: request.role.clone().or(live.role),
                             since: live.since,
                         };
-                        if let (Some(claim), Some(end)) =
-                            (task.claim.as_mut(), renewed.lease_expires_at.as_ref())
-                        {
-                            claim.expires_at.clone_from(end);
-                        }
                         task.owner = Some(renewed.clone());
                         return (
                             OwnerOutcome::Granted(renewed, task.claim_fence),
@@ -13206,16 +13175,10 @@ impl Db {
                         );
                     }
                     if !request.take_over {
-                        let write = if expired {
-                            RowWrite::Stamp
-                        } else {
-                            RowWrite::Skip
-                        };
-                        return (OwnerOutcome::Held(live), write);
+                        return (OwnerOutcome::Held(live), RowWrite::Skip);
                     }
                 }
                 task.claim_fence += 1;
-                task.claim = None;
                 let owner = Owner {
                     holder: request.holder.clone(),
                     lease_expires_at: lease,
@@ -13260,30 +13223,20 @@ impl Db {
             Actor::SYSTEM,
             |task, _| {
                 let now = Utc::now();
-                let expired = expire_claim(task, now);
-                let stale = if expired {
-                    RowWrite::Stamp
-                } else {
-                    RowWrite::Skip
-                };
                 let Some(owner) = task.owner.as_mut().filter(|owner| owner.is_live(now)) else {
-                    return (OwnerOutcome::StaleFence, stale);
+                    return (OwnerOutcome::StaleFence, RowWrite::Skip);
                 };
                 if fence != task.claim_fence {
-                    return (OwnerOutcome::StaleFence, stale);
+                    return (OwnerOutcome::StaleFence, RowWrite::Skip);
                 }
                 if owner.holder != *holder {
-                    return (OwnerOutcome::Held(owner.clone()), stale);
+                    return (OwnerOutcome::Held(owner.clone()), RowWrite::Skip);
                 }
                 owner.lease_expires_at = Some(lease_end(now, ttl_seconds));
                 if let Some(role) = role {
                     owner.role = Some(role.to_string());
                 }
                 let renewed = owner.clone();
-                if let Some(claim) = task.claim.as_mut() {
-                    claim.heartbeat_at = now.to_rfc3339();
-                    claim.expires_at = lease_end(now, ttl_seconds);
-                }
                 (OwnerOutcome::Granted(renewed, fence), RowWrite::Keep)
             },
         )?;
@@ -13301,22 +13254,20 @@ impl Db {
     ) -> DbResult<OwnerOutcome> {
         let outcome = self.apply_task_change(task_id, actor, |task| {
             let now = Utc::now();
-            let expired = expire_claim(task, now);
             let Some(live) = task.owner.clone().filter(|owner| owner.is_live(now)) else {
                 let outcome = if (1..=task.claim_fence).contains(&fence) {
                     OwnerOutcome::Released
                 } else {
                     OwnerOutcome::StaleFence
                 };
-                return (outcome, expired);
+                return (outcome, false);
             };
             if fence != task.claim_fence {
-                return (OwnerOutcome::StaleFence, expired);
+                return (OwnerOutcome::StaleFence, false);
             }
             if live.holder != *holder {
-                return (OwnerOutcome::Held(live), expired);
+                return (OwnerOutcome::Held(live), false);
             }
-            task.claim = None;
             end_lease(task, now);
             let detail = format!("Owner {} (fence {fence}) released", live.holder.label());
             push_event(task, HistoryKind::ClaimReleased, detail, actor);
@@ -19003,7 +18954,7 @@ mod schema_version_tests {
         assert_eq!(task.name, "Kept");
         assert_eq!(task.updated_at, None);
         assert_eq!(task.metadata, None);
-        assert!(task.links.is_empty() && task.fields.is_empty() && task.claim.is_none());
+        assert!(task.links.is_empty() && task.fields.is_empty());
         assert_eq!(task.comments[0].id, comment_id);
         assert_eq!(task.comments[0].actor_kind, ActorKind::User);
         assert!(
@@ -22568,15 +22519,6 @@ mod owner_migration_tests {
     fn claim(claimant: &str, expires_at: DateTime<Utc>) -> TaskClaim {
         TaskClaim {
             claimant: claimant.to_string(),
-            role: None,
-            harness: None,
-            model: None,
-            jj_workspace: None,
-            jj_change_id: None,
-            session_id: None,
-            fence: 1,
-            started_at: Utc::now().to_rfc3339(),
-            heartbeat_at: Utc::now().to_rfc3339(),
             expires_at: expires_at.to_rfc3339(),
         }
     }
@@ -22621,16 +22563,33 @@ mod owner_migration_tests {
                 (None, None, members(&["m1", "m2"])),
                 (None, None, Vec::new()),
             ];
+            let mut stored_claims = HashMap::new();
             for (id, (claim, responsible, member_ids)) in ids.iter().zip(rows) {
                 mutate_task(&db.db, id, |row| {
-                    row.claim = claim.clone();
                     row.responsible = responsible.clone();
                     row.member_ids = member_ids.clone();
                     row.owner = None;
                 })
                 .expect("mutate");
+                if let Some(claim) = claim {
+                    stored_claims.insert(id.clone(), claim);
+                }
             }
             let txn = db.db.begin_write().expect("write txn");
+            rewrite_rows(&txn, TASKS, |id, task| {
+                let Some(claim) = stored_claims.get(id) else {
+                    return false;
+                };
+                let stamp = Utc::now().to_rfc3339();
+                let stored = serde_json::json!({
+                    "claimant": claim.claimant, "role": null, "harness": null, "model": null,
+                    "jj_workspace": null, "jj_change_id": null, "session_id": null, "fence": 1,
+                    "started_at": stamp, "heartbeat_at": stamp, "expires_at": claim.expires_at,
+                });
+                task.insert("claim".to_string(), stored);
+                true
+            })
+            .expect("store claims");
             txn.open_table(META)
                 .expect("meta table")
                 .insert(SCHEMA_VERSION_KEY, 73)

@@ -82,8 +82,6 @@ pub enum ErrorCode {
     MethodNotAllowed,
     /// When the request conflicts with current state (409).
     Conflict,
-    /// When a live claim by another holder blocks the request (409).
-    ClaimHeld,
     /// When another holder's live owner lease blocks the request (409).
     OwnerHeld,
     /// When another holder's seat, or one that holds a verdict, blocks the request (409).
@@ -95,7 +93,7 @@ pub enum ErrorCode {
     NotOwner,
     /// When the task's live owner tries to take a seat on its own task (409).
     OwnerSeat,
-    /// When the claim fence is stale, mismatched or expired (409).
+    /// When the owner fence is stale, mismatched or expired (409).
     StaleFence,
     /// When the target column is at its WIP limit (409).
     WipLimitReached,
