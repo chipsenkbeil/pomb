@@ -14623,24 +14623,17 @@ fn epic_has_open_children(count: usize) -> AppError {
     .with_code(ErrorCode::EpicHasOpenChildren)
 }
 
-/// Refuses a claim or an owner grab of an epic with a child that is not done yet.
-fn ensure_epic_claimable(account: &AccountDb, task: &OwnedTask) -> Result<(), AppError> {
-    if task.row().is_work() {
-        return Ok(());
-    }
-    let open = account.open_children(task).map_err(AppError::from)?;
-    if open == 0 {
-        return Ok(());
-    }
+/// Returns the 409 an owner grab answers for an epic with a child that is not done yet.
+fn epic_not_claimable(open: usize) -> AppError {
     let still = if open == 1 {
         "child is"
     } else {
         "children are"
     };
-    Err(AppError::conflict(format!(
+    AppError::conflict(format!(
         "an epic can be claimed once every child is done, and {open} {still} still open"
     ))
-    .with_code(ErrorCode::EpicNotClaimable))
+    .with_code(ErrorCode::EpicNotClaimable)
 }
 
 /// Returns the 409 for a full target column, naming time with units for an hours limit.
@@ -14773,6 +14766,7 @@ fn owner_result(outcome: OwnerOutcome) -> Result<Json<OwnerView>, AppError> {
         OwnerOutcome::Held(owner) => Err(owner_conflict(&owner)),
         OwnerOutcome::NotFound => Err(AppError::not_found("task not found")),
         OwnerOutcome::StaleFence => Err(stale_fence()),
+        OwnerOutcome::EpicOpen(open) => Err(epic_not_claimable(open)),
         OwnerOutcome::Released => Err(AppError::internal("unexpected owner outcome")),
     }
 }
@@ -14805,7 +14799,6 @@ async fn grab_owner(
 ) -> Result<Json<OwnerView>, AppError> {
     let input: GrabInput = parse_body(&headers, body).await?;
     let task = writable_task(&account, &user, &id, "task not found")?;
-    ensure_epic_claimable(&account, &task)?;
     if input.take_over && user.kind != CredentialKind::Session {
         return Err(AppError::forbidden("only a signed-in member can take over"));
     }
@@ -14904,6 +14897,7 @@ async fn release_owner(
         OwnerOutcome::Held(owner) => Err(owner_conflict(&owner)),
         OwnerOutcome::NotFound => Err(AppError::not_found("task not found")),
         OwnerOutcome::StaleFence | OwnerOutcome::Granted(..) => Err(stale_fence()),
+        OwnerOutcome::EpicOpen(_) => Err(AppError::internal("unexpected owner outcome")),
     }
 }
 

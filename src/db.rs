@@ -613,6 +613,8 @@ pub enum OwnerOutcome {
     Held(Owner),
     /// When the fence is not the task's latest, or the lease lapsed.
     StaleFence,
+    /// When the task is an epic with this many children that are not done, so it cannot be grabbed.
+    EpicOpen(usize),
 }
 
 /// Typed outcome of [`Db::set_epic_closed`].
@@ -3906,6 +3908,8 @@ pub struct TaskContext {
     /// The ids of the tasks that hold a parent link to this one, read for an epic and empty for
     /// any other task.
     pub child_ids: Vec<String>,
+    /// How many of `child_ids` sit in a column that is not a Done column.
+    pub open_children: usize,
 }
 
 /// Whether a task change also removes the parent link of each child of the task.
@@ -3937,6 +3941,26 @@ fn child_ids_in(
         }
     }
     Ok(children)
+}
+
+/// Returns how many of `child_ids` sit in a column that is not a Done column, reading the task
+/// rows from `tasks`, which the caller already holds open.
+fn open_among(
+    txn: &WriteTransaction,
+    tasks: &impl ReadableTable<&'static str, &'static [u8]>,
+    child_ids: &[String],
+) -> DbResult<usize> {
+    let mut open = 0;
+    for child_id in child_ids {
+        let Some(child) = task_in(tasks, child_id)? else {
+            continue;
+        };
+        let column: Option<ColumnRow> = read_in(txn, COLUMNS, &child.column_id)?;
+        if !column.is_some_and(|column| column.is_done) {
+            open += 1;
+        }
+    }
+    Ok(open)
 }
 
 /// Returns how many children of `epic_id` sit in a column that is not a Done column, leaving out
@@ -4064,6 +4088,7 @@ fn task_context_in(txn: &WriteTransaction, task: &TaskRow) -> DbResult<TaskConte
         colors,
         pomodoro_minutes: settings.unwrap_or_default().pomodoro_minutes,
         child_ids: Vec::new(),
+        open_children: 0,
     })
 }
 
@@ -13068,6 +13093,7 @@ impl Db {
             };
             if with_context && task.kind == TaskKind::Epic {
                 context.child_ids = child_ids_in(&txn, &tbl, task_id)?;
+                context.open_children = open_among(&txn, &tbl, &context.child_ids)?;
             }
             let (result, write) = f(&mut task, &context);
             if matches!(write, RowWrite::Stamp) {
@@ -13141,70 +13167,78 @@ impl Db {
     /// lease, or with the holder's own, is granted. A live lease of another holder is returned as
     /// [`OwnerOutcome::Held`] unless `request.take_over` is set. A new owner gets the next fence,
     /// ends any live claim and starts `since` now. The holder's own live lease keeps its fence and
-    /// its `since`, and changes its end and, when one is sent, its role.
+    /// its `since`, and changes its end and, when one is sent, its role. An epic with a child that
+    /// is not done is [`OwnerOutcome::EpicOpen`], counted in the same write.
     pub fn grab_owner(
         &self,
         task_id: &str,
         request: &GrabRequest,
         actor: Actor<'_>,
     ) -> DbResult<OwnerOutcome> {
-        let outcome = self.change_task(task_id, false, ChildLinks::Keep, actor, |task, _| {
-            let now = Utc::now();
-            let expired = expire_claim(task, now);
-            let lease = request.ttl_seconds.map(|ttl| lease_end(now, ttl));
-            if let Some(live) = task.live_owner_or_claim(now) {
-                if live.holder.is_same_as(&request.holder) {
-                    let renewed = Owner {
-                        holder: request.holder.clone(),
-                        lease_expires_at: lease,
-                        role: request.role.clone().or(live.role),
-                        since: live.since,
-                    };
-                    if let (Some(claim), Some(end)) =
-                        (task.claim.as_mut(), renewed.lease_expires_at.as_ref())
-                    {
-                        claim.expires_at.clone_from(end);
-                    }
-                    task.owner = Some(renewed.clone());
+        let outcome =
+            self.change_task(task_id, true, ChildLinks::Keep, actor, |task, context| {
+                if !task.is_work() && context.open_children > 0 {
                     return (
-                        OwnerOutcome::Granted(renewed, task.claim_fence),
-                        RowWrite::Keep,
+                        OwnerOutcome::EpicOpen(context.open_children),
+                        RowWrite::Skip,
                     );
                 }
-                if !request.take_over {
-                    let write = if expired {
-                        RowWrite::Stamp
-                    } else {
-                        RowWrite::Skip
-                    };
-                    return (OwnerOutcome::Held(live), write);
+                let now = Utc::now();
+                let expired = expire_claim(task, now);
+                let lease = request.ttl_seconds.map(|ttl| lease_end(now, ttl));
+                if let Some(live) = task.live_owner_or_claim(now) {
+                    if live.holder.is_same_as(&request.holder) {
+                        let renewed = Owner {
+                            holder: request.holder.clone(),
+                            lease_expires_at: lease,
+                            role: request.role.clone().or(live.role),
+                            since: live.since,
+                        };
+                        if let (Some(claim), Some(end)) =
+                            (task.claim.as_mut(), renewed.lease_expires_at.as_ref())
+                        {
+                            claim.expires_at.clone_from(end);
+                        }
+                        task.owner = Some(renewed.clone());
+                        return (
+                            OwnerOutcome::Granted(renewed, task.claim_fence),
+                            RowWrite::Keep,
+                        );
+                    }
+                    if !request.take_over {
+                        let write = if expired {
+                            RowWrite::Stamp
+                        } else {
+                            RowWrite::Skip
+                        };
+                        return (OwnerOutcome::Held(live), write);
+                    }
                 }
-            }
-            task.claim_fence += 1;
-            task.claim = None;
-            let owner = Owner {
-                holder: request.holder.clone(),
-                lease_expires_at: lease,
-                role: request.role.clone(),
-                since: Some(now.to_rfc3339()),
-            };
-            let detail = format!(
-                "Owner grabbed by {} (fence {}){}",
-                owner.holder.label(),
-                task.claim_fence,
-                owner
-                    .lease_expires_at
-                    .as_ref()
-                    .map(|end| format!(" until {end}"))
-                    .unwrap_or_default()
-            );
-            push_event(task, HistoryKind::Claimed, detail, actor);
-            task.owner = Some(owner.clone());
-            (
-                OwnerOutcome::Granted(owner, task.claim_fence),
-                RowWrite::Stamp,
-            )
-        })?;
+                task.claim_fence += 1;
+                task.claim = None;
+                let owner = Owner {
+                    holder: request.holder.clone(),
+                    lease_expires_at: lease,
+                    role: request.role.clone(),
+                    since: Some(now.to_rfc3339()),
+                };
+                let detail = format!(
+                    "Owner grabbed by {} (fence {}){}",
+                    owner.holder.label(),
+                    task.claim_fence,
+                    owner
+                        .lease_expires_at
+                        .as_ref()
+                        .map(|end| format!(" until {end}"))
+                        .unwrap_or_default()
+                );
+                push_event(task, HistoryKind::Claimed, detail, actor);
+                task.owner = Some(owner.clone());
+                (
+                    OwnerOutcome::Granted(owner, task.claim_fence),
+                    RowWrite::Stamp,
+                )
+            })?;
         Ok(outcome.unwrap_or(OwnerOutcome::NotFound))
     }
 
@@ -13618,13 +13652,6 @@ impl Db {
             MoveOutcome::NotFound => Err(format!("task not found: {id}").into()),
             outcome => Err(format!("move refused: {outcome:?}").into()),
         }
-    }
-
-    /// Returns how many children of the epic `epic_id` sit in a column that is not a Done column,
-    /// counting the same children as the epic move guard.
-    pub fn open_children(&self, epic_id: &str) -> DbResult<usize> {
-        let txn = self.db.begin_read()?;
-        txn_open_children(&txn, epic_id, &[])
     }
 
     /// [`Db::move_task`] with the checks in `guards`. Every read the move depends on, the checks,
@@ -14889,6 +14916,83 @@ mod template_repeat_tests {
 mod open_children_tests {
     use super::*;
 
+    fn open_children(db: &Db, epic_id: &str) -> DbResult<usize> {
+        let txn = db.db.begin_read()?;
+        txn_open_children(&txn, epic_id, &[])
+    }
+
+    #[test]
+    fn grab_owner_should_refuse_an_epic_with_an_open_child_in_its_own_write() {
+        // Build an epic with one open and one finished child
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("test.redb").to_str().expect("utf8 path"))
+            .expect("connect");
+        let board = db
+            .create_board(&AccountId::ownerless(), "Board")
+            .expect("board");
+        let todo = db.create_column(&board, "Todo", None).expect("column");
+        let done = db.create_column(&board, "Done", None).expect("column");
+        db.set_column_done(&done, true).expect("done flag");
+        let epic = db.create_task(&todo, None, "Epic", 1, None).expect("epic");
+        db.apply_task_change(&epic, Actor::SYSTEM, |row| {
+            row.kind = TaskKind::Epic;
+            ((), true)
+        })
+        .expect("epic kind");
+        let open = db.create_task(&todo, None, "Open", 1, None).expect("task");
+        let finished = db
+            .create_task(&todo, None, "Finished", 1, None)
+            .expect("task");
+        for child in [&open, &finished] {
+            db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+                .expect("link");
+        }
+        db.move_task(&finished, &done, None, 1.0)
+            .expect("finish child");
+        let request = GrabRequest {
+            holder: OwnerHolder::Agent {
+                token_id: None,
+                name: "builder".to_string(),
+            },
+            ttl_seconds: Some(60),
+            take_over: false,
+            role: None,
+        };
+
+        // Refuse the grab while a child is open
+        let refused = db.grab_owner(&epic, &request, Actor::SYSTEM).expect("grab");
+        assert!(matches!(refused, OwnerOutcome::EpicOpen(1)), "{refused:?}");
+        let stored = db.task(&epic).expect("read").expect("epic");
+        assert_eq!(stored.owner, None);
+        assert_eq!(stored.claim_fence, 0);
+
+        // Count an open child on another board the same way as the epic move guard
+        let other = db
+            .create_board(&AccountId::ownerless(), "Other")
+            .expect("board");
+        let other_todo = db.create_column(&other, "Todo", None).expect("column");
+        let other_done = db.create_column(&other, "Done", None).expect("column");
+        db.set_column_done(&other_done, true).expect("done flag");
+        let abroad = db
+            .create_task(&other_todo, None, "Abroad", 1, None)
+            .expect("task");
+        db.add_task_link(&abroad, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+            .expect("link");
+        let refused = db.grab_owner(&epic, &request, Actor::SYSTEM).expect("grab");
+        assert!(matches!(refused, OwnerOutcome::EpicOpen(2)), "{refused:?}");
+        assert_eq!(open_children(&db, &epic).expect("count"), 2);
+
+        // Grant the grab once every child is done
+        db.move_task(&open, &done, None, 2.0).expect("finish open");
+        db.move_task(&abroad, &other_done, None, 1.0)
+            .expect("finish abroad");
+        let granted = db.grab_owner(&epic, &request, Actor::SYSTEM).expect("grab");
+        assert!(
+            matches!(granted, OwnerOutcome::Granted(_, 1)),
+            "{granted:?}"
+        );
+    }
+
     #[test]
     fn open_children_should_match_the_epic_move_guard_count() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -14919,7 +15023,7 @@ mod open_children_tests {
         db.move_task(&finished, &done, None, 1.0)
             .expect("finish child");
 
-        let open_count = db.open_children(&epic).expect("count");
+        let open_count = open_children(&db, &epic).expect("count");
         assert_eq!(open_count, 1);
         match db
             .move_task_logged(
