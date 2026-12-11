@@ -1277,3 +1277,21 @@ Review
   <svg width="4" height="16" viewBox="0 0 4 16" aria-hidden="true">...</svg>
 </button>
 ```
+
+### P27. Do not add a section divider comment
+
+A `// ---- Name ----` line names a group but gives no reason, so write none.
+Put a new handler under the existing divider that fits, or in a new module
+file. Existing dividers stay until their file is split into modules, and nobody
+edits or renames one in passing.
+
+Review
+
+```rust
+// Good (placed under the existing "Agent API tokens" divider)
+async fn revoke_own_token(account: AccountDb, Extension(user): Extension<AuthUser>) -> Result<Json<RevokeResult>, AppError> {
+
+// Bad
+// ---- Agent roles ----
+async fn revoke_own_token(account: AccountDb, Extension(user): Extension<AuthUser>) -> Result<Json<RevokeResult>, AppError> {
+```
