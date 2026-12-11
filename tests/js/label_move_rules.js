@@ -52,7 +52,7 @@ const second = makeRow([], ['c3'], false, '');
 const rows = node('', { id: 'br-lm-rows' }, [first, second]);
 const blank = node('', { content: { firstElementChild: makeRow([], [], false, '') } });
 const addButton = node('', { id: 'br-lm-add' });
-const form = node('', { dataset: { closedRoles: '[]' } }, [rows]);
+const form = node('', {}, [rows]);
 form.requestSubmit = () => {};
 const elements = {
   'br-form': form,

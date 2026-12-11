@@ -28129,8 +28129,6 @@ struct BoardSettingsTemplate {
     rules_columns: Vec<RulesColumnView>,
     /// Each agent role with the moves it holds, for the Column rules tab.
     rules_roles: Vec<RulesRoleView>,
-    /// The closed role ids as a JSON array, which the Column rules form sends back on a save.
-    rules_closed_roles: String,
     /// Each label move rule, for the Column rules tab.
     rules_label_moves: Vec<RulesLabelMoveView>,
     /// A list holding one empty label move rule, which the Add rule button copies.
@@ -28365,6 +28363,8 @@ struct RulesRoleView {
     id: String,
     /// The role's name.
     name: String,
+    /// Whether the role is refused every move out of a column with no limit.
+    closed: bool,
     /// One row per column the role may be limited out of.
     rows: Vec<RulesMoveRowView>,
 }
@@ -28523,6 +28523,7 @@ fn board_settings_context(
         .map(|role| RulesRoleView {
             id: role.id.clone(),
             name: role.name.clone(),
+            closed: rules.is_closed(&role.id),
             rows: board_columns
                 .iter()
                 .map(|from| {
@@ -28729,14 +28730,6 @@ fn board_settings_context(
         rules_labels: rules.locked_labels.join("\n"),
         rules_columns,
         rules_roles,
-        rules_closed_roles: serde_json::to_string(
-            &rules
-                .closed_roles
-                .iter()
-                .filter(|id| agent_roles.iter().any(|role| &role.id == *id))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_default(),
         rules_label_moves: rules
             .label_moves_within(
                 &board_columns

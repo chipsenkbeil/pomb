@@ -507,6 +507,45 @@ mod role_moves {
         );
     }
 
+    fn role_fieldset<'a>(page: &'a str, role: &str) -> &'a str {
+        let marker = format!("<fieldset class=\"br-role\" data-role-id=\"{role}\">");
+        let from = page.find(&marker).expect("role fieldset");
+        let rest = &page[from..];
+        &rest[..rest.find("</fieldset>").expect("end of fieldset")]
+    }
+
+    #[tokio::test]
+    async fn rules_tab_should_tick_the_switch_of_a_closed_role() {
+        let fx = Fixture::new();
+        let implementer = fx.role_ids["implementer"].clone();
+        let reviewer = fx.role_ids["reviewer"].clone();
+        let rules = json!({"closed_roles": [implementer]});
+        assert_eq!(fx.put_rules(rules).await, StatusCode::OK);
+        let uri = format!("/b/{}/settings/rules", fx.board);
+        let (status, text) = fx.call(Who::Session, "GET", &uri, Body::Empty).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let closed = role_fieldset(&text, &implementer);
+        assert!(closed.contains("class=\"br-closed\" checked>"), "{closed}");
+        assert!(closed.contains("Refuse moves out of every column with no limit"));
+        let open = role_fieldset(&text, &reviewer);
+        assert!(open.contains("class=\"br-closed\">"), "{open}");
+    }
+
+    #[tokio::test]
+    async fn restore_standard_moves_should_clear_closed_roles() {
+        let fx = Fixture::new();
+        let implementer = fx.role_ids["implementer"].clone();
+        let rules = json!({"role_moves": {}, "closed_roles": [implementer]});
+        assert_eq!(fx.put_rules(rules).await, StatusCode::OK);
+        let restore = json!({"locked_labels": [], "columns": {}, "label_moves": []});
+        assert_eq!(fx.put_rules(restore).await, StatusCode::OK);
+        let (status, text) = fx
+            .call(Who::Session, "GET", &fx.rules_uri(), Body::Empty)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(parse(&text)["closed_roles"].is_null(), "{text}");
+    }
+
     #[tokio::test]
     async fn put_rules_should_store_label_moves() {
         let fx = Fixture::new();

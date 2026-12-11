@@ -577,7 +577,7 @@
           change these rules.</p>
         <div id="br-error" class="form-error" hidden></div>
         <p id="br-saved" class="settings-saved" hidden>Column rules saved.</p>
-        <form id="br-form" class="settings-form" data-closed-roles="{{ rules_closed_roles }}" novalidate>
+        <form id="br-form" class="settings-form" novalidate>
           <label>Locked labels
             <textarea id="br-locked" rows="2" placeholder="One per line">{{ rules_labels }}</textarea>
           </label>
@@ -613,6 +613,8 @@
           {% for role in rules_roles %}
           <fieldset class="br-role" data-role-id="{{ role.id }}">
             <legend>{{ role.name }}</legend>
+            <label class="check-label"><input type="checkbox" class="br-closed"{% if role.closed %} checked{% endif %}> Refuse moves out of every column with no limit</label>
+            <p class="settings-hint">A column added later is closed to this role too.</p>
             {% for row in role.rows %}
             <div class="br-move" data-from-id="{{ row.from_id }}">
               <label class="check-label"><input type="checkbox" class="br-limit"{% if row.limited %} checked{% endif %}> Limit moves out of {{ row.from_name }} to</label>

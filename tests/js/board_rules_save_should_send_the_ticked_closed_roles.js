@@ -4,8 +4,8 @@ const stop = source.indexOf("\n  pages['board-settings-labels']");
 if (start < 0 || stop < start) throw new Error('column rules page not found');
 
 const template = require('fs').readFileSync(process.argv[2].replace(/static\/app\.js$/, 'templates/board_settings.html'), 'utf8');
-if (!template.includes('id="br-form"') || !template.includes('data-closed-roles="{{ rules_closed_roles }}"')) {
-  throw new Error('the rules form does not carry the closed roles');
+if (!template.includes('id="br-form"') || !template.includes('class="br-closed"')) {
+  throw new Error('the rules form does not carry the closed switch');
 }
 
 const node = (props) => {
@@ -16,9 +16,17 @@ const node = (props) => {
   self.querySelector = () => null;
   return self;
 };
+const role = (id, closed) => {
+  const self = node({ dataset: { roleId: id } });
+  const closedBox = node({ checked: closed });
+  self.querySelector = (selector) => (selector === '.br-closed' ? closedBox : null);
+  return self;
+};
 
 const sent = [];
-const form = node({ dataset: { closedRoles: '["r1","r2"]' } });
+const roles = [role('r1', true), role('r2', false), role('r3', true)];
+const form = node({});
+form.querySelectorAll = (selector) => (selector === '.br-role' ? roles : []);
 form.requestSubmit = () => { form.listeners.submit({ preventDefault: () => {} }); };
 const elements = {
   'br-form': form,
@@ -48,8 +56,8 @@ const expect = (name, got, want) => {
 };
 
 form.listeners.submit({ preventDefault: () => {} });
-expect('board_rules_save_should_keep_closed_roles sends the loaded closed roles', JSON.parse(sent[0].options.body).closed_roles, ['r1', 'r2']);
+expect('board_rules_save_should_send_the_ticked_closed_roles sends the ticked roles', JSON.parse(sent[0].options.body).closed_roles, ['r1', 'r3']);
 elements['br-standard'].listeners.click();
-expect('board_rules_save_should_keep_closed_roles keeps them on a restore', JSON.parse(sent[1].options.body).closed_roles, ['r1', 'r2']);
+expect('board_rules_save_should_send_the_ticked_closed_roles sends no closed roles on a restore', 'closed_roles' in JSON.parse(sent[1].options.body), false);
 
 process.exit(failures ? 1 : 0);

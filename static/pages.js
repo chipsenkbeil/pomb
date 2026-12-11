@@ -3757,7 +3757,6 @@
     function count(input) {
       return input.value.trim() === '' ? null : Number(input.value);
     }
-    const closedRoles = JSON.parse(form.dataset.closedRoles || '[]');
     const chosen = (select) => [...select.selectedOptions].map((option) => option.value);
     const labelMoves = () => [...form.querySelectorAll('.br-label-move')].map((row) => ({
       from: chosen(row.querySelector('.br-lm-from')),
@@ -3791,6 +3790,9 @@
       });
       return moves;
     };
+    const closedRoles = () => [...form.querySelectorAll('.br-role')]
+      .filter((role) => role.querySelector('.br-closed').checked)
+      .map((role) => role.dataset.roleId);
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       errorBox.hidden = true;
@@ -3812,8 +3814,8 @@
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
         body: JSON.stringify(restore
-          ? { locked_labels: lines(document.getElementById('br-locked').value), columns: columns, closed_roles: closedRoles, label_moves: labelMoves() }
-          : { locked_labels: lines(document.getElementById('br-locked').value), columns: columns, role_moves: roleMoves(), closed_roles: closedRoles, label_moves: labelMoves() }),
+          ? { locked_labels: lines(document.getElementById('br-locked').value), columns: columns, label_moves: labelMoves() }
+          : { locked_labels: lines(document.getElementById('br-locked').value), columns: columns, role_moves: roleMoves(), closed_roles: closedRoles(), label_moves: labelMoves() }),
       }).then(function (res) {
         if (res.ok) {
           if (restore) { window.location.reload(); return; }

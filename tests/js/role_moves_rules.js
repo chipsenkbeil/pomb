@@ -44,18 +44,18 @@ function column(id, sections, min, max, locked, fields) {
 function move(fromId, limited, targets) {
   return node('br-move', { fromId: fromId }, {}, [checkbox('br-limit', 'on', limited)].concat(targets));
 }
-function role(id, rows) {
-  return node(fieldsetClass('data-role-id'), { roleId: id }, {}, rows);
+function role(id, closed, rows) {
+  return node(fieldsetClass('data-role-id'), { roleId: id }, {}, [checkbox('br-closed', 'on', closed)].concat(rows));
 }
 
 var form = node('', {}, {}, [
   column('c1', 'Goal\nPlan', '1', '3', true, [checkbox('br-field', 'due', true), checkbox('br-field', 'owner', false)]),
   column('c2', '', '', '', false, []),
-  role('r1', [
+  role('r1', false, [
     move('c1', true, [checkbox('br-target', 'c2', true), checkbox('br-target', 'c3', false)]),
     move('c2', false, [checkbox('br-target', 'c1', true)]),
   ]),
-  role('r2', [move('c1', false, [checkbox('br-target', 'c2', true)])]),
+  role('r2', true, [move('c1', false, [checkbox('br-target', 'c2', true)])]),
 ]);
 
 form.requestSubmit = () => { form.listeners.submit({ preventDefault: () => {} }); };
@@ -100,6 +100,7 @@ if (sent.length) {
   check('Save rules sends the second column rules', body.columns.c2,
     { sections: [], outcomes_min: null, outcomes_max: null, outcomes_locked: false, fields: [] });
   check('Save rules sends the limited role moves only', body.role_moves, { r1: { c1: ['c2'] } });
+  check('Save rules sends the ticked closed roles only', body.closed_roles, ['r2']);
 }
 check('Save rules stops the browser submitting the form', prevented, 1);
 
@@ -108,7 +109,7 @@ check('Restore standard moves sends one more request', sent.length, 2);
 if (sent.length === 2) {
   const restored = JSON.parse(sent[1].options.body);
   check('Restore standard moves PUTs the board rules', [sent[1].options.method, sent[1].url], ['PUT', '/api/boards/b1/rules']);
-  check('restore_standard_moves_omits_role_moves', Object.keys(restored), ['locked_labels', 'columns', 'closed_roles', 'label_moves']);
+  check('restore_standard_moves_omits_role_moves', Object.keys(restored), ['locked_labels', 'columns', 'label_moves']);
   check('Restore standard moves sends the same columns as the save', restored.columns, JSON.parse(sent[0].options.body).columns);
 }
 
