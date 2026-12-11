@@ -208,7 +208,7 @@ fn shutdown_drain_should_finish_live_requests_and_drop_stalled_ones() {
         elapsed < DRAIN + Duration::from_secs(5),
         "took {elapsed:?} to exit\n{log}"
     );
-    assert!(log.contains("requests still open"), "{log}");
+    assert!(log.contains("Requests still open"), "{log}");
     assert!(
         redb::ReadOnlyDatabase::open(path).is_ok(),
         "the drain deadline must still close the file cleanly"
@@ -249,7 +249,7 @@ fn second_signal_should_drop_open_requests_at_once() {
     let elapsed = second.elapsed();
     assert!(status.success(), "exit status: {status}\n{log}");
     assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}\n{log}");
-    assert!(log.contains("second stop signal"), "{log}");
+    assert!(log.contains("Second stop signal"), "{log}");
     assert!(
         redb::ReadOnlyDatabase::open(path).is_ok(),
         "a forced stop must still close the file cleanly"

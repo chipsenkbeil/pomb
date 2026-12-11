@@ -7287,7 +7287,7 @@ impl Db {
             Err(err) => return Err(err.into()),
         };
         if repaired {
-            println!("pomb: database {path} was not closed cleanly; redb repaired it");
+            println!("pomb: Database {path} was not closed cleanly. Redb repaired it.");
         }
         ensure_schema_version(&db, path, repaired)?;
         let txn = db.begin_write()?;
@@ -7463,7 +7463,7 @@ impl Db {
                         task.id
                     ),
                     None => println!(
-                        "pomb: task {}: grouping date \"{raw}\" is not a date; cleared it",
+                        "pomb: task {}: grouping date \"{raw}\" is not a date. Cleared it.",
                         task.id
                     ),
                 }
@@ -12766,8 +12766,8 @@ impl Db {
         txn.delete_table(LEGACY_ATTACHMENT_DATA)?;
         txn.commit()?;
         println!(
-            "pomb: moved {moved} attachments from the database into files; dropped {dropped} \
-             that no task names"
+            "pomb: Moved {moved} attachments from the database into files. Dropped {dropped} \
+             that no task names."
         );
         Ok(())
     }

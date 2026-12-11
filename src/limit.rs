@@ -587,8 +587,8 @@ pub fn client_ip(
         None => {
             if !PROXY_HEADER_MISSING.swap(true, AtomicOrdering::Relaxed) {
                 eprintln!(
-                    "pomb: a request from the proxy carried no usable {header} header, so it \
-                     counts as {peer}; check --trust-proxy"
+                    "pomb: A request from the proxy carried no usable {header} header, so it \
+                     counts as {peer}. Check --trust-proxy."
                 );
             }
             peer
