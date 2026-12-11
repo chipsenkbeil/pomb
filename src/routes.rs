@@ -3499,6 +3499,11 @@ struct AttachmentView {
     is_cover: bool,
     /// How many descriptions and comments of the task show it as an image.
     references: usize,
+    /// The token that uploaded it, as its role name or `token <- parent`, or none for a browser
+    /// upload.
+    via_token: Option<String>,
+    /// The full identity of a role token for a hover title, or none.
+    via_title: Option<String>,
 }
 
 /// Returns the type label an attachment shows, from its MIME type `mime`.
@@ -4600,6 +4605,20 @@ impl TaskView {
                     is_image: shown.is_image(),
                     is_cover: row.cover_id.as_deref() == Some(shown.id.as_str()),
                     references: shown_in.iter().filter(|ids| ids.contains(&a.id)).count(),
+                    via_token: shown
+                        .token_name
+                        .as_deref()
+                        .map(|name| match &shown.role_name {
+                            Some(role) => role.clone(),
+                            None => delegation_label(name, shown.parent_token.as_ref()),
+                        }),
+                    via_title: shown
+                        .token_name
+                        .as_deref()
+                        .zip(shown.role_name.as_ref())
+                        .map(|(name, _)| {
+                            token_title(name, shown.label.as_deref(), shown.parent_token.as_ref())
+                        }),
                 }
             })
             .collect();
@@ -17931,7 +17950,9 @@ struct AttachmentListing {
 ///
 /// Each row holds the attachment's `id`, `name`, `size` in bytes, `mime` type, the account handle
 /// that uploaded it as `uploaded_by`, the `token_name` of the API token that uploaded it (null for
-/// a browser upload or an attachment from before this field), and `created_at`. A link has its
+/// a browser upload or an attachment from before this field), the `parent_token` of a child token's
+/// upload (the lead token that issued the child token, absent for any other upload), and
+/// `created_at`. A link has its
 /// address in `url`. Any other row has `file_url`, the address that downloads it, and an image has
 /// `image_url` too, the address that shows it inline. With `base64=true` each PNG, JPEG, WebP or
 /// GIF of at most 2 MiB also has `data_base64`, its bytes as standard base64, while the images before

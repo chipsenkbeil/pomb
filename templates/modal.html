@@ -280,7 +280,7 @@
                 <a class="tm-attachment-name" href="{{ a.url }}" target="_blank" rel="noopener noreferrer" title="{{ a.url }}">{{ a.name }}</a>
                 {% endif %}
                 {% if a.is_cover %}<span class="tm-attachment-cover">(Cover)</span>{% endif %}
-                <span class="tm-attachment-details">{{ a.uploaded_by }}, {{ a.uploaded_at|safe }}, {{ a.kind }}</span>
+                <span class="tm-attachment-details">{{ a.uploaded_by }}{% if let Some(token) = a.via_token %}<small class="tm-comment-via"{% if let Some(title) = a.via_title %} title="{{ title }}"{% endif %}>via {{ token }}</small>{% endif %}, {{ a.uploaded_at|safe }}, {{ a.kind }}</span>
               </div>
               <button type="button" class="tm-attachment-more" data-tm-menu="tm-amenu-{{ a.id }}" title="Attachment options" aria-label="Attachment options" aria-haspopup="menu"><svg width="4" height="12" viewBox="0 0 4 12" aria-hidden="true" focusable="false"><circle cx="2" cy="1.8" r="1.6" fill="currentColor"/><circle cx="2" cy="6" r="1.6" fill="currentColor"/><circle cx="2" cy="10.2" r="1.6" fill="currentColor"/></svg></button>
               <div id="tm-amenu-{{ a.id }}" class="tm-menu tm-cmenu" hidden role="menu">

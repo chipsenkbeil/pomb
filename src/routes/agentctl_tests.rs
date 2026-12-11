@@ -12922,7 +12922,15 @@ async fn modal_should_show_the_account_handle_for_a_token_upload() {
     let modal = format!("/api/tasks/{id}/modal");
     let (status, body) = request(&fx, As::Admin, "GET", &modal, None, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body.matches("tm-attachment-details\">admin, ").count(), 2);
+    assert_eq!(body.matches("tm-attachment-details\">admin, ").count(), 1);
+    assert_eq!(
+        body.matches(
+            "tm-attachment-details\">admin<small class=\"tm-comment-via\">via uploader</small>, "
+        )
+        .count(),
+        1,
+        "{body}"
+    );
     assert!(
         !body.contains("tm-attachment-details\">api-token"),
         "{body}"
@@ -17454,6 +17462,85 @@ async fn attachments_json_should_name_the_parent_token() {
             .expect("attachment")
             .contains_key("parent_token")
     );
+}
+
+#[tokio::test]
+async fn modal_should_show_the_uploading_child_and_parent() {
+    let (_dir, fx) = fixture();
+    let (_, lead) = token_record(&fx, "lead", AuthScope::Provision);
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let body = json!({"name": "kid", "permissions": ["attachments.write", "tasks.read"]});
+    let (status, child) = issue(&fx, &lead, body).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let kid = raw_of(&child);
+    let (_, plain) = token_record(&fx, "plain", AuthScope::Work);
+    let uri = format!("/api/tasks/{task}/attachments");
+    let (status, text) = bearer_json(
+        &fx,
+        &kid,
+        "POST",
+        &uri,
+        json!({"name": "a.txt", "data": "aGVsbG8="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = bearer_json(
+        &fx,
+        &plain,
+        "POST",
+        &uri,
+        json!({"name": "b.txt", "data": "d29ybGQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The child's row shows the arrow and the plain token's row shows its name alone
+    let modal = format!("/api/tasks/{task}/modal");
+    let (status, html) = request(&fx, As::Admin, "GET", &modal, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("via kid &lt;- lead</small>"), "{html}");
+    assert!(html.contains("via plain</small>"), "{html}");
+    assert_eq!(html.matches("&lt;-").count(), 1, "{html}");
+}
+
+#[tokio::test]
+async fn modal_should_show_the_role_and_hover_title_of_an_uploading_role_token() {
+    let (_dir, fx) = fixture();
+    let (mut record, scout) = new_api_token_record(&fx.user_id, "laptop", AuthScope::Work, None);
+    record.role_name = Some("scout".to_string());
+    record.label = Some("agent-1".to_string());
+    fx.db.create_api_token(&record).expect("token");
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let uri = format!("/api/tasks/{task}/attachments");
+    let upload = json!({"name": "a.txt", "data": "aGVsbG8="});
+    let (status, text) = bearer_json(&fx, &scout, "POST", &uri, upload).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The row names the role and holds the token and label in its hover title
+    let modal = format!("/api/tasks/{task}/modal");
+    let (status, html) = request(&fx, As::Admin, "GET", &modal, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains(r#"<small class="tm-comment-via" title="laptop, agent-1">via scout</small>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn modal_should_show_no_via_for_a_browser_upload() {
+    let (_dir, fx) = fixture();
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
+    let uri = format!("/api/tasks/{task}/attachments");
+    let upload = json!({"name": "a.txt", "data": "aGVsbG8="});
+    let (status, text) = request(&fx, As::Admin, "POST", &uri, Some(upload), true).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // The row lists the file and its uploader with no via text
+    let modal = format!("/api/tasks/{task}/modal");
+    let (status, html) = request(&fx, As::Admin, "GET", &modal, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("tm-attachment-details\">admin, "), "{html}");
+    assert!(!html.contains("tm-comment-via"), "{html}");
 }
 
 #[tokio::test]
