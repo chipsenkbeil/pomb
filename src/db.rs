@@ -142,16 +142,16 @@ use crate::models::{
     ColumnRow, ColumnStage, ColumnTask, CommentQuestion, CommentReaction, CoverChange,
     DeviceAuthRow, DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier,
     EventChange, ExportTemplate, FieldDefRow, HistoryKind, Hours, InboundAddressRow, InstanceMode,
-    InstanceSettings, LaneLimit, LimitMode, LinkKind, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS,
-    MAX_EXPORT_TEMPLATES, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
+    InstanceSettings, LaneLimit, LimitMode, LinkKind, MAIN_SWIMLANE_KEY, MAX_BOARD_FEEDS,
+    MAX_CUSTOM_COLORS, MAX_EXPORT_TEMPLATES, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
     QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
-    Responsible, SECONDS_PER_HOUR, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow,
-    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow,
-    TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
+    Responsible, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow, Settings, Subtask,
+    SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink,
+    TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
     custom_color_hexes, custom_color_value, format_minutes, is_custom_color, lighter_hex,
-    normalize_hex, repeat_or_legacy, standard_color, text_contrast,
+    normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -736,7 +736,7 @@ pub struct MoveGuards<'a> {
     /// An `If-Claim-Fence` value; a live claim holding another fence
     /// refuses the move.
     pub fence: Option<u64>,
-    /// Refuse a move into another column that already holds its
+    /// Refuses a move into another column that already holds its
     /// `wip_limit` of tasks.
     pub enforce_wip: bool,
     /// Tasks of the same batch still waiting to move, which the target cell does not count as siblings.
@@ -749,9 +749,9 @@ pub struct MoveGuards<'a> {
 /// Whether a write refuses a task into a column or limit group already at its WIP limit.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WipCheck {
-    /// Refuse with a [`WipRefused`] error and write nothing.
+    /// Refuses with a [`WipRefused`] error and writes nothing.
     Enforce,
-    /// Add the task past the limit.
+    /// Adds the task past the limit.
     Force,
 }
 
@@ -804,9 +804,9 @@ pub struct BulkWrite {
 /// What a bulk write does with its transaction once every task changed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Commit {
-    /// Commit the write.
+    /// Commits the write.
     Write,
-    /// End the transaction without a commit, so the run only checks.
+    /// Ends the transaction without a commit, so the run only checks.
     Discard,
 }
 
@@ -1500,7 +1500,7 @@ impl std::fmt::Display for SchemaTooNew {
 
 impl std::error::Error for SchemaTooNew {}
 
-/// Read the stamp; `None` for a file that predates the `meta` table.
+/// Reads the stamp; `None` for a file that predates the `meta` table.
 fn read_schema_version(db: &impl ReadableDatabase) -> DbResult<Option<u64>> {
     let txn = db.begin_read()?;
     let tbl = match txn.open_table(META) {
@@ -1511,7 +1511,7 @@ fn read_schema_version(db: &impl ReadableDatabase) -> DbResult<Option<u64>> {
     Ok(tbl.get(SCHEMA_VERSION_KEY)?.map(|guard| guard.value()))
 }
 
-/// Fail with [`SchemaTooNew`] when `found` is newer than this binary.
+/// Fails with [`SchemaTooNew`] when `found` is newer than this binary.
 fn refuse_newer(path: &str, found: Option<u64>, repaired: bool) -> DbResult<()> {
     match found {
         Some(found) if found > SCHEMA_VERSION => Err(Box::new(SchemaTooNew {
@@ -1524,7 +1524,7 @@ fn refuse_newer(path: &str, found: Option<u64>, repaired: bool) -> DbResult<()> 
     }
 }
 
-/// Refuse a cleanly closed newer file without opening it writable, so the
+/// Refuses a cleanly closed newer file without opening it writable, so the
 /// refusal leaves it byte-identical. Returns true when the file needs
 /// redb's crash repair, which only a writable open performs.
 fn preflight_schema_version(path: &str) -> DbResult<bool> {
@@ -2862,8 +2862,8 @@ fn has_legacy_attachment_table(mut tables: impl Iterator<Item = UntypedTableHand
     tables.any(|table| table.name() == LEGACY_ATTACHMENT_DATA.name())
 }
 
-/// Refuse a newer file before any write transaction, stamp an older or
-/// unstamped one, and leave an equal one untouched.
+/// Refuses a newer file before any write transaction, stamps an older or
+/// unstamped one, and leaves an equal one untouched.
 fn ensure_schema_version(db: &Database, path: &str, repaired: bool) -> DbResult<()> {
     let found = read_schema_version(db)?;
     refuse_newer(path, found, repaired)?;
@@ -3475,7 +3475,7 @@ impl TokenTouchThrottle {
     }
 }
 
-/// Read one JSON row by id.
+/// Reads one JSON row by id.
 fn read_one<T: DeserializeOwned>(
     db: &Store,
     table: TableDefinition<'_, &str, &[u8]>,
@@ -3500,7 +3500,7 @@ fn settings_or_default(stored: Option<Settings>) -> Settings {
     settings
 }
 
-/// Write one JSON row inside an open write transaction.
+/// Writes one JSON row inside an open write transaction.
 fn write_one<T: Serialize>(
     txn: &WriteTransaction,
     table: TableDefinition<'_, &str, &[u8]>,
@@ -3513,7 +3513,7 @@ fn write_one<T: Serialize>(
     Ok(())
 }
 
-/// Load a row, apply `f`, and store it back. Returns false when the id is unknown.
+/// Loads a row, applies `f`, and stores it back. Returns false when the id is unknown.
 fn mutate<T, F>(
     db: &Store,
     table: TableDefinition<'_, &str, &[u8]>,
@@ -3545,7 +3545,7 @@ where
     Ok(found)
 }
 
-/// Load a task, apply `f`, stamp `updated_at`, and store it back. Returns
+/// Loads a task, applies `f`, stamps `updated_at`, and stores it back. Returns
 /// false when the id is unknown. The change is the server's own and leaves the column, name,
 /// size, labels and comments as they are.
 fn mutate_task<F>(db: &Store, key: &str, f: F) -> DbResult<bool>
@@ -3588,7 +3588,7 @@ where
     Ok(true)
 }
 
-/// Read one task row through an open table.
+/// Reads one task row through an open table.
 fn task_in<T>(tbl: &T, id: &str) -> DbResult<Option<TaskRow>>
 where
     T: ReadableTable<&'static str, &'static [u8]>,
@@ -3915,9 +3915,9 @@ pub struct TaskContext {
 /// Whether a task change also removes the parent link of each child of the task.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ChildLinks {
-    /// Leave the children linked.
+    /// Leaves the children linked.
     Keep,
-    /// Delete each child's parent link to the task in the same write.
+    /// Deletes each child's parent link to the task in the same write.
     Remove,
 }
 
@@ -4096,14 +4096,14 @@ fn task_context_in(txn: &WriteTransaction, task: &TaskRow) -> DbResult<TaskConte
 enum RowWrite {
     /// Nothing changed; nothing is written.
     Skip,
-    /// Store the row with `updated_at` stamped.
+    /// Stores the row with `updated_at` stamped.
     Stamp,
-    /// Store the row as is: a heartbeat changes only the lease.
+    /// Stores the row as is: a heartbeat changes only the lease.
     Keep,
 }
 
-/// Remove every link to a task in `deleted` from the tasks that hold one,
-/// and drop the deleted tasks' own index entries. Runs before the rows go.
+/// Removes every link to a task in `deleted` from the tasks that hold one,
+/// and drops the deleted tasks' own index entries. Runs before the rows go.
 fn unlink_deleted_tasks(txn: &WriteTransaction, deleted: &[String]) -> DbResult<()> {
     let epics: Vec<String> = parent_epics(txn, deleted)?
         .into_iter()
@@ -4266,7 +4266,7 @@ fn links_blocked_in(
     Ok(false)
 }
 
-/// Stamp `updated_at` on each task whose `blocked` value differs from
+/// Stamps `updated_at` on each task whose `blocked` value differs from
 /// `before`, inside the same write transaction as the change.
 fn bump_flipped(txn: &WriteTransaction, before: &HashMap<String, bool>) -> DbResult<()> {
     let ids: Vec<String> = before.keys().cloned().collect();
@@ -4457,7 +4457,7 @@ fn record_description(task: &mut TaskRow, previous: String) {
     }
 }
 
-/// Append a history event, dropping the oldest past the cap.
+/// Appends a history event, dropping the oldest past the cap.
 pub fn push_event(task: &mut TaskRow, kind: HistoryKind, detail: String, actor: Actor<'_>) {
     push_column_event(task, kind, detail, actor, None);
 }
@@ -4619,7 +4619,7 @@ pub fn round_estimate(hours: f64) -> f64 {
     (hours * 100.0).round() / 100.0
 }
 
-/// Merge `patch` into a task's metadata by top-level key: each key
+/// Merges `patch` into a task's metadata by top-level key: each key
 /// replaces the stored one, a null value deletes it, and a None `patch`
 /// clears everything; an empty result is stored as None. Returns false,
 /// leaving the task untouched, when the merged object would exceed
@@ -4649,8 +4649,8 @@ pub fn merge_metadata(
     true
 }
 
-/// Keep each field value whose key `defs` defines and whose value is valid
-/// there, normalized; remove and return the rest.
+/// Keeps each field value whose key `defs` defines and whose value is valid
+/// there, normalized; removes and returns the rest.
 pub(crate) fn carry_fields(
     fields: &mut serde_json::Map<String, serde_json::Value>,
     defs: &[FieldDefRow],
@@ -4817,7 +4817,7 @@ fn link_event_target(event: &TaskEvent) -> Option<&str> {
     .flatten()
 }
 
-/// Clear a stored claim whose `expires_at` has passed, appending one
+/// Clears a stored claim whose `expires_at` has passed, appending one
 /// `claim_expired` event. Returns true when it did.
 fn expire_claim(task: &mut TaskRow, now: chrono::DateTime<Utc>) -> bool {
     match &task.claim {
@@ -5021,7 +5021,7 @@ fn txn_owner_boards(txn: &WriteTransaction, owner: &str) -> DbResult<Vec<BoardRo
     txn_indexed_rows(txn, BOARDS_BY_OWNER, owner, BOARDS)
 }
 
-/// Read one JSON row by id inside an open write transaction.
+/// Reads one JSON row by id inside an open write transaction.
 fn txn_read_one<T: DeserializeOwned>(
     txn: &WriteTransaction,
     table: TableDefinition<'_, &str, &[u8]>,
@@ -6528,7 +6528,7 @@ fn txn_cell_tasks(
     Ok(tasks)
 }
 
-/// Rewrite one cell's positions as dense 0..n inside an open write
+/// Rewrites one cell's positions as dense 0..n inside an open write
 /// transaction. Tasks whose position changes get `updated_at` stamped.
 fn txn_renumber_cell(
     txn: &WriteTransaction,
@@ -6553,7 +6553,7 @@ fn next_position(positions: impl Iterator<Item = i64>) -> i64 {
     positions.max().map(|max| max + 1).unwrap_or(0)
 }
 
-/// Insert a color row for a standard value inside an open write
+/// Inserts a color row for a standard value inside an open write
 /// transaction; returns its id.
 fn txn_insert_color(
     txn: &WriteTransaction,
@@ -6609,7 +6609,7 @@ fn txn_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<Colo
     Ok(colors)
 }
 
-/// Give an existing board without colors the standard palette inside an
+/// Gives an existing board without colors the standard palette inside an
 /// open write transaction. Returns true when it wrote rows.
 fn txn_ensure_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<bool> {
     if !txn_mmap_get(txn, COLORS_BY_BOARD, board_id)?.is_empty()
@@ -6646,7 +6646,7 @@ fn txn_insert_color_specs(
     Ok(())
 }
 
-/// Promote the first enabled color (else the first color) to default when
+/// Promotes the first enabled color (else the first color) to default when
 /// a board has none, inside an open write transaction.
 fn txn_ensure_single_default(txn: &WriteTransaction, board_id: &str) -> DbResult<()> {
     let colors = txn_board_colors(txn, board_id)?;
@@ -6667,7 +6667,7 @@ fn txn_ensure_single_default(txn: &WriteTransaction, board_id: &str) -> DbResult
     Ok(())
 }
 
-/// Append a column to a board inside an open write transaction; returns
+/// Appends a column to a board inside an open write transaction; returns
 /// its id.
 fn txn_insert_column(
     txn: &WriteTransaction,
@@ -6778,7 +6778,7 @@ fn txn_set_blocked_column(
     txn_store_board(txn, &board, OverQuota::Allow)
 }
 
-/// Merge `updates` into a board's config bag inside an open write
+/// Merges `updates` into a board's config bag inside an open write
 /// transaction; an unknown board is left alone.
 fn txn_merge_board_config(
     txn: &WriteTransaction,
@@ -7029,7 +7029,7 @@ fn pomodoro_template_snapshot() -> serde_json::Value {
 /// palette with standard labels, the classic To-do / In progress / Done
 /// column layout, and a single "Default" swimlane.
 fn kanban_basics_template_snapshot() -> serde_json::Value {
-    let colors: Vec<serde_json::Value> = crate::models::STANDARD_COLORS
+    let colors: Vec<serde_json::Value> = STANDARD_COLORS
         .iter()
         .enumerate()
         .map(|(i, (value, _, _, _, standard_label))| {
@@ -7145,7 +7145,7 @@ fn nearest_unarchived_lane(lanes: &[SwimlaneRow], at: usize) -> Option<&Swimlane
 fn main_swimlane_entry(lane_id: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut entry = serde_json::Map::new();
     entry.insert(
-        crate::models::MAIN_SWIMLANE_KEY.to_string(),
+        MAIN_SWIMLANE_KEY.to_string(),
         serde_json::Value::String(lane_id.to_string()),
     );
     entry
@@ -7244,8 +7244,8 @@ impl Db {
     /// Most device-pairing requests one client network may have pending at once.
     pub const MAX_PENDING_DEVICE_AUTHS_PER_NETWORK: usize = 5;
 
-    /// Open (creating when needed) the database file at `path`, check its
-    /// [`SCHEMA_VERSION`] stamp, create tables on first run, then seed the
+    /// Opens (creating when needed) the database file at `path`, checks its
+    /// [`SCHEMA_VERSION`] stamp, creates tables on first run, then seeds the
     /// starter board. Fails with [`SchemaTooNew`] on a file from a newer
     /// binary. The owner is NOT created here: the /setup page
     /// handles first-run account creation.
@@ -7519,7 +7519,7 @@ impl Db {
         Ok(())
     }
 
-    /// Give every board without colors the standard palette, so boards from
+    /// Gives every board without colors the standard palette, so boards from
     /// database files that predate colors need no backfill on a read.
     fn backfill_board_colors(&self) -> DbResult<()> {
         for board in self.list_boards()? {
@@ -7622,8 +7622,8 @@ impl Db {
         Ok(())
     }
 
-    /// Insert every built-in board template that has no built-in row with
-    /// its name yet, and rewrite a stored built-in whose snapshot differs
+    /// Inserts every built-in board template that has no built-in row with
+    /// its name yet, and rewrites a stored built-in whose snapshot differs
     /// from the shipped one, refreshing its description too; returns the id of the requested template
     /// (idempotent).
     fn ensure_builtin_templates(&self, want: &str) -> DbResult<String> {
@@ -8316,7 +8316,7 @@ impl Db {
         Ok(name)
     }
 
-    /// Rename a board. Errors on a blank or over-long name; returns false
+    /// Renames a board. Errors on a blank or over-long name; returns false
     /// when the board is unknown.
     pub fn rename_board(&self, id: &str, name: &str) -> DbResult<bool> {
         let name = Self::validate_board_name(name)?;
@@ -8886,7 +8886,7 @@ impl Db {
         Ok(true)
     }
 
-    /// Rename a column, remembering the old name in `former_names`.
+    /// Renames a column, remembering the old name in `former_names`.
     pub fn rename_column(&self, id: &str, name: &str) -> DbResult<bool> {
         TextCap::COLUMN_NAME.check(name)?;
         mutate_owned(&self.db, COLUMNS, id, |column: &mut ColumnRow| {
@@ -8938,7 +8938,7 @@ impl Db {
         Ok(ColumnMove::Moved)
     }
 
-    /// Replace a board's whole color palette with a copy of another board's
+    /// Replaces a board's whole color palette with a copy of another board's
     /// (KanbanFlow parity: Colors tab "Copy from board"). Old rows are
     /// removed and re-inserted under new ids, preserving each source row's
     /// value, label, description, enabled flag, default flag, and order.
@@ -9315,7 +9315,7 @@ impl Db {
         Ok(SwimlaneUpdateOutcome::Updated)
     }
 
-    /// Reorder a swimlane within its board; positions are renumbered densely.
+    /// Reorders a swimlane within its board; positions are renumbered densely.
     /// Returns false when the swimlane is unknown.
     pub fn move_swimlane(&self, id: &str, position: i64) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
@@ -9465,7 +9465,7 @@ impl Db {
         })
     }
 
-    /// Collapse/expand a column on the board.
+    /// Collapses or expands a column on the board.
     pub fn set_column_collapsed(&self, id: &str, collapsed: bool) -> DbResult<bool> {
         mutate_owned(&self.db, COLUMNS, id, |column: &mut ColumnRow| {
             column.collapsed = collapsed;
@@ -9481,7 +9481,7 @@ impl Db {
         })
     }
 
-    /// Validate a color label for create/update: non-empty, at most 50
+    /// Validates a color label for create/update: non-empty, at most 50
     /// chars. Handlers map the error to 400.
     pub fn validate_color_label(label: &str) -> Result<(), String> {
         let label = label.trim();
@@ -9562,7 +9562,7 @@ impl Db {
         Ok(())
     }
 
-    /// Create a color slot for a standard value on a board. Hex values are
+    /// Creates a color slot for a standard value on a board. Hex values are
     /// fixed per standard color; the caller picks label/description.
     /// Errors when the value is unknown or already has a slot on the board.
     pub fn create_color(
@@ -9572,7 +9572,7 @@ impl Db {
         label: Option<&str>,
         description: Option<&str>,
     ) -> DbResult<String> {
-        let default_label = crate::models::STANDARD_COLORS
+        let default_label = STANDARD_COLORS
             .iter()
             .find(|(value_name, _, _, _, _)| *value_name == value)
             .map(|(_, _, _, _, label)| *label)
@@ -9685,7 +9685,7 @@ impl Db {
         Ok(true)
     }
 
-    /// Rename/describe/enable a color and/or make it the board default.
+    /// Renames, describes or enables a color and/or makes it the board default.
     /// A given label must be 1..=50 chars after trimming; violations are an
     /// error. All requested changes apply atomically in one transaction.
     /// Returns false when the color is unknown.
@@ -9734,7 +9734,7 @@ impl Db {
         Ok(true)
     }
 
-    /// Make `color_id` the board's default color, clearing the flag on the
+    /// Makes `color_id` the board's default color, clearing the flag on the
     /// board's other colors. Returns false when the color is unknown or on
     /// a different board.
     pub fn set_board_default_color(&self, board_id: &str, color_id: &str) -> DbResult<bool> {
@@ -9751,7 +9751,7 @@ impl Db {
         Ok(true)
     }
 
-    /// Reorder a color within its board; positions are renumbered densely.
+    /// Reorders a color within its board; positions are renumbered densely.
     /// Returns false when the color is unknown.
     pub fn move_color(&self, id: &str, position: i64) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
@@ -9901,7 +9901,7 @@ impl Db {
         Ok(TemplateDeleteOutcome::Deleted)
     }
 
-    /// Capture a board's colors (all, with their config), columns,
+    /// Captures a board's colors (all, with their config), columns,
     /// swimlanes, and tasks as a reusable template. Returns None when the
     /// board is unknown.
     pub fn save_board_as_template(
@@ -10251,7 +10251,7 @@ impl Db {
         if let Some(due_time) = snapshot
             .get("due_time")
             .and_then(|value| value.as_str())
-            .filter(|raw| crate::models::parse_due_time(raw).is_some())
+            .filter(|raw| parse_due_time(raw).is_some())
         {
             let mut updates = serde_json::Map::new();
             updates.insert("due_time".to_string(), due_time.into());
@@ -10622,7 +10622,7 @@ impl Db {
         }
     }
 
-    /// Create a task appended at the end of its cell; returns its id.
+    /// Creates a task appended at the end of its cell; returns its id.
     /// `color_id` selects the task's color (validated by the caller; one
     /// deleted since fails with [`UNKNOWN_COLOR`]); None keeps the legacy
     /// size-based coloring. Also backfills the board's color palette for
@@ -10721,7 +10721,7 @@ impl Db {
         }
     }
 
-    /// Store a prepared task row at the top or bottom of its cell in one
+    /// Stores a prepared task row at the top or bottom of its cell in one
     /// write, as the server's own change; returns its id. A `color_id` deleted since fails with
     /// [`UNKNOWN_COLOR`]. Also backfills the board's color palette for
     /// boards created before colors existed.
@@ -10869,7 +10869,7 @@ impl Db {
         Ok(Ok(TaskCreated { id: row.id, over }))
     }
 
-    /// Patch a task's name/description/size/color. `color_id` is
+    /// Patches a task's name/description/size/color. `color_id` is
     /// double-optional: None leaves it alone, Some(None) clears it,
     /// Some(Some(id)) assigns it. Returns false when unknown.
     pub fn update_task(
@@ -10912,7 +10912,7 @@ impl Db {
         Ok(out)
     }
 
-    /// Append a subtask to a task. Returns the new subtask, or None when
+    /// Appends a subtask to a task. Returns the new subtask, or None when
     /// the task does not exist.
     pub fn add_subtask(&self, task_id: &str, name: &str) -> DbResult<Option<Subtask>> {
         let sub = Subtask {
@@ -10929,7 +10929,7 @@ impl Db {
         Ok(found.then_some(added))
     }
 
-    /// Update a subtask's name and/or done flag. Returns false when the
+    /// Updates a subtask's name and/or done flag. Returns false when the
     /// task or subtask does not exist.
     pub fn update_subtask(
         &self,
@@ -10954,7 +10954,7 @@ impl Db {
         Ok(touched == Some(true))
     }
 
-    /// Remove a subtask. Returns false when the task or subtask does not exist.
+    /// Removes a subtask. Returns false when the task or subtask does not exist.
     pub fn remove_subtask(&self, task_id: &str, sub_id: &str) -> DbResult<bool> {
         // An unknown subtask writes nothing
         let removed = self.apply_task_change(task_id, Actor::SYSTEM, |task| {
@@ -10966,7 +10966,7 @@ impl Db {
         Ok(removed == Some(true))
     }
 
-    /// Reorder a task's subtasks to the given id sequence. Ids in `order`
+    /// Reorders a task's subtasks to the given id sequence. Ids in `order`
     /// that exist take the given positions; any current subtasks not
     /// mentioned are appended in their original relative order so a partial
     /// list can never silently drop subtasks. Returns false when the task
@@ -10988,7 +10988,7 @@ impl Db {
         })
     }
 
-    /// Replace a task's assigned member user ids.
+    /// Replaces a task's assigned member user ids.
     pub fn set_task_members(&self, task_id: &str, member_ids: &[String]) -> DbResult<bool> {
         let ids: Vec<String> = member_ids.to_vec();
         mutate_task(&self.db, task_id, |task| {
@@ -10996,7 +10996,7 @@ impl Db {
         })
     }
 
-    /// Set (Some) or clear (None) a task's grouping-date override.
+    /// Sets (Some) or clears (None) a task's grouping-date override.
     pub fn set_grouping_date(&self, task_id: &str, date: Option<&str>) -> DbResult<bool> {
         let date = date.map(str::to_string);
         mutate_task(&self.db, task_id, |task| {
@@ -11004,7 +11004,7 @@ impl Db {
         })
     }
 
-    /// Set a task's watch flag (KanbanFlow parity: "Watch" in the task
+    /// Sets a task's watch flag (KanbanFlow parity: "Watch" in the task
     /// More menu). Returns false when the task does not exist.
     pub fn set_task_watched(&self, task_id: &str, watched: bool) -> DbResult<bool> {
         mutate_task(&self.db, task_id, |task| {
@@ -11012,7 +11012,7 @@ impl Db {
         })
     }
 
-    /// Replace a task's labels (KanbanFlow parity). Labels are trimmed,
+    /// Replaces a task's labels (KanbanFlow parity). Labels are trimmed,
     /// empties dropped, duplicates removed, order kept. Returns false when
     /// the task does not exist. Labels that add [`NEEDS_HUMAN_LABEL`] to a task without it hand the
     /// task to the owner as [`post_question`](Self::post_question) does, in the same write, with
@@ -11073,7 +11073,7 @@ impl Db {
         })
     }
 
-    /// Append a comment and its history event in one write. With a
+    /// Appends a comment and its history event in one write. With a
     /// `fence`, a live claim holding another fence refuses the write.
     pub fn add_comment(
         &self,
@@ -11458,7 +11458,7 @@ impl Db {
         Ok(outcome.unwrap_or(CommentWrite::NotFound))
     }
 
-    /// Link `task_id` to `target_id` in one transaction. A `blocks` link is stored as `blocked_by`
+    /// Links `task_id` to `target_id` in one transaction. A `blocks` link is stored as `blocked_by`
     /// on the target, and a `child` link as `parent` on the target; asking for a link that already
     /// exists returns it unchanged. A new link records the API `token_id` that created it.
     pub fn add_task_link(
@@ -11581,7 +11581,7 @@ impl Db {
         Ok(LinkAddOutcome::Added(as_requested(&link)))
     }
 
-    /// Replace the `parent` link of `task_id` with one to `umbrella_id` in one transaction, so a
+    /// Replaces the `parent` link of `task_id` with one to `umbrella_id` in one transaction, so a
     /// failure leaves the old umbrella in place. Naming the current umbrella returns its link
     /// unchanged.
     pub fn change_umbrella(
@@ -11951,7 +11951,7 @@ impl Db {
         Ok(fields)
     }
 
-    /// Store a new field at the end of its board's list, refusing a key the
+    /// Stores a new field at the end of its board's list, refusing a key the
     /// board already has. The caller fills every field except `id`,
     /// `position` and `created_at`.
     pub fn create_field(&self, mut field: FieldDefRow) -> DbResult<FieldCreateOutcome> {
@@ -11982,7 +11982,7 @@ impl Db {
         Ok(FieldCreateOutcome::Created(Box::new(field)))
     }
 
-    /// Run `f` on a stored field definition inside one write transaction,
+    /// Runs `f` on a stored field definition inside one write transaction,
     /// storing it when `f` reports a change. Returns [`None`] when the field is unknown.
     pub fn apply_field_change<R, F>(&self, id: &str, f: F) -> DbResult<Option<R>>
     where
@@ -12081,7 +12081,7 @@ impl Db {
         Ok(Some(Ok(next)))
     }
 
-    /// Delete a field and, in the same transaction, its value on every task
+    /// Deletes a field and, in the same transaction, its value on every task
     /// of the board. Returns false when unknown.
     pub fn delete_field(&self, id: &str) -> DbResult<bool> {
         let txn = self.db.begin_write()?;
@@ -12120,7 +12120,7 @@ impl Db {
         Ok(true)
     }
 
-    /// Store a new device-pairing request, first deleting requests past their retention. All in
+    /// Stores a new device-pairing request, first deleting requests past their retention. All in
     /// one transaction. The request is refused while its client network has
     /// [`Db::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK`] requests pending, or every network together
     /// [`Db::MAX_PENDING_DEVICE_AUTHS`].
@@ -12265,7 +12265,7 @@ impl Db {
         Ok(decided)
     }
 
-    /// Answer one token poll in one transaction. An approved request has
+    /// Answers one token poll in one transaction. An approved request has
     /// `mint` build one token per grant, or one token for a request without
     /// grants, which are stored while the request is marked spent; every poll
     /// records its time for the interval check.
@@ -12977,7 +12977,7 @@ impl Db {
         })
     }
 
-    /// Run `f` on one task inside a single write transaction, storing the
+    /// Runs `f` on one task inside a single write transaction, storing the
     /// row (with `updated_at` stamped) when `f` reports a change. When it
     /// reports none, nothing is written. Returns None when the task does
     /// not exist.
@@ -14027,7 +14027,7 @@ impl Db {
         Ok(over.map_or(MoveOutcome::Moved, MoveOutcome::MovedOver))
     }
 
-    /// Rewrite positions in one column x swimlane cell as dense 0..n ordering.
+    /// Rewrites positions in one column x swimlane cell as dense 0..n ordering.
     pub fn renumber_cell(&self, column_id: &str, swimlane_id: Option<&str>) -> DbResult<()> {
         let txn = self.db.begin_write()?;
         txn_renumber_cell(&txn, column_id, swimlane_id)?;
@@ -14437,7 +14437,7 @@ impl Db {
         Ok(())
     }
 
-    /// Bump a task's completed-pomodori counter, even past the stored-bytes quota. No-op when
+    /// Bumps a task's completed-pomodori counter, even past the stored-bytes quota. No-op when
     /// unknown.
     pub fn record_pomodoro_complete(&self, task_id: &str) -> DbResult<()> {
         mutate_task_as(&self.db, task_id, OverQuota::Allow, Actor::SYSTEM, |task| {
@@ -14446,7 +14446,7 @@ impl Db {
         Ok(())
     }
 
-    /// Bump a task's interruption counter, even past the stored-bytes quota. No-op when unknown.
+    /// Bumps a task's interruption counter, even past the stored-bytes quota. No-op when unknown.
     pub fn record_interruption(&self, task_id: &str) -> DbResult<()> {
         mutate_task_as(&self.db, task_id, OverQuota::Allow, Actor::SYSTEM, |task| {
             task.interruptions += 1;
@@ -15209,10 +15209,7 @@ mod main_swimlane_tests {
 
     fn clear_main(db: &Db, board_id: &str) {
         let mut cleared = serde_json::Map::new();
-        cleared.insert(
-            crate::models::MAIN_SWIMLANE_KEY.to_string(),
-            serde_json::Value::Null,
-        );
+        cleared.insert(MAIN_SWIMLANE_KEY.to_string(), serde_json::Value::Null);
         db.set_board_config(board_id, &cleared).expect("clear");
     }
 
@@ -15494,7 +15491,7 @@ mod swimlane_tests {
         let board = board_with_lanes(&["Two"]);
         let mut updates = serde_json::Map::new();
         updates.insert(
-            crate::models::MAIN_SWIMLANE_KEY.to_string(),
+            MAIN_SWIMLANE_KEY.to_string(),
             serde_json::Value::String(board.lanes[1].clone()),
         );
         board
@@ -15514,7 +15511,7 @@ mod swimlane_tests {
         let board = board_with_lanes(&["Two"]);
         let mut updates = serde_json::Map::new();
         updates.insert(
-            crate::models::MAIN_SWIMLANE_KEY.to_string(),
+            MAIN_SWIMLANE_KEY.to_string(),
             serde_json::Value::String("gone".to_string()),
         );
         board
@@ -15761,7 +15758,7 @@ mod legend_migration_tests {
         (dir, db)
     }
 
-    /// Drop the one-time marker to simulate a pre-upgrade startup state.
+    /// Drops the one-time marker to simulate a pre-upgrade startup state.
     fn clear_backfill_marker(db: &Db) {
         let txn = db.db.begin_write().expect("write txn");
         txn.open_table(SETTINGS)
@@ -16174,7 +16171,7 @@ mod pomodori_restore_tests {
         (dir, db)
     }
 
-    /// Drop the one-time marker to simulate a pre-upgrade startup state.
+    /// Drops the one-time marker to simulate a pre-upgrade startup state.
     fn clear_restore_marker(db: &Db) {
         let txn = db.db.begin_write().expect("write txn");
         txn.open_table(SETTINGS)
@@ -19540,7 +19537,7 @@ mod schema_version_tests {
         assert_eq!(file_hash(&path), before, "refusal must not touch the file");
     }
 
-    /// Copy `path` while a writer holds it open: the file a killed server
+    /// Copies `path` while a writer holds it open: the file a killed server
     /// leaves behind, which needs redb's crash repair.
     fn crash_left_copy(path: &str, copy: &str, version: u64) {
         let db = Database::create(path).expect("raw open");

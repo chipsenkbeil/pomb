@@ -483,8 +483,8 @@ mod tests {
     use super::*;
     use crate::db::usage::{OverQuota, txn_store_task};
     use crate::db::{
-        FencedWrite, MoveGuards, NewComment, NewTaskPlacement, NewWebhook, TASKS, WipCheck,
-        push_event,
+        ColumnDeleteOutcome, FencedWrite, MoveGuards, NewComment, NewTaskPlacement, NewWebhook,
+        TASKS, WipCheck, push_event,
     };
     use crate::models::{AccountId, HistoryKind, InstanceMode, Subtask};
 
@@ -780,7 +780,7 @@ mod tests {
         assert!(fx.db.delete_task(&task, USER).expect("delete"));
         assert!(matches!(
             fx.db.delete_column(&fx.done).expect("column"),
-            crate::db::ColumnDeleteOutcome::Deleted
+            ColumnDeleteOutcome::Deleted
         ));
         fx.db
             .restore_task(&task, chrono::Utc::now().timestamp(), WipCheck::Force, USER)
