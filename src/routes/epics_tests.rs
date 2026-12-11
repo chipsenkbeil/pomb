@@ -8,10 +8,11 @@ use super::test_support::{
 };
 use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_session, router};
 use crate::AppState;
+use crate::auth::new_api_token_record;
 use crate::db::{Db, MAX_ENTRIES_PER_DAY, NewTimeEntry};
 use crate::models::{
-    AccountId, ActiveTimer, Actor, BoardRole, EntryKind, HistoryKind, InstanceMode, TimeEntryRow,
-    TimerMode,
+    AccountId, ActiveTimer, Actor, AuthScope, BoardRole, EntryKind, HistoryKind, InstanceMode,
+    TimeEntryRow, TimerMode,
 };
 
 struct Fixture {
@@ -74,11 +75,22 @@ fn fixture_in(mode: InstanceMode) -> (tempfile::TempDir, Fixture) {
 }
 
 async fn call(fx: &Fixture, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    call_with(fx, ("cookie", &fx.cookie), method, uri, body).await
+}
+
+/// Like [`call`], with the credential in the `auth` header.
+async fn call_with(
+    fx: &Fixture,
+    auth: (&str, &str),
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = axum::http::Request::builder()
         .method(method)
         .uri(uri)
         .header("accept", "application/json")
-        .header("cookie", &fx.cookie);
+        .header(auth.0, auth.1);
     let body = match body {
         Some(value) => {
             builder = builder.header("content-type", "application/json");
@@ -433,7 +445,7 @@ async fn a_drop_into_a_done_cell_should_ignore_an_epic_in_its_on_screen_order() 
 }
 
 #[tokio::test]
-async fn a_claim_should_refuse_an_epic_with_an_open_child_and_grant_it_once_all_are_done() {
+async fn an_owner_grab_should_refuse_an_epic_with_an_open_child_and_grant_it_once_all_are_done() {
     let (_dir, fx) = fixture();
     let (status, done) = call(
         &fx,
@@ -452,8 +464,8 @@ async fn a_claim_should_refuse_an_epic_with_an_open_child_and_grant_it_once_all_
     let open = create(&fx, json!({"column_id": fx.col_todo, "name": "Open"})).await;
     adopt(&fx, &finished, &epic).await;
     adopt(&fx, &open, &epic).await;
-    let body = json!({"claimant": "agent", "ttl_seconds": 60});
-    let path = format!("/api/tasks/{epic}/claim");
+    let body = json!({"name": "agent", "ttl_seconds": 60});
+    let path = format!("/api/tasks/{epic}/owner");
 
     let modal = modal_of(&fx, &epic).await;
     let owner_group = section(&modal, "tm-group-owner");
@@ -484,21 +496,25 @@ async fn a_claim_should_refuse_an_epic_with_an_open_child_and_grant_it_once_all_
         "{owner_group}"
     );
     assert!(owner_group.contains("tm-take-menu"), "{owner_group}");
-    let (status, claim) = call(&fx, "POST", &path, Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "claiming a finished epic: {claim}");
-    assert_eq!(claim["claimant"], "agent");
+    let (record, raw) = new_api_token_record(&fx.user_id, "grabber", AuthScope::Work, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let auth = ("authorization", bearer.as_str());
+    let (status, grab) = call_with(&fx, auth, "POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "grabbing a finished epic: {grab}");
+    assert_eq!(grab["holder"]["name"], "agent");
     let modal = modal_of(&fx, &epic).await;
     let owner_group = section(&modal, "tm-group-owner");
     assert!(owner_group.contains("data-live-agent"), "{owner_group}");
 }
 
 #[tokio::test]
-async fn a_claim_should_still_grant_work() {
+async fn an_owner_grab_should_still_grant_work() {
     let (_dir, fx) = fixture();
     let work = create(&fx, json!({"column_id": fx.col_todo, "name": "Work"})).await;
-    let body = json!({"claimant": "agent", "ttl_seconds": 60});
-    let (status, claim) = call(&fx, "POST", &format!("/api/tasks/{work}/claim"), Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "claiming work: {claim}");
+    let body = json!({"name": "agent", "ttl_seconds": 60});
+    let (status, grab) = call(&fx, "POST", &format!("/api/tasks/{work}/owner"), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "grabbing work: {grab}");
 }
 
 #[tokio::test]

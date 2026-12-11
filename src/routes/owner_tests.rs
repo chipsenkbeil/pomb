@@ -4,14 +4,14 @@ use utoipa::OpenApi;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk,
+    Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk, store_claim,
     unique_token_name,
 };
 use super::{ApiDoc, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
-use crate::models::{Actor, AuthScope, Owner, OwnerHolder, TaskClaim};
+use crate::models::{Actor, AuthScope, Owner, OwnerHolder};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -396,49 +396,7 @@ async fn fenceless_write_should_pass_on_an_owned_card() {
 }
 
 #[tokio::test]
-async fn owner_claim_routes_should_write_the_owner() {
-    let fx = Fixture::new();
-    let task = fx.task().await;
-    let claim = format!("/api/tasks/{task}/claim");
-    let body = json!({"claimant": "builder", "ttl_seconds": 60});
-    let claimed = fx.bearer(ALPHA, "POST", &claim, None, body).await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
-    let fence = claimed.body["fence"].clone();
-    let detail = fx.detail(&task).await;
-    assert_eq!(detail["owner"]["holder"]["name"], "builder");
-    assert_eq!(detail["owner"]["live"], true);
-    assert_eq!(detail["owner"]["fence"], fence);
-    assert_eq!(
-        detail["owner"]["lease_expires_at"],
-        claimed.body["expires_at"]
-    );
-
-    let grab = fx.grab(BETA, &task, "reviewer", None).await;
-    assert_refused(&grab, StatusCode::CONFLICT, "owner_held");
-    let rival = json!({"claimant": "reviewer", "ttl_seconds": 60});
-    let rival = fx.bearer(BETA, "POST", &claim, None, rival).await;
-    assert_refused(&rival, StatusCode::CONFLICT, "claim_held");
-
-    let beat_uri = format!("{claim}/heartbeat");
-    let beat = json!({"fence": fence, "ttl_seconds": 600});
-    let beat = fx.bearer(ALPHA, "POST", &beat_uri, None, beat).await;
-    assert_eq!(beat.status, StatusCode::OK, "{}", beat.body);
-    let detail = fx.detail(&task).await;
-    assert_eq!(detail["owner"]["lease_expires_at"], beat.body["expires_at"]);
-
-    let release_uri = format!("{claim}/release");
-    let release = json!({"fence": fence});
-    let released = fx.bearer(ALPHA, "POST", &release_uri, None, release).await;
-    assert_eq!(released.status, StatusCode::OK, "{}", released.body);
-    let detail = fx.detail(&task).await;
-    assert_eq!(detail["owner"]["holder"]["name"], "builder");
-    assert_eq!(detail["owner"]["live"], false);
-    let free = fx.grab(BETA, &task, "reviewer", None).await;
-    assert_eq!(free.status, StatusCode::OK, "{}", free.body);
-}
-
-#[tokio::test]
-async fn owner_migrated_owner_should_not_block_a_claim_or_a_fence() {
+async fn owner_migrated_owner_should_not_block_a_grab_or_a_fence() {
     let fx = Fixture::new();
     let task = fx.task().await;
     fx.db
@@ -460,10 +418,8 @@ async fn owner_migrated_owner_should_not_block_a_claim_or_a_fence() {
     let name = json!({"name": "Edited"});
     let edited = fx.bearer(BETA, "PATCH", &edit, Some("7"), name).await;
     assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
-    let claim = format!("/api/tasks/{task}/claim");
-    let body = json!({"claimant": "builder", "ttl_seconds": 60});
-    let claimed = fx.bearer(ALPHA, "POST", &claim, None, body).await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    let grabbed = fx.grab(ALPHA, &task, "builder", Some(60)).await;
+    assert_eq!(grabbed.status, StatusCode::OK, "{}", grabbed.body);
     let detail = fx.detail(&task).await;
     assert_eq!(detail["owner"]["holder"]["name"], "builder");
 }
@@ -472,30 +428,7 @@ async fn owner_migrated_owner_should_not_block_a_claim_or_a_fence() {
 async fn owner_grab_should_refuse_a_live_claim_from_before_the_owner_field() {
     let fx = Fixture::new();
     let task = fx.task().await;
-    let seed = |expires_at: &str| {
-        let expires_at = expires_at.to_string();
-        fx.db
-            .apply_task_change(&task, Actor::SYSTEM, |row| {
-                row.owner = None;
-                row.claim_fence = 1;
-                row.claim = Some(TaskClaim {
-                    claimant: "builder".to_string(),
-                    role: None,
-                    harness: None,
-                    model: None,
-                    jj_workspace: None,
-                    jj_change_id: None,
-                    session_id: None,
-                    fence: 1,
-                    started_at: "2020-01-01T00:00:00+00:00".to_string(),
-                    heartbeat_at: "2020-01-01T00:00:00+00:00".to_string(),
-                    expires_at,
-                });
-                ((), true)
-            })
-            .expect("change")
-            .expect("task");
-    };
+    let seed = |expires_at: &str| store_claim(&fx.db, &task, "builder", expires_at);
 
     seed("2999-01-01T00:00:00+00:00");
     let held = fx.grab(BETA, &task, "reviewer", Some(60)).await;
@@ -614,6 +547,32 @@ async fn owner_since_should_change_with_the_holder_and_stay_on_a_renew() {
 }
 
 #[tokio::test]
+async fn owner_regrab_after_a_release_should_drop_the_role_and_restart_since() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+
+    // Grab with a role
+    let body = json!({"name": "builder", "ttl_seconds": 60, "role": "runner"});
+    let first = fx
+        .bearer(ALPHA, "POST", &owner_uri(&task, ""), None, body)
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+
+    // Release, then grab again with no role
+    let released = fx
+        .release(ALPHA, &task, "builder", Some(&fence_of(&first)))
+        .await;
+    assert_eq!(released.status, StatusCode::OK, "{}", released.body);
+    let again = fx.grab(ALPHA, &task, "builder", Some(60)).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+
+    // The new hold has no role and a new start
+    let detail = fx.detail(&task).await;
+    assert!(detail["owner"]["role"].is_null());
+    assert_ne!(detail["owner"]["since"], first.body["since"]);
+}
+
+#[tokio::test]
 async fn owner_since_should_read_null_for_an_owner_stored_without_it() {
     let fx = Fixture::new();
     let task = fx.task().await;
@@ -648,34 +607,6 @@ fn owner_openapi_should_document_role_and_since() {
         assert!(role.is_object(), "{schema} lacks role");
         assert!(role["description"].is_string(), "{schema}: {role}");
     }
-}
-
-#[tokio::test]
-async fn owner_claim_by_the_same_holder_should_keep_the_role_and_since() {
-    let fx = Fixture::new();
-    let task = fx.task().await;
-    let body = json!({"name": "builder", "ttl_seconds": 60, "role": "runner"});
-    let grab = fx
-        .bearer(ALPHA, "POST", &owner_uri(&task, ""), None, body)
-        .await;
-    assert_eq!(grab.status, StatusCode::OK, "{}", grab.body);
-
-    let claim = format!("/api/tasks/{task}/claim");
-    let body = json!({"claimant": "builder", "ttl_seconds": 60});
-    let claimed = fx.bearer(ALPHA, "POST", &claim, None, body).await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
-    let detail = fx.detail(&task).await;
-    assert_eq!(detail["owner"]["role"], "runner");
-    assert_eq!(detail["owner"]["since"], grab.body["since"]);
-
-    let release = json!({"fence": claimed.body["fence"]});
-    let uri = format!("{claim}/release");
-    fx.bearer(ALPHA, "POST", &uri, None, release).await;
-    let body = json!({"claimant": "builder", "ttl_seconds": 60});
-    fx.bearer(ALPHA, "POST", &claim, None, body).await;
-    let detail = fx.detail(&task).await;
-    assert!(detail["owner"]["role"].is_null());
-    assert_ne!(detail["owner"]["since"], grab.body["since"]);
 }
 
 #[tokio::test]
@@ -742,18 +673,14 @@ async fn board_list_should_show_an_owner_grabbed() {
 }
 
 #[tokio::test]
-async fn board_list_should_show_a_claim_as_the_owner() {
+async fn board_list_should_show_a_stored_claim_in_the_claim_field_only() {
     let fx = Fixture::new();
     let task = fx.task().await;
-    let claim = format!("/api/tasks/{task}/claim");
-    let body = json!({"claimant": "builder", "ttl_seconds": 60});
-    let claimed = fx.bearer(ALPHA, "POST", &claim, None, body).await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    store_claim(&fx.db, &task, "builder", "2999-01-01T00:00:00+00:00");
     let item = listed(&fx, &task).await;
-    assert_eq!(item["owner"]["holder"]["name"], "builder");
-    assert_eq!(item["owner"]["live"], true);
-    assert_eq!(item["owner"]["fence"], claimed.body["fence"]);
-    assert_eq!(item["claim"]["fence"], claimed.body["fence"]);
+    assert!(item["owner"].is_null());
+    assert_eq!(item["claim"]["claimant"], "builder");
+    assert_eq!(item["claim"]["fence"], 1);
 }
 
 #[tokio::test]

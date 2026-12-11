@@ -1089,13 +1089,13 @@ mod locked {
             ),
             (
                 "POST",
-                format!("{task}/claim/heartbeat"),
-                Body::Json(json!({"fence": 1, "ttl_seconds": 60})),
+                format!("{task}/owner/renew"),
+                Body::Json(json!({"name": "agent", "ttl_seconds": 60})),
             ),
             (
                 "POST",
-                format!("{task}/claim/release"),
-                Body::Json(json!({"fence": 1})),
+                format!("{task}/owner/release"),
+                Body::Json(json!({"name": "agent"})),
             ),
             ("POST", "/api/timer/stop".to_string(), Body::Json(json!({}))),
             ("DELETE", format!("/api/fields/{}", ids.field), Body::Empty),
@@ -1121,8 +1121,8 @@ mod locked {
             ),
             (
                 "POST",
-                format!("{task}/claim"),
-                Body::Json(json!({"claimant": "agent", "ttl_seconds": 60})),
+                format!("{task}/owner"),
+                Body::Json(json!({"name": "agent", "ttl_seconds": 60})),
             ),
             (
                 "POST",

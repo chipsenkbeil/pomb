@@ -21,8 +21,8 @@ use crate::auth::{AuthChoice, SignIn, new_api_token_record};
 use crate::client::Client;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
-use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits};
-use crate::routes::test_support::{held_disk, refuse_over_limits};
+use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits, Owner, OwnerHolder};
+use crate::routes::test_support::{held_disk, refuse_over_limits, store_claim};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 
 const BOARD: &str = "Pomb";
@@ -195,9 +195,9 @@ impl Server {
         id
     }
 
-    async fn claim(&self, task: &str, claimant: &str) {
-        let body = json!({"claimant": claimant, "ttl_seconds": 3600});
-        self.api("POST", &format!("/api/tasks/{task}/claim"), Some(body))
+    async fn grab(&self, task: &str, name: &str, ttl_seconds: u64) {
+        let body = json!({"name": name, "ttl_seconds": ttl_seconds});
+        self.api("POST", &format!("/api/tasks/{task}/owner"), Some(body))
             .await;
     }
 
@@ -238,8 +238,8 @@ impl Server {
                 .update_subtask(&client, &subtask.id, None, Some(done))
                 .expect("tick");
         }
-        self.claim(&client, "agent-7").await;
-        self.claim(&review, "agent-9").await;
+        self.grab(&client, "agent-7", 3600).await;
+        self.grab(&review, "agent-9", 3600).await;
         Seeded {
             docs,
             client,
@@ -520,6 +520,150 @@ async fn board_ls_should_show_ticks_and_holders_only_when_a_listed_card_needs_th
     assert_eq!(
         neither,
         format!("{docs}  {BACKLOG}  2 Pomodori  docs  Write the docs")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_show_no_holder_once_the_owner_lease_has_lapsed() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Short lease", None, &[]).await;
+    server.grab(&id, "agent-3", 60).await;
+    let card = short(&id);
+
+    // The lease is live now, so the holder shows
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!("{card}  {DOING}  unsized  -  agent-3  Short lease")
+    );
+
+    // Two hours on the lease has lapsed, so the cell is empty
+    let later = Utc::now() + Duration::hours(2);
+    let lapsed = server.run(ls(None, None, None), later).await;
+    assert_eq!(
+        lapsed.expect("output"),
+        format!("{card}  {DOING}  unsized  -  Short lease")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_fall_back_to_a_live_claim_on_a_card_with_no_owner() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Old claim", None, &[]).await;
+    let end = (Utc::now() + Duration::hours(1)).to_rfc3339();
+    store_claim(&server.db, &id, "agent-5", &end);
+    let card = short(&id);
+
+    // The claim is live now, so its claimant shows
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!("{card}  {DOING}  unsized  -  agent-5  Old claim")
+    );
+
+    // Two hours on the claim has lapsed, so the cell is empty
+    let later = Utc::now() + Duration::hours(2);
+    let lapsed = server.run(ls(None, None, None), later).await;
+    assert_eq!(
+        lapsed.expect("output"),
+        format!("{card}  {DOING}  unsized  -  Old claim")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_show_no_holder_for_an_owner_that_never_took_a_lease() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Migrated", None, &[]).await;
+    let member = server.db.list_users().expect("users").remove(0);
+
+    // Store an owner whose fence is still zero
+    let owner = Owner {
+        holder: OwnerHolder::Human { id: member.id },
+        lease_expires_at: None,
+        role: None,
+        since: None,
+    };
+    server
+        .db
+        .apply_task_change(&id, Actor::SYSTEM, |row| {
+            row.owner = Some(owner);
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+
+    // The cell stays empty
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!("{}  {DOING}  unsized  -  Migrated", short(&id))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_show_the_id_of_a_member_the_export_does_not_list() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Held away", None, &[]).await;
+
+    // Store a member the export does not list as the owner
+    let owner = Owner {
+        holder: OwnerHolder::Human {
+            id: "unlisted-member".to_string(),
+        },
+        lease_expires_at: None,
+        role: None,
+        since: None,
+    };
+    server
+        .db
+        .apply_task_change(&id, Actor::SYSTEM, |row| {
+            row.owner = Some(owner);
+            row.claim_fence = 1;
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+
+    // The cell falls back to the member id
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!(
+            "{}  {DOING}  unsized  -  unlisted-member  Held away",
+            short(&id)
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_name_a_member_holder_by_username() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Held by me", None, &[]).await;
+    let member = server.db.list_users().expect("users").remove(0);
+
+    // Store a member as the owner with no lease end
+    let owner = Owner {
+        holder: OwnerHolder::Human {
+            id: member.id.clone(),
+        },
+        lease_expires_at: None,
+        role: None,
+        since: None,
+    };
+    server
+        .db
+        .apply_task_change(&id, Actor::SYSTEM, |row| {
+            row.owner = Some(owner);
+            row.claim_fence = 1;
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+
+    // The cell names the member by username
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!(
+            "{}  {DOING}  unsized  -  {}  Held by me",
+            short(&id),
+            member.username
+        )
     );
 }
 
@@ -826,7 +970,7 @@ fn board_show_should_refuse_an_id_prefix_that_names_two_cards() {
         .into_iter()
         .map(|id| {
             let task = serde_json::from_value(json!({"id": id, "name": id})).expect("task");
-            Card::new(task, &[], &HashMap::new(), Utc::now())
+            Card::new(task, &[], &HashMap::new(), &HashMap::new(), Utc::now())
         })
         .collect();
     let message = |word| {

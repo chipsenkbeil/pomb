@@ -50,7 +50,7 @@ use utoipa::openapi::path::Operation;
 use utoipa::openapi::security::{
     ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
 };
-use utoipa::openapi::{ContentBuilder, Deprecated, OpenApi as OpenApiSpec, Ref, RefOr};
+use utoipa::openapi::{ContentBuilder, OpenApi as OpenApiSpec, Ref, RefOr};
 use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Url};
@@ -71,10 +71,10 @@ use crate::backup::{BackupFile, RunError};
 use crate::db::{
     AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary, Addressee,
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
-    BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal, ClaimOutcome,
-    ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch,
-    CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval,
-    DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
+    ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnWatch, CommentWrite,
+    Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval, DevicePoll,
+    DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
     ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
     GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb, LabelAdd,
     LabelRename, LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
@@ -209,9 +209,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tasks/:id/seats/ask-again", post(ask_task_seats_again))
         .route("/api/tasks/:id/close", post(close_task))
         .route("/api/tasks/:id/reopen", post(reopen_task))
-        .route("/api/tasks/:id/claim", post(claim_task))
-        .route("/api/tasks/:id/claim/heartbeat", post(heartbeat_claim))
-        .route("/api/tasks/:id/claim/release", post(release_claim))
         .route("/api/tasks/:id/owner", post(grab_owner))
         .route("/api/tasks/:id/owner/renew", post(renew_owner))
         .route("/api/tasks/:id/owner/release", post(release_owner))
@@ -1142,19 +1139,6 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         ),
         (Method::POST, "/api/tasks/:id/close", Rc::Task, Wr::Grows),
         (Method::POST, "/api/tasks/:id/reopen", Rc::Task, Wr::Grows),
-        (Method::POST, "/api/tasks/:id/claim", Rc::Task, Wr::Grows),
-        (
-            Method::POST,
-            "/api/tasks/:id/claim/heartbeat",
-            Rc::Task,
-            Wr::Grows,
-        ),
-        (
-            Method::POST,
-            "/api/tasks/:id/claim/release",
-            Rc::Task,
-            Wr::Grows,
-        ),
         (Method::POST, "/api/tasks/:id/owner", Rc::Task, Wr::Grows),
         (
             Method::POST,
@@ -11058,7 +11042,7 @@ fn update_history(
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Claims)"),
+        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = UpdateTaskInput,
@@ -11761,7 +11745,7 @@ struct MoveTaskInput {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Claims)"),
+        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
         MoveTaskQuery,
     ),
@@ -12550,8 +12534,8 @@ struct BulkWipWarning {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Board id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Claims), checked against every named task"),
-        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner lease (see Claims), checked against every named task"),
+        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner), checked against every named task"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner lease (see Owner), checked against every named task"),
     ),
     request_body = BulkTasksInput,
     responses(
@@ -14536,7 +14520,7 @@ fn stale_fence() -> AppError {
     AppError::conflict("stale claim fence").with_code(ErrorCode::StaleFence)
 }
 
-/// Longest lease a claim or heartbeat may ask for, in seconds.
+/// Longest lease a grab or renew may ask for, in seconds.
 const MAX_CLAIM_TTL_SECONDS: i64 = SECONDS_PER_DAY;
 
 fn claim_ttl(ttl_seconds: Option<i64>) -> Result<Option<i64>, AppError> {
@@ -14546,41 +14530,6 @@ fn claim_ttl(ttl_seconds: Option<i64>) -> Result<Option<i64>, AppError> {
         )),
         ttl => Ok(ttl),
     }
-}
-
-#[derive(Deserialize, ToSchema)]
-struct ClaimInput {
-    /// Who holds the claim. Required.
-    #[schema(value_type = String, required = true)]
-    claimant: Option<String>,
-    /// Lease length in seconds, 1 to 86400. Required.
-    #[schema(value_type = i64, required = true)]
-    ttl_seconds: Option<i64>,
-    role: Option<String>,
-    harness: Option<String>,
-    model: Option<String>,
-    jj_workspace: Option<String>,
-    jj_change_id: Option<String>,
-    session_id: Option<String>,
-    /// Fence of the caller's live claim, to renew it.
-    fence: Option<u64>,
-}
-
-#[derive(Deserialize, ToSchema)]
-struct HeartbeatInput {
-    /// Fence of the live claim. Required.
-    #[schema(value_type = u64, required = true)]
-    fence: Option<u64>,
-    /// New lease length in seconds, 1 to 86400.
-    ttl_seconds: Option<i64>,
-    session_id: Option<String>,
-}
-
-#[derive(Deserialize, ToSchema)]
-struct ReleaseInput {
-    /// Fence of the claim to release. Required.
-    #[schema(value_type = u64, required = true)]
-    fence: Option<u64>,
 }
 
 fn claim_conflict(claim: &TaskClaim) -> AppError {
@@ -14700,146 +14649,6 @@ fn ensure_epic_claimable(account: &AccountDb, task: &OwnedTask) -> Result<(), Ap
 /// Returns the 409 for a full target column, naming time with units for an hours limit.
 fn column_wip_limit(held: WipHeld, limit: i64) -> AppError {
     WipRefused::Column { held, limit }.into()
-}
-
-/// Claims a task, or renews the caller's own live claim. Deprecated: use `POST /api/tasks/{id}/owner`.
-#[utoipa::path(
-    post,
-    path = "/api/tasks/{id}/claim",
-    operation_id = "claim_task",
-    tag = "Claims",
-    params(("id" = String, Path, description = "Task id")),
-    request_body = ClaimInput,
-    responses(
-        (status = 200, description = "The claim", body = TaskClaim),
-        (status = 400, description = "Missing claimant, ttl_seconds outside 1..86400, or a claimant, role, harness, model, jj_workspace, jj_change_id or session_id over 200 characters"),
-        (status = 404, description = "Task not found"),
-        (status = 409, description = "`claim_held`: task claimed by <claimant> until <expires_at>. `epic_not_claimable`: the task is an epic with a child that is not done yet, and the message gives the open-child count"),
-        (status = 401, description = "Missing or invalid credentials"),
-    ),
-)]
-async fn claim_task(
-    account: AccountDb,
-    Extension(user): Extension<AuthUser>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<TaskClaim>, AppError> {
-    let input: ClaimInput = parse_body(&headers, body).await?;
-    let task = writable_task(&account, &user, &id, "task not found")?;
-    ensure_epic_claimable(&account, &task)?;
-    let claimant = input
-        .claimant
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| AppError::bad_request("claimant is required"))?;
-    let ttl_seconds = claim_ttl(input.ttl_seconds)?
-        .ok_or_else(|| AppError::bad_request("ttl_seconds is required"))?;
-    let request = ClaimRequest {
-        claimant: claimant.to_string(),
-        ttl_seconds,
-        role: user.role_name.clone().or(input.role),
-        harness: input.harness,
-        model: input.model,
-        jj_workspace: input.jj_workspace,
-        jj_change_id: input.jj_change_id,
-        session_id: input.session_id,
-        fence: input.fence,
-        token_id: user.token_id.clone(),
-    };
-    match account
-        .claim_task(&task, &request, user.actor())
-        .map_err(AppError::from)?
-    {
-        ClaimOutcome::Granted(claim) => Ok(Json(claim)),
-        ClaimOutcome::Held(claim) => Err(claim_conflict(&claim)),
-        ClaimOutcome::OwnerHeld(owner) => Err(owner_conflict(&owner)),
-        ClaimOutcome::NotFound => Err(AppError::not_found("task not found")),
-        ClaimOutcome::Released | ClaimOutcome::FenceMismatch => {
-            Err(AppError::internal("unexpected claim outcome"))
-        }
-    }
-}
-
-/// Extends the lease of the live claim holding `fence`. Deprecated: use `POST /api/tasks/{id}/owner/renew`.
-#[utoipa::path(
-    post,
-    path = "/api/tasks/{id}/claim/heartbeat",
-    operation_id = "heartbeat_task_claim",
-    tag = "Claims",
-    params(("id" = String, Path, description = "Task id")),
-    request_body = HeartbeatInput,
-    responses(
-        (status = 200, description = "The renewed claim", body = TaskClaim),
-        (status = 400, description = "Missing fence, ttl_seconds outside 1..86400, or a session_id over 200 characters"),
-        (status = 404, description = "Task not found"),
-        (status = 409, description = "`stale_fence`: claim fence mismatch or expired"),
-        (status = 401, description = "Missing or invalid credentials"),
-    ),
-)]
-async fn heartbeat_claim(
-    account: AccountDb,
-    Extension(user): Extension<AuthUser>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<TaskClaim>, AppError> {
-    let input: HeartbeatInput = parse_body(&headers, body).await?;
-    let task = writable_task(&account, &user, &id, "task not found")?;
-    let fence = input
-        .fence
-        .ok_or_else(|| AppError::bad_request("fence is required"))?;
-    let ttl_seconds = claim_ttl(input.ttl_seconds)?;
-    match account
-        .heartbeat_claim(&task, fence, ttl_seconds, input.session_id.as_deref())
-        .map_err(AppError::from)?
-    {
-        ClaimOutcome::Granted(claim) => Ok(Json(claim)),
-        ClaimOutcome::NotFound => Err(AppError::not_found("task not found")),
-        _ => {
-            Err(AppError::conflict("claim fence mismatch or expired")
-                .with_code(ErrorCode::StaleFence))
-        }
-    }
-}
-
-/// Releases the claim holding `fence`. Deprecated: use `POST /api/tasks/{id}/owner/release`.
-#[utoipa::path(
-    post,
-    path = "/api/tasks/{id}/claim/release",
-    operation_id = "release_task_claim",
-    tag = "Claims",
-    params(("id" = String, Path, description = "Task id")),
-    request_body = ReleaseInput,
-    responses(
-        (status = 200, description = "Released; the task's claim is null"),
-        (status = 400, description = "Missing fence"),
-        (status = 404, description = "Task not found"),
-        (status = 409, description = "`stale_fence`: claim fence mismatch"),
-        (status = 401, description = "Missing or invalid credentials"),
-    ),
-)]
-async fn release_claim(
-    account: AccountDb,
-    Extension(user): Extension<AuthUser>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<StatusCode, AppError> {
-    let input: ReleaseInput = parse_body(&headers, body).await?;
-    let task = writable_task(&account, &user, &id, "task not found")?;
-    let fence = input
-        .fence
-        .ok_or_else(|| AppError::bad_request("fence is required"))?;
-    match account
-        .release_claim(&task, fence, user.actor())
-        .map_err(AppError::from)?
-    {
-        ClaimOutcome::Released => Ok(StatusCode::OK),
-        ClaimOutcome::NotFound => Err(AppError::not_found("task not found")),
-        _ => Err(AppError::conflict("claim fence mismatch").with_code(ErrorCode::StaleFence)),
-    }
 }
 
 /// Who a request holds a task as: the signed-in member for the browser, and an agent made of the
@@ -16701,7 +16510,7 @@ async fn list_comments(
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Claims)"),
+        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = CreateCommentInput,
@@ -17328,7 +17137,7 @@ struct EscalateInput {
     tag = "Tasks",
     params(
         ("id" = String, Path, description = "Task id"),
-        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Claims)"),
+        ("If-Claim-Fence" = Option<u64>, Header, description = "Fence of the caller's claim (see Owner)"),
         ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = EscalateInput,
@@ -23393,8 +23202,6 @@ struct BoardTasksQuery {
     /// true: only work that is not blocked; false: only blocked work. An epic is neither, so both
     /// leave it out.
     ready: Option<bool>,
-    /// true: only tasks with a live claim; false: only unclaimed tasks.
-    claimed: Option<bool>,
     /// Page size from 1 to 1000, default 200.
     #[param(value_type = Option<i64>)]
     limit: Option<String>,
@@ -23411,7 +23218,6 @@ impl BoardTasksQuery {
             "color_id",
             "since",
             "ready",
-            "claimed",
             "limit",
             "cursor",
         ];
@@ -23439,14 +23245,6 @@ impl BoardTasksQuery {
                     })?;
                     query.ready = Some(ready);
                 }
-                "claimed" => {
-                    let claimed = value.parse().map_err(|_| {
-                        AppError::bad_request(format!(
-                            "invalid claimed \"{value}\": use true or false"
-                        ))
-                    })?;
-                    query.claimed = Some(claimed);
-                }
                 _ => {}
             }
         }
@@ -23458,13 +23256,12 @@ impl BoardTasksQuery {
         let mut labels = self.label.clone();
         labels.sort();
         format!(
-            "board:{board_id}|{:?}|{:?}|{:?}|{labels:?}|{:?}|{:?}|{:?}",
+            "board:{board_id}|{:?}|{:?}|{:?}|{labels:?}|{:?}|{:?}",
             self.column_id,
             self.swimlane_id,
             self.color_id,
             self.since.map(|since| since.timestamp_micros()),
-            self.ready,
-            self.claimed
+            self.ready
         )
     }
 
@@ -23488,9 +23285,6 @@ impl BoardTasksQuery {
             && self
                 .ready
                 .is_none_or(|ready| task.is_work() && ready != blocked)
-            && self
-                .claimed
-                .is_none_or(|claimed| claimed == task.live_claim().is_some())
     }
 }
 
@@ -23526,7 +23320,7 @@ fn validate_color_filter(
     params(("id" = String, Path, description = "Board id"), BoardTasksQuery),
     responses(
         (status = 200, description = "One page of matching tasks", body = TaskSummaryPage),
-        (status = 400, description = "`invalid_request`: unparseable since, ready or claimed, a `color_id` the board does not have, limit outside 1 to 1000, or a bad cursor"),
+        (status = 400, description = "`invalid_request`: unparseable since or ready, a `color_id` the board does not have, limit outside 1 to 1000, or a bad cursor"),
         (status = 401, description = "Missing or invalid credentials"),
         (status = 404, description = "Board not found"),
     )
@@ -34644,26 +34438,6 @@ impl Modify for RateLimitAddon {
     }
 }
 
-/// Marks the three claim operations deprecated, which `utoipa::path` cannot express without
-/// deprecating the handlers the router still mounts.
-struct ClaimDeprecationAddon;
-
-impl Modify for ClaimDeprecationAddon {
-    fn modify(&self, openapi: &mut OpenApiSpec) {
-        for item in openapi.paths.paths.values_mut() {
-            for operation in item.post.iter_mut() {
-                let claim_operation = matches!(
-                    operation.operation_id.as_deref(),
-                    Some("claim_task" | "heartbeat_task_claim" | "release_task_claim")
-                );
-                if claim_operation {
-                    operation.deprecated = Some(Deprecated::True);
-                }
-            }
-        }
-    }
-}
-
 /// Gives every 4xx and 5xx response the [`ErrorBody`] JSON schema that Bearer clients receive.
 struct ErrorBodyAddon;
 
@@ -34737,11 +34511,11 @@ truncated to whole minutes, never rounded up."#;
 const TASKS_DOC: &str = r#"Kanban tasks with their subtasks, labels, comments, attachments and watch flag. A task sits
 in one column and one swimlane, and its board is its column's board.
 
-Task writes are all-or-nothing. Creating, patching, moving, commenting on, linking, claiming and
+Task writes are all-or-nothing. Creating, patching, moving, commenting on, linking, owning and
 watching a task, logging time on it, and adding, editing or deleting its subtasks and attachments
 validate the whole request first and save it, history events included, in one transaction. A
-request rejected with a 4xx changes nothing, except that a 409 heartbeat or release against an
-expired claim records that expiry (see Claims).
+request rejected with a 4xx changes nothing, except that a 409 renew or release against an
+expired lease records that expiry (see Owner).
 
 `updated_at` changes on every write to the stored task, including a position shift caused by a
 neighbor's move and each history event. It also changes when the task's `blocked` value flips
@@ -34796,40 +34570,6 @@ A question posted on a task through the comment routes asks the owner or, with a
 or a member. `GET /api/questions/open` lists the open questions addressed to the caller across
 every board the caller can read, so an agent finds what waits on it without a label."#;
 
-/// Concept prose for the `Claims` tag.
-const CLAIMS_DOC: &str = r#"A claim is a lease on one task that tells other agents the task is taken. Claims are advisory:
-any reader sees the claim and its fence, `claimant` is whatever the caller sends, and only writes
-that carry `If-Claim-Fence` are checked against it.
-
-Each new claim gets a `fence`, a per-task integer that goes up by one on every new claim, so a
-stale worker's writes can be refused. The check and the write happen in one transaction, and of
-two simultaneous claims exactly one gets 200.
-
-1. Claim with `claimant` and `ttl_seconds` (1 to 86400). While another live claim holds the task
-   the answer is 409 `claim_held`. The same claimant sending its live `fence` renews the lease
-   (same fence and `started_at`, new `heartbeat_at` and `expires_at`, and any optional field it
-   sends replaces the stored one). The same claimant without that fence gets the same 409.
-2. Heartbeat with the live `fence` to extend the lease. Without `ttl_seconds` a heartbeat reuses
-   the lease's previous length. A fence that is not live is a 409 `stale_fence`.
-3. Release with the `fence`. With no live claim, any fence the task has issued releases with
-   200, so retries are safe. A live claim holding another fence, or a fence never issued, is a
-   409 `stale_fence`.
-
-`If-Claim-Fence: <fence>` on `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move` and
-`POST /api/tasks/{id}/comments` refuses the write with 409 `stale_fence` when a live claim holds a
-different fence. Without a live claim the header passes, and a value that is not an integer is a
-400. People and the browser UI never send it.
-
-Expiry is lazy, with no background job. Every read reports a claim whose `expires_at` has passed
-as `"claim": null`, and reads never write. The history records `claimed` for a new claim
-(renewals add nothing), `claim_released` for a release by the live fence, and `claim_expired`
-once, written by the first claim, heartbeat or release call that finds the stored claim expired.
-A task whose expired claim is never touched again has no `claim_expired` event.
-
-A claim, a release and an expiry each change the task's `updated_at`. A heartbeat and a renewal
-change only the lease, so `?since=` polling does not return every claimed task on every tick.
-`GET /api/boards/{id}/export-data` shows the stored claim without lazy expiry."#;
-
 /// Concept prose for the `Owner` tag.
 const OWNER_DOC: &str = r#"A task has one owner at a time, who is a member or an agent. An agent owner is its token plus the
 `name` it sends, and the name is plain text that outlives the token. Anyone can still move or edit
@@ -34847,16 +34587,16 @@ a task: owning it restricts no move and no edit.
 A signed-in member takes over with `take_over: true`, which replaces a live owner and raises the
 fence. A token never takes over, and a member who grabs needs no `name`.
 
-The `fence` goes up by one on every new owner and on every new claim, and the claim routes share
-it. `If-Owner-Fence: <fence>` on `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move` and
-`POST /api/tasks/{id}/comments` refuses the write with 409 `stale_fence` when a live owner lease or
-claim holds a different fence. Without a live lease the header passes, and without the header
-nothing is checked.
+The `fence` goes up by one on every new owner. `If-Owner-Fence: <fence>` on
+`PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move` and `POST /api/tasks/{id}/comments` refuses
+the write with 409 `stale_fence` when a live owner lease or a stored claim holds a different fence.
+Without a live lease the header passes, and without the header nothing is checked. The older
+`If-Claim-Fence` header is read the same way, and a request that sends both with different values
+is a 400. People and the browser UI never send either.
 
 A lapsed lease is free to grab, with the name still on the task and `live` false. Lapse is checked
 on use, with no background job running. `GET /api/tasks/{id}` shows the `owner` with `live` and
-the fence. A claim also writes the owner: a claim is a grab with its lease, a heartbeat renews it
-and a release ends it."#;
+the fence."#;
 
 /// Concept prose for the `Links` tag.
 const LINKS_DOC: &str = r#"A link joins two tasks: `blocked_by`, its inverse `blocks`, or `related`. A `blocks` link is
@@ -35177,7 +34917,7 @@ the browser session. A device request takes one of `scopes`, a `preset` or a cus
 `permissions`. Each of the four ordered scopes stands for the preset of permissions of that name,
 which includes the one before it. `read` holds every
 `.read` permission, so it allows every GET except the calendar-feed secret. `work` adds the task
-workflow: create, update and move tasks, claim, heartbeat and release, comments, subtasks, links
+workflow: create, update and move tasks, grab, renew and release, comments, subtasks, links
 and attachments, time and manual time, timer start, stop and retarget, and watch. `provision`, the
 `lead` preset, adds creating boards, blank or from a template, and creating and editing columns,
 swimlanes, colors and fields on every board, column reorders, and saving a board as a template. Removing or renaming a field's
@@ -35230,8 +34970,8 @@ A child's `parent_id` names the token that issued it. Its history entries and co
 `parent_token` with the caller's `id` and `name`.
 
 A token issued as a role stamps the role's `role_id`, `role_name` and its `label` on every history
-entry, comment, attachment and time entry it makes. A claim or time entry by it takes the role name
-as its `role` whatever the request says.
+entry, comment, attachment and time entry it makes. An owner grab or time entry by it takes the
+role name as its `role` whatever the request says.
 
 The same caller lists its children with `GET /api/v1/auth/tokens/children`. It revokes one
 child with `DELETE /api/v1/auth/tokens/children/{id}`. It revokes all of them with
@@ -35422,9 +35162,6 @@ them, which the Backups section of the settings page calls after a confirmation.
         change_task_link,
         close_task,
         reopen_task,
-        claim_task,
-        heartbeat_claim,
-        release_claim,
         grab_owner,
         renew_owner,
         release_owner,
@@ -35776,9 +35513,6 @@ them, which the Backups section of the settings page calls after a confirmation.
             WebhookProbeInput,
             WebhookDnsView,
             WebhookTestView,
-            ClaimInput,
-            HeartbeatInput,
-            ReleaseInput,
             GrabInput,
             RenewInput,
             OwnerReleaseInput,
@@ -35870,11 +35604,10 @@ them, which the Backups section of the settings page calls after a confirmation.
             AccountImportCounts,
         )
     ),
-    modifiers(&SecurityAddon, &ErrorBodyAddon, &RateLimitAddon, &CeremonyAddon, &ClaimDeprecationAddon),
+    modifiers(&SecurityAddon, &ErrorBodyAddon, &RateLimitAddon, &CeremonyAddon),
     security(("bearerAuth" = [])),
     tags(
         (name = "Tasks", description = TASKS_DOC),
-        (name = "Claims", description = CLAIMS_DOC),
         (name = "Owner", description = OWNER_DOC),
         (name = "Links", description = LINKS_DOC),
         (name = "Fields", description = FIELDS_DOC),

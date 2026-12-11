@@ -410,22 +410,11 @@ fn spec_should_enumerate_snake_case_error_codes() {
 
 /// Distinctive sentences, one per API concept rule, that live in the spec's tag, operation and
 /// info descriptions.
-const CONCEPT_RULES: [(&str, &str); 14] = [
+const CONCEPT_RULES: [(&str, &str); 9] = [
     ("due date forms", "Seconds run 00 to 59 in every form"),
     (
         "due date DST",
         "occurs twice at a daylight-saving fall-back",
-    ),
-    ("claims advisory", "Claims are advisory"),
-    ("claim fence", "goes up by one on every new claim"),
-    ("claim lease", "Expiry is lazy, with no background job"),
-    (
-        "claim heartbeat",
-        "a heartbeat reuses the lease's previous length",
-    ),
-    (
-        "claim release",
-        "any fence the task has issued releases with 200",
     ),
     (
         "readiness",
@@ -523,7 +512,7 @@ fn reference_should_list_every_operation_with_its_summary() {
 fn reference_should_name_the_error_codes_of_each_error_response() {
     let reference = render_api_reference(&spec());
     for needed in [
-        "- `409`: `claim_held`: task claimed by",
+        "- `409`: `owner_held`: another holder's live lease holds the task",
         "- `401` (`unauthenticated`, `token_invalid`, `token_expired`):",
         "- `404` (`not_found`): Task not found",
         "- `409`: `field_key_exists`: field key exists",
@@ -602,7 +591,7 @@ fn spec_should_name_the_permission_each_operation_needs() {
         ("get", "/api/boards", "boards.read"),
         ("get", "/api/boards/{id}/calendar-feeds", "feeds.manage"),
         ("post", "/api/tasks", "tasks.create"),
-        ("post", "/api/tasks/{id}/claim", "tasks.claim"),
+        ("post", "/api/tasks/{id}/owner", "tasks.claim"),
         ("post", "/api/timer/stop", "time.write"),
         ("delete", "/api/boards/{id}", "boards.delete"),
         ("post", "/api/boards", "boards.create"),
@@ -952,7 +941,6 @@ fn openapi_should_document_owner_and_seat_routes() {
         "ask_task_seats_again",
         "drop_task_seat",
     ];
-    let deprecated = ["claim_task", "heartbeat_task_claim", "release_task_claim"];
     let mut seen = BTreeSet::new();
     for (method, path, operation) in all_operations(&spec) {
         let id = operation["operationId"].as_str().expect("operationId");
@@ -964,10 +952,6 @@ fn openapi_should_document_owner_and_seat_routes() {
             }
             assert_ne!(operation["deprecated"], true, "{method} {path}");
         }
-        if deprecated.contains(&id) {
-            seen.insert(id);
-            assert_eq!(operation["deprecated"], true, "{method} {path}");
-        }
     }
-    assert_eq!(seen.len(), documented.len() + deprecated.len());
+    assert_eq!(seen.len(), documented.len());
 }

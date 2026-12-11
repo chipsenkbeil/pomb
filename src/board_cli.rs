@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use clap::Subcommand;
 use serde_json::{Value, json};
 use wire::{
-    Attachment, BoardDetail, BoardEntry, Color, Column, Comment, Created, Export, Parent,
+    Attachment, BoardDetail, BoardEntry, Color, Column, Comment, Created, Export, Holder, Parent,
     ServerLimits, Subtask, Task, TaskDetail, TaskKind, TaskLabels,
 };
 
@@ -97,7 +97,7 @@ pub enum BoardCommand {
     ///
     /// Each line holds the first 8 characters of the card id, its column, its size, its labels,
     /// and its name. A ticks column (`ticked/total`) and a holder column appear when any listed
-    /// card has outcomes or a live claim. Cards in a done column are left out unless --column
+    /// card has outcomes or a live owner. Cards in a done column are left out unless --column
     /// names one.
     Ls(LsArgs),
 
@@ -407,8 +407,8 @@ fn report(error: &anyhow::Error) -> String {
     format!("pomb: {error:#}")
 }
 
-/// Runs the subcommand against the server `client` reaches and returns what it prints. A claim
-/// counts as live when it expires after `now`.
+/// Runs the subcommand against the server `client` reaches and returns what it prints. A lease
+/// counts as live when it ends after `now`.
 pub fn run(client: &Client, args: &BoardArgs, now: DateTime<Utc>) -> anyhow::Result<String> {
     match &args.command {
         BoardCommand::Ls(ls) => list(client, args.board.as_deref(), ls, now),
@@ -1056,7 +1056,11 @@ fn load_cards(
     columns: &[Column],
     now: DateTime<Utc>,
 ) -> anyhow::Result<Vec<Card>> {
-    let Export { mut tasks, colors } = client
+    let Export {
+        mut tasks,
+        colors,
+        users,
+    } = client
         .get(&format!("/api/boards/{board_id}/export-data"))
         .context("Failed to read the board export")?;
     tasks.sort_by_key(|task| {
@@ -1069,9 +1073,13 @@ fn load_cards(
         .iter()
         .map(|color| (color.id.as_str(), color))
         .collect();
+    let usernames: HashMap<&str, &str> = users
+        .iter()
+        .map(|user| (user.id.as_str(), user.username.as_str()))
+        .collect();
     Ok(tasks
         .into_iter()
-        .map(|task| Card::new(task, columns, &palette, now))
+        .map(|task| Card::new(task, columns, &palette, &usernames, now))
         .collect())
 }
 
@@ -1128,16 +1136,37 @@ struct Card {
     size: String,
     /// Palette word of the card's color, if it has one.
     color: Option<String>,
-    /// Who holds a live claim on the card.
+    /// Who holds the card while a lease is live.
     holder: Option<String>,
 }
 
+/// Names who holds `task` at `now`: the agent's name or the member's username while the owner's
+/// lease holds, else the claimant of a live claim on a card that has no owner.
+fn holder_of(task: &Task, usernames: &HashMap<&str, &str>, now: DateTime<Utc>) -> Option<String> {
+    let live = |end: &str| DateTime::parse_from_rfc3339(end).is_ok_and(|at| at > now);
+    match &task.owner {
+        Some(owner) => (task.claim_fence > 0 && owner.lease_expires_at.as_deref().is_none_or(live))
+            .then(|| match &owner.holder {
+                Holder::Agent { name } => name.clone(),
+                Holder::Human { id } => usernames
+                    .get(id.as_str())
+                    .map_or_else(|| id.clone(), |name| (*name).to_string()),
+            }),
+        None => task
+            .claim
+            .as_ref()
+            .filter(|claim| live(&claim.expires_at))
+            .map(|claim| claim.claimant.clone()),
+    }
+}
+
 impl Card {
-    /// Names the ids of `task` and decides whether its claim is live at `now`.
+    /// Names the ids of `task` and decides whether its lease is live at `now`.
     fn new(
         task: Task,
         columns: &[Column],
         palette: &HashMap<&str, &Color>,
+        usernames: &HashMap<&str, &str>,
         now: DateTime<Utc>,
     ) -> Self {
         let column = columns.iter().find(|column| column.id == task.column_id);
@@ -1158,13 +1187,7 @@ impl Card {
                     .map_or(UNKNOWN_COLOR, |color| color.value.as_str())
                     .to_string()
             }),
-            holder: task
-                .claim
-                .as_ref()
-                .filter(|claim| {
-                    DateTime::parse_from_rfc3339(&claim.expires_at).is_ok_and(|at| at > now)
-                })
-                .map(|claim| claim.claimant.clone()),
+            holder: holder_of(&task, usernames, now),
             task,
         }
     }

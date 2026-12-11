@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "51"
+  version: "52"
 ---
 
 # Pomb
@@ -93,7 +93,7 @@ credentials gets every 4xx that way. Match on `code` and show `message` to the u
 
 A token may be issued as an agent role: from the owner's Settings form, by device approval, or as
 a lead token's child. `GET /api/v1/auth/whoami` shows your `role_name`, `label`, `parent_token`
-(the issuer chain) and `drift`. Your comments and claims carry the role and label, so leave
+(the issuer chain) and `drift`. Your comments and owner grabs carry the role and label, so leave
 `role` unset.
 
 A role is copied when a token is issued. A non-empty `drift` means the role changed after the
@@ -129,7 +129,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
    several. Read its columns and swimlanes with `GET /api/boards/{id}` (see Swimlanes). The Done
    columns have `is_done` set. Search skips archived lanes: `lane:archived` finds their cards, and
    `lane:NAME` a lane's.
-2. List ready, unclaimed work with `GET /api/boards/{id}/tasks?ready=true&claimed=false`, adding
+2. List ready work with `GET /api/boards/{id}/tasks?ready=true`, adding
    `column_id`, `color_id` or `label` to narrow it. The list is paged: while `next_cursor` is not
    null, repeat the request with `cursor=<next_cursor>`. Read one task with `GET /api/tasks/{id}`.
 3. Grab it with `POST /api/tasks/{id}/owner` and
@@ -146,7 +146,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
    `{"checked": true, "description_hash": "<task description_hash>"}`. On 409 reread and retry.
 6. Release with `POST /api/tasks/{id}/owner/release`, `If-Owner-Fence: N` and
    `{"name": "claude-code@<host>"}`, also on stop.
-7. An epic (`kind` `epic`) is claimed once every direct child is done. While a child is open, a claim or an
+7. An epic (`kind` `epic`) can be grabbed once every direct child is done. While a child is open, an
    owner grab (`POST /api/tasks/{id}/owner`) is a 409 `epic_not_claimable` and a move into a WIP-limited or Done column a 409 `epic_has_open_children`.
    Make one with `POST /api/tasks`, `"kind": "epic"` and a `board_id` in place of `column_id`, or `PATCH`
    a task to `"kind": "epic"`. Link a child with `POST /api/tasks/{id}/links` on it and `{"kind": "parent", "target_id": "<epic>"}`, and any other parent is a 400 `not_epic`. An epic's own subtasks are its acceptance conditions across its cards, so a step goes on a child card.

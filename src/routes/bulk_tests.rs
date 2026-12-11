@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::test_support::{
-    Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call,
+    Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, store_claim,
 };
 use super::{IF_CLAIM_FENCE, IF_OWNER_FENCE};
 use crate::db::{
@@ -604,7 +604,7 @@ async fn bulk_labels_should_release_the_claim_and_drop_the_tier_labels_when_addi
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let tier = EscalationTier::Lead.label();
     let a = labelled(&fx, &columns[0], "a", &[tier, "keep"]).await;
-    claim_fence(&fx, &a).await;
+    store_claim(&fx.db, &a, "me", "2999-01-01T00:00:00+00:00");
 
     // Add needs:human in bulk
     let body = json!({"task_ids": [a], "action": "labels", "add_labels": [NEEDS_HUMAN_LABEL]});
@@ -1645,9 +1645,9 @@ async fn a_bulk_epic_move_should_refuse_a_child_left_out() {
     assert_eq!(fx.row(&child).column_id, columns[0]);
 }
 
-async fn claim_fence(fx: &Fixture, task: &str) -> u64 {
-    let uri = format!("/api/tasks/{task}/claim");
-    let body = json!({"claimant": "me", "ttl_seconds": 600});
+async fn grab_fence(fx: &Fixture, task: &str) -> u64 {
+    let uri = format!("/api/tasks/{task}/owner");
+    let body = json!({"name": "me", "ttl_seconds": 600});
     let reply = fx.send("POST", &uri, Some(body)).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     reply.body["fence"].as_u64().expect("fence")
@@ -1679,7 +1679,7 @@ async fn bulk_move_should_refuse_a_stale_claim_fence() {
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
     let a = fx.task(&columns[0], "a").await;
     let b = fx.task(&columns[0], "b").await;
-    let fence = claim_fence(&fx, &b).await;
+    let fence = grab_fence(&fx, &b).await;
 
     let body = json!({"task_ids": [a, b], "action": "move", "column_id": columns[1]});
     let reply = fenced_bulk(&fx, &board, IF_CLAIM_FENCE, fence + 1, body).await;
@@ -1697,7 +1697,7 @@ async fn bulk_move_should_accept_the_live_claim_fence() {
     fx.db.set_column_wip(&columns[1], Some(1)).expect("limit");
     fx.task(&columns[1], "d").await;
     let a = fx.task(&columns[0], "a").await;
-    let fence = claim_fence(&fx, &a).await;
+    let fence = grab_fence(&fx, &a).await;
 
     let body = json!({
         "task_ids": [a],
@@ -1747,11 +1747,14 @@ async fn bulk_move_should_refuse_a_stale_owner_fence() {
 }
 
 async fn superseded_fence(fx: &Fixture, task: &str) -> u64 {
-    let old = claim_fence(fx, task).await;
-    let uri = format!("/api/tasks/{task}/claim/release");
-    let released = fx.send("POST", &uri, Some(json!({"fence": old}))).await;
+    let old = grab_fence(fx, task).await;
+    let uri = format!("/api/tasks/{task}/owner/release");
+    let bearer = format!("Bearer {}", fx.token());
+    let fence = old.to_string();
+    let headers = [("authorization", bearer.as_str()), (IF_OWNER_FENCE, &fence)];
+    let released = call(&fx.app, "POST", &uri, &headers, Some(json!({"name": "me"}))).await;
     assert_eq!(released.status, StatusCode::OK, "{}", released.body);
-    let live = claim_fence(fx, task).await;
+    let live = grab_fence(fx, task).await;
     assert_ne!(live, old);
     old
 }
@@ -1791,7 +1794,7 @@ async fn apply_tasks_change_should_accept_the_live_fence() {
     let fx = Fixture::new();
     let (_board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let a = fx.task(&columns[0], "a").await;
-    let live = claim_fence(&fx, &a).await;
+    let live = grab_fence(&fx, &a).await;
 
     let outcome = fx
         .db

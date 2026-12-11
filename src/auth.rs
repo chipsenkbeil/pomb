@@ -1051,17 +1051,6 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     ),
     (Method::POST, "/api/tasks/:id/close", Permission::TasksEdit),
     (Method::POST, "/api/tasks/:id/reopen", Permission::TasksEdit),
-    (Method::POST, "/api/tasks/:id/claim", Permission::TasksClaim),
-    (
-        Method::POST,
-        "/api/tasks/:id/claim/heartbeat",
-        Permission::TasksClaim,
-    ),
-    (
-        Method::POST,
-        "/api/tasks/:id/claim/release",
-        Permission::TasksClaim,
-    ),
     (Method::POST, "/api/tasks/:id/owner", Permission::TasksClaim),
     (
         Method::POST,
@@ -2562,17 +2551,6 @@ mod tests {
         ),
         (Method::POST, "/api/tasks/:id/close", AuthScope::Work),
         (Method::POST, "/api/tasks/:id/reopen", AuthScope::Work),
-        (Method::POST, "/api/tasks/:id/claim", AuthScope::Work),
-        (
-            Method::POST,
-            "/api/tasks/:id/claim/heartbeat",
-            AuthScope::Work,
-        ),
-        (
-            Method::POST,
-            "/api/tasks/:id/claim/release",
-            AuthScope::Work,
-        ),
         (Method::POST, "/api/tasks/:id/owner", AuthScope::Work),
         (Method::POST, "/api/tasks/:id/owner/renew", AuthScope::Work),
         (

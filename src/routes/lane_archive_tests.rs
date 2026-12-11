@@ -275,21 +275,6 @@ async fn every_task_write_route_should_be_refused_in_an_archived_lane() {
         ),
         (
             "POST",
-            format!("{path}/claim"),
-            Some(json!({"claimant": "agent", "ttl_seconds": 60})),
-        ),
-        (
-            "POST",
-            format!("{path}/claim/heartbeat"),
-            Some(json!({"fence": 1, "ttl_seconds": 60})),
-        ),
-        (
-            "POST",
-            format!("{path}/claim/release"),
-            Some(json!({"fence": 1})),
-        ),
-        (
-            "POST",
             format!("{path}/owner"),
             Some(json!({"name": "agent", "ttl_seconds": 60})),
         ),

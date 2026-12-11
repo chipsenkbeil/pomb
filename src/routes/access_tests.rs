@@ -975,21 +975,6 @@ fn bad_body_cases() -> Vec<(Method, UriOf, BodyOf)> {
         ),
         (
             Method::POST,
-            task_uri("/claim"),
-            Box::new(|_: &Ids| json!({})),
-        ),
-        (
-            Method::POST,
-            task_uri("/claim/heartbeat"),
-            Box::new(|_: &Ids| json!({})),
-        ),
-        (
-            Method::POST,
-            task_uri("/claim/release"),
-            Box::new(|_: &Ids| json!({})),
-        ),
-        (
-            Method::POST,
             task_uri("/owner"),
             Box::new(|_: &Ids| json!({"name": "agent", "ttl_seconds": 0})),
         ),

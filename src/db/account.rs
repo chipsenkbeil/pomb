@@ -18,22 +18,22 @@ use super::{
     AccountDeleteOutcome, AccountImport, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER,
     BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove,
     BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
-    ChildTokenRefusal, ClaimOutcome, ClaimRequest, ColorDeleteOutcome, ColumnDeleteOutcome,
-    ColumnKind, ColumnMove, ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db,
-    DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
-    ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
-    GroupWrite, INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, LINKS_BY_TARGET,
-    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
-    LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
-    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome,
-    QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome,
-    RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing,
-    SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
-    SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch,
-    WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in, link_event_target,
-    links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in, task_role_in,
+    ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
+    ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
+    DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd, ExportTemplatePatch,
+    FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
+    INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, LINKS_BY_TARGET, LabelAdd,
+    LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome,
+    MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry,
+    NewWebhook, NewWidget, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome,
+    PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove,
+    QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
+    SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
+    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
+    TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
+    TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered,
+    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
+    read_in, redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -2655,16 +2655,6 @@ impl AccountDb {
         })
     }
 
-    /// Claims a task with a compare-and-set in one write transaction.
-    pub fn claim_task(
-        &self,
-        task: &OwnedTask,
-        request: &ClaimRequest,
-        actor: Actor<'_>,
-    ) -> DbResult<ClaimOutcome> {
-        self.db.claim_task(&task.row().id, request, actor)
-    }
-
     /// Makes a holder the owner of a task in one write transaction.
     pub fn grab_owner(
         &self,
@@ -2707,28 +2697,6 @@ impl AccountDb {
         actor: Actor<'_>,
     ) -> DbResult<EpicCloseOutcome> {
         self.db.set_epic_closed(&task.row().id, closed, actor)
-    }
-
-    /// Extends the live claim holding `fence`.
-    pub fn heartbeat_claim(
-        &self,
-        task: &OwnedTask,
-        fence: u64,
-        ttl_seconds: Option<i64>,
-        session_id: Option<&str>,
-    ) -> DbResult<ClaimOutcome> {
-        self.db
-            .heartbeat_claim(&task.row().id, fence, ttl_seconds, session_id)
-    }
-
-    /// Releases the live claim holding `fence`.
-    pub fn release_claim(
-        &self,
-        task: &OwnedTask,
-        fence: u64,
-        actor: Actor<'_>,
-    ) -> DbResult<ClaimOutcome> {
-        self.db.release_claim(&task.row().id, fence, actor)
     }
 
     /// Attaches a file to a task.

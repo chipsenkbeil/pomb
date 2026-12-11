@@ -19,11 +19,11 @@ const COMPOSITIONS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 pub const SKILL: &str = include_str!("docs/skill.md");
 
 /// Version of [`SKILL`], carried in its frontmatter and reported as `skill_version`.
-pub const SKILL_VERSION: &str = "51";
+pub const SKILL_VERSION: &str = "52";
 
 /// SHA-256 of [`SKILL`] per version, oldest first.
 #[cfg(test)]
-const SKILL_FINGERPRINTS: [(&str, &str); 51] = [
+const SKILL_FINGERPRINTS: [(&str, &str); 52] = [
     (
         "1",
         "c935bab15837c98040da423a9e4479bee899b60c4a8eb39a8cad0338d4c2e57e",
@@ -227,6 +227,10 @@ const SKILL_FINGERPRINTS: [(&str, &str); 51] = [
     (
         "51",
         "3e950e7cfcee7d5cacb8952309e66f6ee425e5cceae7fafc30020624242acdd9",
+    ),
+    (
+        "52",
+        "57e357b6246d02c85de932d37e1fb5dc1d0b32a77f68e46d6f203a772c845130",
     ),
 ];
 
@@ -841,7 +845,7 @@ mod tests {
             }
         }
         assert!(pointed.contains(&"Due dates".to_string()), "{pointed:?}");
-        assert!(pointed.contains(&"Claims".to_string()), "{pointed:?}");
+        assert!(pointed.contains(&"Owner".to_string()), "{pointed:?}");
         for target in pointed {
             let found = ["##", "###"]
                 .iter()

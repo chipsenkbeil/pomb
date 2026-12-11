@@ -587,39 +587,6 @@ pub enum FencedWrite<T> {
     StaleFence,
 }
 
-/// Fields of a claim request; see [`Db::claim_task`].
-#[derive(Clone, Debug, Default)]
-pub struct ClaimRequest {
-    pub claimant: String,
-    pub ttl_seconds: i64,
-    pub role: Option<String>,
-    pub harness: Option<String>,
-    pub model: Option<String>,
-    pub jj_workspace: Option<String>,
-    pub jj_change_id: Option<String>,
-    pub session_id: Option<String>,
-    pub fence: Option<u64>,
-    /// The id of the token that claims, which the owner records.
-    pub token_id: Option<String>,
-}
-
-/// Typed outcome for the claim operations on [`Db`].
-#[derive(Clone, Debug)]
-pub enum ClaimOutcome {
-    /// The claim as stored after the call.
-    Granted(TaskClaim),
-    /// Released, or already released by that fence.
-    Released,
-    /// When the task does not exist.
-    NotFound,
-    /// When another live claim holds the task.
-    Held(TaskClaim),
-    /// When another holder's live owner lease holds the task.
-    OwnerHeld(Owner),
-    /// When the fence does not match a live claim.
-    FenceMismatch,
-}
-
 /// Fields of an owner grab.
 #[derive(Clone, Debug)]
 pub struct GrabRequest {
@@ -1129,7 +1096,7 @@ pub(crate) fn labels_event(before: &[String], after: &[String]) -> (String, Even
     (detail, change)
 }
 
-/// Hands `task` to the owner: ends its claim with a claim event, as [`Db::release_claim`] does,
+/// Hands `task` to the owner: ends its claim with a claim event, as [`Db::release_owner`] does,
 /// and drops the labels of both escalation tiers. It logs no labels event, which the caller's
 /// own labels event covers.
 pub(crate) fn release_for_owner(task: &mut TaskRow, actor: Actor<'_>) {
@@ -13132,101 +13099,6 @@ impl Db {
         }
     }
 
-    /// Claim a task with a compare-and-set in one write transaction. With
-    /// no live claim the caller gets a new claim under the next fence. A
-    /// live claim by the same claimant with a matching `fence` is renewed;
-    /// any other live claim is returned as [`ClaimOutcome::Held`].
-    pub fn claim_task(
-        &self,
-        task_id: &str,
-        request: &ClaimRequest,
-        actor: Actor<'_>,
-    ) -> DbResult<ClaimOutcome> {
-        let outcome = self.change_task(task_id, false, ChildLinks::Keep, actor, |task, _| {
-            let now = Utc::now();
-            let expired = expire_claim(task, now);
-            if let Some(live) = task.claim.as_mut() {
-                if live.claimant != request.claimant || request.fence != Some(live.fence) {
-                    let write = if expired {
-                        RowWrite::Stamp
-                    } else {
-                        RowWrite::Skip
-                    };
-                    return (ClaimOutcome::Held(live.clone()), write);
-                }
-                let fields = [
-                    (&mut live.role, &request.role),
-                    (&mut live.harness, &request.harness),
-                    (&mut live.model, &request.model),
-                    (&mut live.jj_workspace, &request.jj_workspace),
-                    (&mut live.jj_change_id, &request.jj_change_id),
-                    (&mut live.session_id, &request.session_id),
-                ];
-                for (stored, given) in fields {
-                    if given.is_some() {
-                        stored.clone_from(given);
-                    }
-                }
-                live.heartbeat_at = now.to_rfc3339();
-                live.expires_at = lease_end(now, request.ttl_seconds);
-                if let Some(owner) = task.owner.as_mut() {
-                    owner.lease_expires_at = Some(live.expires_at.clone());
-                }
-
-                // A renewal changes only the lease, like a heartbeat
-                return (ClaimOutcome::Granted(live.clone()), RowWrite::Keep);
-            }
-            let holds = |owner: &Owner| match &owner.holder {
-                OwnerHolder::Agent { name, .. } => *name == request.claimant,
-                OwnerHolder::Human { .. } => false,
-            };
-            if let Some(owner) = task.live_owner_only(now).filter(|owner| !holds(owner)) {
-                let write = if expired {
-                    RowWrite::Stamp
-                } else {
-                    RowWrite::Skip
-                };
-                return (ClaimOutcome::OwnerHeld(owner.clone()), write);
-            }
-            task.claim_fence += 1;
-            let claim = TaskClaim {
-                claimant: request.claimant.clone(),
-                role: request.role.clone(),
-                harness: request.harness.clone(),
-                model: request.model.clone(),
-                jj_workspace: request.jj_workspace.clone(),
-                jj_change_id: request.jj_change_id.clone(),
-                session_id: request.session_id.clone(),
-                fence: task.claim_fence,
-                started_at: now.to_rfc3339(),
-                heartbeat_at: now.to_rfc3339(),
-                expires_at: lease_end(now, request.ttl_seconds),
-            };
-            let detail = format!(
-                "Claimed by {} (fence {}) until {}",
-                claim.claimant, claim.fence, claim.expires_at
-            );
-            push_event(task, HistoryKind::Claimed, detail, actor);
-            let holder = OwnerHolder::Agent {
-                token_id: request.token_id.clone(),
-                name: claim.claimant.clone(),
-            };
-            let kept = task
-                .owner
-                .as_ref()
-                .filter(|owner| owner.is_live(now) && owner.holder.is_same_as(&holder));
-            task.owner = Some(Owner {
-                lease_expires_at: Some(claim.expires_at.clone()),
-                role: kept.and_then(|owner| owner.role.clone()),
-                since: kept.map_or_else(|| Some(now.to_rfc3339()), |owner| owner.since.clone()),
-                holder,
-            });
-            task.claim = Some(claim.clone());
-            (ClaimOutcome::Granted(claim), RowWrite::Stamp)
-        })?;
-        Ok(outcome.unwrap_or(ClaimOutcome::NotFound))
-    }
-
     /// Sets whether an epic is closed, with a `closed` or `reopened` history event, in one write
     /// transaction. It leaves the column, `completed_at` and the children alone, and stamps
     /// `updated_at` on every dependent whose `blocked` value flips.
@@ -13263,82 +13135,6 @@ impl Db {
         bump_flipped(&txn, &before)?;
         txn.commit()?;
         Ok(outcome)
-    }
-
-    /// Extend the live claim holding `fence`. Without `ttl_seconds` the
-    /// lease keeps its previous length and `updated_at` is left alone. An
-    /// expired claim is cleared and reported as a mismatch.
-    pub fn heartbeat_claim(
-        &self,
-        task_id: &str,
-        fence: u64,
-        ttl_seconds: Option<i64>,
-        session_id: Option<&str>,
-    ) -> DbResult<ClaimOutcome> {
-        let outcome = self.change_task(
-            task_id,
-            false,
-            ChildLinks::Keep,
-            Actor::SYSTEM,
-            |task, _| {
-                let now = Utc::now();
-                let expired = expire_claim(task, now);
-                let Some(live) = task.claim.as_mut().filter(|claim| claim.fence == fence) else {
-                    let write = if expired {
-                        RowWrite::Stamp
-                    } else {
-                        RowWrite::Skip
-                    };
-                    return (ClaimOutcome::FenceMismatch, write);
-                };
-                let previous_ttl = chrono::DateTime::parse_from_rfc3339(&live.expires_at)
-                    .ok()
-                    .zip(chrono::DateTime::parse_from_rfc3339(&live.heartbeat_at).ok())
-                    .map(|(end, beat)| (end - beat).num_seconds())
-                    .unwrap_or(0);
-                live.heartbeat_at = now.to_rfc3339();
-                live.expires_at = lease_end(now, ttl_seconds.unwrap_or(previous_ttl));
-                if let Some(session_id) = session_id {
-                    live.session_id = Some(session_id.to_string());
-                }
-                if let Some(owner) = task.owner.as_mut() {
-                    owner.lease_expires_at = Some(live.expires_at.clone());
-                }
-
-                // A heartbeat is not a change to the task, so `?since=` pollers
-                // do not see every claimed task on every tick.
-                (ClaimOutcome::Granted(live.clone()), RowWrite::Keep)
-            },
-        )?;
-        Ok(outcome.unwrap_or(ClaimOutcome::NotFound))
-    }
-
-    /// Release the live claim holding `fence`. With no live claim, any
-    /// fence the task has issued counts as already released.
-    pub fn release_claim(
-        &self,
-        task_id: &str,
-        fence: u64,
-        actor: Actor<'_>,
-    ) -> DbResult<ClaimOutcome> {
-        let outcome = self.apply_task_change(task_id, actor, |task| {
-            let now = Utc::now();
-            let expired = expire_claim(task, now);
-            match &task.claim {
-                Some(live) if live.fence == fence => {
-                    let detail = format!("Claim by {} (fence {}) released", live.claimant, fence);
-                    task.claim = None;
-                    end_lease(task, now);
-                    push_event(task, HistoryKind::ClaimReleased, detail, actor);
-                    (ClaimOutcome::Released, true)
-                }
-                None if (1..=task.claim_fence).contains(&fence) => {
-                    (ClaimOutcome::Released, expired)
-                }
-                _ => (ClaimOutcome::FenceMismatch, expired),
-            }
-        })?;
-        Ok(outcome.unwrap_or(ClaimOutcome::NotFound))
     }
 
     /// Makes `request.holder` the owner of a task in one write transaction. A task with no live

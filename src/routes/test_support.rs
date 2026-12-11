@@ -31,7 +31,7 @@ use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, CommentQuestion, DiskLimits, ExportTemplate,
     FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode, LinkKind,
     PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
-    SubtaskTemplate, TaskKind, WebhookEvent, WidgetData,
+    SubtaskTemplate, TaskClaim, TaskKind, WebhookEvent, WidgetData,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -384,6 +384,31 @@ pub(crate) fn held_disk(db: &Db) -> DiskGuard {
 pub(crate) fn unique_token_name(db: &Db, account: &AccountId, prefix: &str) -> String {
     let issued = db.list_account_api_tokens(account).expect("tokens").len();
     format!("{prefix}-{issued}")
+}
+
+/// Stores a claim of `claimant` ending at `expires_at` on `task`, at fence 1 and with no owner, as
+/// a card claimed before owners existed holds it.
+pub(crate) fn store_claim(db: &Db, task: &str, claimant: &str, expires_at: &str) {
+    db.apply_task_change(task, Actor::SYSTEM, |row| {
+        row.owner = None;
+        row.claim_fence = 1;
+        row.claim = Some(TaskClaim {
+            claimant: claimant.to_string(),
+            role: None,
+            harness: None,
+            model: None,
+            jj_workspace: None,
+            jj_change_id: None,
+            session_id: None,
+            fence: 1,
+            started_at: "2020-01-01T00:00:00+00:00".to_string(),
+            heartbeat_at: "2020-01-01T00:00:00+00:00".to_string(),
+            expires_at: expires_at.to_string(),
+        });
+        ((), true)
+    })
+    .expect("change")
+    .expect("task");
 }
 
 /// Sets the limit mode of `board` to refuse, so a move over a limit gets 409.
@@ -1749,12 +1774,6 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
             json!({"seat": "review", "name": "agent", "verdict": "approved"})
         }
         (&Method::POST, "/api/tasks/:id/seats/ask-again") => json!({"name": "agent"}),
-        (&Method::POST, "/api/tasks/:id/claim") => {
-            json!({"claimant": "agent", "ttl_seconds": 60})
-        }
-        (&Method::POST, "/api/tasks/:id/claim/heartbeat" | "/api/tasks/:id/claim/release") => {
-            json!({"fence": 1})
-        }
         (&Method::POST, "/api/tasks/:id/owner" | "/api/tasks/:id/owner/renew") => {
             json!({"name": "agent", "ttl_seconds": 60})
         }

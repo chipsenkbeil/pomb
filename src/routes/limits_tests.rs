@@ -44,7 +44,7 @@ use crate::models::{
     AccountId, AccountRole, ActiveTimer, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS,
     BoardAccess, Cap, DashboardRow, DiskLimits, HistoryKind, InstanceMode, InstanceSettings,
     LinkKind, PruneSettings, Quota, Quotas, RateLimits, SECONDS_PER_DAY, Settings, SubtaskTemplate,
-    TaskCard, TaskClaim, TextCap, TimerMode, WidgetData,
+    TaskCard, TextCap, TimerMode, WidgetData,
 };
 use crate::passkey::CeremoniesFull;
 use crate::permissions::Permission;
@@ -1815,15 +1815,22 @@ async fn history_should_store_at_most_200_characters_of_any_text() {
     let renamed = fx.member("PATCH", &uri, Some(json!({"name": long}))).await;
     assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
     let claimant = "c".repeat(chars_of(TextCap::CLAIMANT));
-    let claim = json!({"claimant": claimant, "ttl_seconds": 60});
-    let claimed = fx
-        .member("POST", &format!("{uri}/claim"), Some(claim))
-        .await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
-    let release = json!({"fence": claimed.body["fence"]});
-    let released = fx
-        .member("POST", &format!("{uri}/claim/release"), Some(release))
-        .await;
+    let grab = json!({"name": claimant, "ttl_seconds": 60});
+    let grabbed = fx.member("POST", &format!("{uri}/owner"), Some(grab)).await;
+    assert_eq!(grabbed.status, StatusCode::OK, "{}", grabbed.body);
+    let fence = grabbed.body["fence"].to_string();
+    let headers = [
+        ("authorization", fx.member_bearer.as_str()),
+        ("if-owner-fence", fence.as_str()),
+    ];
+    let released = call(
+        &fx.app,
+        "POST",
+        &format!("{uri}/owner/release"),
+        &headers,
+        Some(json!({"name": claimant})),
+    )
+    .await;
     assert_eq!(released.status, StatusCode::OK, "{}", released.body);
 
     let stored = fx.db.task(&task).expect("read").expect("task");
@@ -2420,54 +2427,6 @@ fn chars_of(cap: TextCap) -> usize {
 /// Returns a text one character past `cap`.
 fn past(cap: TextCap) -> String {
     "x".repeat(chars_of(cap) + 1)
-}
-
-#[tokio::test]
-async fn claims_should_refuse_texts_past_their_cap() {
-    let fx = Fixture::multi();
-    let (_, task) = fx.member_task();
-    let uri = format!("/api/tasks/{task}/claim");
-    let blank = TaskClaim {
-        claimant: String::new(),
-        role: None,
-        harness: None,
-        model: None,
-        jj_workspace: None,
-        jj_change_id: None,
-        session_id: None,
-        fence: 0,
-        started_at: String::new(),
-        heartbeat_at: String::new(),
-        expires_at: String::new(),
-    };
-    for (cap, _) in blank.texts() {
-        let mut claim = json!({"claimant": "agent", "ttl_seconds": 60});
-        claim[cap.field] = json!(past(cap));
-        let refused = fx.member("POST", &uri, Some(claim)).await;
-        assert_too_long(&refused, cap.field, &cap.cap.to_string());
-    }
-    let over = past(TextCap::CLAIM_SESSION_ID);
-    let claimed = fx
-        .member(
-            "POST",
-            &uri,
-            Some(json!({"claimant": "agent", "ttl_seconds": 60})),
-        )
-        .await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
-    let heartbeat = json!({"fence": claimed.body["fence"], "session_id": over});
-    let refused = fx
-        .member("POST", &format!("{uri}/heartbeat"), Some(heartbeat))
-        .await;
-    assert_too_long(&refused, "session_id", "200 characters");
-    assert!(
-        fx.db
-            .task(&task)
-            .expect("read")
-            .expect("task")
-            .claim
-            .is_some()
-    );
 }
 
 #[tokio::test]
@@ -6161,14 +6120,14 @@ async fn board_pages_should_render_cards_from_their_slim_view() {
         Some(json!({"body": "hello"})),
     )
     .await;
-    let claimed = fx
+    let grabbed = fx
         .member(
             "POST",
-            &format!("/api/tasks/{task}/claim"),
-            Some(json!({"claimant": "agent", "ttl_seconds": 600, "role": "builder"})),
+            &format!("/api/tasks/{task}/owner"),
+            Some(json!({"name": "agent", "ttl_seconds": 600, "role": "builder"})),
         )
         .await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    assert_eq!(grabbed.status, StatusCode::OK, "{}", grabbed.body);
     let color = fx
         .db
         .list_colors(&board)

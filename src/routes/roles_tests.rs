@@ -1639,24 +1639,6 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
     ),
     (
         Method::POST,
-        "/api/tasks/:id/claim",
-        BoardRole::Member,
-        [200, 200, 403],
-    ),
-    (
-        Method::POST,
-        "/api/tasks/:id/claim/heartbeat",
-        BoardRole::Member,
-        [409, 409, 403],
-    ),
-    (
-        Method::POST,
-        "/api/tasks/:id/claim/release",
-        BoardRole::Member,
-        [409, 409, 403],
-    ),
-    (
-        Method::POST,
         "/api/tasks/:id/owner",
         BoardRole::Member,
         [200, 200, 403],

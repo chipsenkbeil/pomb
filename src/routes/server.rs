@@ -149,7 +149,7 @@ async fn api_reference_should_be_public_markdown_rendered_from_the_spec() {
     let served = String::from_utf8(bytes.to_vec()).expect("utf8");
     let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec");
     assert_eq!(served, render_api_reference(&spec));
-    assert!(served.contains("\n### POST /api/tasks/{id}/claim\n"));
+    assert!(served.contains("\n### POST /api/tasks/{id}/owner\n"));
 }
 
 /// Largest rendered API page the test reads, in bytes.

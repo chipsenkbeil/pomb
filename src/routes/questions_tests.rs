@@ -8,12 +8,11 @@ use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
+    store_claim,
 };
 use crate::AppState;
 use crate::auth::new_api_token_record;
-use crate::db::{
-    ClaimRequest, ColumnKind, Db, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite,
-};
+use crate::db::{ColumnKind, Db, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BoardRole, CommentQuestion, EscalationTier,
     HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, TaskRow,
@@ -2195,14 +2194,7 @@ async fn a_question_that_names_the_owner_should_list_for_the_owner_only() {
 }
 
 fn claim_with_tier_label(fx: &Fixture, task: &str) {
-    let request = ClaimRequest {
-        claimant: "agent-7".to_string(),
-        ttl_seconds: 600,
-        ..ClaimRequest::default()
-    };
-    fx.db
-        .claim_task(task, &request, Actor::SYSTEM)
-        .expect("claim");
+    store_claim(&fx.db, task, "agent-7", "2999-01-01T00:00:00+00:00");
     fx.db
         .set_task_labels(
             task,
@@ -2385,14 +2377,7 @@ async fn a_labels_write_that_keeps_needs_human_should_leave_the_claim_alone() {
     fx.db
         .set_task_labels(&task, &[NEEDS_HUMAN_LABEL.to_string()])
         .expect("labels");
-    let request = ClaimRequest {
-        claimant: "agent-7".to_string(),
-        ttl_seconds: 600,
-        ..ClaimRequest::default()
-    };
-    fx.db
-        .claim_task(&task, &request, Actor::SYSTEM)
-        .expect("claim");
+    store_claim(&fx.db, &task, "agent-7", "2999-01-01T00:00:00+00:00");
 
     // Replace the labels with a set that keeps needs:human
     let (status, body) = send(

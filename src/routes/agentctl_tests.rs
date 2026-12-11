@@ -10,7 +10,7 @@ use utoipa::OpenApi;
 use super::server::passkey_mode;
 use super::test_support::{
     TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, drop_seeded_roles, held_disk,
-    make_epic, make_plain, named_standard_role, refuse_over_limits,
+    make_epic, make_plain, named_standard_role, refuse_over_limits, store_claim,
 };
 use super::{ApiDoc, DeviceApproveForm, ErrorCode, child_refusal, device_grant, router};
 use crate::auth::{hash_device_code, new_api_token_record, normalize_user_code};
@@ -34,6 +34,7 @@ struct Fixture {
     user_id: AccountId,
     cookie: String,
     read_token: String,
+    agent_token: std::sync::OnceLock<String>,
     board_id: String,
     col_todo: String,
     col_done: String,
@@ -70,6 +71,7 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
         user_id,
         cookie: format!("session={session}"),
         read_token,
+        agent_token: std::sync::OnceLock::new(),
         board_id,
         col_todo,
         col_done,
@@ -767,9 +769,6 @@ fn openapi_should_list_agentctl_paths_and_schemas() {
         "/api/tasks/{id}/links/{link_id}",
         "/api/tasks/{id}/close",
         "/api/tasks/{id}/reopen",
-        "/api/tasks/{id}/claim",
-        "/api/tasks/{id}/claim/heartbeat",
-        "/api/tasks/{id}/claim/release",
         "/api/tasks/{id}/owner",
         "/api/tasks/{id}/owner/renew",
         "/api/tasks/{id}/owner/release",
@@ -794,9 +793,7 @@ fn openapi_should_list_agentctl_paths_and_schemas() {
         "LinkKind",
         "CreateLinkInput",
         "TaskClaim",
-        "ClaimInput",
-        "HeartbeatInput",
-        "ReleaseInput",
+        "OwnerReleaseInput",
         "FieldDef",
         "FieldKind",
         "FieldOwner",
@@ -812,17 +809,10 @@ fn openapi_should_list_agentctl_paths_and_schemas() {
         .as_array()
         .expect("parameters");
     let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();
-    for name in [
-        "id",
-        "column_id",
-        "swimlane_id",
-        "label",
-        "since",
-        "ready",
-        "claimed",
-    ] {
+    for name in ["id", "column_id", "swimlane_id", "label", "since", "ready"] {
         assert!(names.contains(&name), "missing parameter {name}");
     }
+    assert!(!names.contains(&"claimed"), "the claimed filter is gone");
     let detail = &spec["components"]["schemas"]["TaskDetail"]["properties"];
     for field in [
         "name",
@@ -853,8 +843,6 @@ fn openapi_should_list_agentctl_paths_and_schemas() {
         "TaskSummary lacks blocked"
     );
     assert!(summary.get("claim").is_some(), "TaskSummary lacks claim");
-    let claim_input = &spec["components"]["schemas"]["ClaimInput"];
-    assert_eq!(claim_input["required"], json!(["claimant", "ttl_seconds"]));
     let move_params = spec["paths"]["/api/tasks/{id}/move"]["post"]["parameters"].to_string();
     assert!(
         move_params.contains("If-Claim-Fence"),
@@ -1622,28 +1610,85 @@ async fn deleting_a_board_should_delete_links_into_it() {
     assert!(!blocked(&fx, &local).await);
 }
 
-/// Posts a claim-family request and returns the status and parsed body.
-async fn claim_call(fx: &Fixture, task: &str, path: &str, body: Value) -> (StatusCode, Value) {
-    call(
-        fx,
-        "POST",
-        &format!("/api/tasks/{task}/claim{path}"),
-        Some(body),
-    )
-    .await
+/// Posts an owner-lease request and returns the status and parsed body.
+async fn owner_call(
+    fx: &Fixture,
+    task: &str,
+    path: &str,
+    body: Value,
+    fence: Option<u64>,
+) -> (StatusCode, Value) {
+    owner_call_as(fx, agent_token(fx), task, path, body, fence).await
 }
 
-async fn claim(fx: &Fixture, task: &str, body: Value) -> (StatusCode, Value) {
-    claim_call(fx, task, "", body).await
+/// Returns the work token that grabs cards, which the first call makes.
+fn agent_token(fx: &Fixture) -> &str {
+    fx.agent_token.get_or_init(|| {
+        let (record, raw) = new_api_token_record(&fx.user_id, "grabber", AuthScope::Work, None);
+        fx.db.create_api_token(&record).expect("token");
+        raw
+    })
 }
 
-/// Creates a Todo card named `name`, claims it for `claimant` and returns its id and the claim.
-async fn claim_task(fx: &Fixture, name: &str, claimant: &str, ttl_seconds: u64) -> (String, Value) {
+/// Like [`owner_call`], with the bearer `token`.
+async fn owner_call_as(
+    fx: &Fixture,
+    token: &str,
+    task: &str,
+    path: &str,
+    body: Value,
+    fence: Option<u64>,
+) -> (StatusCode, Value) {
+    let uri = format!("/api/tasks/{task}/owner{path}");
+    let bearer = format!("Bearer {token}");
+    let fence = fence.map(|fence| fence.to_string());
+    let mut headers = vec![("authorization", bearer.as_str())];
+    if let Some(fence) = &fence {
+        headers.push(("if-owner-fence", fence.as_str()));
+    }
+    let request = axum::http::Request::builder().method("POST").uri(uri);
+    let request = headers
+        .iter()
+        .fold(request, |request, (name, value)| {
+            request.header(*name, *value)
+        })
+        .header("accept", "application/json")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("req");
+    let response = fx.app.clone().oneshot(request).await.expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT_BYTES)
+        .await
+        .expect("body");
+    let parsed = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, parsed)
+}
+
+/// Grabs the owner lease on `task` and returns the status and the owner view.
+async fn grab(fx: &Fixture, task: &str, body: Value) -> (StatusCode, Value) {
+    owner_call(fx, task, "", body, None).await
+}
+
+/// Creates a Todo card named `name`, grabs it for `holder` and returns its id and the owner view.
+async fn grab_task(fx: &Fixture, name: &str, holder: &str, ttl_seconds: u64) -> (String, Value) {
     let id = create(fx, json!({"column_id": fx.col_todo, "name": name})).await;
-    let body = json!({"claimant": claimant, "ttl_seconds": ttl_seconds});
-    let (status, granted) = claim(fx, &id, body).await;
+    let body = json!({"name": holder, "ttl_seconds": ttl_seconds});
+    let (status, granted) = grab(fx, &id, body).await;
     assert_eq!(status, StatusCode::OK, "{granted}");
     (id, granted)
+}
+
+/// Creates a Todo card named `name` that holds a stored claim of `claimant` at fence 1, as a
+/// card claimed before owners existed does.
+fn stored_claim_task(fx: &Fixture, name: &str, claimant: &str) -> String {
+    let id = fx
+        .db
+        .create_task(&fx.col_todo, None, name, 0, None)
+        .expect("task");
+    store_claim(&fx.db, &id, claimant, "2999-01-01T00:00:00+00:00");
+    id
 }
 
 /// History event kinds on a task, oldest first.
@@ -1657,331 +1702,91 @@ fn count(kinds: &[HistoryKind], kind: HistoryKind) -> usize {
 }
 
 #[tokio::test]
-async fn claim_should_grant_a_lease_and_refuse_other_claimants() {
+async fn claim_routes_should_answer_404() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Work"})).await;
-    let body = json!({
-        "claimant": "builder-i", "ttl_seconds": 600, "role": "builder",
-        "harness": "claude-code", "model": "opus", "jj_workspace": "ws1",
-        "jj_change_id": "abc", "session_id": "s1",
-    });
-    let (status, granted) = claim(&fx, &id, body).await;
+
+    // Each old claim route answers 404 to a member and to an agent
+    for path in ["", "/heartbeat", "/release"] {
+        let uri = format!("/api/tasks/{id}/claim{path}");
+        let body = json!({"claimant": "a", "ttl_seconds": 60, "fence": 1});
+        let (status, _) = request(&fx, As::Admin, "POST", &uri, Some(body.clone()), true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri} as a member");
+        let agent = As::Bearer(agent_token(&fx));
+        let (status, _) = request(&fx, agent, "POST", &uri, Some(body), true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri} as an agent");
+    }
+
+    // No call stored a claim
+    let row = fx.db.task(&id).expect("read").expect("task");
+    assert!(row.claim.is_none());
+    assert_eq!(row.claim_fence, 0);
+}
+
+#[tokio::test]
+async fn a_live_stored_claim_should_refuse_a_grab_by_another_holder() {
+    let (_dir, fx) = fixture();
+    let id = stored_claim_task(&fx, "Old claim", "builder");
+
+    // Another holder is refused
+    let (status, refused) = grab(&fx, &id, json!({"name": "other", "ttl_seconds": 60})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "owner_held");
+
+    // The stored claim is untouched
+    let row = fx.db.task(&id).expect("read").expect("task");
+    assert_eq!(row.claim.expect("claim").claimant, "builder");
+    assert_eq!(row.claim_fence, 1);
+}
+
+#[tokio::test]
+async fn a_same_holder_grab_should_extend_a_live_stored_claim() {
+    let (_dir, fx) = fixture();
+    let id = stored_claim_task(&fx, "Old claim", "builder");
+
+    // The claimant grabs again with a longer lease
+    let (status, granted) = grab(&fx, &id, json!({"name": "builder", "ttl_seconds": 600})).await;
     assert_eq!(status, StatusCode::OK, "{granted}");
-    assert_eq!(granted["claimant"], "builder-i");
-    assert_eq!(granted["fence"], 1);
-    for field in [
-        "role",
-        "harness",
-        "model",
-        "jj_workspace",
-        "jj_change_id",
-        "session_id",
-    ] {
-        assert!(granted[field].is_string(), "{field}");
-    }
-    for field in ["started_at", "heartbeat_at", "expires_at"] {
-        let at = granted[field].as_str().expect(field);
-        chrono::DateTime::parse_from_rfc3339(at).expect("rfc3339");
-    }
 
-    let other = json!({"claimant": "builder-j", "ttl_seconds": 60});
-    let uri = format!("/api/tasks/{id}/claim");
-    let (status, text) = request(&fx, As::Admin, "POST", &uri, Some(other), true).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    // The claim ends with the new lease and keeps its fence
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let claim = row.claim.expect("claim");
     assert_eq!(
-        text,
-        format!(
-            "task claimed by builder-i until {}",
-            granted["expires_at"].as_str().expect("expires_at")
-        )
+        Some(claim.expires_at.as_str()),
+        granted["lease_expires_at"].as_str()
     );
-
-    let (_, detail) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(detail["claim"]["fence"], 1);
-    let (_, list) = call_list(
-        &fx,
-        "GET",
-        &format!("/api/boards/{}/tasks", fx.board_id),
-        None,
-    )
-    .await;
-    assert_eq!(list[0]["claim"]["claimant"], "builder-i");
-    assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::Claimed), 1);
+    assert_eq!(row.claim_fence, 1);
 }
 
 #[tokio::test]
-async fn claim_should_renew_only_with_the_current_fence_and_bump_it_per_new_claim() {
+async fn a_grab_over_an_expired_stored_claim_should_log_one_expiry_and_drop_the_claim() {
     let (_dir, fx) = fixture();
-    let (id, first) = claim_task(&fx, "Work", "a", 60).await;
+    let id = stored_claim_task(&fx, "Old claim", "builder");
 
-    let renew = json!({"claimant": "a", "ttl_seconds": 3600, "fence": 1});
-    let (status, renewed) = claim(&fx, &id, renew).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(renewed["fence"], 1, "a renewal keeps the fence");
-    assert_eq!(renewed["started_at"], first["started_at"]);
-    assert!(renewed["expires_at"].as_str() > first["expires_at"].as_str());
-    assert_eq!(
-        count(&event_kinds(&fx, &id), HistoryKind::Claimed),
-        1,
-        "renewal is not a claim"
-    );
+    // Let the stored claim run out
+    fx.db
+        .apply_task_change(&id, Actor::SYSTEM, |row| {
+            row.claim.as_mut().expect("claim").expires_at = "2020-01-02T00:00:00+00:00".to_string();
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
 
-    for stale in [
-        json!({"claimant": "a", "ttl_seconds": 60, "fence": 7}),
-        json!({"claimant": "a", "ttl_seconds": 60}),
-    ] {
-        let (status, _) = claim(&fx, &id, stale).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-    }
+    // Another holder grabs the card
+    let (status, granted) = grab(&fx, &id, json!({"name": "other", "ttl_seconds": 60})).await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
 
-    let (status, _) = claim_call(&fx, &id, "/release", json!({"fence": 1})).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, second) = claim(&fx, &id, json!({"claimant": "b", "ttl_seconds": 60})).await;
-    assert_eq!(second["fence"], 2);
-    claim_call(&fx, &id, "/release", json!({"fence": 2})).await;
-    let (_, third) = claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 60})).await;
-    assert_eq!(third["fence"], 3);
-}
-
-#[tokio::test]
-async fn claim_should_reject_bad_input_and_unknown_tasks() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Work"})).await;
-    let uri = format!("/api/tasks/{id}/claim");
-    for (body, message) in [
-        (json!({"ttl_seconds": 60}), "claimant is required"),
-        (
-            json!({"claimant": " ", "ttl_seconds": 60}),
-            "claimant is required",
-        ),
-        (json!({"claimant": "a"}), "ttl_seconds is required"),
-        (
-            json!({"claimant": "a", "ttl_seconds": 0}),
-            "ttl_seconds must be between 1 and 86400",
-        ),
-        (
-            json!({"claimant": "a", "ttl_seconds": 86401}),
-            "ttl_seconds must be between 1 and 86400",
-        ),
-    ] {
-        let (status, text) = request(&fx, As::Admin, "POST", &uri, Some(body), true).await;
-        assert_eq!((status, text.as_str()), (StatusCode::BAD_REQUEST, message));
-    }
-    let (status, _) = claim(&fx, "nope", json!({"claimant": "a", "ttl_seconds": 60})).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 86400})).await;
-    assert_eq!(status, StatusCode::OK, "86400 is allowed");
-
-    let body = json!({"claimant": "r", "ttl_seconds": 60});
-    let (status, _) = request(
-        &fx,
-        As::Bearer(&fx.read_token),
-        "POST",
-        &uri,
-        Some(body),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn heartbeat_should_extend_the_live_claim_or_conflict() {
-    let (_dir, fx) = fixture();
-    let (id, first) = claim_task(&fx, "Work", "a", 60).await;
-    std::thread::sleep(std::time::Duration::from_millis(5));
-
-    let (status, beat) = claim_call(
-        &fx,
-        &id,
-        "/heartbeat",
-        json!({"fence": 1, "session_id": "s2"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(beat["heartbeat_at"].as_str() > first["heartbeat_at"].as_str());
-    assert!(beat["expires_at"].as_str() > first["expires_at"].as_str());
-    assert_eq!(beat["session_id"], "s2");
-    let lease = |claim: &Value| {
-        let at =
-            |f: &str| chrono::DateTime::parse_from_rfc3339(claim[f].as_str().expect(f)).expect(f);
-        (at("expires_at") - at("heartbeat_at")).num_seconds()
-    };
-    assert_eq!(lease(&beat), 60, "keeps the previous lease length");
-    let (_, longer) = claim_call(
-        &fx,
-        &id,
-        "/heartbeat",
-        json!({"fence": 1, "ttl_seconds": 900}),
-    )
-    .await;
-    assert_eq!(lease(&longer), 900);
-
-    let uri = format!("/api/tasks/{id}/claim/heartbeat");
-    let (status, text) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"fence": 2})),
-        true,
-    )
-    .await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::CONFLICT, "claim fence mismatch or expired")
-    );
-    let (status, text) = request(&fx, As::Admin, "POST", &uri, Some(json!({})), true).await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::BAD_REQUEST, "fence is required")
-    );
-    let bad_ttl = json!({"fence": 1, "ttl_seconds": 0});
-    let (status, _) = request(&fx, As::Admin, "POST", &uri, Some(bad_ttl), true).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = claim_call(&fx, "nope", "/heartbeat", json!({"fence": 1})).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn release_should_clear_the_claim_and_be_idempotent_for_its_fence() {
-    let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Work", "a", 60).await;
-    let uri = format!("/api/tasks/{id}/claim/release");
-
-    let (status, text) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"fence": 9})),
-        true,
-    )
-    .await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::CONFLICT, "claim fence mismatch")
-    );
-    let (status, _) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"fence": 1})),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, detail) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(detail["claim"], Value::Null);
-    let (status, _) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"fence": 1})),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "already released by that fence");
-    let kinds = event_kinds(&fx, &id);
-    assert_eq!(count(&kinds, HistoryKind::ClaimReleased), 1);
-
-    claim(&fx, &id, json!({"claimant": "b", "ttl_seconds": 60})).await;
-    let (status, _) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"fence": 1})),
-        true,
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "fence 1 cannot release fence 2's claim"
-    );
-    let (status, text) = request(&fx, As::Admin, "POST", &uri, Some(json!({})), true).await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::BAD_REQUEST, "fence is required")
-    );
-    let (status, _) = claim_call(&fx, "nope", "/release", json!({"fence": 1})).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn expired_claims_should_read_as_null_and_log_one_expiry_event() {
-    let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Work", "a", 1).await;
-    let base = format!("/api/boards/{}/tasks", fx.board_id);
-    let (_, claimed) = call_list(&fx, "GET", &format!("{base}?claimed=true"), None).await;
-    assert_eq!(ids(&claimed), vec![id.as_str()]);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-
-    let (_, detail) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(detail["claim"], Value::Null, "reads expire lazily");
-    let (_, unclaimed) = call_list(&fx, "GET", &format!("{base}?claimed=false"), None).await;
-    assert_eq!(ids(&unclaimed), vec![id.as_str()]);
-    assert_eq!(
-        count(&event_kinds(&fx, &id), HistoryKind::ClaimExpired),
-        0,
-        "reads write nothing"
-    );
-
-    let (status, _) = claim_call(&fx, &id, "/heartbeat", json!({"fence": 1})).await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "an expired claim cannot be extended"
-    );
-    let (status, _) = claim_call(&fx, &id, "/heartbeat", json!({"fence": 1})).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let kinds = event_kinds(&fx, &id);
-    assert_eq!(
-        count(&kinds, HistoryKind::ClaimExpired),
-        1,
-        "logged once, by the first call to see it"
-    );
-
-    let (status, _) = claim_call(&fx, &id, "/release", json!({"fence": 1})).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "an expired fence counts as released"
-    );
-    let (status, next) = claim(&fx, &id, json!({"claimant": "b", "ttl_seconds": 60})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(next["fence"], 2);
+    // The claim is gone, the fence moved on and the history holds one expiry
+    let row = fx.db.task(&id).expect("read").expect("task");
+    assert!(row.claim.is_none());
+    assert_eq!(row.claim_fence, 2);
     let kinds = event_kinds(&fx, &id);
     assert_eq!(count(&kinds, HistoryKind::ClaimExpired), 1);
-    assert_eq!(count(&kinds, HistoryKind::ClaimReleased), 0);
-    assert_eq!(count(&kinds, HistoryKind::Claimed), 2);
-}
-
-#[tokio::test]
-async fn a_new_claim_should_log_the_expiry_of_the_old_one_first() {
-    let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Work", "a", 1).await;
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let (status, next) = claim(&fx, &id, json!({"claimant": "b", "ttl_seconds": 60})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(next["fence"], 2);
-    let kinds = event_kinds(&fx, &id);
-    let tail: Vec<HistoryKind> = kinds.iter().rev().take(3).rev().copied().collect();
-    assert_eq!(
-        tail,
-        vec![
-            HistoryKind::Claimed,
-            HistoryKind::ClaimExpired,
-            HistoryKind::Claimed
-        ]
-    );
+    assert_eq!(count(&kinds, HistoryKind::Claimed), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn concurrent_claims_should_grant_exactly_one() {
+async fn concurrent_grabs_should_grant_exactly_one() {
     let (_dir, fx) = fixture();
     let fx = std::sync::Arc::new(fx);
     for round in 0..25 {
@@ -1996,8 +1801,8 @@ async fn concurrent_claims_should_grant_exactly_one() {
             let (fx, id, barrier) = (fx.clone(), id.clone(), barrier.clone());
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                let body = json!({"claimant": format!("racer-{racer}"), "ttl_seconds": 60});
-                claim(&fx, &id, body).await.0
+                let body = json!({"name": format!("racer-{racer}"), "ttl_seconds": 60});
+                grab(&fx, &id, body).await.0
             }));
         }
         let mut statuses = Vec::new();
@@ -2059,7 +1864,7 @@ async fn if_claim_fence_should_guard_move_update_and_comment() {
     let (status, _) = fenced("PATCH", task.clone(), patch.clone(), Some("5")).await;
     assert_eq!(status, StatusCode::OK, "no live claim: any fence passes");
 
-    claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 60})).await;
+    grab(&fx, &id, json!({"name": "a", "ttl_seconds": 60})).await;
     for (method, path, body) in [
         ("PATCH", task.clone(), patch.clone()),
         ("POST", mv.clone(), move_body.clone()),
@@ -2081,18 +1886,13 @@ async fn if_claim_fence_should_guard_move_update_and_comment() {
 }
 
 #[tokio::test]
-async fn task_card_should_show_the_live_claimant() {
+async fn task_card_should_show_the_live_owner() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Work"})).await;
     let uri = format!("/api/tasks/{id}/card");
     let (_, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
     assert!(!html.contains("card-ico-claim"));
-    claim(
-        &fx,
-        &id,
-        json!({"claimant": "builder-i", "ttl_seconds": 600}),
-    )
-    .await;
+    grab(&fx, &id, json!({"name": "builder-i", "ttl_seconds": 600})).await;
     let (_, html) = request(&fx, As::Admin, "GET", &uri, None, false).await;
     assert!(html.contains("card-circle-owner card-circle-agent"));
     assert!(html.contains("title=\"builder-i\""));
@@ -2898,7 +2698,7 @@ async fn rejected_patches_should_leave_the_task_unchanged() {
             "unchanged after a rejected patch"
         );
     }
-    claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 60})).await;
+    grab(&fx, &id, json!({"name": "a", "ttl_seconds": 60})).await;
     let before = detail(&fx, &id).await;
     let (status, _) =
         fenced_request(&fx, "PATCH", &uri, json!({"name": "Changed"}), Some("9")).await;
@@ -2945,7 +2745,7 @@ async fn rejected_creates_should_store_no_task() {
 }
 
 #[tokio::test]
-async fn rejected_moves_comments_links_and_claims_should_leave_tasks_unchanged() {
+async fn rejected_moves_comments_links_and_owner_requests_should_leave_tasks_unchanged() {
     let (_dir, fx) = fixture();
     let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;
     let b = create(&fx, json!({"column_id": fx.col_todo, "name": "B"})).await;
@@ -2968,11 +2768,11 @@ async fn rejected_moves_comments_links_and_claims_should_leave_tasks_unchanged()
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = link(&fx, &a, "blocked_by", &a).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = claim(&fx, &a, json!({"claimant": "x", "ttl_seconds": 0})).await;
+    let (status, _) = grab(&fx, &a, json!({"name": "x", "ttl_seconds": 0})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(both().await, before, "nothing changed");
 
-    claim(&fx, &a, json!({"claimant": "x", "ttl_seconds": 60})).await;
+    grab(&fx, &a, json!({"name": "x", "ttl_seconds": 60})).await;
     let before = both().await;
     let (status, _) = fenced_request(
         &fx,
@@ -2986,11 +2786,12 @@ async fn rejected_moves_comments_links_and_claims_should_leave_tasks_unchanged()
     let (status, _) =
         fenced_request(&fx, "POST", &comments, json!({"body": "late"}), Some("7")).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = claim_call(&fx, &a, "/heartbeat", json!({"fence": 7})).await;
+    let renew = json!({"name": "x", "ttl_seconds": 60});
+    let (status, _) = owner_call(&fx, &a, "/renew", renew, Some(7)).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = claim_call(&fx, &a, "/release", json!({"fence": 7})).await;
+    let (status, _) = owner_call(&fx, &a, "/release", json!({"name": "x"}), Some(7)).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = claim(&fx, &a, json!({"claimant": "y", "ttl_seconds": 60})).await;
+    let (status, _) = grab(&fx, &a, json!({"name": "y", "ttl_seconds": 60})).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(both().await, before, "nothing changed");
 }
@@ -5223,35 +5024,30 @@ async fn a_field_value_should_never_outlive_its_deleted_definition() {
 }
 
 #[tokio::test]
-async fn heartbeats_should_leave_updated_at_alone_but_claims_and_releases_change_it() {
+async fn renewals_should_leave_updated_at_alone_but_grabs_and_releases_change_it() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Leased"})).await;
     tick();
-    let before_claim = updated_at(&fx, &id);
-    claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 60})).await;
-    let claimed = updated_at(&fx, &id);
-    assert!(claimed > before_claim, "a claim changes the task");
+    let before_grab = updated_at(&fx, &id);
+    grab(&fx, &id, json!({"name": "a", "ttl_seconds": 60})).await;
+    let grabbed = updated_at(&fx, &id);
+    assert!(grabbed > before_grab, "a grab changes the task");
     tick();
     let since = chrono::Utc::now().to_rfc3339();
     tick();
     for _ in 0..3 {
-        let (status, beat) = claim_call(
-            &fx,
-            &id,
-            "/heartbeat",
-            json!({"fence": 1, "ttl_seconds": 120}),
-        )
-        .await;
+        let renew = json!({"name": "a", "ttl_seconds": 120});
+        let (status, renewed) = owner_call(&fx, &id, "/renew", renew, Some(1)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            beat["heartbeat_at"].as_str() > Some(since.as_str()),
+            renewed["lease_expires_at"].as_str() > Some(since.as_str()),
             "the lease moved"
         );
     }
     assert_eq!(
         updated_at(&fx, &id),
-        claimed,
-        "heartbeats change only the lease"
+        grabbed,
+        "renewals change only the lease"
     );
     let uri = format!(
         "/api/boards/{}/tasks?since={}",
@@ -5259,24 +5055,9 @@ async fn heartbeats_should_leave_updated_at_alone_but_claims_and_releases_change
         since.replace('+', "%2B")
     );
     let (_, list) = call_list(&fx, "GET", &uri, None).await;
-    assert_eq!(list, json!([]), "a ?since= poller does not see heartbeats");
-    claim_call(&fx, &id, "/release", json!({"fence": 1})).await;
-    assert!(updated_at(&fx, &id) > claimed, "a release changes the task");
-}
-
-#[tokio::test]
-async fn a_heartbeat_that_finds_an_expired_claim_should_record_the_expiry() {
-    let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Lapsed", "a", 1).await;
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let before = updated_at(&fx, &id);
-    let (status, _) = claim_call(&fx, &id, "/heartbeat", json!({"fence": 1})).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(
-        updated_at(&fx, &id) > before,
-        "the documented exception: expiry is recorded"
-    );
-    assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::ClaimExpired), 1);
+    assert_eq!(list, json!([]), "a ?since= poller does not see renewals");
+    owner_call(&fx, &id, "/release", json!({"name": "a"}), Some(1)).await;
+    assert!(updated_at(&fx, &id) > grabbed, "a release changes the task");
 }
 
 #[tokio::test]
@@ -5661,25 +5442,36 @@ async fn claims_releases_and_patches_should_survive_a_neighbour_moving_in_and_ou
 
     let mut fences = Vec::new();
     for round in 0..60 {
-        let (status, granted) = claim(
+        let (status, granted) = grab(
             &fx,
             &s,
-            json!({"claimant": format!("c{round}"), "ttl_seconds": 60}),
+            json!({"name": format!("c{round}"), "ttl_seconds": 60}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "round {round}: {granted}");
         let fence = granted["fence"].as_u64().expect("fence");
         let row = fx.db.task(&s).expect("read").expect("task");
         assert_eq!(
-            row.claim.as_ref().map(|c| c.fence),
-            Some(fence),
-            "round {round}: the granted claim survived"
+            row.claim_fence, fence,
+            "round {round}: the granted fence survived"
+        );
+        assert!(
+            row.owner
+                .as_ref()
+                .is_some_and(|owner| owner.is_live(chrono::Utc::now())),
+            "round {round}: the granted owner survived"
         );
         fences.push(fence);
-        let (status, _) = claim_call(&fx, &s, "/release", json!({"fence": fence})).await;
+        let release = json!({"name": format!("c{round}")});
+        let (status, _) = owner_call(&fx, &s, "/release", release, Some(fence)).await;
         assert_eq!(status, StatusCode::OK);
         let row = fx.db.task(&s).expect("read").expect("task");
-        assert!(row.claim.is_none(), "round {round}: the release stuck");
+        assert!(
+            row.owner
+                .as_ref()
+                .is_none_or(|owner| !owner.is_live(chrono::Utc::now())),
+            "round {round}: the release stuck"
+        );
     }
     patcher.await.expect("patcher");
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5719,7 +5511,7 @@ async fn rejections_found_inside_a_transaction_should_leave_the_database_file_un
         Some(json!({"metadata": {"a": "y".repeat(40 * 1024)}})),
     )
     .await;
-    claim(&fx, &id, json!({"claimant": "a", "ttl_seconds": 600})).await;
+    grab(&fx, &id, json!({"name": "a", "ttl_seconds": 600})).await;
     let before = std::fs::read(&file).expect("read db file");
 
     let field_uri = format!("/api/fields/{}", field["id"].as_str().expect("id"));
@@ -5732,15 +5524,15 @@ async fn rejections_found_inside_a_transaction_should_leave_the_database_file_un
         ("PATCH", uri.clone(), json!({"fields": {"stage": "zzz"}})),
         (
             "POST",
-            format!("{uri}/claim"),
-            json!({"claimant": "b", "ttl_seconds": 60}),
+            format!("{uri}/owner"),
+            json!({"name": "b", "ttl_seconds": 60}),
         ),
         (
             "POST",
-            format!("{uri}/claim/heartbeat"),
-            json!({"fence": 9}),
+            format!("{uri}/owner/renew"),
+            json!({"name": "a", "ttl_seconds": 60}),
         ),
-        ("POST", format!("{uri}/claim/release"), json!({"fence": 9})),
+        ("POST", format!("{uri}/owner/release"), json!({"name": "a"})),
         (
             "PATCH",
             format!("{uri}/subtasks/nope"),
@@ -5900,23 +5692,18 @@ async fn the_loser_of_an_approve_deny_race_should_not_be_counted() {
 }
 
 #[tokio::test]
-async fn a_same_claimant_renewal_should_change_only_the_lease() {
+async fn a_same_holder_grab_should_change_only_the_lease() {
     let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Renew", "a", 60).await;
+    let (id, _) = grab_task(&fx, "Renew", "a", 60).await;
     let claimed = updated_at(&fx, &id);
     tick();
-    let (status, renewed) = claim(
-        &fx,
-        &id,
-        json!({"claimant": "a", "ttl_seconds": 600, "fence": 1}),
-    )
-    .await;
+    let (status, renewed) = grab(&fx, &id, json!({"name": "a", "ttl_seconds": 600})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(renewed["fence"], 1);
     assert_eq!(
         updated_at(&fx, &id),
         claimed,
-        "a renewal is lease-only, like a heartbeat"
+        "a repeat grab is lease-only, like a renewal"
     );
     assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::Claimed), 1);
 }
@@ -5947,11 +5734,11 @@ async fn a_work_token_should_do_the_task_workflow_and_nothing_structural() {
     assert_eq!(status, StatusCode::CREATED, "{text}");
     let (status, text) = call_work(
         "POST",
-        format!("/api/tasks/{id}/claim"),
-        Some(json!({"claimant": "worker", "ttl_seconds": 900})),
+        format!("/api/tasks/{id}/owner"),
+        Some(json!({"name": "worker", "ttl_seconds": 900})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "claim: {text}");
+    assert_eq!(status, StatusCode::OK, "grab: {text}");
     let fence = serde_json::from_str::<Value>(&text).expect("json")["fence"].clone();
     let (status, text) = call_work(
         "PATCH",
@@ -5981,12 +5768,9 @@ async fn a_work_token_should_do_the_task_workflow_and_nothing_structural() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "move: {text}");
-    let (status, text) = call_work(
-        "POST",
-        format!("/api/tasks/{id}/claim/release"),
-        Some(json!({"fence": fence})),
-    )
-    .await;
+    let release = json!({"name": "worker"});
+    let fence = fence.as_u64();
+    let (status, text) = owner_call_as(&fx, &work, &id, "/release", release, fence).await;
     assert_eq!(status, StatusCode::OK, "release: {text}");
 
     for (method, uri, permission) in [
@@ -6169,7 +5953,7 @@ async fn a_read_token_should_be_refused_every_write_and_an_admin_token_none() {
         ("POST", "/api/tasks".to_string(), "tasks.create"),
         ("PATCH", format!("/api/tasks/{id}"), "tasks.edit"),
         ("POST", format!("/api/tasks/{id}/move"), "tasks.move"),
-        ("POST", format!("/api/tasks/{id}/claim"), "tasks.claim"),
+        ("POST", format!("/api/tasks/{id}/owner"), "tasks.claim"),
         ("POST", "/api/timer/start".to_string(), "time.write"),
         ("DELETE", format!("/api/tasks/{id}"), "tasks.bin"),
         ("POST", "/api/boards".to_string(), "boards.create"),
@@ -7882,8 +7666,8 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
     let claim = send(
         As::Bearer(token),
         "POST",
-        format!("/api/tasks/{id}/claim"),
-        json!({"claimant": "me", "ttl_seconds": 900}),
+        format!("/api/tasks/{id}/owner"),
+        json!({"name": "me", "ttl_seconds": 900}),
     )
     .await;
     let fence = serde_json::from_str::<Value>(&claim).expect("json")["fence"].clone();
@@ -7895,7 +7679,6 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
             "attachments",
             json!({"name": "a.txt", "mime": "text/plain", "data": "aGk="}),
         ),
-        ("claim/release", json!({"fence": fence})),
     ] {
         send(
             As::Bearer(token),
@@ -7905,6 +7688,9 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
         )
         .await;
     }
+    let release = json!({"name": "me"});
+    let (status, text) = owner_call_as(&fx, token, &id, "/release", release, fence.as_u64()).await;
+    assert!(status.is_success(), "release: {status} {text}");
 
     let by_cookie = format!("/api/tasks/{other}/comments");
     send(
@@ -13865,13 +13651,13 @@ async fn the_modal_should_offer_take_with_a_timed_menu_on_an_unowned_task() {
 }
 
 #[tokio::test]
-async fn the_modal_should_offer_take_over_with_a_confirm_mark_for_an_agents_live_claim() {
+async fn the_modal_should_offer_take_over_with_a_confirm_mark_for_an_agents_live_owner() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Held"})).await;
-    claim(
+    grab(
         &fx,
         &id,
-        json!({"claimant": "builder-i", "role": "builder", "ttl_seconds": 600}),
+        json!({"name": "builder-i", "role": "builder", "ttl_seconds": 600}),
     )
     .await;
     let html = modal_html(&fx, &id).await;
@@ -13881,46 +13667,6 @@ async fn the_modal_should_offer_take_over_with_a_confirm_mark_for_an_agents_live
     assert!(html.contains(r#"title="builder-i""#));
     assert!(html.contains("Until "));
     assert!(!html.contains(r#"data-owner-act="release""#));
-}
-
-#[tokio::test]
-async fn a_person_should_claim_and_release_an_agents_stuck_claim_from_the_browser() {
-    let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Stuck", "admin", 14400).await;
-    let uri = format!("/api/tasks/{id}/claim");
-    let html = modal_html(&fx, &id).await;
-    assert!(html.contains("Until "));
-
-    let (status, text) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &uri,
-        Some(json!({"claimant": "other", "ttl_seconds": 60})),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(text.starts_with("task claimed by admin until"), "{text}");
-
-    let (status, _) = request(
-        &fx,
-        As::Admin,
-        "POST",
-        &format!("{uri}/release"),
-        Some(json!({"fence": 1})),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        modal_html(&fx, &id)
-            .await
-            .contains(r#"data-owner-act="owner-take">Take</button>"#)
-    );
-    let kinds = event_kinds(&fx, &id);
-    assert_eq!(count(&kinds, HistoryKind::Claimed), 1);
-    assert_eq!(count(&kinds, HistoryKind::ClaimReleased), 1);
 }
 
 #[tokio::test]
@@ -14742,34 +14488,24 @@ async fn a_restricted_token_archive_should_not_hold_the_names_of_a_board_outside
 }
 
 #[tokio::test]
-async fn a_lapsed_person_claim_should_leave_the_modal_unclaimed_and_the_history_should_record_it() {
+async fn a_lapsed_owner_lease_should_leave_the_modal_open_to_a_take() {
     let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Lapse", "admin", 1).await;
+    let (id, _) = grab_task(&fx, "Lapse", "admin", 1).await;
     let held = modal_html(&fx, &id).await;
     assert!(held.contains(r#"data-live-agent="1""#));
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let lapsed = modal_html(&fx, &id).await;
     assert!(lapsed.contains(r#"data-owner-act="owner-take">Take</button>"#));
     assert!(lapsed.contains("Lease lapsed"));
-    let (status, _) = claim(&fx, &id, json!({"claimant": "admin", "ttl_seconds": 60})).await;
+    let (status, _) = grab(&fx, &id, json!({"name": "admin", "ttl_seconds": 60})).await;
     assert_eq!(status, StatusCode::OK);
-    let kinds = event_kinds(&fx, &id);
-    let tail: Vec<HistoryKind> = kinds.iter().rev().take(3).rev().copied().collect();
-    assert_eq!(
-        tail,
-        vec![
-            HistoryKind::Claimed,
-            HistoryKind::ClaimExpired,
-            HistoryKind::Claimed
-        ]
-    );
 }
 
 #[tokio::test]
 async fn panel_owner_lease_should_render_a_local_time_element() {
     let (_dir, fx) = fixture();
-    let (id, granted) = claim_task(&fx, "Lease", "admin", 600).await;
-    let end = granted["expires_at"].as_str().expect("lease end");
+    let (id, granted) = grab_task(&fx, "Lease", "admin", 600).await;
+    let end = granted["lease_expires_at"].as_str().expect("lease end");
     let html = modal_html(&fx, &id).await;
     let start = html.find(r#"id="modal-owner-lease""#).expect("lease line");
     let line = &html[start..start + html[start..].find("</span></span>").expect("line end")];
@@ -14781,7 +14517,7 @@ async fn panel_owner_lease_should_render_a_local_time_element() {
 #[tokio::test]
 async fn panel_owner_since_should_render_a_local_time_element() {
     let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Since", "admin", 600).await;
+    let (id, _) = grab_task(&fx, "Since", "admin", 600).await;
     let html = modal_html(&fx, &id).await;
     let start = html.find("tm-owner-since").expect("since line");
     let line = &html[start..start + html[start..].find("</span>").expect("line end")];
@@ -14794,7 +14530,7 @@ async fn panel_owner_lease_should_keep_its_words_for_a_lapsed_or_open_lease() {
     let (_dir, fx) = fixture();
 
     // Lapse a one-second lease and read the panel
-    let (id, _) = claim_task(&fx, "Lapse", "admin", 1).await;
+    let (id, _) = grab_task(&fx, "Lapse", "admin", 1).await;
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let lapsed = modal_html(&fx, &id).await;
     assert!(
@@ -15347,7 +15083,7 @@ async fn unlink_children_should_refuse_a_token_when_a_child_is_locked_but_not_th
 #[tokio::test]
 async fn kind_epic_without_the_fence_on_a_claimed_task_should_answer_claim_held() {
     let (_dir, fx) = fixture();
-    let (id, _) = claim_task(&fx, "Card", "builder-i", 60).await;
+    let id = stored_claim_task(&fx, "Card", "builder-i");
     let work = token_with(&fx, "worker", AuthScope::Work);
 
     let (status, error) = patch_kind(&fx, As::Bearer(&work), &id, json!({"kind": "epic"})).await;
@@ -15359,8 +15095,8 @@ async fn kind_epic_without_the_fence_on_a_claimed_task_should_answer_claim_held(
 #[tokio::test]
 async fn kind_epic_with_the_live_claims_fence_should_succeed() {
     let (_dir, fx) = fixture();
-    let (id, granted) = claim_task(&fx, "Card", "planner-i", 60).await;
-    let fence = granted["fence"].to_string();
+    let id = stored_claim_task(&fx, "Card", "planner-i");
+    let fence = "1";
 
     let uri = format!("/api/tasks/{id}");
     let body = json!({"kind": "epic"});
@@ -15368,7 +15104,7 @@ async fn kind_epic_with_the_live_claims_fence_should_succeed() {
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert_eq!(stored(&fx, &id)["kind"], "task");
 
-    let (status, text) = fenced_request(&fx, "PATCH", &uri, body, Some(&fence)).await;
+    let (status, text) = fenced_request(&fx, "PATCH", &uri, body, Some(fence)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(stored(&fx, &id)["kind"], "epic");
 }
@@ -16000,28 +15736,19 @@ async fn claiming_an_epic_with_an_open_child_should_be_a_409_epic_not_claimable(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{linked}");
-    let (status, error) = claim(&fx, &epic, json!({"claimant": "agent", "ttl_seconds": 60})).await;
+    let (status, error) = grab(&fx, &epic, json!({"name": "agent", "ttl_seconds": 60})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["code"], "epic_not_claimable");
     assert_eq!(
-        error,
+        error["message"],
         "an epic can be claimed once every child is done, and 1 child is still open"
     );
-    assert!(stored(&fx, &epic)["claim"].is_null());
+    assert!(stored(&fx, &epic)["owner"].is_null());
 }
 
-async fn claim_as(fx: &Fixture, token: &str, task: &str) -> (StatusCode, Value) {
-    let body = json!({"claimant": "agent", "ttl_seconds": 60});
-    let (status, text) = request(
-        fx,
-        As::Bearer(token),
-        "POST",
-        &format!("/api/tasks/{task}/claim"),
-        Some(body),
-        true,
-    )
-    .await;
-    let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-    (status, value)
+async fn grab_as(fx: &Fixture, token: &str, task: &str) -> (StatusCode, Value) {
+    let body = json!({"name": "agent", "ttl_seconds": 60});
+    owner_call_as(fx, token, task, "", body, None).await
 }
 
 #[tokio::test]
@@ -16038,14 +15765,14 @@ async fn claiming_an_epic_with_an_open_child_on_an_unseen_board_should_be_a_409_
     assert_eq!(status, StatusCode::OK, "{linked}");
     let (_, scoped) = assigned_token(&fx, AuthScope::Work, &[&fx.board_id]);
 
-    let (status, error) = claim_as(&fx, &scoped, &epic).await;
+    let (status, error) = grab_as(&fx, &scoped, &epic).await;
     assert_eq!(status, StatusCode::CONFLICT, "{error}");
     assert_eq!(error["code"], "epic_not_claimable");
     assert_eq!(
         error["message"],
         "an epic can be claimed once every child is done, and 1 child is still open"
     );
-    assert!(stored(&fx, &epic)["claim"].is_null());
+    assert!(stored(&fx, &epic)["owner"].is_null());
 }
 
 #[tokio::test]
@@ -16067,8 +15794,8 @@ async fn claiming_an_epic_whose_child_on_an_unseen_board_is_done_should_succeed(
     assert_eq!(status, StatusCode::OK, "{linked}");
     let (_, scoped) = assigned_token(&fx, AuthScope::Work, &[&fx.board_id]);
 
-    let (status, claimed) = claim_as(&fx, &scoped, &epic).await;
-    assert_eq!(status, StatusCode::OK, "{claimed}");
+    let (status, grabbed) = grab_as(&fx, &scoped, &epic).await;
+    assert_eq!(status, StatusCode::OK, "{grabbed}");
 }
 
 #[tokio::test]
@@ -17713,8 +17440,8 @@ async fn part_probes(fx: &Fixture) -> Vec<PartProbe> {
         probe(
             "tasks.claim",
             "POST",
-            format!("{tasks}/claim"),
-            json!({"claimant": "agent", "ttl_seconds": 600}),
+            format!("{tasks}/owner"),
+            json!({"name": "agent", "ttl_seconds": 600}),
         ),
         probe(
             "subtasks.edit",

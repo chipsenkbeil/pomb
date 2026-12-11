@@ -1704,9 +1704,9 @@ async fn history_should_show_role_and_label() {
     let task = acting_task(&fx);
     let role = fx.create(ALICE, "implementer").await;
     let (_, raw) = issue_as(&fx, &role, "impl-one");
-    let uri = format!("/api/tasks/{task}/claim");
-    let claim = json!({"claimant": "me", "ttl_seconds": 60});
-    let reply = act(&raw, &fx, "POST", &uri, claim).await;
+    let uri = format!("/api/tasks/{task}/owner");
+    let grab = json!({"name": "me", "ttl_seconds": 60});
+    let reply = act(&raw, &fx, "POST", &uri, grab).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 
     let row = fx.db.task(&task).expect("read").expect("task");
@@ -1774,19 +1774,6 @@ async fn ten_implementer_tokens_should_each_comment_as_implementer_with_their_ow
     for (found, label) in seen.iter().zip(&expected) {
         assert_eq!(*found, (Some("implementer"), Some(label.as_str())));
     }
-}
-
-#[tokio::test]
-async fn claim_should_ignore_a_client_role_for_a_role_token() {
-    let fx = Fixture::new();
-    let task = acting_task(&fx);
-    let role = fx.create(ALICE, "implementer").await;
-    let (_, raw) = issue_as(&fx, &role, "impl-one");
-    let uri = format!("/api/tasks/{task}/claim");
-    let claim = json!({"claimant": "me", "ttl_seconds": 60, "role": "reviewer"});
-    let reply = act(&raw, &fx, "POST", &uri, claim).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["role"], "implementer");
 }
 
 #[tokio::test]
@@ -1921,9 +1908,9 @@ async fn roleless_token_should_keep_the_free_text_role() {
     let task = acting_task(&fx);
     let raw = &fx.tokens[ALICE];
 
-    let claim = json!({"claimant": "me", "ttl_seconds": 60, "role": "reviewer"});
-    let uri = format!("/api/tasks/{task}/claim");
-    let reply = act(raw, &fx, "POST", &uri, claim).await;
+    let grab = json!({"name": "me", "ttl_seconds": 60, "role": "reviewer"});
+    let uri = format!("/api/tasks/{task}/owner");
+    let reply = act(raw, &fx, "POST", &uri, grab).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["role"], "reviewer");
 
@@ -2295,10 +2282,10 @@ async fn role_delete_should_keep_the_role_name_on_history_comments_and_time_entr
     let task = acting_task(&fx);
     let role = fx.create(ALICE, "implementer").await;
     let (_, raw) = issue_as(&fx, &role, "impl-one");
-    let claim = json!({"claimant": "me", "ttl_seconds": 60});
-    let claim_uri = format!("/api/tasks/{task}/claim");
-    let claimed = act(&raw, &fx, "POST", &claim_uri, claim).await;
-    assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.body);
+    let grab = json!({"name": "me", "ttl_seconds": 60});
+    let grab_uri = format!("/api/tasks/{task}/owner");
+    let grabbed = act(&raw, &fx, "POST", &grab_uri, grab).await;
+    assert_eq!(grabbed.status, StatusCode::OK, "{}", grabbed.body);
     let comment = json!({"body": "done"});
     let comment_uri = format!("/api/tasks/{task}/comments");
     let said = act(&raw, &fx, "POST", &comment_uri, comment).await;
@@ -2995,8 +2982,8 @@ async fn assert_lead_runs_the_cards(fx: &Fixture, raw: &str) -> String {
         ),
         (
             "POST",
-            format!("/api/tasks/{task}/claim"),
-            Some(json!({"claimant": "me", "ttl_seconds": 60})),
+            format!("/api/tasks/{task}/owner"),
+            Some(json!({"name": "me", "ttl_seconds": 60})),
             StatusCode::OK,
         ),
         (

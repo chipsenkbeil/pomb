@@ -39,6 +39,19 @@ pub struct Export {
     /// The palette colors.
     #[serde(default)]
     pub colors: Vec<Color>,
+    /// The members of the instance.
+    #[serde(default)]
+    pub users: Vec<User>,
+}
+
+/// One member of the instance.
+#[derive(Debug, Deserialize)]
+pub struct User {
+    /// Id of the member.
+    pub id: String,
+    /// Username of the member.
+    #[serde(default)]
+    pub username: String,
 }
 
 /// One color of a board's palette.
@@ -80,9 +93,15 @@ pub struct Task {
     /// Files attached to the card.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
-    /// Lease on the card, live or expired.
+    /// Lease taken before cards had an owner, live or expired.
     #[serde(default)]
     pub claim: Option<Claim>,
+    /// Who holds the card, with the lease that ends the hold.
+    #[serde(default)]
+    pub owner: Option<Owner>,
+    /// Count of holds the card has had, which is zero for an owner that never took a lease.
+    #[serde(default)]
+    pub claim_fence: u64,
     /// Custom field values by key.
     #[serde(default)]
     pub fields: Map<String, Value>,
@@ -121,7 +140,33 @@ pub struct Attachment {
     pub size: u64,
 }
 
-/// The lease on a card.
+/// The holder of a card and the lease that ends the hold.
+#[derive(Debug, Deserialize)]
+pub struct Owner {
+    /// Who holds the card.
+    pub holder: Holder,
+    /// When the lease ends, as RFC 3339, or null for a lease that never ends.
+    #[serde(default)]
+    pub lease_expires_at: Option<String>,
+}
+
+/// Who holds a card.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Holder {
+    /// A member, by user id.
+    Human {
+        /// Id of the member.
+        id: String,
+    },
+    /// An agent, by the name it sent.
+    Agent {
+        /// Name of the agent.
+        name: String,
+    },
+}
+
+/// The lease on a card taken before cards had an owner.
 #[derive(Debug, Deserialize)]
 pub struct Claim {
     /// Who holds the lease.
