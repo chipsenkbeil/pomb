@@ -4868,6 +4868,24 @@ fn lease_end(now: chrono::DateTime<Utc>, ttl_seconds: i64) -> String {
     (now + chrono::Duration::seconds(ttl_seconds)).to_rfc3339()
 }
 
+/// Renews the live lease of the holder who already owns the task. The fence and `since` stay, and
+/// the lease end and, when the request sends one, the role change.
+fn renew_own_lease(
+    task: &mut TaskRow,
+    request: &GrabRequest,
+    live: Owner,
+    lease: Option<String>,
+) -> OwnerOutcome {
+    let renewed = Owner {
+        holder: request.holder.clone(),
+        lease_expires_at: lease,
+        role: request.role.clone().or(live.role),
+        since: live.since,
+    };
+    task.owner = Some(renewed.clone());
+    OwnerOutcome::Granted(renewed, task.claim_fence)
+}
+
 fn mmap_insert(
     txn: &WriteTransaction,
     table: MultimapTableDefinition<'_, &str, &str>,
@@ -13194,17 +13212,7 @@ impl Db {
                 let lease = request.ttl_seconds.map(|ttl| lease_end(now, ttl));
                 if let Some(live) = task.live_owner(now).cloned() {
                     if live.holder.is_same_as(&request.holder) {
-                        let renewed = Owner {
-                            holder: request.holder.clone(),
-                            lease_expires_at: lease,
-                            role: request.role.clone().or(live.role),
-                            since: live.since,
-                        };
-                        task.owner = Some(renewed.clone());
-                        return (
-                            OwnerOutcome::Granted(renewed, task.claim_fence),
-                            RowWrite::Keep,
-                        );
+                        return (renew_own_lease(task, request, live, lease), RowWrite::Keep);
                     }
                     if !request.take_over {
                         return (OwnerOutcome::Held(live), RowWrite::Skip);
@@ -14970,6 +14978,58 @@ mod open_children_tests {
             matches!(granted, OwnerOutcome::Granted(_, 1)),
             "{granted:?}"
         );
+    }
+
+    #[test]
+    fn grab_owner_should_renew_the_holders_own_lease_without_an_event() {
+        // Build a task and two grab requests from the same holder
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("test.redb").to_str().expect("utf8 path"))
+            .expect("connect");
+        let board = db
+            .create_board(&AccountId::ownerless(), "Board")
+            .expect("board");
+        let todo = db.create_column(&board, "Todo", None).expect("column");
+        let task = db.create_task(&todo, None, "Task", 1, None).expect("task");
+        let holder = OwnerHolder::Agent {
+            token_id: None,
+            name: "builder".to_string(),
+        };
+        let first = GrabRequest {
+            holder: holder.clone(),
+            ttl_seconds: Some(60),
+            take_over: false,
+            role: Some("implementer".to_string()),
+        };
+        let second = GrabRequest {
+            holder,
+            ttl_seconds: Some(3600),
+            take_over: false,
+            role: None,
+        };
+
+        // Grab once and keep what the row held
+        let granted = db.grab_owner(&task, &first, Actor::SYSTEM).expect("grab");
+        assert!(
+            matches!(granted, OwnerOutcome::Granted(_, 1)),
+            "{granted:?}"
+        );
+        let before = db.task(&task).expect("read").expect("task");
+        let before_owner = before.owner.clone().expect("owner");
+
+        // Grab again as the same holder with a longer lease and no role
+        let renewed = db.grab_owner(&task, &second, Actor::SYSTEM).expect("grab");
+        assert!(
+            matches!(renewed, OwnerOutcome::Granted(_, 1)),
+            "{renewed:?}"
+        );
+        let after = db.task(&task).expect("read").expect("task");
+        let after_owner = after.owner.clone().expect("owner");
+        assert_eq!(after.claim_fence, 1);
+        assert_eq!(after_owner.since, before_owner.since);
+        assert_eq!(after_owner.role.as_deref(), Some("implementer"));
+        assert_ne!(after_owner.lease_expires_at, before_owner.lease_expires_at);
+        assert_eq!(after.history.len(), before.history.len());
     }
 
     #[test]
