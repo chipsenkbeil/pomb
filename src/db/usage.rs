@@ -811,14 +811,14 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        ColumnDeleteOutcome, ColumnPatch, EntryEdit, FieldCreateOutcome, META, NewTimeEntry,
-        NewWebhook, OwnerChange, SCHEMA_VERSION_KEY, SwimlanePatch, WebhookPatch, WipCheck,
-        mutate_task_as, push_column_event,
+        ColumnDeleteOutcome, ColumnPatch, EntryEdit, FieldCreateOutcome, LabelRename, META,
+        NewTimeEntry, NewWebhook, OwnerChange, PurgeOutcome, RestoreOutcome, SCHEMA_VERSION_KEY,
+        SwimlanePatch, WebhookPatch, WipCheck, mutate_task_as, push_column_event,
     };
     use crate::models::{
-        AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, Cap, EntryKind, FieldColumn, FieldKind,
-        FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY, TaskEvent, TaskKind,
-        TextCap, TooLong, WebhookEvent,
+        AccountId, Actor, BIN_PERMANENT_DELETE_KEY, BIN_RETENTION_DAYS, BoardRole, Cap, EntryKind,
+        FieldColumn, FieldKind, FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY,
+        TaskEvent, TaskKind, TextCap, TooLong, WebhookEvent,
     };
 
     /// An open database with its admin and a member with one column.
@@ -1410,6 +1410,142 @@ mod tests {
         assert_eq!(fx.db.stored_board_usage(&fx.board).expect("read"), scanned);
         assert_eq!(fx.db.stored_board_usage(&empty).expect("read"), 0);
         assert_eq!(fx.db.stored_board_usage("gone").expect("read"), 0);
+    }
+
+    /// Makes a task with a label, an attachment file and a time entry.
+    fn loaded_task(fx: &Fixture, name: &str, bytes: usize) -> String {
+        let task = fx
+            .db
+            .create_task(&fx.column, None, name, 1, None)
+            .expect("task");
+        assert!(
+            fx.db
+                .set_task_labels(&task, &["red".to_string()])
+                .expect("labels")
+        );
+        fx.db
+            .add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &vec![7; bytes],
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+        fx.db.create_entry(&task, 5, "A note").expect("entry");
+        task
+    }
+
+    #[test]
+    fn board_usage_should_follow_a_delete_and_a_restore() {
+        let fx = fixture();
+        let task = loaded_task(&fx, "Task", 2048);
+        let other = loaded_task(&fx, "Other", 512);
+        let live = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+
+        // Delete one task and keep its file in the count
+        assert!(fx.db.delete_task(&task, Actor::SYSTEM).expect("delete"));
+        let binned = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(binned >= 2048 + 512, "the binned file still counts");
+
+        // Restore it, which adds a history event
+        let outcome = fx
+            .db
+            .restore_task(
+                &task,
+                Utc::now().timestamp(),
+                WipCheck::Force,
+                Actor::SYSTEM,
+            )
+            .expect("restore");
+        assert!(matches!(outcome, RestoreOutcome::Restored { .. }));
+        let restored = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(restored > live, "the restore adds a history event");
+
+        // Discard the other task, which leaves nothing in the bin
+        assert!(fx.db.discard_task(&other, Actor::SYSTEM).expect("discard"));
+        let discarded = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(
+            discarded + 512 <= restored,
+            "{discarded} against {restored}"
+        );
+    }
+
+    #[test]
+    fn board_usage_should_follow_a_bin_purge() {
+        let fx = fixture();
+        let one = loaded_task(&fx, "One", 1024);
+        let two = loaded_task(&fx, "Two", 1024);
+        let three = loaded_task(&fx, "Three", 1024);
+
+        // Bin all three tasks
+        for task in [&one, &two, &three] {
+            assert!(fx.db.delete_task(task, Actor::SYSTEM).expect("delete"));
+        }
+        let full = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+
+        // Purge one binned task once the board allows it
+        let mut allow = serde_json::Map::new();
+        allow.insert(
+            BIN_PERMANENT_DELETE_KEY.to_string(),
+            serde_json::Value::Bool(true),
+        );
+        assert!(fx.db.set_board_config(&fx.board, &allow).expect("config"));
+        assert_eq!(
+            fx.db.purge_binned_task(&one).expect("purge"),
+            PurgeOutcome::Purged
+        );
+        let after_one = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(after_one + 1024 <= full, "{after_one} against {full}");
+
+        // Purge the rest of the bin
+        assert_eq!(fx.db.purge_board_bin(&fx.board).expect("purge"), 2);
+        assert_eq!(assert_board_counts_match(&fx.db, &[&fx.board])[0], 0);
+    }
+
+    #[test]
+    fn board_usage_should_follow_the_bin_cleanup() {
+        let fx = fixture();
+        let kept = loaded_task(&fx, "Kept", 256);
+        let expired = loaded_task(&fx, "Expired", 1024);
+
+        // Bin one task
+        assert!(fx.db.delete_task(&expired, Actor::SYSTEM).expect("delete"));
+        let before = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+
+        // Run the cleanup after the retention period
+        let after = Utc::now().timestamp() + (BIN_RETENTION_DAYS + 1) * SECONDS_PER_DAY;
+        assert_eq!(fx.db.purge_bin(after).expect("purge"), Some(1));
+        let held = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(held + 1024 <= before, "{held} against {before}");
+        assert!(fx.db.task(&kept).expect("read").is_some());
+    }
+
+    #[test]
+    fn board_usage_should_follow_a_label_change_in_the_bin() {
+        let fx = fixture();
+        let task = loaded_task(&fx, "Task", 128);
+
+        // Bin a labelled task
+        assert!(fx.db.delete_task(&task, Actor::SYSTEM).expect("delete"));
+        assert_board_counts_match(&fx.db, &[&fx.board]);
+
+        // Rename its label to a longer one
+        let renamed = fx
+            .db
+            .rename_board_label(&fx.board, "red", "a much longer label name", Actor::SYSTEM)
+            .expect("rename");
+        assert_eq!(renamed, LabelRename::Renamed);
+        assert_board_counts_match(&fx.db, &[&fx.board]);
+
+        // Remove the label
+        assert!(
+            fx.db
+                .delete_board_label(&fx.board, "a much longer label name", Actor::SYSTEM)
+                .expect("remove")
+        );
+        assert_board_counts_match(&fx.db, &[&fx.board]);
     }
 
     #[test]

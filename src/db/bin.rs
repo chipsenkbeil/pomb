@@ -4,16 +4,19 @@ use redb::{ReadableTable, WriteTransaction};
 
 use super::events::txn_record_task_deleted;
 use super::outbox::{txn_queue_task_deleted, txn_queue_task_restored};
-use super::usage::{OverQuota, txn_count_usage, txn_remove_entry, txn_store_entry, txn_write_task};
+use super::usage::{
+    OverQuota, txn_count_board_usage, txn_count_usage, txn_remove_entry, txn_store_entry,
+    txn_write_task,
+};
 use super::{
     BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbContext,
     DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
     TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before,
     blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove,
     parent_chain_reaches, push_column_event, push_event, read_in, read_one, remove_label,
-    rename_label, task_in, task_owner_in, txn_board_accounts, txn_board_task_count,
-    txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one, txn_refuse_board_over_quota,
-    txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
+    rename_label, row_board_bytes, task_in, task_owner_in, txn_board_accounts,
+    txn_board_task_count, txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one,
+    txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
@@ -129,6 +132,7 @@ pub(crate) fn txn_rename_bin_labels(
             continue;
         };
         let held = bin_bytes(&row).context("Failed to size a binned task")?;
+        let held_row = task_row_bytes(&row).context("Failed to size a binned task")?;
         let mut changed = rename_label(&mut row.task.labels, old, new);
         for entry in &mut row.entries {
             changed |= rename_label(&mut entry.labels, old, new);
@@ -137,6 +141,9 @@ pub(crate) fn txn_rename_bin_labels(
             let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
             txn_count_usage(txn, &row.account_id, bytes, held)
                 .context("Failed to count the bin usage")?;
+            let row_now = task_row_bytes(&row).context("Failed to size a binned task")?;
+            txn_count_board_usage(txn, &row.board_id, row_now, held_row)
+                .context("Failed to count the board usage")?;
             write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
         }
     }
@@ -158,6 +165,7 @@ pub(crate) fn txn_remove_bin_label(
             continue;
         };
         let held = bin_bytes(&row).context("Failed to size a binned task")?;
+        let held_row = task_row_bytes(&row).context("Failed to size a binned task")?;
         let mut changed = remove_label(&mut row.task.labels, label);
         for entry in &mut row.entries {
             changed |= remove_label(&mut entry.labels, label);
@@ -166,6 +174,9 @@ pub(crate) fn txn_remove_bin_label(
             let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
             txn_count_usage(txn, &row.account_id, bytes, held)
                 .context("Failed to count the bin usage")?;
+            let row_now = task_row_bytes(&row).context("Failed to size a binned task")?;
+            txn_count_board_usage(txn, &row.board_id, row_now, held_row)
+                .context("Failed to count the board usage")?;
             write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
         }
     }
@@ -244,6 +255,10 @@ fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<
     let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)? else {
         return Ok(None);
     };
+    let live_len = serde_json::to_vec(&task)
+        .context("Failed to size the live task")?
+        .len();
+    let live = row_board_bytes(live_len as u64, &task.attachments);
     let owner = task_owner_in(txn, id)?.unwrap_or_default();
     let entry_ids = txn_mmap_get(txn, ENTRIES_BY_TASK, id)?;
     let freed = txn_task_bytes(txn, &[id.to_string()])?;
@@ -279,6 +294,10 @@ fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<
         links,
     };
     txn_count_usage(txn, &owner, bin_bytes(&row)?, 0)?;
+    let binned =
+        task_row_bytes(&row).context("Failed to size the binned task")? + files_bytes(&row);
+    txn_count_board_usage(txn, &row.board_id, binned, live)
+        .context("Failed to count the board usage")?;
     write_one(txn, BIN, id, &row)?;
     mmap_insert(txn, BIN_BY_BOARD, &column.board_id, id)?;
     Ok(Some(row))
@@ -387,6 +406,9 @@ fn restore_links_in(txn: &WriteTransaction, links: &[BinLink], actor: Actor<'_>)
 /// Takes `row` out of the recycle bin in `txn` and its bytes off its account.
 fn unbin_in(txn: &WriteTransaction, row: &BinRow) -> DbResult<()> {
     txn_count_usage(txn, &row.account_id, 0, bin_bytes(row)?)?;
+    let binned = task_row_bytes(row).context("Failed to size the binned task")? + files_bytes(row);
+    txn_count_board_usage(txn, &row.board_id, 0, binned)
+        .context("Failed to count the board usage")?;
     txn.open_table(BIN)?.remove(row.task.id.as_str())?;
     mmap_remove(txn, BIN_BY_BOARD, &row.board_id, &row.task.id)?;
     Ok(())
@@ -481,6 +503,8 @@ impl Db {
         if now >= row.expires_at() {
             return Ok(RestoreOutcome::Expired);
         }
+        let binned =
+            task_row_bytes(&row).context("Failed to size the binned task")? + files_bytes(&row);
         let epics: Vec<String> = row
             .links
             .iter()
@@ -553,6 +577,8 @@ impl Db {
             0,
             task_row_bytes(&row)? + entries_bytes(&row)?,
         )?;
+        txn_count_board_usage(&txn, &row.board_id, 0, binned)
+            .context("Failed to count the board usage")?;
         let at = chrono::DateTime::from_timestamp(now, 0)
             .unwrap_or_default()
             .to_rfc3339();
