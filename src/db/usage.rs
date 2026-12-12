@@ -776,7 +776,8 @@ mod tests {
     };
     use crate::models::{
         AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, EntryKind, FieldColumn, FieldKind,
-        FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY, TaskEvent, WebhookEvent,
+        FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY, TaskEvent, TaskKind,
+        WebhookEvent,
     };
 
     /// An open database with its admin and a member with one column.
@@ -1394,6 +1395,57 @@ mod tests {
         let scanned = scanned_board_bytes(&db, &board);
         assert!(scanned >= 512, "the attachment file counts");
         assert_eq!(db.stored_board_usage(&board).expect("read"), scanned);
+    }
+
+    #[test]
+    fn open_should_keep_usage_counts_in_step_after_closing_epics() {
+        const LAST_VERSION_BEFORE_EPICS_CLOSE: u64 = 130;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("upgrade.redb");
+        let path = path.to_str().expect("utf8");
+        let (member, board, epic) = {
+            // Build a file with an open epic whose child sits in Done
+            let db = Db::connect(path).expect("db");
+            db.create_user("admin").expect("admin");
+            let member = db.create_user("bob").expect("member");
+            db.apply_mode(InstanceMode::Multi).expect("mode");
+            let board = db.create_board(&member, "Bob").expect("board");
+            let done = db.create_column(&board, "Done", None).expect("column");
+            db.set_column_done(&done, true).expect("done flag");
+            let epic = db.create_task(&done, None, "Epic", 1, None).expect("epic");
+            let child = db
+                .create_task(&done, None, "Child", 1, None)
+                .expect("child");
+            db.add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+                .expect("link");
+            db.apply_task_change(&epic, Actor::SYSTEM, |row| {
+                row.kind = TaskKind::Epic;
+                row.closed = false;
+                ((), true)
+            })
+            .expect("open epic");
+
+            // Stamp the version before epics close
+            let txn = db.db.begin_write().expect("write");
+            txn.open_table(META)
+                .expect("meta")
+                .insert(SCHEMA_VERSION_KEY, LAST_VERSION_BEFORE_EPICS_CLOSE)
+                .expect("stamp");
+            txn.commit().expect("commit");
+            (member, board, epic)
+        };
+
+        // Reopen to run the upgrade
+        let db = Db::connect(path).expect("upgrade from version 130");
+
+        // Check the counts match a scan
+        assert!(db.task(&epic).expect("read").expect("epic kept").closed);
+        assert!(stored(&db, &member) > 0);
+        assert_counts_match(&db);
+        assert_eq!(
+            db.stored_board_usage(&board).expect("read"),
+            scanned_board_bytes(&db, &board)
+        );
     }
 
     #[test]

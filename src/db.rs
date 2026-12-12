@@ -1710,6 +1710,7 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 131) {
         close_finished_epics_in_done(txn)?;
+        txn_recount_usage(txn)?;
     }
     Ok(())
 }
