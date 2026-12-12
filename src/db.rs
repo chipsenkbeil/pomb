@@ -4583,11 +4583,13 @@ pub fn push_column_event(
         from: None,
         to: None,
         parent_token: actor.parent_token.cloned(),
-        stamp: RoleStamp {
-            role_id: actor.role_id.map(history_text),
-            role_name: actor.role_name.map(history_text),
-            label: actor.label.map(history_text),
-        },
+        stamp: actor
+            .stamp
+            .map_or_else(RoleStamp::default, |stamp| RoleStamp {
+                role_id: stamp.role_id.as_deref().map(history_text),
+                role_name: stamp.role_name.as_deref().map(history_text),
+                label: stamp.label.as_deref().map(history_text),
+            }),
         paid_by: None,
         previous_description: None,
     });
@@ -11153,7 +11155,7 @@ impl Db {
             reactions: Vec::new(),
             question: None,
             parent_token: actor.parent_token.cloned(),
-            stamp: actor.stamp(),
+            stamp: actor.role_stamp(),
         };
         let txn = self.db.begin_write()?;
         let owner = task_owner_in(&txn, task_id)?;
@@ -11213,7 +11215,7 @@ impl Db {
             kind: Some(QUESTION_KIND.to_string()),
             reactions: Vec::new(),
             parent_token: actor.parent_token.cloned(),
-            stamp: actor.stamp(),
+            stamp: actor.role_stamp(),
             question: Some(question),
         };
         let txn = self.db.begin_write()?;
@@ -11289,7 +11291,7 @@ impl Db {
             reactions: Vec::new(),
             question: None,
             parent_token: actor.parent_token.cloned(),
-            stamp: actor.stamp(),
+            stamp: actor.role_stamp(),
         };
         let txn = self.db.begin_write()?;
         let owner = task_owner_in(&txn, task_id)?;
@@ -12727,7 +12729,7 @@ impl Db {
             uploaded_by: uploaded_by.name.to_string(),
             token_name: uploaded_by.token_name.map(str::to_string),
             parent_token: uploaded_by.parent_token.cloned(),
-            stamp: uploaded_by.stamp(),
+            stamp: uploaded_by.role_stamp(),
             created_at: Utc::now().to_rfc3339(),
             sha256,
             url,
@@ -19135,9 +19137,7 @@ mod schema_version_tests {
                         token_name: None,
                         kind: ActorKind::User,
                         parent_token: None,
-                        role_id: None,
-                        role_name: None,
-                        label: None,
+                        stamp: None,
                     },
                     None,
                 )

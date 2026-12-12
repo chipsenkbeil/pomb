@@ -205,9 +205,7 @@ pub(crate) fn txn_record_task_notifications(
                 token_name: comment.token_name.as_deref(),
                 kind: comment.actor_kind,
                 parent_token: comment.parent_token.as_ref(),
-                role_id: comment.stamp.role_id.as_deref(),
-                role_name: comment.stamp.role_name.as_deref(),
-                label: comment.stamp.label.as_deref(),
+                stamp: Some(&comment.stamp),
             };
             rows.push(notification(
                 NotificationKind::CommentAdded,
@@ -422,9 +420,7 @@ mod tests {
         token_name: Some("ci"),
         kind: ActorKind::ApiToken,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     const PERSON: Actor<'static> = Actor {
@@ -432,9 +428,7 @@ mod tests {
         token_name: None,
         kind: ActorKind::User,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     /// An account with a board of a Todo and a Done column, and a second account.

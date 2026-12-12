@@ -139,9 +139,7 @@ impl Fixture {
             token_name: None,
             kind: ActorKind::User,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: None,
         };
         let row = Db::new_task_row(&self.todo, None, name, 0, None);
         self.db
@@ -277,9 +275,7 @@ async fn a_wait_should_report_a_deleted_task_and_an_edited_comment() {
         token_name: None,
         kind: ActorKind::User,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
     assert!(fx.db.delete_task(&task, person).expect("delete"));
 
@@ -347,9 +343,7 @@ async fn board_events_should_name_the_parent_token() {
         token_name: Some("kid"),
         kind: ActorKind::ApiToken,
         parent_token: Some(&parent),
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
     let row = Db::new_task_row(&fx.todo, None, "By a child", 0, None);
     fx.db

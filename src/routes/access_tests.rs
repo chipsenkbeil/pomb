@@ -2225,9 +2225,7 @@ async fn notifications_should_belong_to_their_account() {
         token_name: Some("ci"),
         kind: ActorKind::ApiToken,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
     fx.db
         .notify(Change::BoardDeleted(&board), actor)
@@ -2289,9 +2287,7 @@ async fn dismissing_notifications_should_belong_to_their_account() {
         token_name: Some("ci"),
         kind: ActorKind::ApiToken,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
     for _ in 0..2 {
         fx.db

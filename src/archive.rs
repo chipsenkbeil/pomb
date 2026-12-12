@@ -1438,7 +1438,7 @@ mod tests {
         SchemaTooNew, SwimlanePatch, push_change_event,
     };
     use crate::models::{
-        API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner, RepeatKind,
+        API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner, RepeatKind, RoleStamp,
     };
 
     fn untar(gzipped: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -1539,9 +1539,7 @@ mod tests {
                     token_name: Some("worker"),
                     kind: ActorKind::ApiToken,
                     parent_token: None,
-                    role_id: None,
-                    role_name: None,
-                    label: None,
+                    stamp: None,
                 },
             )
             .expect("attachment")
@@ -1995,14 +1993,17 @@ mod tests {
         let seeded = seed(dir.path());
 
         // Seed a comment, an attachment and a time entry stamped with a role
+        let stamp = RoleStamp {
+            role_id: Some("role-1".to_string()),
+            role_name: Some("reviewer".to_string()),
+            label: Some("agent-3".to_string()),
+        };
         let stamped = Actor {
             name: API_TOKEN_ACTOR,
             token_name: Some("worker"),
             kind: ActorKind::ApiToken,
             parent_token: None,
-            role_id: Some("role-1"),
-            role_name: Some("reviewer"),
-            label: Some("agent-3"),
+            stamp: Some(&stamp),
         };
         let comment = NewComment {
             author: "worker",

@@ -238,7 +238,7 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
 fn actor_event(kind: EventKind, task: &TaskRow, actor: Actor<'_>, at: &str) -> BoardEventRow {
     BoardEventRow {
         parent_token: actor.parent_token.cloned(),
-        stamp: actor.stamp(),
+        stamp: actor.role_stamp(),
         ..BoardEventRow::new(
             kind,
             task,
@@ -457,9 +457,7 @@ mod tests {
         token_name: Some("ci"),
         kind: ActorKind::ApiToken,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     const USER: Actor<'static> = Actor {
@@ -467,9 +465,7 @@ mod tests {
         token_name: None,
         kind: ActorKind::User,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     #[test]

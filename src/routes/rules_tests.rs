@@ -1756,9 +1756,7 @@ mod locked {
             token_name: Some("agent"),
             kind: ActorKind::ApiToken,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: None,
         };
         let guard = QuestionGuard {
             fence: None,

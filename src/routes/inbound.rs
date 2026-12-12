@@ -988,9 +988,7 @@ fn email_actor() -> Actor<'static> {
         token_name: None,
         kind: ActorKind::System,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     }
 }
 

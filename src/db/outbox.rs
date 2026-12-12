@@ -235,12 +235,13 @@ fn txn_who(txn: &WriteTransaction, actor: Actor<'_>) -> DbResult<Who> {
     } else {
         None
     };
+    let stamp = actor.role_stamp();
     Ok(Who {
         id: account.unwrap_or_else(|| actor.name.to_string()),
         full_name: actor.token_name.unwrap_or(actor.name).to_string(),
-        role_id: actor.role_id.map(str::to_string),
-        role_name: actor.role_name.map(str::to_string),
-        label: actor.label.map(str::to_string),
+        role_id: stamp.role_id,
+        role_name: stamp.role_name,
+        label: stamp.label,
     })
 }
 
@@ -492,9 +493,7 @@ mod tests {
         token_name: None,
         kind: ActorKind::User,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     const TOKEN: Actor<'static> = Actor {
@@ -502,9 +501,7 @@ mod tests {
         token_name: Some("ci"),
         kind: ActorKind::ApiToken,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 
     const EVERY_EVENT: [WebhookEvent; 6] = [

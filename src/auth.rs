@@ -271,13 +271,9 @@ pub struct AuthUser {
     pub token_id: Option<String>,
     /// The lead token that issued the token behind the request, absent for any other credential.
     pub parent_token: Option<ParentToken>,
-    /// Id of the agent role the token behind the request was issued as, absent for any other
-    /// credential.
-    pub role_id: Option<String>,
-    /// The name that role held when the token was issued.
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue.
-    pub label: Option<String>,
+    /// The agent role the token behind the request was issued as, with the name that role held and
+    /// the `agent-N` label of the issue, empty for any other credential.
+    pub stamp: RoleStamp,
     /// The name of the preset the token was minted from.
     pub preset: Option<String>,
     /// Highest scope the credential holds.
@@ -328,9 +324,7 @@ impl AuthUser {
                 ActorKind::ApiToken
             },
             parent_token: self.parent_token.as_ref(),
-            role_id: self.role_id.as_deref(),
-            role_name: self.role_name.as_deref(),
-            label: self.label.as_deref(),
+            stamp: Some(&self.stamp),
         }
     }
 }
@@ -1977,9 +1971,7 @@ fn browser_user(account: UserRow) -> AuthUser {
         token_name: None,
         token_id: None,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: RoleStamp::default(),
         preset: None,
         scope: AuthScope::Admin,
         permissions,
@@ -2180,15 +2172,10 @@ pub async fn auth_middleware(
                     kind,
                     token_name: maybe_record.as_ref().map(|record| record.name.clone()),
                     parent_token: maybe_record.as_ref().and_then(parent_token_of),
-                    role_id: maybe_record
+                    stamp: maybe_record
                         .as_ref()
-                        .and_then(|record| record.stamp.role_id.clone()),
-                    role_name: maybe_record
-                        .as_ref()
-                        .and_then(|record| record.stamp.role_name.clone()),
-                    label: maybe_record
-                        .as_ref()
-                        .and_then(|record| record.stamp.label.clone()),
+                        .map(|record| record.stamp.clone())
+                        .unwrap_or_default(),
                     preset: maybe_record
                         .as_ref()
                         .and_then(|record| record.preset.clone()),
@@ -2357,6 +2344,41 @@ mod tests {
             assert!(record.permissions == scope.permissions());
             assert!(record.boards == BoardAccess::All);
         }
+    }
+
+    #[test]
+    fn actor_should_expose_the_role_stamp_of_an_auth_user() {
+        // Stamp a token issued as a role
+        let stamp = RoleStamp {
+            role_id: Some("role-1".to_string()),
+            role_name: Some("reviewer".to_string()),
+            label: Some("agent-3".to_string()),
+        };
+
+        // Build the user behind that token
+        let user = AuthUser {
+            account_id: AccountId::ownerless(),
+            handle: "owner".to_string(),
+            role: AccountRole::Admin,
+            status: AccountStatus::Active,
+            username: API_TOKEN_ACTOR.to_string(),
+            kind: CredentialKind::Token,
+            token_name: Some("worker".to_string()),
+            token_id: None,
+            parent_token: None,
+            stamp: stamp.clone(),
+            preset: None,
+            scope: AuthScope::Read,
+            permissions: AuthScope::Read.permissions(),
+            boards: BoardAccess::All,
+            expires_at: None,
+        };
+
+        // The actor and its owned stamp carry all three fields
+        let actor = user.actor();
+        assert_eq!(actor.stamp, Some(&stamp));
+        assert_eq!(actor.role_stamp(), stamp);
+        assert_eq!(Actor::SYSTEM.role_stamp(), RoleStamp::default());
     }
 
     #[test]

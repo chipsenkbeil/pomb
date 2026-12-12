@@ -3751,9 +3751,7 @@ mod tests {
                 token_name: (name == "notes.txt").then_some("worker"),
                 kind: ActorKind::ApiToken,
                 parent_token: None,
-                role_id: None,
-                role_name: None,
-                label: None,
+                stamp: None,
             };
             db.add_attachment(&task, name, "text/plain", bytes, uploader)
                 .expect("attachment")

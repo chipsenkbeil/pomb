@@ -9956,7 +9956,7 @@ async fn read_open_questions(
     user: &AuthUser,
 ) -> Result<Result<Vec<OpenQuestion>, Box<Response>>, AppError> {
     let reader = QuestionReader {
-        role_id: user.role_id.clone(),
+        role_id: user.stamp.role_id.clone(),
         member: (user.kind == CredentialKind::Session).then(|| user.username.clone()),
     };
     let slot = match Slot::Board(account.account_id().as_str())
@@ -16905,7 +16905,7 @@ fn answers_as_addressee(
         return Ok(false);
     };
     let allowed = match db.resolve_addressee(board, name).map_err(AppError::from)? {
-        Some(Addressee::Role { id, .. }) => user.role_id.as_deref() == Some(id.as_str()),
+        Some(Addressee::Role { id, .. }) => user.stamp.role_id.as_deref() == Some(id.as_str()),
         Some(Addressee::Member { username }) => {
             user.kind == CredentialKind::Session && user.username.eq_ignore_ascii_case(&username)
         }
@@ -19113,11 +19113,11 @@ async fn log_time(
         labels: input.labels.as_deref().unwrap_or(&[]),
         created_by: &user.handle,
         activity_id: None,
-        role: user.role_name.as_deref().or(role),
+        role: user.stamp.role_name.as_deref().or(role),
         token_name: user.token_name.as_deref(),
         parent_token: user.parent_token.as_ref(),
-        role_id: user.role_id.as_deref(),
-        role_name: user.role_name.as_deref(),
+        role_id: user.stamp.role_id.as_deref(),
+        role_name: user.stamp.role_name.as_deref(),
         cost_micros,
         input_tokens,
         output_tokens,
@@ -20420,11 +20420,11 @@ async fn create_manual_time(
         labels: input.labels.as_deref().unwrap_or(&[]),
         created_by: &user.handle,
         activity_id: None,
-        role: user.role_name.as_deref(),
+        role: user.stamp.role_name.as_deref(),
         token_name: user.token_name.as_deref(),
         parent_token: user.parent_token.as_ref(),
-        role_id: user.role_id.as_deref(),
-        role_name: user.role_name.as_deref(),
+        role_id: user.stamp.role_id.as_deref(),
+        role_name: user.stamp.role_name.as_deref(),
         cost_micros: None,
         input_tokens: None,
         output_tokens: None,
@@ -26363,7 +26363,7 @@ fn ensure_role_move_allowed(
     from: &ColumnRow,
     to: &ColumnRow,
 ) -> Result<(), AppError> {
-    let Some(role_id) = user.role_id.as_deref() else {
+    let Some(role_id) = user.stamp.role_id.as_deref() else {
         return Ok(());
     };
     if from.id == to.id {
@@ -26372,7 +26372,7 @@ fn ensure_role_move_allowed(
     let board = found(db.board(&from.board_id), "board not found")?;
     let columns = db.list_columns(&from.board_id).map_err(AppError::from)?;
     let blocked = board.row().blocked_column_id();
-    let role_name = user.role_name.as_deref().unwrap_or_default();
+    let role_name = user.stamp.role_name.as_deref().unwrap_or_default();
     let standard = db
         .agent_role(role_id)
         .map_err(AppError::from)?
@@ -31677,7 +31677,7 @@ async fn whoami(
     Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Whoami>, AppError> {
     let grant = GrantView::new(account.as_ref(), user.permissions(), user.boards())?;
-    let drift = match (&account, user.role_id.as_deref()) {
+    let drift = match (&account, user.stamp.role_id.as_deref()) {
         (Some(account), Some(role_id)) => account
             .agent_role(role_id)
             .map_err(AppError::from)?
@@ -31695,8 +31695,8 @@ async fn whoami(
         scope: user.scope,
         expires_at: user.expires_at,
         handle: user.handle,
-        role_name: user.role_name,
-        label: user.label,
+        role_name: user.stamp.role_name,
+        label: user.stamp.label,
         preset: user.preset,
         parent_token: user.parent_token,
         drift,
@@ -33697,6 +33697,8 @@ fn record_timer_session(
         None => None,
     };
     let task_id = task.as_ref().map(|task| task.row().id.clone());
+    let role_id = actor.stamp.and_then(|stamp| stamp.role_id.as_deref());
+    let role_name = actor.stamp.and_then(|stamp| stamp.role_name.as_deref());
     let entry = |task_id| NewTimeEntry {
         task_id,
         started_at: &started_at,
@@ -33709,11 +33711,11 @@ fn record_timer_session(
         labels: &[],
         created_by,
         activity_id,
-        role: actor.role_name,
+        role: role_name,
         token_name: actor.token_name,
         parent_token: actor.parent_token,
-        role_id: actor.role_id,
-        role_name: actor.role_name,
+        role_id,
+        role_name,
         cost_micros: None,
         input_tokens: None,
         output_tokens: None,
@@ -35804,9 +35806,7 @@ mod tests {
             token_name: None,
             kind: ActorKind::User,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: None,
         }
     }
 

@@ -3670,23 +3670,15 @@ pub struct Actor<'a> {
     pub kind: ActorKind,
     /// The token that issued the child token behind the change, absent for any other actor.
     pub parent_token: Option<&'a ParentToken>,
-    /// Id of the agent role the token behind the change was issued as, absent for any other actor.
-    pub role_id: Option<&'a str>,
-    /// The role's name when the token was issued, absent for any other actor.
-    pub role_name: Option<&'a str>,
-    /// The `agent-N` label of the token's issue, absent for any other actor.
-    pub label: Option<&'a str>,
+    /// The agent role the token behind the change was issued as, absent for any other actor.
+    pub stamp: Option<&'a RoleStamp>,
 }
 
 impl Actor<'_> {
     /// Returns the role stamp of the token behind the change, empty for any other actor.
     #[must_use]
-    pub fn stamp(&self) -> RoleStamp {
-        RoleStamp {
-            role_id: self.role_id.map(str::to_string),
-            role_name: self.role_name.map(str::to_string),
-            label: self.label.map(str::to_string),
-        }
+    pub fn role_stamp(&self) -> RoleStamp {
+        self.stamp.cloned().unwrap_or_default()
     }
 }
 
@@ -3697,9 +3689,7 @@ impl Actor<'static> {
         token_name: None,
         kind: ActorKind::System,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: None,
     };
 }
 
