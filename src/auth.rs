@@ -27,7 +27,9 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::api_error::{ErrorCode, coded_response, permission_denied};
 use crate::db::PublicDb;
-use crate::limit::{ClientIp, CredentialKey, Quota, Refusal, TrustProxy, rate_limited_response};
+use crate::limit::{
+    ClientIp, CredentialKey, Metered, Quota, Refusal, TrustProxy, rate_limited_response,
+};
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, AccountRole, AccountStatus, Actor, ActorKind, ApiTokenRecord,
     AuthScope, BoardAccess, BoardRole, Hours, InstanceMode, ParentToken, RecoveryCodeRow,
@@ -2095,23 +2097,19 @@ pub async fn auth_middleware(
                     Some(record) => CredentialKey::Token(record.id.clone()),
                     None => CredentialKey::Bootstrap,
                 };
-                let mut quota = None;
-                if rated {
-                    let metered = state.limits.check_credential(&credential);
-                    if let Some(refusal) = metered.refusal {
-                        return limited_response(refusal, metered.quota);
-                    }
-                    quota = Some(metered.quota);
-                }
+                let quota =
+                    match meter_request(rated, None, || state.limits.check_credential(&credential))
+                    {
+                        Ok(quota) => quota,
+                        Err(response) => return *response,
+                    };
                 if let Some(record) = &maybe_record
                     && let Some(needed) = needed
                     && !opens_route(req.method(), route, needed, &record.permissions)
                     && !open_to_every_token(route)
                 {
                     let mut denied = permission_denied(needed);
-                    if let Some(quota) = quota {
-                        quota.apply(&mut denied);
-                    }
+                    apply_quota(quota, &mut denied);
                     return denied;
                 }
                 if let Some(record) = &maybe_record
@@ -2149,14 +2147,11 @@ pub async fn auth_middleware(
                     Some(account) => (account.account_id(), account.username, account.role),
                     None => (AccountId::ownerless(), String::new(), AccountRole::Admin),
                 };
-                if rated {
-                    let metered = state.limits.check_account(&account_id);
-                    let tighter = quota.map_or(metered.quota, |held| held.tighter(metered.quota));
-                    if let Some(refusal) = metered.refusal {
-                        return limited_response(refusal, tighter);
-                    }
-                    quota = Some(tighter);
-                }
+                let quota =
+                    match meter_request(rated, quota, || state.limits.check_account(&account_id)) {
+                        Ok(quota) => quota,
+                        Err(response) => return *response,
+                    };
                 db.touch_account(&account_id, now);
                 let clock = db.time_format(&account_id);
                 let role = match kind {
@@ -2186,9 +2181,7 @@ pub async fn auth_middleware(
                     expires_at,
                 });
                 let mut response = clock.scope(next.run(req)).await;
-                if let Some(quota) = quota {
-                    quota.apply(&mut response);
-                }
+                apply_quota(quota, &mut response);
                 response
             }
             Err(refusal) => refusal.into_response(),
@@ -2201,24 +2194,45 @@ pub async fn auth_middleware(
     };
     match user {
         Ok(user) => {
-            let mut quota = None;
-            if rated {
-                let metered = state.limits.check_account(user.account_id());
-                if let Some(refusal) = metered.refusal {
-                    return limited_response(refusal, metered.quota);
-                }
-                quota = Some(metered.quota);
-            }
+            let quota = match meter_request(rated, None, || {
+                state.limits.check_account(user.account_id())
+            }) {
+                Ok(quota) => quota,
+                Err(response) => return *response,
+            };
             db.touch_account(user.account_id(), now);
             let clock = db.time_format(user.account_id());
             req.extensions_mut().insert(user);
             let mut response = clock.scope(next.run(req)).await;
-            if let Some(quota) = quota {
-                quota.apply(&mut response);
-            }
+            apply_quota(quota, &mut response);
             response
         }
         Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// Counts a request against one bucket when `rated`, folding `held`, the quota an earlier bucket
+/// left, with the bucket's own by [`Quota::tighter`]. A refusal comes back as the 429 response.
+fn meter_request(
+    rated: bool,
+    held: Option<Quota>,
+    check: impl FnOnce() -> Metered,
+) -> Result<Option<Quota>, Box<Response>> {
+    if !rated {
+        return Ok(held);
+    }
+    let metered = check();
+    let quota = held.map_or(metered.quota, |held| held.tighter(metered.quota));
+    match metered.refusal {
+        Some(refusal) => Err(Box::new(limited_response(refusal, quota))),
+        None => Ok(Some(quota)),
+    }
+}
+
+/// Sets the `X-RateLimit-*` headers of `quota` on `response` when a bucket counted the request.
+fn apply_quota(quota: Option<Quota>, response: &mut Response) {
+    if let Some(quota) = quota {
+        quota.apply(response);
     }
 }
 

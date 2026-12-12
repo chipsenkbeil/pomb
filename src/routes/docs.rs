@@ -326,37 +326,52 @@ pub fn render_api_page(spec: &Value) -> ApiPage {
     let title = format!("{} reference", info["title"].as_str().unwrap_or("API"));
     let overview = markdown::render(info["description"].as_str().unwrap_or_default().trim());
     let codes = enum_values(&spec["components"]["schemas"]["ErrorCode"]);
-    let mut groups = Vec::new();
-    for tag in spec["tags"].as_array().into_iter().flatten() {
-        let Some(name) = tag["name"].as_str() else {
-            continue;
-        };
-        let entries = operations(spec)
-            .into_iter()
-            .filter(|(_, _, operation)| {
-                operation["tags"]
-                    .as_array()
-                    .is_some_and(|tags| tags.iter().any(|t| t == name))
-            })
-            .map(|(method, path, operation)| {
-                let mut out = String::new();
-                render_operation(&mut out, spec, &codes, method, path, operation);
-                PageEntry {
-                    id: format!(
-                        "op-{}",
-                        operation["operationId"].as_str().unwrap_or_default()
-                    ),
-                    label: format!("{} {path}", method.to_uppercase()),
-                    html: markdown::render(&out),
-                }
-            })
-            .collect();
-        groups.push(PageGroup {
-            name: name.to_string(),
-            intro: markdown::render(tag["description"].as_str().unwrap_or_default().trim()),
-            entries,
-        });
+    let mut groups: Vec<PageGroup> = spec["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| tag_group(spec, &codes, tag))
+        .collect();
+    groups.push(schema_group(spec));
+    ApiPage {
+        title,
+        overview,
+        groups,
     }
+}
+
+/// Builds the page group of one tag with its operations, or [`None`] when the tag has no name.
+fn tag_group(spec: &Value, codes: &[String], tag: &Value) -> Option<PageGroup> {
+    let name = tag["name"].as_str()?;
+    let entries = operations(spec)
+        .into_iter()
+        .filter(|(_, _, operation)| {
+            operation["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|t| t == name))
+        })
+        .map(|(method, path, operation)| {
+            let mut out = String::new();
+            render_operation(&mut out, spec, codes, method, path, operation);
+            PageEntry {
+                id: format!(
+                    "op-{}",
+                    operation["operationId"].as_str().unwrap_or_default()
+                ),
+                label: format!("{} {path}", method.to_uppercase()),
+                html: markdown::render(&out),
+            }
+        })
+        .collect();
+    Some(PageGroup {
+        name: name.to_string(),
+        intro: markdown::render(tag["description"].as_str().unwrap_or_default().trim()),
+        entries,
+    })
+}
+
+/// Builds the page group that holds every schema an operation references.
+fn schema_group(spec: &Value) -> PageGroup {
     let schemas = &spec["components"]["schemas"];
     let entries = referenced_schemas(spec)
         .into_iter()
@@ -370,15 +385,10 @@ pub fn render_api_page(spec: &Value) -> ApiPage {
             }
         })
         .collect();
-    groups.push(PageGroup {
+    PageGroup {
         name: SCHEMAS_GROUP.to_string(),
         intro: String::new(),
         entries,
-    });
-    ApiPage {
-        title,
-        overview,
-        groups,
     }
 }
 

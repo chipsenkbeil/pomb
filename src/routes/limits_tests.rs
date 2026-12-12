@@ -740,20 +740,24 @@ async fn fresh_instance_should_allow_the_raised_default_limits() {
     assert_eq!(reply.status, StatusCode::OK);
 }
 
+/// Builds a multi mode fixture whose admin settings hold `limits` and the default quotas and
+/// disk limits.
+async fn limited_fixture(limits: RateLimits) -> Fixture {
+    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
+    fx.configure(Quotas::default(), limits, DiskLimits::default())
+        .await;
+    fx
+}
+
 #[tokio::test]
 async fn account_bucket_should_be_shared_by_sessions_and_tokens() {
     const CREDENTIALS: u32 = 3;
     const ROUNDS: u32 = 2;
-    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
-    fx.configure(
-        Quotas::default(),
-        RateLimits {
-            account_burst: CREDENTIALS * ROUNDS,
-            account_per_second: RateLimits::MIN,
-            ..RateLimits::default()
-        },
-        DiskLimits::default(),
-    )
+    let fx = limited_fixture(RateLimits {
+        account_burst: CREDENTIALS * ROUNDS,
+        account_per_second: RateLimits::MIN,
+        ..RateLimits::default()
+    })
     .await;
     let (record, raw) = new_api_token_record(&fx.member, "second", AuthScope::Read, None);
     fx.db.create_api_token(&record).expect("token");
@@ -809,16 +813,11 @@ fn rates(limit: u32, remaining: u32, reset: u32) -> [Option<String>; 3] {
 #[tokio::test]
 async fn token_response_should_carry_the_rate_limit_headers_of_its_bucket() {
     const BURST: u32 = 5;
-    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
-    fx.configure(
-        Quotas::default(),
-        RateLimits {
-            token_burst: BURST,
-            token_per_second: RateLimits::MIN,
-            ..RateLimits::default()
-        },
-        DiskLimits::default(),
-    )
+    let fx = limited_fixture(RateLimits {
+        token_burst: BURST,
+        token_per_second: RateLimits::MIN,
+        ..RateLimits::default()
+    })
     .await;
     let uri = "/api/v1/auth/whoami";
     let auth = ("authorization", fx.member_bearer.as_str());
@@ -832,16 +831,11 @@ async fn token_response_should_carry_the_rate_limit_headers_of_its_bucket() {
 #[tokio::test]
 async fn token_response_should_report_the_account_bucket_when_it_is_tighter() {
     const BURST: u32 = 3;
-    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
-    fx.configure(
-        Quotas::default(),
-        RateLimits {
-            account_burst: BURST,
-            account_per_second: RateLimits::MIN,
-            ..RateLimits::default()
-        },
-        DiskLimits::default(),
-    )
+    let fx = limited_fixture(RateLimits {
+        account_burst: BURST,
+        account_per_second: RateLimits::MIN,
+        ..RateLimits::default()
+    })
     .await;
     let uri = "/api/v1/auth/whoami";
     let auth = ("authorization", fx.member_bearer.as_str());
@@ -853,16 +847,11 @@ async fn token_response_should_report_the_account_bucket_when_it_is_tighter() {
 #[tokio::test]
 async fn session_response_should_carry_the_account_rate_limit_headers() {
     const BURST: u32 = 4;
-    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
-    fx.configure(
-        Quotas::default(),
-        RateLimits {
-            account_burst: BURST,
-            account_per_second: RateLimits::MIN,
-            ..RateLimits::default()
-        },
-        DiskLimits::default(),
-    )
+    let fx = limited_fixture(RateLimits {
+        account_burst: BURST,
+        account_per_second: RateLimits::MIN,
+        ..RateLimits::default()
+    })
     .await;
     let uri = "/api/v1/auth/whoami";
     let cookie = ("cookie", fx.member_cookie.as_str());
@@ -884,16 +873,11 @@ async fn permission_refusal_should_carry_the_rate_limit_headers_of_the_bucket_it
 #[tokio::test]
 async fn refused_request_should_carry_an_empty_bucket_in_the_rate_limit_headers() {
     const BURST: u32 = 2;
-    let fx = Fixture::new(InstanceMode::Multi, Clock::new().limits(), |_| roomy());
-    fx.configure(
-        Quotas::default(),
-        RateLimits {
-            token_burst: BURST,
-            token_per_second: RateLimits::MIN,
-            ..RateLimits::default()
-        },
-        DiskLimits::default(),
-    )
+    let fx = limited_fixture(RateLimits {
+        token_burst: BURST,
+        token_per_second: RateLimits::MIN,
+        ..RateLimits::default()
+    })
     .await;
     let uri = "/api/v1/auth/whoami";
     let auth = ("authorization", fx.member_bearer.as_str());
