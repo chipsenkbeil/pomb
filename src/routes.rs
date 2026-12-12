@@ -3692,6 +3692,16 @@ impl PanelTake {
         }
     }
 
+    /// Returns the attributes the button carries, each with its leading space.
+    const fn attrs(&self) -> &'static str {
+        match (self.over, self.live_agent) {
+            (false, false) => "",
+            (true, false) => " data-over=\"1\"",
+            (false, true) => " data-live-agent=\"1\"",
+            (true, true) => " data-over=\"1\" data-live-agent=\"1\"",
+        }
+    }
+
     /// Returns the button's label.
     const fn label(&self) -> &'static str {
         if self.over { "Take over" } else { "Take" }
@@ -3828,27 +3838,74 @@ impl SidePanel {
         viewer: &OwnerHolder,
         access: PanelAccess,
     ) -> Result<Self, AppError> {
+        let now = Utc::now();
+        let context = CircleContext::load(db)?;
+        let owner = PanelOwner::of(db, &context, row, viewer, access, now)?;
+        let mut seats = Vec::with_capacity(row.seats.len());
+        for seat in &row.seats {
+            seats.push(PanelSeat::of(db, &context, seat, viewer, access.role, now)?);
+        }
+        let approved = seats
+            .iter()
+            .filter(|seat| seat.state == PanelSeatState::Approved)
+            .count();
+        let last_revision = seats.iter().rev().find_map(|seat| seat.revision.clone());
+        Ok(Self {
+            can_ask_again: PanelOwner::held_by(row, viewer, now)
+                && row
+                    .seats
+                    .iter()
+                    .any(|seat| seat.verdict == Some(SeatVerdict::ChangesNeeded)),
+            can_drop: access.can_drop && access.role.writes(),
+            owner,
+            seats,
+            approved,
+            last_revision,
+        })
+    }
+}
+
+/// Returns whether `holder` is an agent whose lease is `live`.
+const fn holds_live_agent(holder: &OwnerHolder, live: bool) -> bool {
+    live && matches!(holder, OwnerHolder::Agent { .. })
+}
+
+impl PanelOwner {
+    /// Returns whether `viewer` holds `row` under a live lease at `now`.
+    fn held_by(row: &TaskCard, viewer: &OwnerHolder, now: DateTime<Utc>) -> bool {
+        row.live_owner(now).is_some()
+            && row
+                .owner
+                .as_ref()
+                .is_some_and(|owner| &owner.holder == viewer)
+    }
+
+    /// Builds the owner group of `row` as `viewer` sees it at `now`.
+    fn of(
+        db: &AccountDb,
+        context: &CircleContext,
+        row: &TaskCard,
+        viewer: &OwnerHolder,
+        access: PanelAccess,
+        now: DateTime<Utc>,
+    ) -> Result<Self, AppError> {
         let PanelAccess {
             role,
             claim_fence,
-            can_drop,
             takes_owner,
+            ..
         } = access;
-        let now = Utc::now();
-        let context = CircleContext::load(db)?;
-        let live_agent =
-            |holder: &OwnerHolder, live: bool| live && matches!(holder, OwnerHolder::Agent { .. });
         let owner = row.owner.clone();
         let live = row.live_owner(now).is_some();
-        let mine = live && owner.as_ref().is_some_and(|owner| &owner.holder == viewer);
+        let mine = Self::held_by(row, viewer, now);
         let circle = match &owner {
             Some(owner) => {
-                CardCircle::of_holder(db, &context, &owner.holder, owner.role.clone(), !live)?
+                CardCircle::of_holder(db, context, &owner.holder, owner.role.clone(), !live)?
             }
             None => None,
         };
         let take = (role.writes() && takes_owner && !mine).then(|| match &owner {
-            Some(owner) if live => PanelTake::take_over(live_agent(&owner.holder, true)),
+            Some(owner) if live => PanelTake::take_over(holds_live_agent(&owner.holder, true)),
             _ => PanelTake::take(),
         });
         let lease = owner
@@ -3867,65 +3924,59 @@ impl SidePanel {
             .map(|circle| circle.title.clone())
             .or_else(|| owner.as_ref().map(|owner| owner.holder.label()))
             .unwrap_or_else(|| "No owner".to_string());
-        let mut seats = Vec::with_capacity(row.seats.len());
-        for seat in &row.seats {
-            let circle = match &seat.holder {
-                Some(holder) => {
-                    CardCircle::of_holder(db, &context, holder, Some(seat.role.clone()), false)?
-                }
-                None => None,
-            };
-            let busy = seat.is_busy(now);
-            let state = match (&seat.holder, seat.verdict) {
-                (None, _) => PanelSeatState::Open,
-                (Some(_), Some(SeatVerdict::Approved)) => PanelSeatState::Approved,
-                (Some(_), Some(SeatVerdict::ChangesNeeded)) => PanelSeatState::ChangesNeeded,
-                (Some(_), None) if busy => PanelSeatState::Working,
-                (Some(_), None) if seat.idle => PanelSeatState::Waiting,
-                (Some(_), None) => PanelSeatState::Lapsed,
-            };
-            let own = seat.holder.as_ref() == Some(viewer);
-            let take = (role.writes() && !(own && busy)).then(|| match &seat.holder {
-                Some(holder) if !seat.is_takeable(now) && !own => {
-                    PanelTake::take_over(live_agent(holder, busy))
-                }
-                _ => PanelTake::take(),
-            });
-            seats.push(PanelSeat {
-                name: seat.name.clone(),
-                role: seat.role.clone(),
-                circle,
-                state,
-                revision: seat.revision.clone(),
-                lease: (seat.holder.is_some() && seat.lease_expires_at.is_none())
-                    .then(|| PANEL_NO_LEASE.to_string()),
-                take,
-            });
-        }
-        let approved = seats
-            .iter()
-            .filter(|seat| seat.state == PanelSeatState::Approved)
-            .count();
-        let last_revision = seats.iter().rev().find_map(|seat| seat.revision.clone());
         let release_fence = (mine && claim_fence > 0).then_some(claim_fence);
         Ok(Self {
-            can_ask_again: mine
-                && row
-                    .seats
-                    .iter()
-                    .any(|seat| seat.verdict == Some(SeatVerdict::ChangesNeeded)),
-            can_drop: can_drop && role.writes(),
-            owner: PanelOwner {
-                circle,
-                name,
-                lease,
-                owner_since,
-                release_fence,
-                take,
-            },
-            seats,
-            approved,
-            last_revision,
+            circle,
+            name,
+            lease,
+            owner_since,
+            release_fence,
+            take,
+        })
+    }
+}
+
+impl PanelSeat {
+    /// Builds the row of `seat` as `viewer` sees it at `now`.
+    fn of(
+        db: &AccountDb,
+        context: &CircleContext,
+        seat: &Seat,
+        viewer: &OwnerHolder,
+        role: BoardRole,
+        now: DateTime<Utc>,
+    ) -> Result<Self, AppError> {
+        let circle = match &seat.holder {
+            Some(holder) => {
+                CardCircle::of_holder(db, context, holder, Some(seat.role.clone()), false)?
+            }
+            None => None,
+        };
+        let busy = seat.is_busy(now);
+        let state = match (&seat.holder, seat.verdict) {
+            (None, _) => PanelSeatState::Open,
+            (Some(_), Some(SeatVerdict::Approved)) => PanelSeatState::Approved,
+            (Some(_), Some(SeatVerdict::ChangesNeeded)) => PanelSeatState::ChangesNeeded,
+            (Some(_), None) if busy => PanelSeatState::Working,
+            (Some(_), None) if seat.idle => PanelSeatState::Waiting,
+            (Some(_), None) => PanelSeatState::Lapsed,
+        };
+        let own = seat.holder.as_ref() == Some(viewer);
+        let take = (role.writes() && !(own && busy)).then(|| match &seat.holder {
+            Some(holder) if !seat.is_takeable(now) && !own => {
+                PanelTake::take_over(holds_live_agent(holder, busy))
+            }
+            _ => PanelTake::take(),
+        });
+        Ok(Self {
+            name: seat.name.clone(),
+            role: seat.role.clone(),
+            circle,
+            state,
+            revision: seat.revision.clone(),
+            lease: (seat.holder.is_some() && seat.lease_expires_at.is_none())
+                .then(|| PANEL_NO_LEASE.to_string()),
+            take,
         })
     }
 }

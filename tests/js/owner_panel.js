@@ -49,6 +49,10 @@ function showConfirmDialog(title, message, okLabel, onConfirm) {
 eval(fn('  function showOwnerPanelError(boxId, message) {'));
 eval(fn('  function api(path, method, data, extra, signal) {'));
 eval(fn('  function ownerPanelSend(spec) {'));
+const actFrom = src.indexOf('  const OWNER_ACT = Object.freeze(');
+if (actFrom < 0) throw new Error('OWNER_ACT not found');
+const actEnd = src.indexOf('\n  });\n', actFrom) + '\n  });'.length;
+const OWNER_ACT = eval(src.slice(actFrom, actEnd).replace('const OWNER_ACT = ', ''));
 eval(fn('  function ownerPanelSpec(button) {'));
 eval(fn('  function runOwnerPanelAction(button) {'));
 eval(fn('  function toggleSeatsFold(button) {'));

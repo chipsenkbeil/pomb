@@ -13644,6 +13644,43 @@ async fn the_modal_should_offer_take_over_with_a_confirm_mark_for_an_agents_live
 }
 
 #[tokio::test]
+async fn panel_should_render_the_same_take_attributes_in_the_timed_menu() {
+    // Hold the card with an agent whose lease is live
+    let (_dir, fx) = fixture();
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Held"})).await;
+    grab(
+        &fx,
+        &id,
+        json!({"name": "builder-i", "role": "builder", "ttl_seconds": 600}),
+    )
+    .await;
+
+    // Collect the opening tag of every owner-take button
+    let html = modal_html(&fx, &id).await;
+    let buttons: Vec<&str> = html
+        .split("<button ")
+        .skip(1)
+        .filter(|tag| tag.contains(r#"data-owner-act="owner-take""#))
+        .map(|tag| &tag[..tag.find('>').expect("tag end")])
+        .collect();
+    let attrs = r#" data-over="1" data-live-agent="1""#;
+
+    // The plain button carries both attributes
+    let plain = buttons.iter().find(|tag| !tag.contains("data-ttl"));
+    assert!(plain.is_some_and(|tag| tag.ends_with(attrs)), "{plain:?}");
+
+    // Every timed button carries the same ones
+    let timed: Vec<_> = buttons
+        .iter()
+        .filter(|tag| tag.contains("data-ttl"))
+        .collect();
+    assert_eq!(timed.len(), 4);
+    for tag in timed {
+        assert!(tag.ends_with(attrs), "{tag}");
+    }
+}
+
+#[tokio::test]
 async fn the_modal_should_offer_metadata_edit_or_add_behind_the_editor() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Meta"})).await;

@@ -3872,29 +3872,38 @@
       .catch(() => { showOwnerPanelError(spec.boxId, spec.failure); });
   }
 
+  const OWNER_ACT = Object.freeze({
+    OWNER_TAKE: 'owner-take',
+    RELEASE: 'release',
+    SEAT_TAKE: 'seat-take',
+    ASK_AGAIN: 'ask-again',
+    SEAT_ADD: 'seat-add',
+    SEAT_DROP: 'seat-drop',
+  });
+
   function ownerPanelSpec(button) {
     const act = button.getAttribute('data-owner-act');
     const seat = button.getAttribute('data-seat');
     const ttl = button.getAttribute('data-ttl');
     const take = { take_over: button.getAttribute('data-over') === '1' };
     if (ttl) take.ttl_seconds = Number(ttl);
-    if (act === 'owner-take') {
+    if (act === OWNER_ACT.OWNER_TAKE) {
       return { path: '/owner', method: 'POST', data: take, boxId: 'tm-owner-error', failure: 'Could not take the card.' };
     }
-    if (act === 'release') {
+    if (act === OWNER_ACT.RELEASE) {
       return {
         path: '/owner/release', method: 'POST', data: {}, fence: button.getAttribute('data-fence'),
         boxId: 'tm-owner-error', failure: 'Could not release the card.',
       };
     }
-    if (act === 'seat-take') {
+    if (act === OWNER_ACT.SEAT_TAKE) {
       take.seat = seat;
       return { path: '/seats/take', method: 'POST', data: take, boxId: 'tm-seat-error', failure: 'Could not take the seat.' };
     }
-    if (act === 'ask-again') {
+    if (act === OWNER_ACT.ASK_AGAIN) {
       return { path: '/seats/ask-again', method: 'POST', data: {}, boxId: 'tm-seat-error', failure: 'Could not ask again.' };
     }
-    if (act === 'seat-add') {
+    if (act === OWNER_ACT.SEAT_ADD) {
       return {
         path: '/seats', method: 'POST', boxId: 'tm-seat-error', failure: 'Could not add the seat.',
         data: {
@@ -3903,7 +3912,7 @@
         },
       };
     }
-    if (act === 'seat-drop') {
+    if (act === OWNER_ACT.SEAT_DROP) {
       return {
         path: '/seats?name=' + encodeURIComponent(seat), method: 'DELETE',
         boxId: 'tm-seat-error', failure: 'Could not drop the seat.',

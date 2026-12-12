@@ -322,10 +322,10 @@
           <div class="tm-side-body" id="tm-body-owner">
             <div class="tm-owner-row" id="modal-owner"><span class="tm-row-label">{% if let Some(circle) = panel.owner.circle %}{% call c::circle(circle, "owner") %}{% endif %}<span class="tm-owner-name">{{ panel.owner.name }}</span></span><span class="tm-row-values">{% if let Some(lease) = panel.owner.lease %}<span id="modal-owner-lease">{{ lease|safe }}</span>{% endif %}{% if let Some(since) = panel.owner.owner_since %}<span class="tm-row-sub tm-owner-since">Since {{ since|safe }}</span>{% endif %}</span></div>
             {% if let Some(fence) = panel.owner.release_fence %}<button type="button" class="tm-side-btn" data-owner-act="release" data-fence="{{ fence }}">Release</button>{% endif %}
-            {% if let Some(take) = panel.owner.take %}<button type="button" class="tm-side-btn" data-owner-act="owner-take"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }}</button>
+            {% if let Some(take) = panel.owner.take %}<button type="button" class="tm-side-btn" data-owner-act="owner-take"{{ take.attrs()|safe }}>{{ take.label() }}</button>
             <details class="tm-take-menu">
               <summary>Timed</summary>
-              {% for lease in leases %}<button type="button" class="tm-side-btn" data-owner-act="owner-take" data-ttl="{{ lease.secs }}"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }} for {{ lease.label }}</button>{% endfor %}
+              {% for lease in leases %}<button type="button" class="tm-side-btn" data-owner-act="owner-take" data-ttl="{{ lease.secs }}"{{ take.attrs()|safe }}>{{ take.label() }} for {{ lease.label }}</button>{% endfor %}
             </details>{% endif %}
             <div class="tm-field-error" id="tm-owner-error" role="alert" hidden></div>
           </div>
@@ -340,7 +340,7 @@
               <span class="tm-row-label">{% if let Some(circle) = seat.circle %}{% call c::circle(circle, "seat") %}{% endif %}<span class="tm-seat-name">{{ seat.name }}</span> <span class="tm-seat-role">({{ seat.role }})</span></span>
               <span class="tm-row-values"><span class="tm-seat-state">{{ seat.state.label() }}</span>{% if let Some(revision) = seat.revision %}<code class="tm-seat-revision tm-row-sub" title="{{ revision }}">at {{ revision }}</code>{% endif %}{% if let Some(lease) = seat.lease %}<span class="tm-row-sub tm-seat-lease">{{ lease }}</span>{% endif %}</span>
               <span class="tm-row-actions">
-              {% if let Some(take) = seat.take %}<button type="button" class="tm-side-btn" data-owner-act="seat-take" data-seat="{{ seat.name }}"{% if take.over %} data-over="1"{% endif %}{% if take.live_agent %} data-live-agent="1"{% endif %}>{{ take.label() }}</button>{% endif %}
+              {% if let Some(take) = seat.take %}<button type="button" class="tm-side-btn" data-owner-act="seat-take" data-seat="{{ seat.name }}"{{ take.attrs()|safe }}>{{ take.label() }}</button>{% endif %}
               {% if panel.can_drop %}<button type="button" class="tm-side-btn" data-owner-act="seat-drop" data-seat="{{ seat.name }}">Drop</button>{% endif %}
               </span>
             </div>{% endfor %}
