@@ -811,14 +811,16 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        ColumnDeleteOutcome, ColumnPatch, EntryEdit, FieldCreateOutcome, LabelRename, META,
-        NewTimeEntry, NewWebhook, OwnerChange, PurgeOutcome, RestoreOutcome, SCHEMA_VERSION_KEY,
-        SwimlanePatch, WebhookPatch, WipCheck, mutate_task_as, push_column_event,
+        AccountDeleteOutcome, BoardCopy, BoardImport, ColumnDeleteOutcome, ColumnPatch, CopyTasks,
+        EntryEdit, FieldCreateOutcome, FileImport, LabelRename, META, NewTimeEntry, NewWebhook,
+        OwnerChange, PurgeOutcome, RestoreOutcome, SCHEMA_VERSION_KEY, SwimlanePatch, TaskImport,
+        WebhookPatch, WipCheck, mutate_task_as, push_column_event,
     };
     use crate::models::{
-        AccountId, Actor, BIN_PERMANENT_DELETE_KEY, BIN_RETENTION_DAYS, BoardRole, Cap, EntryKind,
-        FieldColumn, FieldKind, FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY,
-        TaskEvent, TaskKind, TextCap, TooLong, WebhookEvent,
+        AccountId, Actor, BIN_PERMANENT_DELETE_KEY, BIN_RETENTION_DAYS, BoardRole, Cap, ColumnRow,
+        EntryKind, FieldColumn, FieldKind, FieldOwner, HistoryKind, InstanceMode, LinkKind,
+        RoleStamp, SECONDS_PER_DAY, TaskAttachment, TaskEvent, TaskKind, TextCap, TooLong,
+        WebhookEvent,
     };
 
     /// An open database with its admin and a member with one column.
@@ -1737,6 +1739,187 @@ mod tests {
 
         // The refused write leaves the count where it was
         assert_eq!(assert_board_counts_match(&fx.db, &[&fx.board]), before);
+    }
+
+    /// Returns the row board `board_id` has in the board count table, if it has one.
+    fn board_usage_row(db: &Db, board_id: &str) -> Option<u64> {
+        let txn = db.db.begin_read().expect("read");
+        txn.open_table(BOARD_USAGE)
+            .expect("table")
+            .get(board_id)
+            .expect("row")
+            .map(|bytes| bytes.value())
+    }
+
+    /// Puts a task with an attachment file on `column` and bins a second one.
+    fn fill_column(db: &Db, column: &str) {
+        let kept = db.create_task(column, None, "Kept", 1, None).expect("task");
+        db.add_attachment(
+            &kept,
+            "a.bin",
+            "application/octet-stream",
+            &[7; 1024],
+            Actor::SYSTEM,
+        )
+        .expect("attach")
+        .expect("task");
+        let binned = db
+            .create_task(column, None, "Binned", 1, None)
+            .expect("task");
+        assert!(db.delete_task(&binned, Actor::SYSTEM).expect("delete"));
+    }
+
+    #[test]
+    fn board_usage_should_vanish_with_its_board() {
+        // Fill two boards and read their rows
+        let fx = fixture();
+        fill_column(&fx.db, &fx.column);
+        let other = fx.db.create_board(&fx.member, "Other").expect("board");
+        let other_column = fx.db.create_column(&other, "Todo", None).expect("column");
+        fill_column(&fx.db, &other_column);
+        assert!(board_usage_row(&fx.db, &fx.board).is_some_and(|bytes| bytes > 1024));
+        assert!(board_usage_row(&fx.db, &other).is_some_and(|bytes| bytes > 1024));
+
+        // Delete the board
+        fx.db.delete_board(&fx.board).expect("delete");
+
+        // Check its row is gone and the other board is intact
+        assert_eq!(board_usage_row(&fx.db, &fx.board), None);
+        assert_board_counts_match(&fx.db, &[&other]);
+        assert!(board_usage_row(&fx.db, &other).is_some_and(|bytes| bytes > 1024));
+    }
+
+    #[test]
+    fn board_usage_should_vanish_with_its_account() {
+        // Fill two boards of an account and one of another
+        let fx = fixture();
+        let carol = fx.db.create_user("carol").expect("carol");
+        let boards: Vec<String> = ["First", "Second"]
+            .into_iter()
+            .map(|name| {
+                let board = fx.db.create_board(&carol, name).expect("board");
+                let column = fx.db.create_column(&board, "Todo", None).expect("column");
+                fill_column(&fx.db, &column);
+                board
+            })
+            .collect();
+        fill_column(&fx.db, &fx.column);
+        for board in &boards {
+            assert!(board_usage_row(&fx.db, board).is_some_and(|bytes| bytes > 1024));
+        }
+
+        // Delete the account
+        let outcome = fx.db.delete_account(&carol).expect("delete");
+
+        // Check its boards' rows are gone and the other board is intact
+        assert!(matches!(outcome, AccountDeleteOutcome::Deleted { .. }));
+        for board in &boards {
+            assert_eq!(board_usage_row(&fx.db, board), None);
+        }
+        assert_board_counts_match(&fx.db, &[&fx.board]);
+    }
+
+    #[test]
+    fn board_usage_should_match_a_scan_after_import_and_copy() {
+        // Fill a board and make a scratch directory
+        let fx = fixture();
+        fill_column(&fx.db, &fx.column);
+        let work = tempfile::tempdir().expect("tempdir");
+
+        // Import a board whose task holds an attachment file
+        let file_id = uuid::Uuid::new_v4().to_string();
+        let spooled = work.path().join("spooled");
+        std::fs::write(&spooled, vec![7u8; 2048]).expect("spool");
+        let mut row = Db::new_task_row("column", None, "Imported", 1, None);
+        row.attachments.push(TaskAttachment {
+            id: file_id.clone(),
+            name: "a.bin".to_string(),
+            mime: "application/octet-stream".to_string(),
+            size: 2048,
+            uploaded_by: "bob".to_string(),
+            token_name: None,
+            parent_token: None,
+            stamp: RoleStamp::default(),
+            created_at: Utc::now().to_rfc3339(),
+            sha256: None,
+            url: None,
+            edited_at: None,
+            versions: Vec::new(),
+        });
+        let import = BoardImport {
+            name: "Imported".to_string(),
+            settings: serde_json::Map::new(),
+            colors: Vec::new(),
+            columns: vec![ColumnRow {
+                id: "column".to_string(),
+                board_id: String::new(),
+                name: "Todo".to_string(),
+                position: 0,
+                wip_limit: None,
+                is_done: false,
+                description: String::new(),
+                collapsed: false,
+                config_json: "{}".to_string(),
+                former_names: Vec::new(),
+                watchers: Vec::new(),
+                stage: None,
+                clears_blockers: false,
+            }],
+            swimlanes: Vec::new(),
+            fields: Vec::new(),
+            limit_groups: Vec::new(),
+            tasks: vec![TaskImport {
+                row,
+                files: vec![FileImport {
+                    id: file_id,
+                    path: spooled,
+                    size: 2048,
+                }],
+                entries: Vec::new(),
+            }],
+        };
+        let imported = fx
+            .db
+            .import_board(&fx.member, import, "", Actor::SYSTEM)
+            .expect("import");
+        let held = assert_board_counts_match(&fx.db, &[&imported])[0];
+        assert!(held > 2048, "{held}");
+
+        // Copy a board with its tasks
+        let copy = BoardCopy {
+            tasks: CopyTasks::Keep,
+            wip: WipCheck::Force,
+        };
+        let copied = fx
+            .db
+            .copy_board_by(&fx.member, &fx.board, "Copy", copy, "", Actor::SYSTEM)
+            .expect("copy")
+            .expect("board")
+            .id;
+        let held = assert_board_counts_match(&fx.db, &[&copied])[0];
+        assert!(held > 0, "the copied task counts");
+
+        // Apply a template saved from the same board
+        let template = fx
+            .db
+            .save_board_as_template(&fx.member, &fx.board, "Mine", "")
+            .expect("save")
+            .expect("board");
+        let applied = fx
+            .db
+            .apply_template_by(
+                &fx.member,
+                &template,
+                "Applied",
+                "",
+                WipCheck::Force,
+                Actor::SYSTEM,
+            )
+            .expect("apply")
+            .expect("board");
+        let held = assert_board_counts_match(&fx.db, &[&applied])[0];
+        assert!(held > 0, "the templated task counts");
+        assert_board_counts_match(&fx.db, &[&fx.board]);
     }
 
     #[test]
