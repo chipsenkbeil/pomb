@@ -30,7 +30,8 @@ use crate::db::PublicDb;
 use crate::limit::{ClientIp, CredentialKey, Quota, Refusal, TrustProxy, rate_limited_response};
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, AccountRole, AccountStatus, Actor, ActorKind, ApiTokenRecord,
-    AuthScope, BoardAccess, BoardRole, Hours, InstanceMode, ParentToken, RecoveryCodeRow, UserRow,
+    AuthScope, BoardAccess, BoardRole, Hours, InstanceMode, ParentToken, RecoveryCodeRow,
+    RoleStamp, UserRow,
 };
 use crate::passkey::RelyingParty;
 use crate::permissions::{Permission, Preset};
@@ -629,9 +630,7 @@ pub fn new_api_token_record(
         parent_id: None,
         parent_name: None,
         child_lifetime_hours: Hours::DEFAULT.get(),
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: RoleStamp::default(),
         preset: None,
     };
     (record, raw)
@@ -2183,13 +2182,13 @@ pub async fn auth_middleware(
                     parent_token: maybe_record.as_ref().and_then(parent_token_of),
                     role_id: maybe_record
                         .as_ref()
-                        .and_then(|record| record.role_id.clone()),
+                        .and_then(|record| record.stamp.role_id.clone()),
                     role_name: maybe_record
                         .as_ref()
-                        .and_then(|record| record.role_name.clone()),
+                        .and_then(|record| record.stamp.role_name.clone()),
                     label: maybe_record
                         .as_ref()
-                        .and_then(|record| record.label.clone()),
+                        .and_then(|record| record.stamp.label.clone()),
                     preset: maybe_record
                         .as_ref()
                         .and_then(|record| record.preset.clone()),
@@ -2406,9 +2405,7 @@ mod tests {
             parent_id: None,
             parent_name: None,
             child_lifetime_hours: Hours::DEFAULT.get(),
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             preset: None,
         };
         assert!(!raw.starts_with(API_TOKEN_PREFIX));
@@ -3044,9 +3041,7 @@ mod tests {
             parent_id: None,
             parent_name: None,
             child_lifetime_hours: Hours::DEFAULT.get(),
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             preset: None,
         };
         assert!(!record.is_expired(now));

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use askama::Template;
@@ -275,7 +275,7 @@ pub fn render_api_reference(spec: &Value) -> String {
     let schemas = &spec["components"]["schemas"];
     for name in referenced_schemas(spec) {
         let _ = writeln!(out, "### `{name}`\n");
-        render_schema(&mut out, &schemas[name.as_str()]);
+        render_schema(&mut out, spec, &schemas[name.as_str()]);
         out.push('\n');
     }
     out
@@ -362,7 +362,7 @@ pub fn render_api_page(spec: &Value) -> ApiPage {
         .into_iter()
         .map(|name| {
             let mut out = format!("### `{name}`\n\n");
-            render_schema(&mut out, &schemas[name.as_str()]);
+            render_schema(&mut out, spec, &schemas[name.as_str()]);
             PageEntry {
                 id: format!("schema-{name}"),
                 label: name,
@@ -476,7 +476,7 @@ fn render_request_body(out: &mut String, spec: &Value, operation: &Value) {
         match schema_name(schema) {
             Some(name) => {
                 let _ = writeln!(out, "Request body (`{media}`, `{name}`):\n");
-                render_schema(out, &spec["components"]["schemas"][name]);
+                render_schema(out, spec, &spec["components"]["schemas"][name]);
             }
             None => {
                 let _ = writeln!(out, "Request body (`{media}`): {}", type_label(schema));
@@ -549,7 +549,7 @@ fn default_codes(status: &str) -> String {
 }
 
 /// Renders a schema as a description plus its enum values, fields or type.
-fn render_schema(out: &mut String, schema: &Value) {
+fn render_schema(out: &mut String, spec: &Value, schema: &Value) {
     if let Some(description) = schema["description"].as_str() {
         let _ = writeln!(out, "{}\n", one_line(description));
     }
@@ -559,25 +559,47 @@ fn render_schema(out: &mut String, schema: &Value) {
         let _ = writeln!(out, "One of {}.", listed.join(", "));
         return;
     }
-    let Some(properties) = schema["properties"].as_object() else {
+    let mut properties = BTreeMap::new();
+    let mut required = BTreeSet::new();
+    merge_fields(spec, schema, &mut properties, &mut required);
+    if properties.is_empty() {
         let _ = writeln!(out, "Type: {}.", type_label(schema));
         return;
-    };
-    let required: BTreeSet<&str> = schema["required"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    }
     for (name, property) in properties {
         let _ = write!(out, "- `{name}`: {}", type_label(property));
-        if required.contains(name.as_str()) {
+        if required.contains(name) {
             out.push_str(", required");
         }
         if let Some(description) = property_description(property) {
             let _ = write!(out, ". {}", one_line(description));
         }
         out.push('\n');
+    }
+}
+
+/// Collects the properties and required names of `schema` and of every schema its `allOf` merges
+/// in, which is how a struct that flattens another one appears in the spec.
+fn merge_fields<'a>(
+    spec: &'a Value,
+    schema: &'a Value,
+    properties: &mut BTreeMap<&'a str, &'a Value>,
+    required: &mut BTreeSet<&'a str>,
+) {
+    for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+        properties.insert(name, property);
+    }
+    required.extend(
+        schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    for branch in schema["allOf"].as_array().into_iter().flatten() {
+        let resolved =
+            schema_name(branch).map_or(branch, |name| &spec["components"]["schemas"][name]);
+        merge_fields(spec, resolved, properties, required);
     }
 }
 
@@ -854,6 +876,20 @@ mod tests {
                 found,
                 "the prose points to {target:?}, which has no heading"
             );
+        }
+    }
+
+    #[test]
+    fn reference_should_list_the_fields_of_a_schema_that_flattens_another() {
+        let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec");
+        let reference = render_api_reference(&spec);
+        let (_, rest) = reference
+            .split_once("\n### `TaskComment`\n")
+            .expect("a TaskComment section");
+        let section = rest.split("\n### ").next().expect("section");
+        for field in ["body", "role_id", "role_name", "label"] {
+            let line = format!("- `{field}`: ");
+            assert!(section.contains(&line), "TaskComment lacks {field}");
         }
     }
 }

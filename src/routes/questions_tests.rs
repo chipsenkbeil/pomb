@@ -67,8 +67,8 @@ fn issue_role_token(db: &Db, user_id: &AccountId, board_id: &str, name: &str) ->
     db.grant_agent_role(user_id.as_str(), &role.id, board_id)
         .expect("grant");
     let (mut record, raw) = new_api_token_record(user_id, name, AuthScope::Work, None);
-    record.role_id = Some(role.id);
-    record.role_name = Some(name.to_string());
+    record.stamp.role_id = Some(role.id);
+    record.stamp.role_name = Some(name.to_string());
     db.create_api_token(&record).expect("role token");
     format!("Bearer {raw}")
 }

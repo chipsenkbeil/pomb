@@ -911,9 +911,9 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             size: attachment.size,
             uploaded_by: attachment.uploaded_by,
             token_name: attachment.token_name,
-            role_id: attachment.role_id,
-            role_name: attachment.role_name,
-            label: attachment.label,
+            role_id: attachment.stamp.role_id,
+            role_name: attachment.stamp.role_name,
+            label: attachment.stamp.label,
             created_at: attachment.created_at,
             url: attachment.url,
             edited_at: attachment.edited_at,
@@ -952,9 +952,9 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             created_at: comment.created_at,
             actor_kind: comment.actor_kind,
             token_name: comment.token_name,
-            role_id: comment.role_id,
-            role_name: comment.role_name,
-            label: comment.label,
+            role_id: comment.stamp.role_id,
+            role_name: comment.stamp.role_name,
+            label: comment.stamp.label,
             kind: comment.kind,
             edited_at: comment.edited_at,
         })
@@ -969,9 +969,9 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             created_at: event.created_at,
             column_id: lookup.column(event.column_id),
             token_name: event.token_name,
-            role_id: event.role_id,
-            role_name: event.role_name,
-            label: event.label,
+            role_id: event.stamp.role_id,
+            role_name: event.stamp.role_name,
+            label: event.stamp.label,
             from: event.from,
             to: event.to,
             previous_description: event.previous_description,
@@ -2106,24 +2106,33 @@ mod tests {
             .iter()
             .find(|comment| comment.body == "stamped note")
             .expect("comment");
-        assert_eq!(stamp(&comment.role_id, &comment.role_name), expected);
-        assert_eq!(comment.label.as_deref(), Some("agent-3"));
+        assert_eq!(
+            stamp(&comment.stamp.role_id, &comment.stamp.role_name),
+            expected
+        );
+        assert_eq!(comment.stamp.label.as_deref(), Some("agent-3"));
         let attachment = imported
             .row
             .attachments
             .iter()
             .find(|attachment| attachment.name == "stamped.txt")
             .expect("attachment");
-        assert_eq!(stamp(&attachment.role_id, &attachment.role_name), expected);
-        assert_eq!(attachment.label.as_deref(), Some("agent-3"));
+        assert_eq!(
+            stamp(&attachment.stamp.role_id, &attachment.stamp.role_name),
+            expected
+        );
+        assert_eq!(attachment.stamp.label.as_deref(), Some("agent-3"));
         let event = imported
             .row
             .history
             .iter()
-            .find(|event| event.role_id.is_some())
+            .find(|event| event.stamp.role_id.is_some())
             .expect("stamped event");
-        assert_eq!(stamp(&event.role_id, &event.role_name), expected);
-        assert_eq!(event.label.as_deref(), Some("agent-3"));
+        assert_eq!(
+            stamp(&event.stamp.role_id, &event.stamp.role_name),
+            expected
+        );
+        assert_eq!(event.stamp.label.as_deref(), Some("agent-3"));
         let entry = imported
             .entries
             .iter()

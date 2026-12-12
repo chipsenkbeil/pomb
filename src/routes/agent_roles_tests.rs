@@ -16,6 +16,7 @@ use crate::db::{
 };
 use crate::models::{
     AccountId, AgentRoleRow, ApiTokenRecord, AuthScope, BoardAccess, BoardRole, HistoryKind, Hours,
+    RoleStamp,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 
@@ -594,17 +595,15 @@ async fn token_should_carry_its_role_snapshot() {
     let (record, _) = issue_as(&fx, &role, "agent-one");
 
     assert_eq!(record.name, "agent-one");
-    assert_eq!(record.role_id.as_deref(), role["id"].as_str());
-    assert_eq!(record.role_name.as_deref(), Some("planner"));
-    assert_eq!(record.label.as_deref(), Some("agent-1"));
+    assert_eq!(record.stamp.role_id.as_deref(), role["id"].as_str());
+    assert_eq!(record.stamp.role_name.as_deref(), Some("planner"));
+    assert_eq!(record.stamp.label.as_deref(), Some("agent-1"));
     let stored = fx.db.list_account_api_tokens(&fx.alice).expect("list");
     let stored = stored
         .iter()
         .find(|token| token.id == record.id)
         .expect("stored");
-    assert_eq!(stored.role_id, record.role_id);
-    assert_eq!(stored.role_name, record.role_name);
-    assert_eq!(stored.label, record.label);
+    assert_eq!(stored.stamp, record.stamp);
 
     let view = listed_token(&fx, &record.id).await;
     assert_eq!(view["name"], "agent-one");
@@ -649,8 +648,8 @@ async fn role_rename_should_not_change_a_live_token_snapshot() {
     assert_eq!(who["role_name"], "planner");
 
     let (later, _) = issue_as(&fx, &patched.body, "agent-two");
-    assert_eq!(later.role_name.as_deref(), Some("shaper"));
-    assert_eq!(later.label.as_deref(), Some("agent-2"));
+    assert_eq!(later.stamp.role_name.as_deref(), Some("shaper"));
+    assert_eq!(later.stamp.label.as_deref(), Some("agent-2"));
 }
 
 #[tokio::test]
@@ -686,7 +685,7 @@ async fn role_counter_should_not_reuse_a_label() {
     let mut ids = Vec::new();
     for n in 0..10 {
         let (record, _) = issue_as(&fx, &role, &format!("agent-{n}-token"));
-        labels.push(record.label.expect("label"));
+        labels.push(record.stamp.label.expect("label"));
         ids.push(record.id);
     }
     let expected: Vec<String> = (1..=10).map(|n| format!("agent-{n}")).collect();
@@ -696,9 +695,9 @@ async fn role_counter_should_not_reuse_a_label() {
         assert!(fx.db.delete_api_token(&fx.alice, id).expect("revoke"));
     }
     let (next, _) = issue_as(&fx, &role, "agent-next");
-    assert_eq!(next.label.as_deref(), Some("agent-11"));
+    assert_eq!(next.stamp.label.as_deref(), Some("agent-11"));
     let (first_of_other, _) = issue_as(&fx, &other, "other-first");
-    assert_eq!(first_of_other.label.as_deref(), Some("agent-1"));
+    assert_eq!(first_of_other.stamp.label.as_deref(), Some("agent-1"));
 }
 
 #[tokio::test]
@@ -737,7 +736,7 @@ async fn role_counter_should_not_advance_when_the_token_store_fails() {
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;
     let (first, _) = issue_as(&fx, &role, "agent-first");
-    assert_eq!(first.label.as_deref(), Some("agent-1"));
+    assert_eq!(first.stamp.label.as_deref(), Some("agent-1"));
 
     let now = chrono::Utc::now().timestamp();
     let taken = fx
@@ -754,7 +753,7 @@ async fn role_counter_should_not_advance_when_the_token_store_fails() {
         Err(RoleTokenRefusal::Child(ChildTokenRefusal::NameTaken))
     );
     let (next, _) = issue_as(&fx, &role, "agent-next");
-    assert_eq!(next.label.as_deref(), Some("agent-2"));
+    assert_eq!(next.stamp.label.as_deref(), Some("agent-2"));
 }
 
 #[test]
@@ -765,10 +764,7 @@ fn rows_from_before_the_role_snapshot_should_read_as_no_role() {
         token.as_object_mut().expect("object").remove(key);
     }
     let token: ApiTokenRecord = serde_json::from_value(token).expect("old token");
-    assert_eq!(
-        (token.role_id, token.role_name, token.label),
-        (None, None, None)
-    );
+    assert_eq!(token.stamp, RoleStamp::default());
 
     let role = json!({
         "id": "r", "account_id": "a", "name": "planner", "permissions": [],
@@ -776,6 +772,48 @@ fn rows_from_before_the_role_snapshot_should_read_as_no_role() {
     });
     let role: AgentRoleRow = serde_json::from_value(role).expect("old role");
     assert_eq!(role.issued, 0);
+}
+
+#[test]
+fn token_row_with_null_role_fields_should_read_as_no_role() {
+    let (record, _) = new_api_token_record(&AccountId::ownerless(), "old", AuthScope::Work, None);
+    let mut token = serde_json::to_value(&record).expect("token json");
+    for key in ["role_id", "role_name", "label"] {
+        token
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_string(), Value::Null);
+    }
+    let token: ApiTokenRecord = serde_json::from_value(token).expect("older token");
+    assert_eq!(token.stamp, RoleStamp::default());
+    assert_eq!(token.name, "old");
+}
+
+#[test]
+fn token_row_with_no_role_should_write_no_role_keys() {
+    let (record, _) = new_api_token_record(&AccountId::ownerless(), "plain", AuthScope::Work, None);
+    let json = serde_json::to_value(&record).expect("token json");
+    for key in ["role_id", "role_name", "label"] {
+        assert!(json.get(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn token_row_with_a_role_stamp_should_keep_the_role_keys_flat() {
+    let (mut record, _) =
+        new_api_token_record(&AccountId::ownerless(), "new", AuthScope::Work, None);
+    record.stamp = RoleStamp {
+        role_id: Some("r".to_string()),
+        role_name: Some("planner".to_string()),
+        label: Some("agent-1".to_string()),
+    };
+    let json = serde_json::to_value(&record).expect("token json");
+    assert_eq!(json["role_id"], "r");
+    assert_eq!(json["role_name"], "planner");
+    assert_eq!(json["label"], "agent-1");
+    assert!(json.get("stamp").is_none());
+    let back: ApiTokenRecord = serde_json::from_value(json).expect("token");
+    assert_eq!(back.stamp, record.stamp);
 }
 
 const STANDARD_ROLES_URI: &str = "/api/v1/agent-roles/standard";
@@ -1489,7 +1527,7 @@ async fn role_token_should_always_expire() {
 
     for token in fx.db.list_account_api_tokens(&fx.alice).expect("list") {
         assert!(
-            token.role_id.is_none() || token.expires_at.is_some(),
+            token.stamp.role_id.is_none() || token.expires_at.is_some(),
             "{}",
             token.name
         );
@@ -1712,9 +1750,9 @@ async fn history_should_show_role_and_label() {
 
     let row = fx.db.task(&task).expect("read").expect("task");
     let event = row.history.last().expect("event");
-    assert_eq!(event.role_id.as_deref(), role["id"].as_str());
-    assert_eq!(event.role_name.as_deref(), Some("implementer"));
-    assert_eq!(event.label.as_deref(), Some("agent-1"));
+    assert_eq!(event.stamp.role_id.as_deref(), role["id"].as_str());
+    assert_eq!(event.stamp.role_name.as_deref(), Some("implementer"));
+    assert_eq!(event.stamp.label.as_deref(), Some("agent-1"));
     assert_eq!(history_actor(event), "implementer (agent-1)");
     let json = serde_json::to_value(event).expect("json");
     assert_eq!(json["role_name"], "implementer");
@@ -1736,10 +1774,10 @@ async fn comment_should_record_the_token_snapshot() {
 
     let row = fx.db.task(&task).expect("read").expect("task");
     let comment = row.comments.last().expect("comment");
-    assert_eq!(comment.role_name.as_deref(), Some("implementer"));
-    assert_eq!(comment.label, record.label);
+    assert_eq!(comment.stamp.role_name.as_deref(), Some("implementer"));
+    assert_eq!(comment.stamp.label, record.stamp.label);
     let event = row.history.last().expect("event");
-    assert_eq!(event.role_name.as_deref(), Some("implementer"));
+    assert_eq!(event.stamp.role_name.as_deref(), Some("implementer"));
 
     let modal = fx
         .bearer(ALICE, "GET", &format!("/api/tasks/{task}/modal"), None)
@@ -1768,7 +1806,12 @@ async fn ten_implementer_tokens_should_each_comment_as_implementer_with_their_ow
     let seen: Vec<(Option<&str>, Option<&str>)> = row
         .comments
         .iter()
-        .map(|comment| (comment.role_name.as_deref(), comment.label.as_deref()))
+        .map(|comment| {
+            (
+                comment.stamp.role_name.as_deref(),
+                comment.stamp.label.as_deref(),
+            )
+        })
         .collect();
     let expected: Vec<String> = (1..=10).map(|number| format!("agent-{number}")).collect();
     assert_eq!(seen.len(), 10);
@@ -1935,7 +1978,7 @@ async fn roleless_token_should_keep_the_free_text_role() {
     assert!(reply.body.get("label").is_none());
     let row = fx.db.task(&task).expect("read").expect("task");
     let event = row.history.last().expect("event");
-    assert_eq!(event.role_name, None);
+    assert_eq!(event.stamp.role_name, None);
     assert_eq!(history_actor(event), "api-token (agent)");
 }
 
@@ -2306,17 +2349,17 @@ async fn role_delete_should_keep_the_role_name_on_history_comments_and_time_entr
     let stamped = row
         .history
         .iter()
-        .filter(|event| event.role_name.is_some())
+        .filter(|event| event.stamp.role_name.is_some())
         .count();
     assert!(stamped >= 2, "{stamped}");
     assert!(
         row.history
             .iter()
-            .filter(|event| event.role_name.is_some())
-            .all(|event| event.role_name.as_deref() == Some("implementer"))
+            .filter(|event| event.stamp.role_name.is_some())
+            .all(|event| event.stamp.role_name.as_deref() == Some("implementer"))
     );
     let comment = row.comments.last().expect("comment");
-    assert_eq!(comment.role_name.as_deref(), Some("implementer"));
+    assert_eq!(comment.stamp.role_name.as_deref(), Some("implementer"));
     let rows = fx.db.list_entries(&task).expect("entries");
     assert_eq!(rows[0].role_name.as_deref(), Some("implementer"));
 
@@ -2434,7 +2477,7 @@ async fn browser_token_should_issue_as_a_role_within_its_template() {
         .iter()
         .find(|record| record.id == made.body["id"])
         .expect("stored");
-    assert_eq!(stored.role_id.as_deref(), role["id"].as_str());
+    assert_eq!(stored.stamp.role_id.as_deref(), role["id"].as_str());
 
     let whole = post_token(&fx, ALICE, json!({"name": "whole", "role_id": role["id"]})).await;
     assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
@@ -2721,7 +2764,7 @@ async fn implementer_should_escalate_a_card_to_the_lead_in_one_write() {
     assert!(
         events
             .iter()
-            .all(|event| event.role_name.as_deref() == Some("implementer"))
+            .all(|event| event.stamp.role_name.as_deref() == Some("implementer"))
     );
 }
 

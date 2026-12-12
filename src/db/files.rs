@@ -464,7 +464,9 @@ mod tests {
 
     use super::*;
     use crate::db::{Db, DuplicateAttachment, LEGACY_ATTACHMENT_DATA, OfflineDb, TASKS, rows_in};
-    use crate::models::{API_TOKEN_ACTOR, Actor, ActorKind, ParentToken, TaskAttachment, TaskRow};
+    use crate::models::{
+        API_TOKEN_ACTOR, Actor, ActorKind, ParentToken, RoleStamp, TaskAttachment, TaskRow,
+    };
 
     fn store() -> (tempfile::TempDir, AttachmentFiles) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -877,9 +879,7 @@ mod tests {
                 uploaded_by: "chip".to_string(),
                 token_name: None,
                 parent_token: None,
-                role_id: None,
-                role_name: None,
-                label: None,
+                stamp: RoleStamp::default(),
                 created_at: "2026-01-01T00:00:00Z".to_string(),
                 sha256: None,
                 url: None,

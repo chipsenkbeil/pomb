@@ -4585,17 +4585,17 @@ impl TaskView {
                     .token_name
                     .as_deref()
                     .filter(|_| c.actor_kind == ActorKind::ApiToken)
-                    .map(|name| match &c.role_name {
+                    .map(|name| match &c.stamp.role_name {
                         Some(role) => role.clone(),
                         None => delegation_label(name, c.parent_token.as_ref()),
                     }),
                 via_title: c
                     .token_name
                     .as_deref()
-                    .zip(c.role_name.as_ref())
+                    .zip(c.stamp.role_name.as_ref())
                     .filter(|_| c.actor_kind == ActorKind::ApiToken)
                     .map(|(name, _)| {
-                        token_title(name, c.label.as_deref(), c.parent_token.as_ref())
+                        token_title(name, c.stamp.label.as_deref(), c.parent_token.as_ref())
                     }),
                 reactions: reaction_pills(&c.reactions, handle),
                 question: None,
@@ -4627,19 +4627,22 @@ impl TaskView {
                     is_image: shown.is_image(),
                     is_cover: row.cover_id.as_deref() == Some(shown.id.as_str()),
                     references: shown_in.iter().filter(|ids| ids.contains(&a.id)).count(),
-                    via_token: shown
-                        .token_name
-                        .as_deref()
-                        .map(|name| match &shown.role_name {
+                    via_token: shown.token_name.as_deref().map(|name| {
+                        match &shown.stamp.role_name {
                             Some(role) => role.clone(),
                             None => delegation_label(name, shown.parent_token.as_ref()),
-                        }),
+                        }
+                    }),
                     via_title: shown
                         .token_name
                         .as_deref()
-                        .zip(shown.role_name.as_ref())
+                        .zip(shown.stamp.role_name.as_ref())
                         .map(|(name, _)| {
-                            token_title(name, shown.label.as_deref(), shown.parent_token.as_ref())
+                            token_title(
+                                name,
+                                shown.stamp.label.as_deref(),
+                                shown.parent_token.as_ref(),
+                            )
                         }),
                 }
             })
@@ -5832,7 +5835,7 @@ impl OwnerKeys {
             .board_owner_api_tokens(board)
             .map_err(AppError::from)?
             .into_iter()
-            .filter_map(|record| record.role_id.map(|role| (record.id, role)))
+            .filter_map(|record| record.stamp.role_id.map(|role| (record.id, role)))
             .collect();
         Ok(Self { token_roles })
     }
@@ -6445,8 +6448,7 @@ fn history_actor(event: &TaskEvent) -> String {
         &event.actor,
         event.token_name.as_deref(),
         event.parent_token.as_ref(),
-        event.role_name.as_deref(),
-        event.label.as_deref(),
+        &event.stamp,
     )
 }
 
@@ -15938,9 +15940,9 @@ fn board_event(seq: u64, row: BoardEventRow) -> BoardEvent {
         actor_kind: row.actor_kind,
         token_name: row.token_name,
         parent_token: row.parent_token,
-        role_id: row.role_id,
-        role_name: row.role_name,
-        label: row.label,
+        role_id: row.stamp.role_id,
+        role_name: row.stamp.role_name,
+        label: row.stamp.label,
         at: row.at,
     }
 }
@@ -29115,12 +29117,12 @@ impl RoleTokenItem {
         Self {
             id: record.id.clone(),
             name: record.name.clone(),
-            label: record.label.clone().unwrap_or_default(),
+            label: record.stamp.label.clone().unwrap_or_default(),
             boards: match &record.boards {
                 BoardAccess::All => "all".to_string(),
                 BoardAccess::Only(ids) => ids.iter().cloned().collect::<Vec<_>>().join(","),
             },
-            role_name: record.role_name.clone().unwrap_or_default(),
+            role_name: record.stamp.role_name.clone().unwrap_or_default(),
             issuer: issuer_chain(records, record),
             expires: record
                 .expires_at
@@ -29139,7 +29141,7 @@ fn live_role_tokens(records: &[ApiTokenRecord], role_id: &str, now: i64) -> usiz
     let mut counted: BTreeSet<&str> = records
         .iter()
         .filter(live)
-        .filter(|record| record.role_id.as_deref() == Some(role_id))
+        .filter(|record| record.stamp.role_id.as_deref() == Some(role_id))
         .map(|record| record.id.as_str())
         .collect();
     loop {
@@ -29185,7 +29187,7 @@ impl RolesPane {
                     account.agent_role_boards(&role)?.into_iter().collect();
                 let tokens = records
                     .iter()
-                    .filter(|record| record.role_id.as_deref() == Some(role.id.as_str()))
+                    .filter(|record| record.stamp.role_id.as_deref() == Some(role.id.as_str()))
                     .filter(|record| record.expires_at.is_none_or(|end| end > now))
                     .map(|record| RoleTokenItem::new(records, record, &role))
                     .collect();
@@ -30238,9 +30240,9 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             expires_at: record.expires_at,
             parent_id: record.parent_id.clone(),
             parent_name: record.parent_name.clone(),
-            role_id: record.role_id.clone(),
-            role_name: record.role_name.clone(),
-            label: record.label.clone(),
+            role_id: record.stamp.role_id.clone(),
+            role_name: record.stamp.role_name.clone(),
+            label: record.stamp.label.clone(),
             child_lifetime_hours: record.child_lifetime_hours,
         }
     }
@@ -35734,8 +35736,9 @@ mod tests {
         AuthScope, BoardRole, BoardRow, BreakActivity, ColorRow, ColumnDisplay, ColumnRow,
         EntryKind, FeedTask, FieldDefRow, FieldKind, FieldOwner, HistoryKind, LimitMode, LimitUnit,
         MAX_BOARD_FEEDS, MAX_FIELD_KEY_LEN, MAX_REPORT_BOOKMARKS, RepeatKind, RepeatSchedule,
-        RepeatWeekday, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind, TaskRow,
-        TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart, default_due_time,
+        RepeatWeekday, RoleStamp, SECONDS_PER_DAY, Subtask, SwimlaneRow, TaskEvent, TaskKind,
+        TaskRow, TimeFormat, TimerMode, UserRow, WebhookEvent, WebhookRow, WeekStart,
+        default_due_time,
     };
     use crate::permissions::Permission;
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
@@ -43126,9 +43129,7 @@ mod tests {
             from: None,
             to: Some("a, b".to_string()),
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             paid_by: None,
             previous_description: None,
         };
@@ -43191,9 +43192,7 @@ mod tests {
             from: Some("Dec 31, 2098 9:00 AM".to_string()),
             to: Some("Jan 01, 2099 5:00 PM".to_string()),
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             paid_by: None,
             previous_description: None,
         };
@@ -43227,9 +43226,7 @@ mod tests {
             from: None,
             to: None,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             paid_by: None,
             previous_description: None,
         };

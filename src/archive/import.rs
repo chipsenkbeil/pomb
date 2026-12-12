@@ -28,9 +28,9 @@ use crate::models::{
     ColumnStage, EntryKind, FieldDefRow, FieldKind, HINT_IDS, LaneLimit, LimitGroup, LinkKind,
     MAIN_SWIMLANE_KEY, MAX_DAILY_GOAL, MAX_LIMIT_GROUPS, MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES,
     MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, RepeatSchedule,
-    Responsible, Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment, TaskClaim,
-    TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, custom_color_hexes,
-    is_custom_color, parse_due_time, standard_color, valid_field_key,
+    Responsible, RoleStamp, Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment,
+    TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow,
+    custom_color_hexes, is_custom_color, parse_due_time, standard_color, valid_field_key,
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
@@ -1485,9 +1485,11 @@ impl Builder<'_> {
                     reactions: Vec::new(),
                     question: None,
                     parent_token: None,
-                    role_id: comment.role_id,
-                    role_name: comment.role_name,
-                    label: comment.label,
+                    stamp: RoleStamp {
+                        role_id: comment.role_id,
+                        role_name: comment.role_name,
+                        label: comment.label,
+                    },
                 })
             })
             .collect()
@@ -1645,9 +1647,11 @@ impl Builder<'_> {
                 uploaded_by: attachment.uploaded_by,
                 token_name: attachment.token_name,
                 parent_token: None,
-                role_id: attachment.role_id,
-                role_name: attachment.role_name,
-                label: attachment.label,
+                stamp: RoleStamp {
+                    role_id: attachment.role_id,
+                    role_name: attachment.role_name,
+                    label: attachment.label,
+                },
                 created_at: attachment.created_at,
                 sha256: None,
                 url: attachment.url,
@@ -1849,9 +1853,11 @@ impl Builder<'_> {
                     from: event.from,
                     to: event.to,
                     parent_token: None,
-                    role_id: event.role_id,
-                    role_name: event.role_name,
-                    label: event.label,
+                    stamp: RoleStamp {
+                        role_id: event.role_id,
+                        role_name: event.role_name,
+                        label: event.label,
+                    },
                     paid_by: None,
                     previous_description: event.previous_description,
                 })
@@ -3394,24 +3400,11 @@ mod tests {
         let (import, _) = read_in(&document, &files, &[], &spool).expect("a board");
         let task = &import.tasks[0];
         let comment = &task.row.comments[0];
-        assert_eq!(
-            (&comment.role_id, &comment.role_name, &comment.label),
-            (&None, &None, &None)
-        );
+        assert_eq!(comment.stamp, RoleStamp::default());
         let event = &task.row.history[0];
-        assert_eq!(
-            (&event.role_id, &event.role_name, &event.label),
-            (&None, &None, &None)
-        );
+        assert_eq!(event.stamp, RoleStamp::default());
         let attachment = &task.row.attachments[0];
-        assert_eq!(
-            (
-                &attachment.role_id,
-                &attachment.role_name,
-                &attachment.label
-            ),
-            (&None, &None, &None)
-        );
+        assert_eq!(attachment.stamp, RoleStamp::default());
         let entry = &task.entries[0];
         assert_eq!((&entry.role_id, &entry.role_name), (&None, &None));
     }

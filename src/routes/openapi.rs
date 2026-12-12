@@ -148,6 +148,32 @@ fn spec_should_mark_board_id_required_on_column_and_swimlane_creates() {
     }
 }
 
+fn property_names(spec: &Value, schema: &Value, names: &mut BTreeSet<String>) {
+    if let Some(properties) = schema["properties"].as_object() {
+        names.extend(properties.keys().cloned());
+    }
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.rsplit('/').next().expect("ref name");
+        property_names(spec, &spec["components"]["schemas"][name], names);
+    }
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        property_names(spec, part, names);
+    }
+}
+
+#[test]
+fn spec_should_keep_the_role_keys_on_every_stamped_schema() {
+    let spec = spec();
+    for schema in ["TaskComment", "TaskAttachment", "TaskEvent"] {
+        let mut names = BTreeSet::new();
+        property_names(&spec, &spec["components"]["schemas"][schema], &mut names);
+        for key in ["id", "role_id", "role_name", "label", "token_name"] {
+            assert!(names.contains(key), "{schema} lacks {key}: {names:?}");
+        }
+        assert!(!names.contains("stamp"), "{schema} lists stamp");
+    }
+}
+
 #[test]
 fn spec_should_not_return_html_from_any_operation() {
     let spec = spec();

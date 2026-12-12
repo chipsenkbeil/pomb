@@ -3834,7 +3834,7 @@ async fn device_poll_should_return_one_token_per_grant() {
         .into_iter()
         .find(|token| token.name == "Planner")
         .expect("planner token");
-    assert_eq!(stored.role_id.as_deref(), Some(role.id.as_str()));
+    assert_eq!(stored.stamp.role_id.as_deref(), Some(role.id.as_str()));
 
     // The code is spent
     let (status, text) = poll_device(&fx, device_code).await;
@@ -4330,8 +4330,9 @@ async fn attachment_docs_and_schema_should_match_the_served_download_route() {
 
     let spec: Value =
         serde_json::from_str(&ApiDoc::openapi().to_json().expect("json")).expect("spec");
-    let attachment = &spec["components"]["schemas"]["TaskAttachment"]["properties"];
-    assert!(attachment.get("download_url").is_none());
+    let attachment = &spec["components"]["schemas"]["TaskAttachment"];
+    assert!(attachment.to_string().contains("\"uploaded_by\""));
+    assert!(!attachment.to_string().contains("download_url"));
     assert!(
         spec["paths"]
             .get("/api/tasks/{id}/attachments/{attachment_id}/file")
@@ -7317,9 +7318,9 @@ async fn approving_as_a_role_should_issue_a_token_that_carries_the_role_and_its_
         .into_iter()
         .find(|token| token.name == "agentctl on laptop")
         .expect("token");
-    assert_eq!(record.role_id.as_deref(), Some(role.id.as_str()));
-    assert_eq!(record.role_name.as_deref(), Some("scout"));
-    assert_eq!(record.label.as_deref(), Some("agent-1"));
+    assert_eq!(record.stamp.role_id.as_deref(), Some(role.id.as_str()));
+    assert_eq!(record.stamp.role_name.as_deref(), Some("scout"));
+    assert_eq!(record.stamp.label.as_deref(), Some("agent-1"));
     assert_eq!(
         record.permissions,
         Permission::with_required(&role.permissions)
@@ -7351,7 +7352,7 @@ async fn approving_as_a_role_with_chosen_rows_should_keep_the_role_and_drop_the_
         .into_iter()
         .find(|token| token.name == "agentctl on laptop")
         .expect("token");
-    assert_eq!(record.role_id.as_deref(), Some(role.id.as_str()));
+    assert_eq!(record.stamp.role_id.as_deref(), Some(role.id.as_str()));
     let names: BTreeSet<&str> = record.permissions.iter().map(|p| p.name()).collect();
     assert_eq!(names, BTreeSet::from(["boards.read", "tasks.read"]));
 }
@@ -17140,8 +17141,8 @@ async fn modal_should_show_the_uploading_child_and_parent() {
 async fn modal_should_show_the_role_and_hover_title_of_an_uploading_role_token() {
     let (_dir, fx) = fixture();
     let (mut record, scout) = new_api_token_record(&fx.user_id, "laptop", AuthScope::Work, None);
-    record.role_name = Some("scout".to_string());
-    record.label = Some("agent-1".to_string());
+    record.stamp.role_name = Some("scout".to_string());
+    record.stamp.label = Some("agent-1".to_string());
     fx.db.create_api_token(&record).expect("token");
     let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Job"})).await;
     let uri = format!("/api/tasks/{task}/attachments");

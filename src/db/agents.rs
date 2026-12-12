@@ -13,7 +13,7 @@ use super::{
     txn_check_child_token, txn_create_token, txn_mmap_get, txn_read_one, txn_remove_token_from,
     txn_role_token_ids, write_one,
 };
-use crate::models::{AgentRoleGrantRow, AgentRoleRow, ApiTokenRecord, BoardRow, Hours};
+use crate::models::{AgentRoleGrantRow, AgentRoleRow, ApiTokenRecord, BoardRow, Hours, RoleStamp};
 use crate::permissions::{Permission, STANDARD_ROLES, StandardKey, StandardRole};
 
 /// Refusal of an agent role whose name another role of the account already holds.
@@ -288,9 +288,11 @@ impl Db {
             return Ok(Err(RoleTokenRefusal::Child(refusal)));
         }
         role.issued += 1;
-        record.role_id = Some(role.id.clone());
-        record.role_name = Some(role.name.clone());
-        record.label = Some(format!("agent-{}", role.issued));
+        record.stamp = RoleStamp {
+            role_id: Some(role.id.clone()),
+            role_name: Some(role.name.clone()),
+            label: Some(format!("agent-{}", role.issued)),
+        };
         write_one(&txn, AGENT_ROLES, role_id, &role)?;
         txn_create_token(&txn, &record)?;
         txn.commit()?;
@@ -311,9 +313,11 @@ impl Db {
             return Ok(None);
         };
         role.issued += 1;
-        record.role_id = Some(role.id.clone());
-        record.role_name = Some(role.name.clone());
-        record.label = Some(format!("agent-{}", role.issued));
+        record.stamp = RoleStamp {
+            role_id: Some(role.id.clone()),
+            role_name: Some(role.name.clone()),
+            label: Some(format!("agent-{}", role.issued)),
+        };
         write_one(&txn, AGENT_ROLES, role_id, &role)?;
         txn_create_token(&txn, &record)?;
         txn.commit()?;

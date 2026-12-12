@@ -12,7 +12,7 @@ use crate::auth::new_api_token_record;
 use crate::db::Db;
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS, BoardAccess, HistoryKind,
-    SECONDS_PER_DAY, TaskComment, TaskEvent,
+    RoleStamp, SECONDS_PER_DAY, TaskComment, TaskEvent,
 };
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -109,9 +109,7 @@ fn event(kind: HistoryKind, detail: &str, actor: &str, at: &str) -> TaskEvent {
         from: None,
         to: None,
         parent_token: None,
-        role_id: None,
-        role_name: None,
-        label: None,
+        stamp: RoleStamp::default(),
         paid_by: None,
         previous_description: None,
     }
@@ -389,9 +387,7 @@ async fn history_should_hold_comments_and_deleted_tasks() {
                 reactions: Vec::new(),
                 question: None,
                 parent_token: None,
-                role_id: None,
-                role_name: None,
-                label: None,
+                stamp: RoleStamp::default(),
             });
             ((), true)
         })
@@ -662,9 +658,7 @@ fn add_comment(fx: &Fixture, id: &str, comment_id: &str, body: &str, at: &str) {
                 reactions: Vec::new(),
                 question: None,
                 parent_token: None,
-                role_id: None,
-                role_name: None,
-                label: None,
+                stamp: RoleStamp::default(),
             });
             ((), true)
         })

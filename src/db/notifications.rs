@@ -205,9 +205,9 @@ pub(crate) fn txn_record_task_notifications(
                 token_name: comment.token_name.as_deref(),
                 kind: comment.actor_kind,
                 parent_token: comment.parent_token.as_ref(),
-                role_id: comment.role_id.as_deref(),
-                role_name: comment.role_name.as_deref(),
-                label: comment.label.as_deref(),
+                role_id: comment.stamp.role_id.as_deref(),
+                role_name: comment.stamp.role_name.as_deref(),
+                label: comment.stamp.label.as_deref(),
             };
             rows.push(notification(
                 NotificationKind::CommentAdded,

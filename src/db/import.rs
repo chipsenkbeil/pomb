@@ -328,7 +328,7 @@ mod tests {
     use super::*;
     use crate::db::ACCOUNT_USAGE;
     use crate::db::usage::txn_recount_usage;
-    use crate::models::TaskAttachment;
+    use crate::models::{RoleStamp, TaskAttachment};
 
     fn recounted(db: &Db) -> HashMap<String, u64> {
         let txn = db.db.begin_write().expect("write");
@@ -378,9 +378,7 @@ mod tests {
             uploaded_by: "chip".to_string(),
             token_name: None,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             created_at: Utc::now().to_rfc3339(),
             sha256: None,
             url: None,
@@ -460,9 +458,7 @@ mod tests {
             uploaded_by: "chip".to_string(),
             token_name: None,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             created_at: Utc::now().to_rfc3339(),
             sha256: None,
             url: None,

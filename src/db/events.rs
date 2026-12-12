@@ -238,9 +238,7 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
 fn actor_event(kind: EventKind, task: &TaskRow, actor: Actor<'_>, at: &str) -> BoardEventRow {
     BoardEventRow {
         parent_token: actor.parent_token.cloned(),
-        role_id: actor.role_id.map(str::to_string),
-        role_name: actor.role_name.map(str::to_string),
-        label: actor.label.map(str::to_string),
+        stamp: actor.stamp(),
         ..BoardEventRow::new(
             kind,
             task,
@@ -256,9 +254,7 @@ fn comment_event(task: &TaskRow, comment: &TaskComment, at: &str) -> BoardEventR
     BoardEventRow {
         comment_id: Some(comment.id.clone()),
         parent_token: comment.parent_token.clone(),
-        role_id: comment.role_id.clone(),
-        role_name: comment.role_name.clone(),
-        label: comment.label.clone(),
+        stamp: comment.stamp.clone(),
         ..BoardEventRow::new(
             EventKind::CommentAdded,
             task,

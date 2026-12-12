@@ -291,8 +291,7 @@ fn comment_row(task: &str, comment: &TaskComment) -> HistoryRow {
         &comment.author,
         comment.token_name.as_deref(),
         comment.parent_token.as_ref(),
-        comment.role_name.as_deref(),
-        comment.label.as_deref(),
+        &comment.stamp,
     );
     HistoryRow {
         id: comment.id.clone(),

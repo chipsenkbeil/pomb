@@ -147,11 +147,11 @@ use crate::models::{
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
     QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
-    Responsible, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow, Settings, Subtask,
-    SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink,
-    TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
-    custom_color_hexes, custom_color_value, format_minutes, is_custom_color, lighter_hex,
-    normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
+    Responsible, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow,
+    Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead,
+    TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow,
+    column_work_tasks, custom_color_hexes, custom_color_value, format_minutes, is_custom_color,
+    lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -1322,7 +1322,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 132;
+pub const SCHEMA_VERSION: u64 = 133;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1461,6 +1461,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
     "37140c9c521b8b10bc28a9d30fb2c21c3c3d26d7a68d38afbc44968b21b37a8d",
+    "577b8a7a58d570f25aabec2a1365bac8e56f8dfdf2ac44d3d223334457a105cf",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -4582,9 +4583,11 @@ pub fn push_column_event(
         from: None,
         to: None,
         parent_token: actor.parent_token.cloned(),
-        role_id: actor.role_id.map(history_text),
-        role_name: actor.role_name.map(history_text),
-        label: actor.label.map(history_text),
+        stamp: RoleStamp {
+            role_id: actor.role_id.map(history_text),
+            role_name: actor.role_name.map(history_text),
+            label: actor.label.map(history_text),
+        },
         paid_by: None,
         previous_description: None,
     });
@@ -5416,7 +5419,7 @@ fn role_board_key(role_id: &str, board_id: &str) -> String {
 /// Returns the keys of [`TOKENS_BY_ROLE_BOARD`] that `token` sits under, none for a token issued
 /// as no role.
 fn role_board_keys(token: &ApiTokenRecord) -> Vec<String> {
-    let Some(role_id) = token.role_id.as_deref() else {
+    let Some(role_id) = token.stamp.role_id.as_deref() else {
         return Vec::new();
     };
     match &token.boards {
@@ -5475,9 +5478,11 @@ fn txn_role_token_ids(
 /// and counts the issue on `role`.
 fn issue_as_role(record: &mut ApiTokenRecord, role: &mut AgentRoleRow) {
     role.issued += 1;
-    record.role_id = Some(role.id.clone());
-    record.role_name = Some(role.name.clone());
-    record.label = Some(format!("agent-{}", role.issued));
+    record.stamp = RoleStamp {
+        role_id: Some(role.id.clone()),
+        role_name: Some(role.name.clone()),
+        label: Some(format!("agent-{}", role.issued)),
+    };
     record.preset = None;
 }
 
@@ -6957,7 +6962,7 @@ fn txn_join_token_set(txn: &WriteTransaction, token_id: &str, board_id: &str) ->
         && ids.insert(board_id.to_string())
     {
         write_one(txn, API_TOKENS, token_id, &token)?;
-        if let Some(role_id) = token.role_id.as_deref() {
+        if let Some(role_id) = token.stamp.role_id.as_deref() {
             mmap_insert(
                 txn,
                 TOKENS_BY_ROLE_BOARD,
@@ -6982,7 +6987,7 @@ pub(crate) fn txn_prune_token_sets(
             };
             if token.boards.forget(board_id) {
                 write_one(txn, table, &token_id, &token)?;
-                if let Some(role_id) = token.role_id.as_deref() {
+                if let Some(role_id) = token.stamp.role_id.as_deref() {
                     mmap_remove(
                         txn,
                         TOKENS_BY_ROLE_BOARD,
@@ -8099,7 +8104,7 @@ impl Db {
         let tbl = txn.open_table(API_TOKENS)?;
         Ok(row_in::<ApiTokenRecord, _>(&tbl, id)?
             .filter(|token| token.account_id == account.as_str())
-            .and_then(|token| token.role_name))
+            .and_then(|token| token.stamp.role_name))
     }
 
     /// Finds the live token `raw` is through the index of token SHA-256s. A token still under a
@@ -11148,9 +11153,7 @@ impl Db {
             reactions: Vec::new(),
             question: None,
             parent_token: actor.parent_token.cloned(),
-            role_id: actor.role_id.map(str::to_string),
-            role_name: actor.role_name.map(str::to_string),
-            label: actor.label.map(str::to_string),
+            stamp: actor.stamp(),
         };
         let txn = self.db.begin_write()?;
         let owner = task_owner_in(&txn, task_id)?;
@@ -11210,9 +11213,7 @@ impl Db {
             kind: Some(QUESTION_KIND.to_string()),
             reactions: Vec::new(),
             parent_token: actor.parent_token.cloned(),
-            role_id: actor.role_id.map(str::to_string),
-            role_name: actor.role_name.map(str::to_string),
-            label: actor.label.map(str::to_string),
+            stamp: actor.stamp(),
             question: Some(question),
         };
         let txn = self.db.begin_write()?;
@@ -11288,9 +11289,7 @@ impl Db {
             reactions: Vec::new(),
             question: None,
             parent_token: actor.parent_token.cloned(),
-            role_id: actor.role_id.map(str::to_string),
-            role_name: actor.role_name.map(str::to_string),
-            label: actor.label.map(str::to_string),
+            stamp: actor.stamp(),
         };
         let txn = self.db.begin_write()?;
         let owner = task_owner_in(&txn, task_id)?;
@@ -12728,9 +12727,7 @@ impl Db {
             uploaded_by: uploaded_by.name.to_string(),
             token_name: uploaded_by.token_name.map(str::to_string),
             parent_token: uploaded_by.parent_token.cloned(),
-            role_id: uploaded_by.role_id.map(str::to_string),
-            role_name: uploaded_by.role_name.map(str::to_string),
-            label: uploaded_by.label.map(str::to_string),
+            stamp: uploaded_by.stamp(),
             created_at: Utc::now().to_rfc3339(),
             sha256,
             url,
@@ -18476,7 +18473,7 @@ mod schema_version_tests {
             let (mut record, _) =
                 new_api_token_record(&account, "suspended", AuthScope::Work, None);
             record.permissions = held.clone();
-            record.role_id = Some(role.clone());
+            record.stamp.role_id = Some(role.clone());
             db.create_api_token(&record).expect("token");
             let txn = db.db.begin_write().expect("write txn");
             move_row_to(&txn, API_TOKENS, &record.id, SUSPENDED_TOKENS, &record.id)
@@ -19466,9 +19463,7 @@ mod schema_version_tests {
                         from: None,
                         to: None,
                         parent_token: None,
-                        role_id: None,
-                        role_name: None,
-                        label: None,
+                        stamp: RoleStamp::default(),
                         paid_by: None,
                         previous_description: None,
                     });
@@ -19906,8 +19901,8 @@ mod schema_fingerprint_tests {
     use redb::{Key, MultimapTableHandle, Value};
     use serde::de::value::{Error as ShapeError, StrDeserializer};
     use serde::de::{
-        DeserializeSeed, Deserializer, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
-        VariantAccess, Visitor,
+        DeserializeSeed, Deserializer, EnumAccess, Expected, IntoDeserializer, MapAccess,
+        SeqAccess, VariantAccess, Visitor,
     };
     use sha2::{Digest, Sha256};
 
@@ -20050,6 +20045,18 @@ mod schema_fingerprint_tests {
         }
 
         fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ShapeError> {
+            let expected = format!("{}", &visitor as &dyn Expected);
+            if let Some(mut keys) = flat_keys(&expected) {
+                keys.sort_unstable();
+                self.push("{");
+                let value = visitor.visit_map(Fields {
+                    shape: self,
+                    fields: keys,
+                    next: 0,
+                })?;
+                self.push("}");
+                return Ok(value);
+            }
             self.push("map<");
             let value = visitor.visit_map(OneEntry {
                 shape: self,
@@ -20231,6 +20238,52 @@ mod schema_fingerprint_tests {
         }
     }
 
+    /// The serde keys of a stored struct that flattens a [`RoleStamp`], which serde reads through
+    /// `deserialize_map` and so hides its field list from [`Shape`]. Each entry destructures its
+    /// struct without a rest pattern, so a new field fails to compile until it is listed here.
+    macro_rules! flat_structs {
+        ($($name:ident { $($field:ident),+ $(,)? })+) => {
+            #[must_use]
+            fn flat_keys(expected: &str) -> Option<Vec<&'static str>> {
+                $(
+                    let _ = |row: $name| {
+                        let $name { $($field: _,)+ stamp: _ } = row;
+                    };
+                    if expected == concat!("struct ", stringify!($name)) {
+                        let mut keys = vec![$(stringify!($field),)+];
+                        keys.extend(["label", "role_id", "role_name"]);
+                        return Some(keys);
+                    }
+                )+
+                None
+            }
+        };
+    }
+
+    flat_structs! {
+        ApiTokenRecord {
+            id, name, prefix, last4, token_hash, salt, scope, permissions, boards, created_at,
+            last_used_at, last_used_network, last_used_agent, expires_at, account_id, parent_id,
+            parent_name, child_lifetime_hours, preset,
+        }
+        BoardEventRow {
+            kind, task_id, column_id, from_column_id, comment_id, name, size, labels_added,
+            labels_removed, actor_kind, token_name, parent_token, at,
+        }
+        TaskAttachment {
+            id, name, mime, size, uploaded_by, token_name, parent_token, created_at, sha256, url,
+            edited_at, versions,
+        }
+        TaskComment {
+            id, author, body, created_at, actor_kind, token_name, token_id, kind, edited_at,
+            parent_token, reactions, question,
+        }
+        TaskEvent {
+            id, kind, detail, actor, created_at, column_id, token_name, from, to, parent_token,
+            paid_by, previous_description,
+        }
+    }
+
     fn shape<T: DeserializeOwned>(type_name: &str) -> String {
         let out = RefCell::new(String::new());
         if let Err(err) = T::deserialize(Shape(&out)) {
@@ -20314,6 +20367,7 @@ mod schema_fingerprint_tests {
             shape::<RateLimits>("RateLimits"),
             shape::<RecoveryCodeRow>("RecoveryCodeRow"),
             shape::<ReportBookmark>("ReportBookmark"),
+            shape::<RoleStamp>("RoleStamp"),
             shape::<RepeatKind>("RepeatKind"),
             shape::<RepeatSchedule>("RepeatSchedule"),
             shape::<RepeatWeekday>("RepeatWeekday"),
@@ -21891,7 +21945,7 @@ mod device_tests {
         };
         let labels: Vec<_> = records
             .iter()
-            .map(|record| record.label.as_deref())
+            .map(|record| record.stamp.label.as_deref())
             .collect();
         assert_eq!(labels, [Some("agent-1"), None, Some("agent-2")]);
         assert_eq!(role_issued(&db, &role), 2);

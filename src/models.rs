@@ -3382,6 +3382,20 @@ pub enum ActorKind {
     System,
 }
 
+/// The agent role a token was issued as, recorded with what the token wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RoleStamp {
+    /// Id of the agent role the token was issued as, or null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+    /// The role's name when the token was issued, or null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_name: Option<String>,
+    /// The `agent-N` label of the token's issue, or null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// One comment on a task (KanbanFlow parity).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct TaskComment {
@@ -3410,15 +3424,9 @@ pub struct TaskComment {
     /// The lead token that issued the child token that wrote it, or null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_token: Option<ParentToken>,
-    /// Id of the agent role the token was issued as, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-    /// The role's name when the token was issued, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// The role the token was issued as.
+    #[serde(flatten)]
+    pub stamp: RoleStamp,
     /// The reactions the comment holds, one entry per account and emoji, oldest first.
     #[serde(default)]
     pub reactions: Vec<CommentReaction>,
@@ -3532,15 +3540,9 @@ pub struct TaskAttachment {
     /// The lead token that issued the child token that uploaded it, or null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_token: Option<ParentToken>,
-    /// Id of the agent role the token was issued as, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-    /// The role's name when the token was issued, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// The role the token was issued as.
+    #[serde(flatten)]
+    pub stamp: RoleStamp,
     /// RFC3339.
     pub created_at: String,
     /// Hex SHA-256 of the file's bytes, which an upload since duplicate detection records and an
@@ -3676,6 +3678,18 @@ pub struct Actor<'a> {
     pub label: Option<&'a str>,
 }
 
+impl Actor<'_> {
+    /// Returns the role stamp of the token behind the change, empty for any other actor.
+    #[must_use]
+    pub fn stamp(&self) -> RoleStamp {
+        RoleStamp {
+            role_id: self.role_id.map(str::to_string),
+            role_name: self.role_name.map(str::to_string),
+            label: self.label.map(str::to_string),
+        }
+    }
+}
+
 impl Actor<'static> {
     /// The server acting on its own.
     pub const SYSTEM: Self = Self {
@@ -3714,10 +3728,13 @@ pub fn attribution(
     actor: &str,
     token_name: Option<&str>,
     parent: Option<&ParentToken>,
-    role_name: Option<&str>,
-    label: Option<&str>,
+    stamp: &RoleStamp,
 ) -> String {
-    match (role_name, label, token_name) {
+    match (
+        stamp.role_name.as_deref(),
+        stamp.label.as_deref(),
+        token_name,
+    ) {
         (Some(role), Some(label), _) => format!("{role} ({label})"),
         (Some(role), None, _) => role.to_string(),
         (None, _, Some(name)) => format!("{actor} ({})", delegation_label(name, parent)),
@@ -3974,15 +3991,9 @@ pub struct TaskEvent {
     /// and for older events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_token: Option<ParentToken>,
-    /// Id of the agent role the token was issued as, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-    /// The role's name when the token was issued, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// The role the token was issued as.
+    #[serde(flatten)]
+    pub stamp: RoleStamp,
     /// Id of the account whose stored-bytes quota this event's bytes count against. Null for the
     /// board owner and for older events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4077,15 +4088,9 @@ pub struct BoardEventRow {
     /// The lead token that issued the child token that made the change, or null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_token: Option<ParentToken>,
-    /// Id of the agent role the token was issued as, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-    /// The role's name when the token was issued, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, or null.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// The role the token was issued as.
+    #[serde(flatten)]
+    pub stamp: RoleStamp,
     /// RFC3339.
     pub at: String,
 }
@@ -4114,9 +4119,7 @@ impl BoardEventRow {
             actor_kind,
             token_name,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             at: at.to_string(),
         }
     }
@@ -6281,15 +6284,9 @@ pub struct ApiTokenRecord {
     /// The most hours a child of this token may live, set by the owner in the browser.
     #[serde(default = "default_child_token_hours")]
     pub child_lifetime_hours: i64,
-    /// The id of the agent role the token was issued as, absent for a token issued as none.
-    #[serde(default)]
-    pub role_id: Option<String>,
-    /// The name the role held when the token was issued, which a rename leaves as it was.
-    #[serde(default)]
-    pub role_name: Option<String>,
-    /// The `agent-N` label of the issue, N from the role's counter and never reused.
-    #[serde(default)]
-    pub label: Option<String>,
+    /// The role the token was issued as, empty for a token issued as none.
+    #[serde(flatten)]
+    pub stamp: RoleStamp,
     /// The name of the preset the token was minted from, absent for a token minted from custom
     /// permissions or as a role.
     #[serde(default)]
@@ -7161,5 +7158,133 @@ mod subtask_row_tests {
         assert_eq!(subtask.name, "Step");
         assert!(subtask.done);
         assert_eq!(subtask.member_ids, ["m1"]);
+    }
+}
+
+#[cfg(test)]
+mod role_stamp_tests {
+    use super::*;
+
+    #[must_use]
+    fn comment_json() -> Value {
+        serde_json::json!({
+            "id": "c1",
+            "author": "alice",
+            "body": "done",
+            "created_at": "2026-12-01T00:00:00Z",
+        })
+    }
+
+    #[must_use]
+    fn stamped() -> RoleStamp {
+        RoleStamp {
+            role_id: Some("r1".to_string()),
+            role_name: Some("planner".to_string()),
+            label: Some("agent-1".to_string()),
+        }
+    }
+
+    #[test]
+    fn role_stamp_should_flatten_into_task_comment_json() {
+        let mut json = comment_json();
+        json["role_id"] = "r1".into();
+        json["role_name"] = "planner".into();
+        json["label"] = "agent-1".into();
+        let comment: TaskComment = serde_json::from_value(json).expect("comment");
+        assert_eq!(comment.stamp, stamped());
+
+        let written = serde_json::to_value(&comment).expect("json");
+        assert_eq!(written["role_id"], "r1");
+        assert_eq!(written["role_name"], "planner");
+        assert_eq!(written["label"], "agent-1");
+        assert!(written.get("stamp").is_none());
+    }
+
+    #[test]
+    fn role_stamp_should_flatten_into_every_other_stored_struct() {
+        let rows = [
+            serde_json::json!({
+                "id": "a1", "name": "f.txt", "mime": "text/plain", "size": 1,
+                "uploaded_by": "alice", "created_at": "2026-12-01T00:00:00Z",
+            }),
+            serde_json::json!({
+                "id": "e1", "kind": "created", "detail": "Created", "actor": "alice",
+                "created_at": "2026-12-01T00:00:00Z",
+            }),
+            serde_json::json!({
+                "kind": "task_added", "task_id": "t1", "actor_kind": "user",
+                "at": "2026-12-01T00:00:00Z",
+            }),
+        ];
+        for (index, mut row) in rows.into_iter().enumerate() {
+            row["role_id"] = "r1".into();
+            row["role_name"] = "planner".into();
+            row["label"] = "agent-1".into();
+            match index {
+                0 => assert_flat::<TaskAttachment>(&row, |item| &item.stamp),
+                1 => assert_flat::<TaskEvent>(&row, |item| &item.stamp),
+                _ => assert_flat::<BoardEventRow>(&row, |item| &item.stamp),
+            }
+        }
+    }
+
+    fn assert_flat<T>(row: &Value, stamp: fn(&T) -> &RoleStamp)
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let item: T = serde_json::from_value(row.clone()).expect("row");
+        assert_eq!(stamp(&item), &stamped());
+        let written = serde_json::to_value(&item).expect("json");
+        for key in ["role_id", "role_name", "label"] {
+            assert_eq!(written[key], row[key], "{key}");
+        }
+        assert!(written.get("stamp").is_none());
+    }
+
+    #[test]
+    fn role_stamp_should_read_a_comment_without_a_role() {
+        // Read a comment stored with no role keys
+        let comment: TaskComment = serde_json::from_value(comment_json()).expect("comment");
+        assert_eq!(comment.stamp, RoleStamp::default());
+
+        // Write it back without role keys
+        let written = serde_json::to_value(&comment).expect("json");
+        for key in ["role_id", "role_name", "label"] {
+            assert!(written.get(key).is_none(), "{key}");
+        }
+
+        // Read a comment whose role keys are null
+        let mut nulls = comment_json();
+        for key in ["role_id", "role_name", "label"] {
+            nulls[key] = Value::Null;
+        }
+        let comment: TaskComment = serde_json::from_value(nulls).expect("comment");
+        assert_eq!(comment.stamp, RoleStamp::default());
+    }
+
+    #[test]
+    fn attribution_should_format_from_a_role_stamp() {
+        let parent = ParentToken {
+            id: "p".to_string(),
+            name: "lead".to_string(),
+        };
+        let none = RoleStamp::default();
+        let no_label = RoleStamp {
+            label: None,
+            ..stamped()
+        };
+        assert_eq!(
+            attribution("alice", Some("tok"), None, &stamped()),
+            "planner (agent-1)"
+        );
+        assert_eq!(
+            attribution("alice", Some("tok"), None, &no_label),
+            "planner"
+        );
+        assert_eq!(
+            attribution("api-token", Some("tok"), Some(&parent), &none),
+            "api-token (tok <- lead)"
+        );
+        assert_eq!(attribution("alice", None, None, &none), "alice");
     }
 }

@@ -327,6 +327,7 @@ fn put_boxes(clean: &str, token: &str, boxes: Boxes) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::RoleStamp;
 
     #[test]
     fn render_should_strip_script_handlers_and_javascript_links() {
@@ -579,9 +580,7 @@ mod tests {
             uploaded_by: String::new(),
             token_name: None,
             parent_token: None,
-            role_id: None,
-            role_name: None,
-            label: None,
+            stamp: RoleStamp::default(),
             created_at: String::new(),
             sha256: None,
             url: None,
