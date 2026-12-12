@@ -13330,7 +13330,6 @@ async fn the_board_page_should_hold_the_calendar_dialog_with_its_top_bar() {
         "calendar-next",
         "calendar-today",
         "calendar-filter-panel",
-        "calendar-user-filter",
         "calendar-swimlane-filter",
         "calendar-boards-toggle",
         "calendar-boards-list",
@@ -13349,7 +13348,8 @@ async fn the_board_page_should_hold_the_calendar_dialog_with_its_top_bar() {
     ] {
         assert!(dialog.contains(&format!("id=\"{id}\"")), "{id}");
     }
-    assert!(dialog.contains("<option value=\"__unassigned__\">Unassigned</option>"));
+    assert!(!dialog.contains("id=\"calendar-user-filter\""));
+    assert!(!dialog.contains("__unassigned__"));
     assert!(!dialog.contains("id=\"calendar-export\" class=\"cal-tool\" disabled"));
     assert!(!dialog.contains("aria-label=\"Calendar settings\" disabled"));
     assert!(dialog.contains("id=\"calendar-close\" class=\"cal-icon\" data-close-dialog"));
@@ -13405,13 +13405,13 @@ async fn the_board_page_should_hold_the_print_board_dialog_with_its_filters() {
         "print-board-now",
         "print-board-columns",
         "print-board-props",
-        "print-board-user",
         "print-board-color",
         "print-board-label",
         "print-board-period",
     ] {
         assert!(dialog.contains(&format!("id=\"{id}\"")), "{id}");
     }
+    assert!(!dialog.contains("id=\"print-board-user\""));
 }
 
 #[tokio::test]

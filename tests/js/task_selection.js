@@ -20,36 +20,17 @@ function api(path, method, data) {
 const withWip = (send) => send(false);
 const withForce = (body) => body;
 function showConfirmDialog(title, message, ok, onConfirm) { confirms.push([title, message, onConfirm]); }
-var memberIdsOf = {};
-var searchBox = { value: 'x', focus: function () {} };
-var membersList = { innerHTML: '' };
-var membersDialog = {
-  hidden: true,
-  classList: { toggle: function () {} },
-  querySelector: function () { return { style: {}, offsetWidth: 260, offsetHeight: 200 }; },
-};
 var refreshed = [];
-var rendered = [];
 const refreshBoardCard = (id) => { refreshed.push(id); };
-var membersBulkIds = null;
-var membersDialogTaskId = 'old';
-var membersRoster = [];
-var membersAssigned = [];
-function initMembersDialog() {}
-function renderMembersList(filter) { rendered.push(filter); }
-function fetchJson() { return Promise.resolve([{ id: 'u1', username: 'me' }]); }
 var document = {
   querySelectorAll: function (sel) { return sel === '.task-card' ? cards.map(function (c) { return c.el; }) : []; },
   querySelector: function (sel) {
     var m = /data-task-id="([^"]*)"/.exec(sel);
     if (!m) return blocked;
     var hit = cards.filter(function (c) { return c.id === m[1]; })[0];
-    if (hit) hit.el.dataset.memberIds = memberIdsOf[m[1]] || '';
     return hit ? hit.el : null;
   },
-  getElementById: function (id) {
-    return id === 'members-search' ? searchBox : id === 'members-list' ? membersList : membersDialog;
-  },
+  getElementById: () => null,
   addEventListener: function () {},
 };
 let stored = {};
@@ -201,36 +182,7 @@ pending.push(bulkColor(['a1', 'b1'], 'c-red').then(function () {
 }));
 
 pending.push(flush().then(function () {
-  requests.length = 0; refreshed.length = 0;
-  return bulkUnassign(['a2', 'a3']);
-}).then(function () {
-  check('unassign all posts one request', requests, [['POST', '/api/boards/b1/tasks/bulk',
-    { task_ids: ['a2', 'a3'], action: 'unassign_members' }]]);
-  check('unassign all refreshes the cards', refreshed, ['a2', 'a3']);
-  memberIdsOf = { a1: 'u1,u2', b1: 'u1' };
-  check('the dialog starts with the members every task has', commonMembers(['a1', 'b1']), ['u1']);
-  check('no common members when one task has none', commonMembers(['a1', 'a2']), []);
-  openBulkMembersDialog(['a1', 'b1']);
-  check('the dialog opens in bulk mode', [membersBulkIds, membersDialogTaskId, membersAssigned, membersDialog.hidden],
-    [['a1', 'b1'], null, ['u1'], false]);
-  return flush();
-}).then(function () {
-  check('the dialog lists the roster', membersRoster, [{ id: 'u1', username: 'me' }]);
-  requests.length = 0; refreshed.length = 0;
-  toggleBulkMember('u1');
-  return flush();
-}).then(function () {
-  check('a member every task has is removed from all', requests[0][2],
-    { task_ids: ['a1', 'b1'], action: 'members', add_member_ids: [], remove_member_ids: ['u1'] });
-  check('the dialog follows the removal', membersAssigned, []);
-  requests.length = 0;
-  toggleBulkMember('u1');
-  return flush();
-}).then(function () {
-  check('a member not on every task is added to all', requests[0][2],
-    { task_ids: ['a1', 'b1'], action: 'members', add_member_ids: ['u1'], remove_member_ids: [] });
-  check('the dialog follows the addition', membersAssigned, ['u1']);
-  check('the cards refresh after a member change', refreshed.slice(-2), ['a1', 'b1']);
+  check('no bulk helper assigns members', [typeof bulkUnassign, typeof openBulkMembersDialog, typeof toggleBulkMember], ['undefined', 'undefined', 'undefined']);
 }));
 
 Promise.all(pending).then(function () {

@@ -21,7 +21,7 @@ const epicSelect = () => ({
 const card = (id, kind, parent) => {
   const tag = parent ? { dataset: { epicId: parent } } : null;
   return {
-    dataset: { taskId: id, kind, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+    dataset: { taskId: id, kind, labels: '[]', filterFields: '{}', dueAt: '' },
     style: {},
     classList: { toggle: () => {} },
     querySelector: (sel) => (sel === '.card-epic-tag' ? tag : null),

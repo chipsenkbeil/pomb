@@ -23,7 +23,7 @@ use super::{ApiDoc, ROUTE_ACCESS, RouteClass, router};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
 use crate::models::{
-    AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskRow, UserRow, WeekStart,
+    AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskRow, WeekStart,
 };
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -91,16 +91,6 @@ fn rows_of(fixture: &Value) -> ReportRows {
             .expect("color")
         })
         .collect();
-    let users = list("users")
-        .iter()
-        .map(|user| {
-            serde_json::from_value::<UserRow>(json!({
-                "id": user["id"], "username": user["username"], "role": "member",
-                "status": "active", "created_at": 0,
-            }))
-            .expect("user")
-        })
-        .collect();
     let tasks = list("tasks")
         .iter()
         .map(|task| {
@@ -117,7 +107,6 @@ fn rows_of(fixture: &Value) -> ReportRows {
     ReportRows {
         columns,
         colors,
-        users,
         tasks,
         swimlanes: Vec::new(),
     }
@@ -151,12 +140,12 @@ fn replay(report: &str) -> usize {
 
 #[test]
 fn task_count_report_should_match_the_js_golden() {
-    assert_eq!(replay("task-count"), 31);
+    assert_eq!(replay("task-count"), 24);
 }
 
 #[test]
 fn time_estimate_report_should_match_the_js_golden() {
-    assert_eq!(replay("time-estimate"), 18);
+    assert_eq!(replay("time-estimate"), 13);
 }
 
 fn params(value: Value) -> Result<ReportQuery, String> {
@@ -181,10 +170,11 @@ fn report_query_should_refuse_an_unknown_report_name() {
 #[test]
 fn report_query_should_refuse_a_bad_group_or_period() {
     let error = params(json!({"group": "size"})).expect_err("group");
-    assert_eq!(error, "group must be total, color, label, user or swimlane");
+    assert_eq!(error, "group must be total, color, label or swimlane");
     for bad in [
         json!({"group": "size"}),
         json!({"group": "responsible"}),
+        json!({"group": "user"}),
         json!({"period": "soon"}),
         json!({"period": "0"}),
         json!({"period": "custom"}),
@@ -201,7 +191,6 @@ fn task_count_should_group_by_swimlane_with_empty_lanes_as_zero_rows() {
     let mut rows = rows_of(&json!({
         "columns": [{"id": "todo", "name": "To do"}, {"id": "done", "name": "Done"}],
         "colors": [],
-        "users": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "swimlane_id": "old", "color_id": null,
              "labels": [], "member_ids": [], "estimate_hours": null,
@@ -287,7 +276,8 @@ async fn swimlane_filter_should_be_covered_by_route_access_and_doc_tests() {
     fx.db.create_api_token(&record).expect("token");
     let (status, docs) = get(&fx, &format!("Bearer {raw}"), "/docs/api.md").await;
     assert_eq!(status, StatusCode::OK, "{docs}");
-    assert!(docs.contains("`user` or `swimlane`"), "{docs}");
+    assert!(docs.contains("`label` or `swimlane`"), "{docs}");
+    assert!(!docs.contains("`user` or `swimlane`"), "{docs}");
 }
 
 #[test]
@@ -295,7 +285,6 @@ fn report_build_should_keep_an_inherited_property_name_as_a_label() {
     let mut rows = rows_of(&json!({
         "columns": [{"id": "todo", "name": "To do"}],
         "colors": [],
-        "users": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "color_id": null, "labels": ["constructor"],
              "member_ids": [], "estimate_hours": null,
@@ -313,6 +302,47 @@ fn report_build_should_keep_an_inherited_property_name_as_a_label() {
     let empty = serde_json::to_value(build(ReportName::TaskCount, &rows, &query)).expect("json");
     assert_eq!(empty["rows"], json!([]));
     assert_eq!(empty["matched"], 0);
+}
+
+#[test]
+fn task_count_and_time_estimate_should_keep_the_tasks_of_one_member() {
+    // Put one task on each member and one on none
+    let rows = rows_of(&json!({
+        "columns": [{"id": "todo", "name": "To do"}],
+        "colors": [],
+        "tasks": [
+            {"id": "a", "column_id": "todo", "color_id": null, "labels": [],
+             "member_ids": ["u1"], "estimate_hours": 2.0, "completed_at": null},
+            {"id": "b", "column_id": "todo", "color_id": null, "labels": ["x"],
+             "member_ids": ["u2"], "estimate_hours": 3.0, "completed_at": null},
+            {"id": "c", "column_id": "todo", "color_id": null, "labels": ["x"],
+             "member_ids": [], "estimate_hours": 4.0, "completed_at": null},
+        ],
+    }));
+
+    // Read the first row and the matched count of a report under one filter
+    let seen = |report: ReportName, filter: Value| {
+        let mut query = json!({"tz": "America/Chicago"});
+        for (key, value) in filter.as_object().expect("filter") {
+            query[key] = value.clone();
+        }
+        let wire = serde_json::to_value(build(report, &rows, &params(query).expect("query")))
+            .expect("json");
+        (wire["rows"][0]["sums"].clone(), wire["matched"].clone())
+    };
+    let counted = |filter: Value| seen(ReportName::TaskCount, filter);
+    let hours = |filter: Value| seen(ReportName::TimeEstimate, filter);
+
+    // Keep only the tasks of the chosen member
+    assert_eq!(counted(json!({})), (json!([3.0]), json!(3)));
+    assert_eq!(counted(json!({"user": "u2"})), (json!([1.0]), json!(1)));
+    assert_eq!(counted(json!({"user": "none"})), (json!([1.0]), json!(1)));
+    assert_eq!(
+        counted(json!({"user": "u1", "label": "x"})),
+        (json!([0.0]), json!(0))
+    );
+    assert_eq!(hours(json!({"user": "u1"})), (json!([2.0]), json!(1)));
+    assert_eq!(hours(json!({"user": "none"})), (json!([4.0]), json!(1)));
 }
 
 #[test]
@@ -767,7 +797,6 @@ fn task_rows(tasks: &[Value]) -> ReportRows {
     ReportRows {
         columns: Vec::new(),
         colors: Vec::new(),
-        users: Vec::new(),
         tasks: tasks.iter().map(history_task).collect(),
         swimlanes: Vec::new(),
     }
@@ -1429,7 +1458,6 @@ fn time_rows(golden: &TimeGolden) -> ReportRows {
     ReportRows {
         columns,
         colors: Vec::new(),
-        users: Vec::new(),
         tasks: golden.tasks.iter().map(history_task).collect(),
         swimlanes: Vec::new(),
     }
@@ -1643,22 +1671,11 @@ fn flow_rows() -> ReportRows {
         })
         .collect();
 
-    // Read the users and the tasks with their history
-    let users = list("users")
-        .iter()
-        .map(|user| {
-            serde_json::from_value::<UserRow>(json!({
-                "id": user["id"], "username": user["username"], "role": "member",
-                "status": "active", "created_at": 0,
-            }))
-            .expect("user")
-        })
-        .collect();
+    // Read the tasks with their history
     let tasks = list("tasks").iter().map(history_task).collect();
     ReportRows {
         columns,
         colors,
-        users,
         tasks,
         swimlanes: Vec::new(),
     }
@@ -2582,7 +2599,6 @@ fn due_date_report_should_match_the_js_golden() {
         let rows = ReportRows {
             columns: Vec::new(),
             colors: Vec::new(),
-            users: Vec::new(),
             tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
             swimlanes: Vec::new(),
         };
@@ -3038,7 +3054,6 @@ fn timeline_report_should_match_the_js_golden() {
         let rows = ReportRows {
             columns: columns.clone(),
             colors: Vec::new(),
-            users: Vec::new(),
             tasks: golden_tasks(&golden.tasks[case.tasks.0..case.tasks.1]),
             swimlanes: Vec::new(),
         };

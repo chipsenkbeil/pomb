@@ -51,7 +51,7 @@ function load() {
   const card = (i) => {
     const el = {
       isCard: true,
-      dataset: { taskId: String(i), colorValue: i % 2 === 0 ? 'red' : 'blue', labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+      dataset: { taskId: String(i), colorValue: i % 2 === 0 ? 'red' : 'blue', labels: '[]', filterFields: '{}', dueAt: '' },
       style: new Proxy({}, {
         set: (target, key, value) => {
           target[key] = value;

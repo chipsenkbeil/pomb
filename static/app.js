@@ -686,23 +686,6 @@
     });
   }
 
-  function bulkUnassign(ids) {
-    return postBulk({ task_ids: ids, action: 'unassign_members' }).then(function (res) {
-      if (!res.ok) { toast('Could not update members.'); return; }
-      refreshBulkCards(ids);
-    });
-  }
-
-  function commonMembers(ids) {
-    var lists = ids.map(function (id) {
-      var card = document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
-      return card && card.dataset.memberIds ? card.dataset.memberIds.split(',') : [];
-    });
-    return lists.length ? lists[0].filter(function (member) {
-      return lists.every(function (list) { return list.indexOf(member) !== -1; });
-    }) : [];
-  }
-
   function anchorPopover(overlay, anchor) {
     var dlg = overlay.querySelector('.dlg');
     overlay.classList.toggle('dlg-overlay--popover', !!anchor);
@@ -716,48 +699,6 @@
     var top = r.bottom + 4 + h <= window.innerHeight - 8 ? r.bottom + 4 : r.top - h - 4;
     dlg.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
     dlg.style.top = Math.max(8, Math.min(top, window.innerHeight - h - 8)) + 'px';
-  }
-
-  function taskAnchor(taskId, modalSelector) {
-    if (!taskId) return null;
-    if (modalSelector && modalTaskId() === taskId) return document.querySelector(modalSelector);
-    return document.querySelector('.task-card[data-task-id="' + cssEscape(taskId) + '"]');
-  }
-
-  function openBulkMembersDialog(ids) {
-    initMembersDialog();
-    membersBulkIds = ids;
-    membersDialogTaskId = null;
-    membersRoster = [];
-    membersAssigned = commonMembers(ids);
-    var search = document.getElementById('members-search');
-    search.value = '';
-    document.getElementById('members-list').innerHTML = '<div class="member-row">Loading…</div>';
-    anchorPopover(document.getElementById('members-dialog'), taskAnchor(ids[0], ''));
-    search.focus();
-    fetchJson('/api/members').catch(function () { return []; }).then(function (roster) {
-      if (membersBulkIds !== ids) return;
-      membersRoster = roster || [];
-      renderMembersList('');
-    });
-  }
-
-  function toggleBulkMember(memberId) {
-    var ids = membersBulkIds;
-    var everyone = membersAssigned.indexOf(memberId) !== -1;
-    postBulk({
-      task_ids: ids,
-      action: 'members',
-      add_member_ids: everyone ? [] : [memberId],
-      remove_member_ids: everyone ? [memberId] : [],
-    }).then(function (res) {
-      if (!res.ok) { toast('Could not update members.'); return; }
-      membersAssigned = everyone
-        ? membersAssigned.filter(function (member) { return member !== memberId; })
-        : membersAssigned.concat([memberId]);
-      renderMembersList(document.getElementById('members-search').value);
-      refreshBulkCards(ids);
-    });
   }
 
   function typingTarget(el) {
@@ -961,73 +902,6 @@
     var selectBtn = form.querySelector('.addTaskDialog-colorSelect');
     var menu = form.querySelector('.colorSelectMenu');
     var busy = false;
-    var membersPop = document.getElementById('add-members-pop');
-    var membersBtn = form.querySelector('[data-add-members]');
-    var membersSearch = membersPop.querySelector('.addMembersPop-search');
-    var membersList = membersPop.querySelector('.addMembersPop-list');
-    var roster = null;
-    var picked = [];
-    function defaultMembers() {
-      var wrap = document.querySelector('.board-wrap');
-      var raw = wrap ? wrap.dataset.defaultMembers : '';
-      return raw ? raw.split(',') : [];
-    }
-    function sameMembers(a, b) {
-      return a.length === b.length && a.every(function (id) { return b.indexOf(id) !== -1; });
-    }
-
-    // the Members button opens a popover inside the dialog; the
-    // picked members are assigned once the task exists.
-    function renderMembers() {
-      var q = membersSearch.value.trim().toLowerCase();
-      membersList.innerHTML = '';
-      (roster || []).forEach(function (m) {
-        if (q && m.display_name.toLowerCase().indexOf(q) === -1) return;
-        var row = document.createElement('label');
-        row.className = 'addMembersPop-row';
-        var box = document.createElement('input');
-        box.type = 'checkbox';
-        box.checked = picked.indexOf(m.id) !== -1;
-        box.addEventListener('change', function () {
-          var at = picked.indexOf(m.id);
-          if (box.checked && at === -1) picked.push(m.id);
-          else if (!box.checked && at !== -1) picked.splice(at, 1);
-        });
-        var avatar = document.createElement('span');
-        avatar.className = 'addMembersPop-avatar';
-        paintAvatar(avatar, m);
-        var name = document.createElement('span');
-        name.className = 'addMembersPop-name';
-        name.textContent = m.display_name;
-        row.appendChild(box);
-        row.appendChild(avatar);
-        row.appendChild(name);
-        membersList.appendChild(row);
-      });
-    }
-
-    function closeMembers() {
-      // Hiding the focused search field would drop focus to <body>, where
-      // the dialog no longer sees Escape.
-      if (membersPop.contains(document.activeElement)) nameInput.focus();
-      membersPop.hidden = true;
-      membersBtn.setAttribute('aria-expanded', 'false');
-    }
-
-    function openMembers() {
-      membersPop.hidden = false;
-      membersBtn.setAttribute('aria-expanded', 'true');
-      membersSearch.value = '';
-      if (roster) { renderMembers(); membersSearch.focus(); return; }
-      fetchJson('/api/members').catch(function () { return []; }).then(function (list) {
-        roster = list || [];
-        renderMembers();
-      });
-      membersSearch.focus();
-    }
-
-    membersSearch.addEventListener('input', renderMembers);
-
     var labelsPop = document.getElementById('add-labels-pop');
     var labelsBtn = form.querySelector('[data-add-labels]');
     var labelsInput = labelsPop.querySelector('.addLabelsPop-input');
@@ -1091,7 +965,6 @@
     }
 
     function openLabels() {
-      closeMembers();
       closeMore();
       labelsPop.hidden = false;
       labelsBtn.setAttribute('aria-expanded', 'true');
@@ -1172,7 +1045,6 @@
     }
 
     function openMore() {
-      closeMembers();
       closeLabels();
       moreMenu.hidden = false;
       var r = moreBtn.getBoundingClientRect();
@@ -1318,12 +1190,10 @@
       var spans = colorSpans();
       setColor(spans.filter(function (s) { return s.dataset.default === 'true'; })[0] || spans[0] || null);
       closeMenu();
-      closeMembers();
       closeLabels();
       closeMore();
       closeDesc();
       chosenLabels = [];
-      picked = defaultMembers();
       overlay.hidden = false;
       fitName();
       nameInput.focus();
@@ -1331,7 +1201,6 @@
 
     function close() {
       closeMenu();
-      closeMembers();
       closeLabels();
       closeMore();
       overlay.hidden = true;
@@ -1398,7 +1267,6 @@
         description: descText.value,
         labels: chosenLabels.slice(),
       };
-      if (!sameMembers(picked, defaultMembers())) body.member_ids = picked.slice();
       withWip((force) => fetch('/api/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1422,13 +1290,11 @@
           var card = insertCard(colId, html);
           var taskId = card && card.dataset.taskId;
           if (mode === 'more') {
-            closeMembers();
             closeLabels();
             closeMore();
             closeDesc();
             descText.value = '';
             chosenLabels = [];
-            picked = defaultMembers();
             nameInput.value = '';
             fitName();
             nameInput.focus();
@@ -1461,11 +1327,6 @@
     overlay.addEventListener('click', function (e) {
       if (e.target === overlay) { close(); return; }
       if (e.target.closest('[data-add-close]')) { close(); return; }
-      if (e.target.closest('[data-add-members-close]')) { closeMembers(); membersBtn.focus(); return; }
-      if (e.target.closest('[data-add-members]')) {
-        if (membersPop.hidden) openMembers(); else closeMembers();
-        return;
-      }
       if (e.target.closest('[data-add-labels-close]')) { closeLabels(); labelsBtn.focus(); return; }
       if (e.target.closest('[data-add-labels]')) {
         if (labelsPop.hidden) openLabels(); else closeLabels();
@@ -1514,14 +1375,11 @@
         e.stopPropagation();
         if (!moreMenu.hidden) closeMore();
         else if (!menu.hidden) closeMenu();
-        else if (!membersPop.hidden) closeMembers();
         else if (!labelsPop.hidden) closeLabels();
         else close();
         return;
       }
       if (e.key !== 'Enter') return;
-      // Enter in the Members search only filters the list.
-      if (e.target === membersSearch) { e.preventDefault(); return; }
       if (e.target === labelsInput) { e.preventDefault(); addLabel(labelsInput.value); return; }
       if (e.target === descText && !(e.ctrlKey || e.metaKey || e.shiftKey)) return;
       var ctrl = e.ctrlKey || e.metaKey;
@@ -1950,8 +1808,7 @@
       } else {
         hideCardSubmenu();
         hideFloatingMenus();
-        if (act === CARD_ACT.ASSIGN_MEMBERS) openMembersDialog(task ? task.id : null);
-        else if (act === CARD_ACT.GROUPING_DATE) openGroupingDateDialog(cardMenuCard, cardMenuPoint);
+        if (act === CARD_ACT.GROUPING_DATE) openGroupingDateDialog(cardMenuCard, cardMenuPoint);
         else if (act === CARD_ACT.COPY_HERE) copyCardHere(task);
         else if (act === CARD_ACT.COPY) openCopyDialog(task ? task.id : null);
         else if (act === CARD_ACT.TASK_URL) copyTaskUrl(task ? task.id : null);
@@ -1970,11 +1827,6 @@
       const menu = document.getElementById('bulk-ctx-menu');
       if (!menu.querySelector('[data-bulk-act]')) return;
       bulkCards = selectedCards();
-      var anyMember = bulkCards.some(function (card) { return !!card.dataset.memberIds; });
-      const membersSelector = '[data-bulk-act="' + BULK_ACT.MEMBERS + '"]';
-      const membersMenuSelector = '[data-bulk-act="' + BULK_ACT.MEMBERS_MENU + '"]';
-      menu.querySelector(membersSelector).hidden = anyMember;
-      menu.querySelector(membersMenuSelector).hidden = !anyMember;
       placeMenu(menu, x, y);
     }
 
@@ -2002,18 +1854,12 @@
             sub.appendChild(b);
           });
         });
-      } else if (act === BULK_ACT.MEMBERS_MENU) {
-        openCardSubmenu(btn, function (sub) {
-          sub.appendChild(bulkSubmenuButton('Assign members', BULK_SUB.MEMBERS));
-          sub.appendChild(bulkSubmenuButton('Unassign all members', BULK_SUB.UNASSIGN));
-        });
       } else {
         var ids = bulkIds();
         var anchor = bulkCards[0];
         hideCardSubmenu();
         hideFloatingMenus();
         if (act === BULK_ACT.MOVE) openMoveDialog(null, anchor, ids);
-        else if (act === BULK_ACT.MEMBERS) openBulkMembersDialog(ids);
         else if (act === BULK_ACT.DELETE) deleteSelection();
       }
     });
@@ -2027,8 +1873,6 @@
       hideCardSubmenu();
       hideFloatingMenus();
       if (kind === BULK_SUB.COLOR) bulkColor(ids, colorId);
-      else if (kind === BULK_SUB.MEMBERS) openBulkMembersDialog(ids);
-      else if (kind === BULK_SUB.UNASSIGN) bulkUnassign(ids);
     });
 
     function openGroupingDateDialog(card, point) {
@@ -6187,8 +6031,6 @@
     } else if (act === 'add-description') {
       if (showModalTab('description')) return;
       openDescriptionEditor();
-    } else if (act === 'add-member') {
-      openMembersDialog(id);
     } else if (act === 'add-label') {
       // was openLabelsDialog() (undefined) — the dialog object is LabelsDialog.
       LabelsDialog.open(source);
@@ -6859,11 +6701,7 @@
         '<ellipse cx="3" cy="8" rx="2.0" ry="2.25" fill="currentColor"/>' +
         '<ellipse cx="3" cy="13.5" rx="2.0" ry="2.25" fill="currentColor"/></svg>';
       div.appendChild(check);
-      var members = document.createElement('span');
-      members.className = 'tm-subtask-members';
-      div.dataset.memberIds = '';
       div.appendChild(name);
-      div.appendChild(members);
       div.appendChild(handle);
       return div;
     }
@@ -7114,113 +6952,6 @@
       });
     }
 
-    var memberRoster = null;
-    function loadMemberRoster() {
-      if (memberRoster) return Promise.resolve(memberRoster);
-      return fetchJson('/api/members').then(function (members) {
-        memberRoster = members || [];
-        return memberRoster;
-      });
-    }
-
-    function rowMemberIds(row) {
-      return (row.dataset.memberIds || '').split(',').filter(Boolean);
-    }
-
-    function setRowMembers(row, ids) {
-      row.dataset.memberIds = ids.join(',');
-      var holder = row.querySelector('.tm-subtask-members');
-      if (!holder) {
-        holder = document.createElement('span');
-        holder.className = 'tm-subtask-members';
-        row.insertBefore(holder, row.querySelector('.tm-subtask-handle'));
-      }
-      holder.textContent = '';
-      (memberRoster || []).forEach(function (member) {
-        if (ids.indexOf(member.id) === -1) return;
-        var chip = document.createElement('span');
-        chip.className = 'tm-member-disc tm-subtask-member';
-        chip.title = member.display_name;
-        paintAvatar(chip, member);
-        holder.appendChild(chip);
-      });
-    }
-
-    function memberPicker(body, selected, onPick) {
-      var search = document.createElement('input');
-      search.type = 'text';
-      search.placeholder = 'Search...';
-      search.autocomplete = 'off';
-      search.setAttribute('aria-label', 'Search members');
-      var list = document.createElement('div');
-      list.className = 'members-list';
-      list.setAttribute('role', 'listbox');
-      list.setAttribute('aria-label', 'Members');
-      body.appendChild(search);
-      body.appendChild(list);
-      function render() {
-        var query = search.value.trim().toLowerCase();
-        var shown = 0;
-        list.textContent = '';
-        (memberRoster || []).forEach(function (member) {
-          if (query && member.display_name.toLowerCase().indexOf(query) === -1) return;
-          shown++;
-          var on = selected.indexOf(member.id) !== -1;
-          var item = document.createElement('button');
-          item.type = 'button';
-          item.className = 'member-row';
-          item.setAttribute('role', 'option');
-          item.setAttribute('aria-selected', on ? 'true' : 'false');
-          var name = document.createElement('span');
-          name.className = 'member-name';
-          name.textContent = member.display_name;
-          item.appendChild(name);
-          if (on) {
-            var check = document.createElement('span');
-            check.className = 'member-check';
-            check.setAttribute('aria-hidden', 'true');
-            check.innerHTML = '&#10003;';
-            item.appendChild(check);
-          }
-          item.addEventListener('click', function () { onPick(member.id); });
-          list.appendChild(item);
-        });
-        if (!shown) {
-          var empty = document.createElement('div');
-          empty.className = 'member-row';
-          empty.textContent = memberRoster && memberRoster.length ? 'No members match.' : 'No members.';
-          list.appendChild(empty);
-        }
-      }
-      search.addEventListener('input', render);
-      loadMemberRoster().then(render, function () { toast('Could not load the members.'); });
-      return { search: search, render: render };
-    }
-
-    function assignSubtask(row) {
-      var selected = rowMemberIds(row);
-      var dialog = openSubtaskDialog('Assign', 'Assign subtask');
-      dialog.cancel.textContent = 'Done';
-      var picker = memberPicker(dialog.body, selected, function (id) {
-        var next = selected.slice();
-        var at = next.indexOf(id);
-        if (at === -1) next.push(id);
-        else next.splice(at, 1);
-        api('/api/tasks/' + encodeURIComponent(taskId) + '/subtasks/' +
-            encodeURIComponent(row.dataset.subtaskId), 'PATCH', { member_ids: next })
-          .then(function (res) {
-            if (!res.ok) { toast('Could not assign the subtask.'); return; }
-            selected.length = 0;
-            next.forEach(function (kept) { selected.push(kept); });
-            setRowMembers(row, selected);
-            picker.render();
-            modalDirty = true;
-          })
-          .catch(function () { toast('Could not assign the subtask.'); });
-      });
-      picker.search.focus();
-    }
-
     function dialogSelect(dialog, caption, options, value) {
       var field = document.createElement('label');
       field.className = 'dlg-field';
@@ -7248,7 +6979,6 @@
         fetchJson('/api/boards/' + board + '/colors'),
         fetchJson('/api/boards/' + board + '/columns'),
         fetchJson('/api/tasks/' + encodeURIComponent(taskId)),
-        loadMemberRoster(),
       ]).then(function (loaded) {
         var colors = (loaded[0].colors || loaded[0]).filter(function (c) { return c.enabled; });
         var dialog = openSubtaskDialog('Convert to task', 'Convert subtask to task');
@@ -7256,19 +6986,6 @@
           return [c.id, c.label || c.standard_name];
         }));
         var color = dialogSelect(dialog, 'Color', colorOptions, '');
-        var chosen = [];
-        var members = document.createElement('div');
-        members.className = 'dlg-field';
-        var membersCaption = document.createElement('span');
-        membersCaption.textContent = 'Members';
-        members.appendChild(membersCaption);
-        dialog.body.appendChild(members);
-        var picker = memberPicker(members, chosen, function (id) {
-          var at = chosen.indexOf(id);
-          if (at === -1) chosen.push(id);
-          else chosen.splice(at, 1);
-          picker.render();
-        });
         var labelField = document.createElement('label');
         labelField.className = 'dlg-field';
         var labelCaption = document.createElement('span');
@@ -7298,7 +7015,6 @@
           convert.disabled = true;
           var body = {
             color_id: color.value || null,
-            member_ids: chosen,
             labels: labelInput.value.split(',').map(function (l) { return l.trim(); }).filter(Boolean),
             column_id: column.value,
             relation: relation.value,
@@ -7368,7 +7084,7 @@
           DueDateDialog.open(row.querySelector('.tm-subtask-handle'), row.dataset.subtaskId);
         });
         subtaskMenu.appendChild(dueItem);
-        [['Assign', assignSubtask], ['Convert to task', convertSubtask]].forEach(function (entry) {
+        [['Convert to task', convertSubtask]].forEach(function (entry) {
           var action = document.createElement('button');
           action.type = 'button';
           action.textContent = entry[0];
@@ -7543,138 +7259,6 @@
       });
       edit.addEventListener('blur', function () { finish(true); });
     }
-  }
-
-  // ---------- Members dialog ----------
-  //
-  // Shared by the task-modal Add menu and the card context menu. Shows the
-  // board roster with a Search... filter; clicking a row toggles that
-  // member's assignment on the task (persisted via PATCH /api/tasks/:id).
-  // The gear navigates to Settings, matching the header gear convention.
-
-  var membersDialogTaskId = null;
-  var membersBulkIds = null;
-  var membersRoster = [];
-  var membersAssigned = [];
-
-  function refreshAfterMemberChange(taskId) {
-    renderMembersList(document.getElementById('members-search').value);
-    // A card on the board re-renders so its avatars and its
-    // place under an active filter follow the new members.
-    refreshBoardCard(taskId);
-    // Refresh the modal body row when the dialog was opened for the
-    // modal's task.
-    if (modalTaskId() && modalTaskId() === taskId) {
-      modalDirty = true;
-      openModal(taskId);
-      // Keep the dialog on top after the modal re-renders.
-      document.getElementById('members-dialog').hidden = false;
-      document.getElementById('members-search').focus();
-    }
-  }
-
-  function initMembersDialog() {
-    var dlg = document.getElementById('members-dialog');
-    if (!dlg || dlg._wired) return;
-    dlg._wired = true;
-    document.getElementById('members-search').addEventListener('input', function (e) {
-      renderMembersList(e.target.value);
-    });
-    document.getElementById('members-list').addEventListener('click', function (e) {
-      var row = e.target.closest('.member-row[data-member-id]');
-      if (row) toggleMemberAssignment(row.dataset.memberId);
-    });
-    document.getElementById('members-gear').addEventListener('click', function () {
-      window.location.href = '/settings';
-    });
-  }
-
-  function openMembersDialog(taskId) {
-    let anchor = taskAnchor(taskId, '#modal-members-row .tm-member-add');
-    if (anchor && anchor.closest('[hidden]')) {
-      anchor = document.querySelector('#modal-root [data-tm-menu="tm-add-menu"]');
-    }
-    initMembersDialog();
-    membersBulkIds = null;
-    membersDialogTaskId = taskId || null;
-    membersRoster = [];
-    membersAssigned = [];
-    var search = document.getElementById('members-search');
-    var list = document.getElementById('members-list');
-    search.value = '';
-    list.innerHTML = '<div class="member-row">Loading…</div>';
-    anchorPopover(document.getElementById('members-dialog'), anchor);
-    search.focus();
-    var rosterP = fetchJson('/api/members').catch(function () { return []; });
-    var taskP = membersDialogTaskId
-      ? fetchJson('/api/tasks/' + encodeURIComponent(membersDialogTaskId))
-          .catch(function () { return null; })
-      : Promise.resolve(null);
-    var wanted = membersDialogTaskId;
-    Promise.all([rosterP, taskP]).then(function (results) {
-      // Ignore stale responses if the dialog moved on to another task.
-      if (wanted !== membersDialogTaskId ||
-          document.getElementById('members-dialog').hidden) return;
-      membersRoster = results[0] || [];
-      membersAssigned = (results[1] && results[1].member_ids) || [];
-      renderMembersList('');
-    });
-  }
-
-  function renderMembersList(filter) {
-    var list = document.getElementById('members-list');
-    list.innerHTML = '';
-    var q = (filter || '').trim().toLowerCase();
-    var shown = 0;
-    membersRoster.forEach(function (m) {
-      if (q && m.display_name.toLowerCase().indexOf(q) === -1) return;
-      shown++;
-      var row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'member-row';
-      row.setAttribute('role', 'option');
-      var isAssigned = membersAssigned.indexOf(m.id) !== -1;
-      row.setAttribute('aria-selected', isAssigned ? 'true' : 'false');
-      row.dataset.memberId = m.id;
-      var box = document.createElement('input');
-      box.type = 'checkbox';
-      box.className = 'member-box';
-      box.checked = isAssigned;
-      box.tabIndex = -1;
-      box.setAttribute('aria-hidden', 'true');
-      var avatar = document.createElement('span');
-      avatar.className = 'member-avatar';
-      avatar.setAttribute('aria-hidden', 'true');
-      paintAvatar(avatar, m);
-      var name = document.createElement('span');
-      name.className = 'member-name';
-      name.textContent = m.display_name;
-      row.appendChild(box);
-      row.appendChild(avatar);
-      row.appendChild(name);
-      list.appendChild(row);
-    });
-    if (!shown) {
-      var empty = document.createElement('div');
-      empty.className = 'member-row';
-      empty.textContent = membersRoster.length ? 'No members match.' : 'No members on this board.';
-      list.appendChild(empty);
-    }
-  }
-
-  function toggleMemberAssignment(memberId) {
-    if (membersBulkIds) { toggleBulkMember(memberId); return; }
-    if (!membersDialogTaskId) { toast('Open a task to assign members.'); return; }
-    var next = membersAssigned.slice();
-    var idx = next.indexOf(memberId);
-    if (idx === -1) next.push(memberId);
-    else next.splice(idx, 1);
-    api('/api/tasks/' + encodeURIComponent(membersDialogTaskId), 'PATCH', { member_ids: next })
-      .then(function (res) {
-        if (!res.ok) { toast('Could not update members.'); return; }
-        membersAssigned = next;
-        refreshAfterMemberChange(membersDialogTaskId);
-      });
   }
 
   // ---------- Timer settings modal ----------
@@ -10243,7 +9827,6 @@
     f: 'add-attachment',
     k: 'add-comment',
     l: 'add-label',
-    m: 'add-member',
     r: 'add-relation',
     s: 'add-subtask',
     u: 'add-duedate',
@@ -12377,20 +11960,6 @@
       });
   }
 
-  function paintAvatar(el, member) {
-    var avatar = member.avatar;
-    el.style.cssText = avatar.style;
-    el.textContent = '';
-    if (avatar.image) {
-      var img = document.createElement('img');
-      img.src = avatar.image;
-      img.alt = '';
-      el.appendChild(img);
-    } else {
-      el.textContent = avatar.text;
-    }
-  }
-
   function csvText(value) {
     var text = String(value == null ? '' : value);
     return typeof value === 'string' && /^[=+\-@\t\r]/.test(text) ? "'" + text : text;
@@ -13496,7 +13065,6 @@
       { key: 'swimlane', label: 'Swimlane' },
       { key: 'color', label: 'Color' },
       { key: 'labels', label: 'Labels' },
-      { key: 'members', label: 'Members' },
       { key: 'timeline_start', label: 'Timeline start' },
       { key: 'timeline_end', label: 'Timeline end' },
       { key: 'due_at', label: 'Due date' },
@@ -13525,7 +13093,6 @@
       { id: 'estimate', label: 'Time estimate', keys: ['estimate_hours', 'points'] },
       { id: 'description', label: 'Description', keys: ['description'] },
       { id: 'color', label: 'Color', keys: ['color', 'size'] },
-      { id: 'members', label: 'Members', keys: ['members'] },
       { id: 'spent', label: 'Time spent', keys: ['time_spent_hours', 'pomodori_completed', 'interruptions'] },
       { id: 'labels', label: 'Labels', keys: ['labels'] },
       { id: 'timeline', label: 'Timeline', keys: ['timeline_start', 'timeline_end'], optional: true },
@@ -13616,10 +13183,6 @@
       var col = lookups.columns[t.column_id];
       var lane = t.swimlane_id ? lookups.swimlanes[t.swimlane_id] : null;
       var color = t.color_id ? lookups.colors[t.color_id] : null;
-      var members = (t.member_ids || []).map(function (id) {
-        var u = lookups.users[id];
-        return u ? u.username : id;
-      });
       var record = {
         number: t.number || '',
         name: t.name || '',
@@ -13628,7 +13191,6 @@
         swimlane: lane ? lane.name : '',
         color: color ? (color.label || color.value) : '',
         labels: (t.labels || []).join(', '),
-        members: members.join(', '),
         timeline_start: t.timeline_start || '',
         timeline_end: t.timeline_end || '',
         due_at: dueText(t),
@@ -13768,7 +13330,7 @@
     });
     const WIZARD_ORDER = [WIZARD_STEP.COLUMNS, WIZARD_STEP.FILTERS, WIZARD_STEP.FIELDS, WIZARD_STEP.FINISH];
     const PERIOD_CUSTOM = 'custom';
-    const FILTER_KEYS = Object.freeze(['period', 'from', 'to', 'user', 'color', 'label']);
+    const FILTER_KEYS = Object.freeze(['period', 'from', 'to', 'color', 'label']);
 
     const createWizard = (defaults) => {
       const wizard = {
@@ -13887,7 +13449,6 @@
         columns: lookupMap(data.columns),
         swimlanes: lookupMap(data.swimlanes),
         colors: lookupMap(data.colors),
-        users: lookupMap(data.users),
       };
       return selectTasks(data, choices, new Date())
         .map((t) => projectRecord(taskRecord(t, lookups), choices.fields));
@@ -13943,7 +13504,6 @@
         c.period = qs('ex-period').value;
         c.from = qs('ex-from').value;
         c.to = qs('ex-to').value;
-        c.user = qs('ex-user').value;
         c.color = qs('ex-color').value;
         c.label = qs('ex-label').value;
       };
@@ -13955,7 +13515,6 @@
         qs('ex-period').value = c.period;
         qs('ex-from').value = c.from;
         qs('ex-to').value = c.to;
-        qs('ex-user').value = c.user;
         qs('ex-color').value = c.color;
         qs('ex-label').value = c.label;
         qs('ex-custom').hidden = c.period !== PERIOD_CUSTOM;
@@ -13998,7 +13557,7 @@
         wizard = createWizard({
           columns: columns.map((c) => c.id),
           fields: defaultFields(groups),
-          period: '', from: '', to: '', user: '', color: '', label: '',
+          period: '', from: '', to: '', color: '', label: '',
         });
         return loaded;
       };
@@ -14158,7 +13717,7 @@
   })();
 
   var ReportBreakdown = (function () {
-    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', user: 'User', swimlane: 'Swimlane' };
+    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', swimlane: 'Swimlane' };
 
     var NONE = 'none';
     var DEFAULT_RANGE_DAYS = 6;
@@ -14171,12 +13730,6 @@
     }
 
     function matches(t, f) {
-      var members = t.member_ids || [];
-      if (f.user === NONE) {
-        if (members.length) return false;
-      } else if (f.user && members.indexOf(f.user) === -1) {
-        return false;
-      }
       if (f.color === NONE) {
         if (t.color_id) return false;
       } else if (f.color && t.color_id !== f.color) {
@@ -14199,8 +13752,11 @@
       (data.tasks || []).forEach(function (t) {
         (t.labels || []).forEach(function (l) { labels[l] = true; });
       });
-      fill(document.getElementById(prefix + 'user'), [{ value: NONE, text: 'Unassigned' }].concat(
-        (data.users || []).map(function (u) { return { value: u.id, text: u.username }; })));
+      const userSelect = document.getElementById(prefix + 'user');
+      if (userSelect) {
+        fill(userSelect, [{ value: NONE, text: 'Unassigned' }].concat(
+          (data.users || []).map(function (u) { return { value: u.id, text: u.username }; })));
+      }
       fill(document.getElementById(prefix + 'color'), [{ value: NONE, text: 'No color' }].concat(
         (data.colors || []).map(function (c) { return { value: c.id, text: c.label || c.value }; })));
       fill(document.getElementById(prefix + 'label'), Object.keys(labels).sort().map(function (l) {
@@ -15091,12 +14647,6 @@
     }
 
     function matches(task, values) {
-      var members = task.member_ids || [];
-      if (values.user === UNASSIGNED) {
-        if (members.length) return false;
-      } else if (values.user && members.indexOf(values.user) === -1) {
-        return false;
-      }
       if (values.color && task.color_id !== values.color) return false;
       var chosen = values.labels || [];
       if (!chosen.length) return true;
@@ -16966,7 +16516,6 @@
       DISPLAY: 'display',
     });
     const TAB_OF = Object.freeze({ [FIELD.COLUMN]: TAB.COLUMNS, [FIELD.SWIMLANE]: TAB.SWIMLANES });
-    const UNASSIGNED = 'unassigned';
     const DAY_MS = 86400000;
     const DISPLAY_MODE = Object.freeze({ BOARD: 'board', CUSTOM: 'custom' });
     const DISPLAY_FIELD = Object.freeze({
@@ -17056,9 +16605,6 @@
     const filterCards = (cards, filter) => {
       const set = filter || {};
       return cards.filter((card) => {
-        const members = card.member_ids || [];
-        if (set.member === UNASSIGNED && members.length) return false;
-        if (set.member && set.member !== UNASSIGNED && !members.includes(set.member)) return false;
         if (set.color_id && card.color_id !== set.color_id) return false;
         if (set.label && !(card.labels || []).includes(set.label)) return false;
         return true;
@@ -17208,7 +16754,6 @@
         column_ids: tile.dataset.widgetColumns.split(','),
         swimlane_id: tile.dataset.widgetSwimlane,
         filter: {
-          member: tile.dataset.widgetMember,
           color_id: tile.dataset.widgetColor,
           label: tile.dataset.widgetLabel,
         },
@@ -17247,14 +16792,10 @@
     };
 
     const fillFilter = (data, set) => {
-      options(qs('bw-filter-member'),
-        [[UNASSIGNED, 'Unassigned']].concat((data.users || []).map((user) => [user.id, user.username])),
-        'All users');
       options(qs('bw-filter-color'),
         (data.colors || []).map((color) => [color.id, color.label || color.standard_name]),
         'All colors');
       options(qs('bw-filter-label'), (data.labels || []).map((label) => [label, label]), 'All labels');
-      qs('bw-filter-member').value = set.member;
       qs('bw-filter-color').value = set.color_id;
       qs('bw-filter-label').value = set.label;
     };
@@ -17347,7 +16888,6 @@
       rows: Number(qs('bw-rows').value),
       cols: Number(qs('bw-cols').value),
       filter: {
-        member: qs('bw-filter-member').value || null,
         color_id: qs('bw-filter-color').value || null,
         label: qs('bw-filter-label').value || null,
       },
@@ -17399,7 +16939,7 @@
       fillPicker(dataset.widgetBoard, {
         column_ids: dataset.widgetColumns.split(','),
         swimlane_id: dataset.widgetSwimlane,
-        filter: { member: dataset.widgetMember, color_id: dataset.widgetColor, label: dataset.widgetLabel },
+        filter: { color_id: dataset.widgetColor, label: dataset.widgetLabel },
         display: JSON.parse(dataset.widgetDisplay),
       });
     };
@@ -17844,7 +17384,7 @@
 
   var PrintBoard = (function () {
     var PROPERTIES = [
-      ['description', 'Description'], ['color', 'Color'], ['members', 'Members'],
+      ['description', 'Description'], ['color', 'Color'],
       ['estimate', 'Time estimate'], ['spent', 'Time spent'], ['labels', 'Labels'],
       ['timeline', 'Timeline'], ['due', 'Due dates'], ['subtasks', 'Subtasks'],
       ['comments', 'Comments'], ['relations', 'Relations'], ['grouping', 'Grouping date'],
@@ -17853,10 +17393,6 @@
       ['all', 'All time'], ['this-week', 'This week'], ['last-week', 'Last week'],
       ['this-month', 'This month'], ['last-month', 'Last month'],
     ];
-    var UNASSIGNED = '__unassigned__';
-    const BOARD_UNASSIGNED = 'unassigned';
-    const BOARD_USER_PREFIX = 'user:';
-
     var data = null;
     var wired = false;
 
@@ -17905,10 +17441,7 @@
         return (!range.from || at >= range.from.getTime()) && (!range.to || at < range.to.getTime());
       }
       return (board.tasks || []).filter(function (t) {
-        var members = t.member_ids || [];
         return filters.columns.indexOf(t.column_id) >= 0 &&
-          (!filters.user || (filters.user === UNASSIGNED
-            ? members.length === 0 : members.indexOf(filters.user) >= 0)) &&
           (!filters.color || t.color_id === filters.color) &&
           (!filters.label || (t.labels || []).indexOf(filters.label) >= 0) &&
           (!done[t.column_id] || inPeriod(t));
@@ -17919,7 +17452,6 @@
     }
 
     function rows(task, board, props) {
-      var users = lookup(board.users);
       var colors = lookup(board.colors);
       var tasks = lookup(board.tasks);
       var out = [];
@@ -17929,9 +17461,6 @@
       add('description', 'Description', escapeHtml(task.description || ''));
       var color = colors[task.color_id];
       add('color', 'Color', color ? escapeHtml(color.label || color.value) : '');
-      add('members', 'Members', (task.member_ids || []).map(function (id) {
-        return escapeHtml(users[id] ? users[id].username : id);
-      }).join(', '));
       add('estimate', 'Time estimate',
         task.estimate_hours ? minutesText(task.estimate_hours * 60) : '');
       add('spent', 'Time spent', task.total_minutes ? minutesText(task.total_minutes) : '');
@@ -17988,7 +17517,6 @@
       return {
         columns: selected(qs('print-board-columns')),
         props: selected(qs('print-board-props')),
-        user: qs('print-board-user').value,
         color: qs('print-board-color').value,
         label: qs('print-board-label').value,
         period: qs('print-board-period').value,
@@ -18016,8 +17544,6 @@
         return [c.id, c.name];
       }), true);
       fill(qs('print-board-props'), PROPERTIES, true);
-      fill(qs('print-board-user'), [['', 'All users'], [UNASSIGNED, 'Unassigned']].concat(
-        (board.users || []).map(function (u) { return [u.id, u.username]; })), false);
       fill(qs('print-board-color'), [['', 'All colors']].concat(
         (board.colors || []).map(function (c) { return [c.id, c.label || c.value]; })), false);
       var labels = {};
@@ -18039,7 +17565,7 @@
       wired = true;
       var overlay = qs('print-board-dialog');
       document.body.appendChild(overlay);
-      ['columns', 'props', 'user', 'color', 'label', 'period'].forEach(function (name) {
+      ['columns', 'props', 'color', 'label', 'period'].forEach(function (name) {
         qs('print-board-' + name).addEventListener('change', render);
       });
       qs('print-board-filter').addEventListener('click', function () {
@@ -18057,13 +17583,7 @@
 
     function startFilters(board, active) {
       const filter = active || {};
-      const start = { user: '', color: '', label: '' };
-      if (filter.user === BOARD_UNASSIGNED) {
-        start.user = UNASSIGNED;
-      } else if (typeof filter.user === 'string' && filter.user.indexOf(BOARD_USER_PREFIX) === 0) {
-        const id = filter.user.slice(BOARD_USER_PREFIX.length);
-        if ((board.users || []).some((u) => u.id === id)) start.user = id;
-      }
+      const start = { color: '', label: '' };
       const color = (board.colors || []).find((c) => filter.color && c.value === filter.color);
       if (color) start.color = color.id;
       const labels = filter.labels || [];
@@ -18082,7 +17602,6 @@
         data = board;
         populate(board);
         const start = startFilters(board, active);
-        qs('print-board-user').value = start.user;
         qs('print-board-color').value = start.color;
         qs('print-board-label').value = start.label;
         qs('print-board-filters').hidden = false;
@@ -18096,15 +17615,13 @@
   })();
 
   // Calendar report: tasks laid out by due date on a month grid, filterable by
-  // user, color, labels and swimlane, in a dialog over the board.
+  // color, labels and swimlane, in a dialog over the board.
   var CalendarPage = (function () {
     var initialized = false;
 
     var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December'];
     var WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-    var UNASSIGNED = '__unassigned__';
 
     var firstDayOfWeek = accountPrefs.weekStart;
     var showRepeats = accountPrefs.calendarRepeats;
@@ -18332,7 +17849,6 @@
 
     function currentFilters() {
       return {
-        user: qs('calendar-user-filter').value,
         color: qs('calendar-color-filter').value,
         label: qs('calendar-label-filter').value,
         swimlane: qs('calendar-swimlane-filter').value,
@@ -18340,12 +17856,6 @@
     }
 
     function taskPasses(t, f) {
-      var members = t.member_ids || [];
-      if (f.user === UNASSIGNED) {
-        if (members.length) return false;
-      } else if (f.user && members.indexOf(f.user) < 0) {
-        return false;
-      }
       if (f.color && (t.color_id || '') !== f.color) return false;
       if (f.label && (t.labels || []).indexOf(f.label) < 0) return false;
       if (f.swimlane && (t.swimlane_id || '') !== f.swimlane) return false;
@@ -18459,9 +17969,8 @@
     }
 
     function fillFilters() {
-      var users = {}, colors = {}, labels = {}, swimlanes = {};
+      var colors = {}, labels = {}, swimlanes = {};
       (dataset.tasks || []).forEach(function (t) {
-        (t.member_ids || []).forEach(function (id) { users[id] = true; });
         if (t.color_id) colors[t.color_id] = true;
         (t.labels || []).forEach(function (l) { labels[l] = true; });
         if (t.swimlane_id) swimlanes[t.swimlane_id] = true;
@@ -18479,11 +17988,6 @@
         sel.value = held;
         if (sel.value !== held) sel.value = '';
       }
-      var userName = function (id) {
-        var us = dataset.users || [];
-        for (var i = 0; i < us.length; i++) if (us[i].id === id) return us[i].username;
-        return id;
-      };
       var colorLabel = function (id) {
         var cs = dataset.colors || [];
         for (var i = 0; i < cs.length; i++) if (cs[i].id === id) return cs[i].label || cs[i].value;
@@ -18495,7 +17999,6 @@
           return id;
         };
       };
-      fill('calendar-user-filter', users, userName, 2);
       fill('calendar-color-filter', colors, colorLabel, 1);
       fill('calendar-label-filter', labels, function (l) { return l; }, 1);
       fill('calendar-swimlane-filter', swimlanes, namedLabel(dataset.swimlanes || []), 1);
@@ -18747,8 +18250,7 @@
         viewMonth = t.getMonth();
         render();
       });
-      ['calendar-user-filter', 'calendar-color-filter',
-        'calendar-label-filter', 'calendar-swimlane-filter'].forEach(function (id) {
+      ['calendar-color-filter', 'calendar-label-filter', 'calendar-swimlane-filter'].forEach(function (id) {
         qs(id).addEventListener('change', function () { if (dataset) render(); });
       });
       var filterToggle = qs('calendar-filter-toggle');
@@ -21034,13 +20536,7 @@
       // support select dropdowns
       var select = document.getElementById(name);
       if (select && select.tagName === 'SELECT') {
-        // A saved "me" means the signed-in user; a value with no
-        // option leaves the select as it is.
-        if (name === 'f-user' && (value === 'me' || value === 'mine')) {
-          value = Array.prototype.reduce.call(select.options, function (found, option) {
-            return option.textContent.trim() === select.dataset.me ? option.value : found;
-          }, value);
-        }
+        // A value with no option leaves the select as it is.
         var known = Array.prototype.some.call(select.options, function (option) {
           return option.value === value;
         });
@@ -21130,10 +20626,6 @@
         if (color !== 'all' && card.dataset.colorValue !== color) show = false;
         // "Timer users": only the card with the running timer stays visible.
         if (user === 'timer' && String(card.dataset.taskId) !== activeTaskId) show = false;
-        // Unassigned and named users match the card's members.
-        var members = (card.dataset.memberIds || '').split(',').filter(Boolean);
-        if (user === 'unassigned' && members.length) show = false;
-        if (user.indexOf('user:') === 0 && members.indexOf(user.slice(5)) === -1) show = false;
         const cardOwner = card.dataset.owner || '';
         if (owner === 'none' ? cardOwner !== '' : owner !== 'all' && cardOwner !== owner) show = false;
         // date filters evaluate the card's data-due-at (RFC3339).
@@ -21579,7 +21071,6 @@
     },
 
     initMemberPopover: function () {
-      var self = this;
       var popover = document.getElementById('member-popover');
       if (!popover) return;
       var labels = { owner: 'Owner', member: 'Member', viewer: 'Viewer' };
@@ -21595,17 +21086,9 @@
           current = avatar;
           document.getElementById('member-popover-name').textContent = avatar.dataset.memberName;
           document.getElementById('member-popover-role').textContent = labels[avatar.dataset.memberRole];
-          popover.dataset.memberId = avatar.dataset.memberId;
           popover.hidden = false;
           popover.style.left = avatar.offsetLeft + 'px';
         });
-      });
-      document.getElementById('member-popover-filter').addEventListener('click', function () {
-        self.setRadio('f-user', 'user:' + popover.dataset.memberId);
-        self.applyFilter();
-        self.maybeSaveFilter();
-        self.openFilter();
-        close();
       });
       document.addEventListener('click', function (e) {
         if (!popover.hidden && !e.target.closest('#member-popover')) close();
@@ -22660,7 +22143,6 @@
     applyCollapsedColumns();
     initAddTask();
     initBoardMenus();
-    initMembersDialog();
     initBoardsDropdown();
     initAccountMenu();
     initNotificationsPanel();
@@ -23663,14 +23145,6 @@
       });
       Object.keys(seen).sort().forEach(function (name) { addOption(label, name, name); });
 
-      var member = byId('mu-member');
-      member.innerHTML = '';
-      addOption(member, 'all', 'Any');
-      addOption(member, 'none', 'Unassigned');
-      fetchJson('/api/members').catch(function () { return []; }).then(function (roster) {
-        (roster || []).forEach(function (user) { addOption(member, user.id, user.username); });
-      });
-
       byId('mu-period').value = 'all';
       byId('mu-due').value = 'all';
       byId('mu-due-day').value = '';
@@ -23684,7 +23158,6 @@
         period: byId('mu-period').value,
         color: byId('mu-color').value,
         label: byId('mu-label').value,
-        member: byId('mu-member').value,
         due: byId('mu-due').value,
         dueDay: byId('mu-due-day').value,
       };
@@ -23713,9 +23186,6 @@
       }
       if (filter.color !== 'all' && card.dataset.colorValue !== filter.color) return false;
       if (filter.label !== 'all' && cardLabels(card).indexOf(filter.label) === -1) return false;
-      var members = (card.dataset.memberIds || '').split(',').filter(Boolean);
-      if (filter.member === 'none' && members.length) return false;
-      if (filter.member !== 'all' && filter.member !== 'none' && members.indexOf(filter.member) === -1) return false;
       return dueMatches(card, filter);
     }
 
@@ -23823,19 +23293,6 @@
       Object.keys(held).sort().forEach(function (name) {
         addOption(select, name, name);
         select.lastChild.selected = keep.indexOf(name) !== -1;
-      });
-    }
-
-    function fillMembers() {
-      var remove = byId('mu-members-remove');
-      var add = byId('mu-members-add');
-      remove.innerHTML = '';
-      add.innerHTML = '';
-      fetchJson('/api/members').catch(function () { return []; }).then(function (roster) {
-        (roster || []).forEach(function (user) {
-          addOption(remove, user.id, user.username);
-          addOption(add, user.id, user.username);
-        });
       });
     }
 
@@ -24022,7 +23479,6 @@
         addOption(color, swatch.dataset.id, swatch.dataset.label || swatch.dataset.value);
       });
       byId('mu-labels-add').value = '';
-      fillMembers();
       resetListForms();
       byId('mu-action').value = 'move';
       showActionForm();
@@ -24050,10 +23506,6 @@
         body.add_labels = byId('mu-labels-add').value.split(',').map(function (name) { return name.trim(); })
           .filter(Boolean);
         if (!body.remove_labels.length && !body.add_labels.length) return 'Choose labels to remove or add.';
-      } else if (action === 'members') {
-        body.remove_member_ids = chosen('mu-members-remove');
-        body.add_member_ids = chosen('mu-members-add');
-        if (!body.remove_member_ids.length && !body.add_member_ids.length) return 'Choose members to remove or add.';
       } else if (action === 'subtasks') {
         body.add_subtasks = subtaskNames.slice();
         if (!body.add_subtasks.length) return 'Add at least one subtask.';

@@ -36,7 +36,7 @@ const { check, finish } = require('./support/check.js');
 
 var wanted = {
   c: 'pick-color', d: 'add-description', f: 'add-attachment', k: 'add-comment', l: 'add-label',
-  m: 'add-member', r: 'add-relation', s: 'add-subtask', u: 'add-duedate',
+  r: 'add-relation', s: 'add-subtask', u: 'add-duedate',
 };
 Object.keys(wanted).forEach(function (key) {
   actions.length = 0;
@@ -57,6 +57,8 @@ check('the other letters still run in that modal', [modalLetter(epicModal, 'd'),
 check('a opens the Add menu', [modalLetter(modal, 'a'), clicks], [true, ['add']]);
 check('n focuses and selects the name', [modalLetter(modal, 'n'), focused], [true, ['name', 'select']]);
 check('an unmapped letter is not handled', modalLetter(modal, 'z'), false);
+actions.length = 0;
+check('m no longer adds a member', [modalLetter(modal, 'm'), actions], [false, []]);
 
 actions.length = 0;
 dialogOpen = true;

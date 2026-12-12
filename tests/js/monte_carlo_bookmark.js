@@ -107,7 +107,7 @@ function setup() {
     columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
     users: [{ id: 'u1', username: 'ann' }],
     colors: [{ id: 'red', label: 'Red', value: '#f00' }],
-    tasks: [{ id: 'g', column_id: 'todo', color_id: 'red', member_ids: ['u1'], labels: ['bug'] }],
+    tasks: [{ id: 'g', column_id: 'todo', color_id: 'red', labels: ['bug'] }],
   };
   eval(block('  var ReportBreakdown = (function () {'));
   eval(block('  var ReportFilter = (function () {'));

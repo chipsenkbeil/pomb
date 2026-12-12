@@ -36,7 +36,7 @@ function load(sessionStorage, localStorage) {
   function card(id, color) {
     return {
       get nextElementSibling() { return siblingOf(this); },
-      dataset: { taskId: id, colorValue: color, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+      dataset: { taskId: id, colorValue: color, labels: '[]', filterFields: '{}', dueAt: '' },
       style: {},
       hidden: false,
       classList: classSet(['task-card']),

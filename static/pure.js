@@ -381,9 +381,9 @@ const rowsFromMapping = (split, mapping) => split.rows.map((cells) => {
 
 const CARD_KIND = Object.freeze({ EPIC: 'epic' });
 const CARD_SUBMENU = Object.freeze({ MOVE: 'move', COLOR: 'color', EPIC: 'epic' });
-const CARD_ACT = Object.freeze({ TIMER: 'timer', MOVE: 'move', COLOR: 'color', ADD_TO_EPIC: 'add-to-epic', ASSIGN_MEMBERS: 'assign-members', MAKE_EPIC: 'make-epic', GROUPING_DATE: 'grouping-date', COPY_HERE: 'copy-here', COPY: 'copy', TASK_URL: 'task-url', DELETE: 'delete' });
-const BULK_ACT = Object.freeze({ MOVE: 'move', COLOR: 'color', MEMBERS: 'members', MEMBERS_MENU: 'members-menu', DELETE: 'delete' });
-const BULK_SUB = Object.freeze({ COLOR: 'color', MEMBERS: 'members', UNASSIGN: 'unassign' });
+const CARD_ACT = Object.freeze({ TIMER: 'timer', MOVE: 'move', COLOR: 'color', ADD_TO_EPIC: 'add-to-epic', MAKE_EPIC: 'make-epic', GROUPING_DATE: 'grouping-date', COPY_HERE: 'copy-here', COPY: 'copy', TASK_URL: 'task-url', DELETE: 'delete' });
+const BULK_ACT = Object.freeze({ MOVE: 'move', COLOR: 'color', DELETE: 'delete' });
+const BULK_SUB = Object.freeze({ COLOR: 'color' });
 
 const labelSuggestionsMatching = (suggestions, text) => {
   const needle = text.trim().toLowerCase();

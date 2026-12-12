@@ -43,7 +43,6 @@ const tile = {
     widgetColumns: 'todo,done',
     widgetSwimlane: 'main',
     widgetDescription: '',
-    widgetMember: '',
     widgetColor: '',
     widgetLabel: '',
     widgetDisplay: '{"mode":"board","columns":{}}',
@@ -101,19 +100,17 @@ const data = {
       swimlane_id: 'main',
       position: 3,
       color_id: 'red',
-      member_ids: ['u1'],
       labels: ['bug'],
       description: 'Ship',
       subtasks: [{ name: 's1', done: true }, { name: 's2', done: false }],
       due_at: '2020-01-02T12:00:00Z',
     },
-    { id: 't1', name: 'First', column_id: 'todo', swimlane_id: null, position: 1, color_id: 'ghost', member_ids: [], labels: [] },
-    { id: 't2', name: 'Second', column_id: 'todo', swimlane_id: 'main', position: 2, color_id: null, member_ids: ['u2'], labels: ['bug', 'ui'] },
-    { id: 'o1', name: 'Other lane', column_id: 'todo', swimlane_id: 'side', position: 0, color_id: 'red', member_ids: ['u1'], labels: ['ui'] },
-    { id: 'd1', name: 'Done card', column_id: 'done', swimlane_id: 'side', position: 1, color_id: 'red', member_ids: [] },
-    { id: 'g1', name: 'Doing card', column_id: 'doing', swimlane_id: 'main', position: 1, color_id: 'red', member_ids: ['u1', 'u2'], labels: ['bug'] },
+    { id: 't1', name: 'First', column_id: 'todo', swimlane_id: null, position: 1, color_id: 'ghost', labels: [] },
+    { id: 't2', name: 'Second', column_id: 'todo', swimlane_id: 'main', position: 2, color_id: null, labels: ['bug', 'ui'] },
+    { id: 'o1', name: 'Other lane', column_id: 'todo', swimlane_id: 'side', position: 0, color_id: 'red', labels: ['ui'] },
+    { id: 'd1', name: 'Done card', column_id: 'done', swimlane_id: 'side', position: 1, color_id: 'red' },
+    { id: 'g1', name: 'Doing card', column_id: 'doing', swimlane_id: 'main', position: 1, color_id: 'red', labels: ['bug'] },
   ],
-  users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bo' }],
 };
 const ids = (columns) => columns.map((column) => column.id);
 const cardIds = (columns) => columns.map((column) => column.cards.map((card) => card.id));
@@ -147,26 +144,11 @@ const kept = (filter) => ['main', 'side'].flatMap((lane) => widgetColumns(data,
   .flatMap((column) => column.cards.map((card) => card.id))).sort();
 
 check('edit_tab_filters_by_user (no filter keeps every card)', shown(undefined), [['t1', 't2', 't3'], []]);
-check('edit_tab_filters_by_user (empty conditions keep every card)', shown({ member: '', color_id: '', label: '' }),
+check('edit_tab_filters_by_user (empty conditions keep every card)', shown({ color_id: '', label: '' }),
   [['t1', 't2', 't3'], []]);
-check('edit_tab_filters_by_user (a member keeps the cards that hold them)', kept({ member: 'u1' }), ['g1', 'o1', 't3']);
-check('edit_tab_filters_by_user (the tile shows only that member)', shown({ member: 'u2' }), [['t2'], []]);
-check('edit_tab_filters_by_user (a card with two members shows under each)', kept({ member: 'u2' }), ['g1', 't2']);
-check('edit_tab_filters_by_user (a member no card holds keeps none)', shown({ member: 'ghost' }), [[], []]);
-
-check('unassigned_filter_keeps_cards_without_members', kept({ member: 'unassigned' }), ['d1', 't1']);
-check('unassigned_filter_keeps_cards_without_members (a card with members is dropped)',
-  shown({ member: 'unassigned' }), [['t1'], []]);
-check('unassigned_filter_keeps_cards_without_members (in the other lane)',
-  shown({ member: 'unassigned' }, 'side'), [[], ['d1']]);
-check('unassigned_filter_keeps_cards_without_members (a card with no member list)',
-  cardIds(widgetColumns({
-    ...data,
-    tasks: [
-      { id: 'x', name: 'X', column_id: 'todo', swimlane_id: 'main', position: 1 },
-      { id: 'y', name: 'Y', column_id: 'todo', swimlane_id: 'main', position: 2, member_ids: ['u1'] },
-    ],
-  }, { column_ids: ['todo'], swimlane_id: 'main', filter: { member: 'unassigned' } })), [['x']]);
+check('board_widget_should_ignore_a_member_condition (a member leaves every card)', shown({ member: 'u2' }), [['t1', 't2', 't3'], []]);
+check('board_widget_should_ignore_a_member_condition (unassigned leaves every card)', kept({ member: 'unassigned' }),
+  ['d1', 'g1', 'o1', 't1', 't2', 't3']);
 
 check('edit_tab_filters_by_color_and_label (a color keeps the cards of that color)', shown({ color_id: 'red' }), [['t3'], []]);
 check('edit_tab_filters_by_color_and_label (the default color keeps the cards painted with it)',
@@ -176,10 +158,10 @@ check('edit_tab_filters_by_color_and_label (a label on one card only)', shown({ 
 check('edit_tab_filters_by_color_and_label (a label no card carries keeps none)', shown({ label: 'nope' }), [[], []]);
 check('edit_tab_filters_by_color_and_label (color and label both hold)', shown({ color_id: 'red', label: 'bug' }), [['t3'], []]);
 check('edit_tab_filters_by_color_and_label (color and label must both hold)', shown({ color_id: 'blue', label: 'ui' }), [['t2'], []]);
-check('edit_tab_filters_by_color_and_label (user, color and label all hold)',
-  shown({ member: 'u2', color_id: 'blue', label: 'bug' }), [['t2'], []]);
-check('edit_tab_filters_by_color_and_label (a user that fails drops the card)',
-  shown({ member: 'u1', color_id: 'blue', label: 'bug' }), [[], []]);
+check('edit_tab_filters_by_color_and_label (color and label hold on one card)',
+  shown({ color_id: 'blue', label: 'bug' }), [['t2'], []]);
+check('edit_tab_filters_by_color_and_label (a label that fails drops the card)',
+  shown({ color_id: 'blue', label: 'zeta' }), [[], []]);
 
 const DAY = 86400000;
 const content = {
@@ -380,7 +362,6 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   calls.length = 0;
   Object.assign(tile.dataset, {
     widgetDescription: 'Sprint cards',
-    widgetMember: 'u1',
     widgetColor: 'red',
     widgetLabel: 'bug',
     widgetDisplay: JSON.stringify({
@@ -424,16 +405,15 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
     [node('bw-columns').children.map((label) => label.children[0].checked), node('bw-swimlane').value],
     [[true, false, true], 'main']);
   check('Edit fills the Filter tab from the board and picks the saved conditions', [
-    node('bw-filter-member').children.map((option) => option.textContent),
     node('bw-filter-color').children.map((option) => option.value),
     node('bw-filter-label').children.map((option) => option.textContent),
-    [node('bw-filter-member').value, node('bw-filter-color').value, node('bw-filter-label').value],
+    [node('bw-filter-color').value, node('bw-filter-label').value],
   ], [
-    ['All users', 'Unassigned', 'ann', 'bo'],
     ['', 'red', 'blue'],
     ['All labels', 'bug', 'ui', 'zeta'],
-    ['u1', 'red', 'bug'],
+    ['red', 'bug'],
   ]);
+  check('Edit offers no member filter', 'bw-filter-member' in nodes, false);
   const rowChoices = () => node('bw-display-rows').children.map((row) => row.children.slice(1).map((label) => label.children[1].value));
   check('Edit fills the Task display tab with the widget choice, then the board settings for the other columns', [
     node('bw-display-mode').value,
@@ -485,7 +465,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       cols: 3,
       column_ids: ['todo', 'done'],
       swimlane_id: 'main',
-      filter: { member: 'u1', color_id: 'red', label: 'bug' },
+      filter: { color_id: 'red', label: 'bug' },
       display: {
         mode: 'custom',
         columns: {
@@ -506,7 +486,6 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
 
   node('bw-columns').children[1].children[0].checked = true;
   node('bw-swimlane').value = '';
-  node('bw-filter-member').value = '';
   node('bw-filter-color').value = '';
   node('bw-filter-label').value = '';
   node('bw-form').listeners.submit(event);
@@ -526,7 +505,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       cols: 3,
       column_ids: ['doing'],
       swimlane_id: 'side',
-      filter: { member: null, color_id: null, label: null },
+      filter: { color_id: null, label: null },
       display: {
         mode: 'custom',
         columns: { doing: { description: 'hide', labels: 'hide', subtasks: 'unfinished', due_dates: 'show' } },

@@ -8,7 +8,7 @@ function card(column, labels) {
   var list = { dataset: { columnId: column } };
   return {
     column: column,
-    dataset: { labels: JSON.stringify(labels), colorValue: 'yellow', memberIds: '', taskId: 't' },
+    dataset: { labels: JSON.stringify(labels), colorValue: 'yellow', taskId: 't' },
     style: { display: '' },
     classList: { toggle: function () {} },
     querySelector: function () { return null; },

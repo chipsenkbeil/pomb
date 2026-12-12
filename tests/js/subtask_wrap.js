@@ -32,7 +32,7 @@ const makeName = (text) => ({
   closest: () => row,
   replaceWith: () => {},
 });
-eval(slice('    function startSubtaskEdit(nameEl) {', '\n  }\n\n  // ---------- Members dialog'));
+eval(slice('    function startSubtaskEdit(nameEl) {', '\n  }\n\n  // ---------- Timer settings modal'));
 
 const { check, finish } = require('./support/check.js');
 let stopped = false;

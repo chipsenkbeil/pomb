@@ -10,7 +10,7 @@ function select(value) {
 
 function card(id, owner) {
   return {
-    dataset: { taskId: id, owner: owner, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+    dataset: { taskId: id, owner: owner, labels: '[]', filterFields: '{}', dueAt: '' },
     style: {},
     classList: { toggle: function () {} },
     querySelector: function () { return null; },

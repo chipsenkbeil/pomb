@@ -3055,8 +3055,6 @@ struct TaskView {
     subtasks: Vec<Subtask>,
     /// Done subtask count, for the card footer ("2/5").
     subtasks_done: usize,
-    /// Assigned member user ids (KanbanFlow parity).
-    member_ids: Vec<String>,
     /// Assigned members resolved to username + initial, for card avatars.
     member_chips: Vec<MemberChip>,
     /// Labels (KanbanFlow parity), for the card footer.
@@ -4688,7 +4686,6 @@ impl TaskView {
             created_day: format_day(&row.created_at),
             subtasks: row.subtasks.clone(),
             subtasks_done: row.subtasks.iter().filter(|s| s.done).count(),
-            member_ids: row.member_ids.clone(),
             member_chips: Vec::new(),
             labels: row.labels.clone(),
             labels_json: serde_json::to_string(&row.labels).unwrap_or_else(|_| "[]".to_string()),
@@ -5794,9 +5791,7 @@ struct BoardTemplate {
     legend_visible: bool,
     /// The board's "Due date time" ("HH:MM"), the due dialog's time for a new due date.
     due_time: String,
-    /// The user ids a task added in the dialog starts with, comma separated.
-    default_member_ids: String,
-    /// The accounts on the board with their roles, one filter User option each.
+    /// The accounts on the board with their roles, one avatar each.
     members: Vec<MemberDetail>,
     /// The role the signed-in account holds on this board.
     role: BoardRole,
@@ -6184,8 +6179,6 @@ struct ExportTemplate {
 struct ModalTemplate {
     task: TaskView,
     is_done: bool,
-    /// Members currently assigned to the task, for the modal body row.
-    assigned_members: Vec<MemberView>,
     /// Id of the board the task sits on.
     board_id: String,
     /// Name of the board the task sits on.
@@ -6226,8 +6219,6 @@ struct ModalTemplate {
     relation_count: usize,
     /// The relation types a relation can be changed to, as the stored kind and its label.
     relation_kinds: &'static [(LinkKind, &'static str)],
-    /// The avatar chips of each subtask's members, by subtask id.
-    subtask_chips: HashMap<String, Vec<MemberChip>>,
     /// The style rules of the board's custom colors, enabled or not.
     custom_css: String,
     /// The role the signed-in account holds on the task's board.
@@ -6266,14 +6257,8 @@ impl ModalTemplate {
             && task.children_total == 0
             && self.panel.owner.lease.is_none()
             && self.panel.seats.iter().all(|seat| seat.circle.is_none())
-            && self.assigned_members.is_empty()
             && self.relation_count == 0
             && !self.is_epic
-    }
-
-    /// Returns the avatar chips of the members assigned to subtask `id`.
-    fn chips_of(&self, id: &str) -> &[MemberChip] {
-        self.subtask_chips.get(id).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -6542,14 +6527,6 @@ struct TimeLogViewTemplate {
     task_id: String,
     task_name: String,
     groups: Vec<DayGroup>,
-}
-
-/// One board member as shown in the modal body row.
-#[derive(Clone, Debug)]
-struct MemberView {
-    username: String,
-    /// How the member's avatar renders.
-    avatar: AvatarView,
 }
 
 // ---- Small DB helpers ----
@@ -7011,10 +6988,6 @@ fn board_template(
         new_tasks_at_top,
         legend_visible,
         due_time,
-        default_member_ids: board
-            .row()
-            .default_member_ids(db.account_id().as_str())
-            .join(","),
         custom_css: board_custom_css(&account, &board_id)?,
         estimate_unit: unit,
         colors: db
@@ -18720,33 +18693,6 @@ async fn task_card(
     Ok(TaskCardTemplate { task })
 }
 
-/// Returns the avatar chips of each subtask's members, by subtask id.
-#[must_use]
-fn subtask_member_chips(
-    subtasks: &[Subtask],
-    users: &[UserRow],
-    settings: &Settings,
-) -> HashMap<String, Vec<MemberChip>> {
-    subtasks
-        .iter()
-        .filter(|sub| !sub.member_ids.is_empty())
-        .map(|sub| {
-            let chips = users
-                .iter()
-                .filter(|user| sub.member_ids.contains(&user.id))
-                .map(|user| {
-                    let name = settings.display_name(&user.username);
-                    MemberChip {
-                        avatar: AvatarView::of(settings, &name),
-                        username: name,
-                    }
-                })
-                .collect();
-            (sub.id.clone(), chips)
-        })
-        .collect()
-}
-
 /// Returns the path that opens task `id` in the browser.
 fn task_url(id: &str) -> String {
     format!("/t/{id}")
@@ -18840,20 +18786,7 @@ async fn task_modal(
         markdown::render_in(&task.description, scope)
     };
     let description_hash = markdown::hash(&task.description);
-    let users = db.list_users().map_err(AppError::from)?;
     let settings = db.settings().map_err(AppError::from)?;
-    let assigned_members: Vec<MemberView> = users
-        .iter()
-        .filter(|user| task.member_ids.iter().any(|m| m == &user.id))
-        .map(|user| {
-            let name = settings.display_name(&user.username);
-            MemberView {
-                avatar: AvatarView::of(&settings, &name),
-                username: name,
-            }
-        })
-        .collect();
-    let subtask_chips = subtask_member_chips(&row.row().subtasks, &users, &settings);
     let board_name = board
         .as_ref()
         .map(|board| board.row().name.clone())
@@ -18914,10 +18847,8 @@ async fn task_modal(
         relation_boards: relation_boards(&groups),
         relation_groups: groups,
         relation_kinds: RELATION_KINDS,
-        subtask_chips,
         task,
         is_done,
-        assigned_members,
         column_name,
         created_short,
         composer_initials: user_initials(&settings.display_name(&user.username)),
@@ -26992,12 +26923,6 @@ impl WidgetView {
         self.swimlane_id.as_deref().unwrap_or_default()
     }
 
-    /// Returns the member the widget's cards are kept by, empty for none.
-    #[must_use]
-    fn filter_member(&self) -> &str {
-        self.filter.member.as_deref().unwrap_or_default()
-    }
-
     /// Returns the color id the widget's cards are kept by, empty for none.
     #[must_use]
     fn filter_color(&self) -> &str {
@@ -27097,8 +27022,8 @@ struct WidgetPatchInput {
     column_ids: Option<Vec<String>>,
     /// The swimlane of its board a board widget shows, on the board.
     swimlane_id: Option<String>,
-    /// The conditions a board widget's cards meet, which replace the stored ones. A member is
-    /// one of the board's or the word `unassigned`, and a color and a label are the board's.
+    /// The conditions a board widget's cards meet, which replace the stored ones. A color and a
+    /// label are the board's. The `member` condition is checked but no widget applies it.
     filter: Option<WidgetFilter>,
     /// What the cards of a board widget show, which replaces the stored choice. `custom` mode
     /// names only columns the widget shows, each with the choices its settings dialog offers.
@@ -27790,11 +27715,7 @@ struct BoardSettingsTemplate {
     inbound_labels: Vec<String>,
     /// The id of the account, the one member an inbound address may name.
     own_member_id: String,
-    /// The member new tasks start with: `none`, `creator` or a user id.
-    default_member: String,
-    /// What the Default member row shows.
-    default_member_label: String,
-    /// Registered users, one Default member choice each.
+    /// Registered users, one choice each for an inbound address.
     members: Vec<MemberDetail>,
     /// The locked labels, one per line, for the Column rules tab.
     rules_labels: String,
@@ -28351,15 +28272,6 @@ fn board_settings_context(
     };
     let users = db.list_users().map_err(AppError::from)?;
     let members = member_details(&profile, users);
-    let default_member = board.default_member();
-    let default_member_label = match &default_member {
-        DefaultMember::None => "None".to_string(),
-        DefaultMember::Creator => "Task creator".to_string(),
-        DefaultMember::User(id) => members
-            .iter()
-            .find(|member| member.id == *id)
-            .map_or_else(|| "None".to_string(), |member| member.display_name.clone()),
-    };
     let tokens = if tab == "api" {
         token_list_items(&db.list_api_tokens().map_err(AppError::from)?)
     } else {
@@ -28373,8 +28285,6 @@ fn board_settings_context(
         inbound,
         inbound_labels,
         own_member_id: db.account_id().as_str().to_string(),
-        default_member: default_member.as_wire().to_string(),
-        default_member_label,
         members,
         due_time: due_time.format("%H:%M").to_string(),
         due_time_label: LocalTime::of(Shape::Clock, &due_time_at),
@@ -38720,7 +38630,6 @@ mod tests {
                 lane_names_folded: false,
             },
             new_tasks_at_top: false,
-            default_member_ids: String::new(),
             colors: vec![ColorView {
                 id: "c".into(),
                 value: "blue".into(),
@@ -41969,10 +41878,9 @@ mod tests {
         assert!(err.contains("that local time is skipped"), "{err}");
     }
 
-    /// The board page offers one User filter option per user and renders each card's member ids for
-    /// the client-side filter.
+    /// The board page offers no member filter option and renders no member ids on a card.
     #[tokio::test]
-    async fn board_page_should_render_member_filter_options_and_card_members() {
+    async fn board_page_should_render_no_member_filter_options_or_card_member_ids() {
         let (_dir, fx) = kf221_fixture();
         let lane = serde_json::json!({"board_id": fx.board_id, "name": "Lane"});
         send(&fx, "POST", "/api/swimlanes", Some(lane)).await;
@@ -41991,9 +41899,17 @@ mod tests {
         create_task_json(&fx, serde_json::json!({"name": "Unassigned"})).await;
 
         let (_, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
-        assert!(page.contains(&format!("<option value=\"user:{admin}\">admin</option>")));
-        assert!(page.contains(&format!("data-member-ids=\"{admin}\"")));
-        assert!(page.contains("data-member-ids=\"\""));
+        assert!(!page.contains("<option value=\"user:"));
+        assert!(!page.contains("data-member-ids"));
+        assert!(!page.contains("members-dialog"));
+
+        let (_, modal) = send(&fx, "GET", &format!("{uri}/modal"), None).await;
+        assert!(!modal.contains("add-member"));
+        assert!(!modal.contains("data-member-ids"));
+        let (_, settings) = send(&fx, "GET", &format!("/b/{}/settings", fx.board_id), None).await;
+        assert!(!settings.contains("default-member"));
+        let (_, export) = send(&fx, "GET", &format!("/b/{}/export", fx.board_id), None).await;
+        assert!(!export.contains("ex-user"));
     }
 
     #[tokio::test]

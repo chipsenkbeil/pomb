@@ -106,7 +106,7 @@ const openCalendar = (tasks, extra) => {
   return flush().then(view);
 };
 const chipIds = (html) => (html.match(/data-task-id="[^"]*"/g) || []).map((m) => m.slice(14, -1));
-const filterIds = ['calendar-user-filter', 'calendar-color-filter', 'calendar-label-filter', 'calendar-swimlane-filter'];
+const filterIds = ['calendar-color-filter', 'calendar-label-filter', 'calendar-swimlane-filter'];
 const applyFilters = (values) => {
   filterIds.forEach((id) => { fire(id, { value: values[id] || '' }); });
   const { html, status } = view();
@@ -115,25 +115,22 @@ const applyFilters = (values) => {
 
 const filterChecks = async () => {
   const tasks = [
-    task('a', { member_ids: ['u1'], color_id: 'red', labels: ['x'], swimlane_id: 'l1' }),
+    task('a', { color_id: 'red', labels: ['x'], swimlane_id: 'l1' }),
     task('b', { color_id: 'blue', swimlane_id: 'l2' }),
-    task('c', { member_ids: ['u2'], labels: ['x'] }),
+    task('c', { labels: ['x'] }),
   ];
   await openCalendar(tasks, {
     swimlanes: [{ id: 'l1', name: 'One', archived: false }, { id: 'l2', name: 'Two', archived: false }],
-    users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
   });
   const keeps = (name, values, ids) => {
     const count = ids.length === 1 ? '1 task with a due date in view.' : ids.length + ' tasks with due dates in view.';
     check('calendar_filter_should_keep_matching_tasks: ' + name, applyFilters(values), [ids, count]);
   };
   keeps('no filter keeps every task', {}, ['a', 'b', 'c']);
-  keeps('the Unassigned user filter keeps only tasks without members', { 'calendar-user-filter': '__unassigned__' }, ['b']);
-  keeps('a user filter keeps that user\'s tasks', { 'calendar-user-filter': 'u1' }, ['a']);
   keeps('a color filter keeps that color', { 'calendar-color-filter': 'red' }, ['a']);
   keeps('a label filter keeps that label', { 'calendar-label-filter': 'x' }, ['a', 'c']);
   keeps('a swimlane filter keeps that lane', { 'calendar-swimlane-filter': 'l2' }, ['b']);
-  keeps('filters combine', { 'calendar-user-filter': 'u2', 'calendar-label-filter': 'x' }, ['c']);
+  keeps('filters combine', { 'calendar-color-filter': 'red', 'calendar-label-filter': 'x' }, ['a']);
   check('calendar_filter_should_keep_matching_tasks: a filter nothing matches says so',
     applyFilters({ 'calendar-color-filter': 'blue', 'calendar-label-filter': 'x' }),
     [[], 'No tasks with due dates in view.']);
@@ -305,7 +302,7 @@ const openBoards = async (data, ids) => {
   boardsData = data;
   CalendarPage.open('b1');
   await flush();
-  ['calendar-user-filter', 'calendar-color-filter', 'calendar-swimlane-filter'].forEach((id) => { element(id).added = []; });
+  ['calendar-color-filter', 'calendar-swimlane-filter'].forEach((id) => { element(id).added = []; });
   element('calendar-boards-list').querySelectorAll = () => ids.map((value) => ({ checked: true, value }));
   element('calendar-boards-list').listeners.change.forEach((fn) => fn());
   await flush();
@@ -352,9 +349,9 @@ const mergeChecks = async () => {
       { id: 'a', background: '#111111', sub: 'One · Todo' },
       { id: 'b', background: '#e5e7eb', sub: 'Two · Doing' },
     ]);
-  check('calendar_boards_should_merge_into_one_grid: the filters list the merged users, colors and lanes',
-    [optionTexts('calendar-user-filter'), optionTexts('calendar-color-filter'), optionTexts('calendar-swimlane-filter')],
-    [['ann', 'bob'], ['Ink'], ['Side']]);
+  check('calendar_boards_should_merge_into_one_grid: the filters list the merged colors and lanes',
+    [optionTexts('calendar-color-filter'), optionTexts('calendar-swimlane-filter')],
+    [['Ink'], ['Side']]);
   const lanes = [{ id: 'l1', archived: false }, { id: 'l2', archived: true }];
   check('calendar_boards_should_merge_into_one_grid: the grid leaves out cards in archived lanes',
     chipIds((await openCalendar([task('live', { swimlane_id: 'l1' }), task('frozen', { swimlane_id: 'l2' })], { swimlanes: lanes })).html),

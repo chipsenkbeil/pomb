@@ -43,7 +43,7 @@ use super::{AppError, found};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::db::AccountDb;
-use crate::models::{ColorRow, ColumnRow, SwimlaneRow, TaskRow, UserRow, WeekStart};
+use crate::models::{ColorRow, ColumnRow, SwimlaneRow, TaskRow, WeekStart};
 
 /// Days a period for archived columns may reach back.
 const MAX_PERIOD_DAYS: u64 = 36_500;
@@ -124,8 +124,6 @@ pub(crate) enum Group {
     Color,
     /// One row for each label, with a task under each of its labels.
     Label,
-    /// One row for each member, with a task under each of its members.
-    User,
     /// One row for each swimlane.
     Swimlane,
 }
@@ -138,7 +136,6 @@ impl Group {
             "total" => Some(Self::Total),
             "color" => Some(Self::Color),
             "label" => Some(Self::Label),
-            "user" => Some(Self::User),
             "swimlane" => Some(Self::Swimlane),
             _ => None,
         }
@@ -207,7 +204,7 @@ pub(crate) struct ReportParams {
     /// of `cycle-lead` follow, and the days of a `timeline`. `UTC` when absent.
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
-    /// `color`, `label`, `user` or `swimlane`. For `throughput`, the days each value adds up:
+    /// `color`, `label` or `swimlane`. For `throughput`, the days each value adds up:
     /// `day`, `week` (the default), `2w`, `3w`, `4w` or `month`. For `due-date`, the same sizes
     /// group the due dates.
     group: Option<String>,
@@ -548,7 +545,7 @@ impl ReportQuery {
         let group = match params.group.as_deref() {
             None | Some("") => Group::Total,
             Some(name) => Group::parse(name).ok_or_else(|| {
-                QueryError("group must be total, color, label, user or swimlane".to_string())
+                QueryError("group must be total, color, label or swimlane".to_string())
             })?,
         };
         let period = parse_period(&params, DEFAULT_PERIOD_DAYS)?;
@@ -673,8 +670,6 @@ pub(crate) struct ReportRows {
     pub(crate) columns: Vec<ColumnRow>,
     /// The colors of the board.
     pub(crate) colors: Vec<ColorRow>,
-    /// The accounts a task can name.
-    pub(crate) users: Vec<UserRow>,
     /// The tasks of the board, in board order.
     pub(crate) tasks: Vec<TaskRow>,
     /// The swimlanes of the board, in board order.
@@ -687,7 +682,6 @@ impl ReportRows {
     fn load(account: &AccountDb, board_id: &str) -> Result<Self, String> {
         let columns = account.list_columns(board_id).map_err(|e| e.to_string())?;
         let colors = account.list_colors(board_id).map_err(|e| e.to_string())?;
-        let users = account.list_users().map_err(|e| e.to_string())?;
         let mut tasks = Vec::new();
         for id in account
             .board_task_ids(board_id)
@@ -712,7 +706,6 @@ impl ReportRows {
         Ok(Self {
             columns,
             colors,
-            users,
             tasks,
             swimlanes,
         })
@@ -782,21 +775,11 @@ impl Cell {
 struct Lookup<'a> {
     /// The colors by id.
     colors: HashMap<&'a str, &'a ColorRow>,
-    /// The handles by user id.
-    users: HashMap<&'a str, &'a str>,
     /// The swimlanes by id.
     swimlanes: HashMap<&'a str, &'a SwimlaneRow>,
 }
 
 impl Lookup<'_> {
-    /// Returns the handle of user `id`.
-    #[must_use]
-    fn user_name(&self, id: &str) -> String {
-        self.users
-            .get(id)
-            .map_or_else(|| "Unknown user".to_string(), |name| (*name).to_string())
-    }
-
     /// Returns the cells of `task` in `group`.
     #[must_use]
     fn cells(&self, task: &TaskRow, group: Group) -> Vec<Cell> {
@@ -826,12 +809,6 @@ impl Lookup<'_> {
                 .labels
                 .iter()
                 .map(|label| Cell::new(label, label, None))
-                .collect(),
-            Group::User if task.member_ids.is_empty() => vec![Cell::new("", "Unassigned", None)],
-            Group::User => task
-                .member_ids
-                .iter()
-                .map(|id| Cell::new(id, self.user_name(id), None))
                 .collect(),
             Group::Swimlane => vec![match task.swimlane_id.as_deref() {
                 Some(id) => Cell::new(
@@ -919,15 +896,10 @@ impl ReportQuery {
 /// Adds up report `name` over `rows` as `query` asks.
 #[must_use]
 pub(crate) fn build(name: ReportName, rows: &ReportRows, query: &ReportQuery) -> Breakdown {
-    // Index the colors, users and columns by id
+    // Index the colors, swimlanes and columns by id
     let span = query.span();
     let lookup = Lookup {
         colors: rows.colors.iter().map(|c| (c.id.as_str(), c)).collect(),
-        users: rows
-            .users
-            .iter()
-            .map(|u| (u.id.as_str(), u.username.as_str()))
-            .collect(),
         swimlanes: rows.swimlanes.iter().map(|l| (l.id.as_str(), l)).collect(),
     };
     let position: HashMap<&str, usize> = rows

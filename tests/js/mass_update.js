@@ -161,15 +161,10 @@ const tests = {
     verify('options', page.byId('mu-label').options.map((o) => o.value), ['all', 'bug', 'ui']);
   },
 
-  mass_update_should_narrow_by_member: () => {
-    verify('match', filtered((p) => { p.byId('mu-member').value = 'u2'; }), ['c', 'e']);
-    verify('non-match', filtered((p) => { p.byId('mu-member').value = 'u9'; }), []);
-  },
-
-  mass_update_should_narrow_to_unassigned_cards: () => {
-    verify('unassigned', filtered((p) => { p.byId('mu-member').value = 'none'; }), ['b', 'd']);
+  mass_update_should_offer_no_member_filter: () => {
+    verify('a member value narrows nothing', filtered((p) => { p.byId('mu-member').value = 'u2'; }), ['a', 'b', 'c', 'd', 'e']);
     const page = load();
-    verify('option', page.byId('mu-member').options.map((o) => o.textContent), ['Any', 'Unassigned']);
+    verify('no member options', page.byId('mu-member').options.length, 0);
   },
 
   mass_update_should_narrow_by_due_state: () => {

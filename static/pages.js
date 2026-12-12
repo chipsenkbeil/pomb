@@ -2724,43 +2724,6 @@
     });
   };
 
-  pages['board-settings-default-member'] = function () {
-    'use strict';
-    var dialog = document.getElementById('default-member-dialog');
-    var error = document.getElementById('default-member-error');
-    var label = document.getElementById('default-member-label');
-    var boardId = document.querySelector('.board-settings-page').dataset.boardId;
-    function chosen() { return dialog.querySelector('input[name="default-member"]:checked'); }
-    function close() { dialog.hidden = true; error.hidden = true; }
-    document.getElementById('default-member-edit').addEventListener('click', function (e) {
-      e.preventDefault();
-      dialog.hidden = false;
-    });
-    document.getElementById('default-member-cancel').addEventListener('click', close);
-    document.getElementById('default-member-save').addEventListener('click', function () {
-      var pick = chosen();
-      if (!pick) return;
-      fetch('/api/boards/' + encodeURIComponent(boardId) + '/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ default_member: pick.value }),
-      }).then(function (res) {
-        if (!res.ok) throw new Error('save failed');
-        return res.json();
-      }).then(function (config) {
-        var text = config.default_member === 'none' ? 'None'
-          : config.default_member === 'creator' ? 'Task creator'
-          : chosen().parentNode.textContent.trim();
-        label.textContent = text;
-        close();
-      }).catch(function () {
-        error.textContent = 'Could not save the default member.';
-        error.hidden = false;
-      });
-    });
-  };
-
   pages['board-settings-advanced'] = function () {
     'use strict';
     var boardId = document.querySelector('.board-settings-page').dataset.boardId;

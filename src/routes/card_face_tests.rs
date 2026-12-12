@@ -497,10 +497,11 @@ async fn panel_should_hide_empty_detail_rows_and_the_metadata_block() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let html = fx.modal(&task).await;
-    for row in ["timeline", "members", "labels", "due", "time", "estimate"] {
+    for row in ["timeline", "labels", "due", "time", "estimate"] {
         let hidden = format!(r#"data-row="{row}" hidden>"#);
         assert!(html.contains(&hidden), "{row}: {html}");
     }
+    assert!(!html.contains(r#"data-row="members""#), "{html}");
     assert!(
         html.contains(r#"id="modal-metadata-wrap" hidden"#),
         "{html}"

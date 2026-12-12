@@ -107,17 +107,17 @@ const NOW = new Date(2026, 5, 15, 12, 0, 0);
 const at = (y, m, d) => new Date(y, m, d, 9, 0, 0).toISOString();
 const baseTasks = () => [
   {
-    id: 't1', number: 'A-1', name: 'Plan', column_id: 'todo', member_ids: ['u1'], color_id: 'red', labels: ['api'],
+    id: 't1', number: 'A-1', name: 'Plan', column_id: 'todo', color_id: 'red', labels: ['api'],
     attachments: [{ name: 'a.png' }, { name: 'b.pdf' }],
     links: [{ kind: 'blocked_by', target_id: 't2' }, { kind: 'related', target_id: 'gone-9' }],
     grouping_date: '2026-06-01',
     total_minutes: 90, pomodori_completed: 3, interruptions: 1,
   },
   {
-    id: 't2', number: 'A-2', name: 'Build', column_id: 'doing', member_ids: ['u2'], labels: ['ui', 'api'],
+    id: 't2', number: 'A-2', name: 'Build', column_id: 'doing', labels: ['ui', 'api'],
   },
-  { id: 't3', number: 'A-3', name: 'Ship old', column_id: 'done', member_ids: ['u1'], completed_at: at(2026, 3, 2) },
-  { id: 't4', number: 'A-4', name: 'Ship june', column_id: 'done', member_ids: ['u2'], color_id: 'red', labels: ['ui'], completed_at: at(2026, 5, 10) },
+  { id: 't3', number: 'A-3', name: 'Ship old', column_id: 'done', completed_at: at(2026, 3, 2) },
+  { id: 't4', number: 'A-4', name: 'Ship june', column_id: 'done', color_id: 'red', labels: ['ui'], completed_at: at(2026, 5, 10) },
   { id: 't5', number: 'A-5', name: 'Ship may', column_id: 'done', completed_at: at(2026, 4, 20) },
 ];
 dataset = {
@@ -126,7 +126,6 @@ dataset = {
   columns: [{ id: 'todo', name: 'To do' }, { id: 'doing', name: 'Doing' }, { id: 'done', name: 'Done' }],
   swimlanes: [],
   colors: [{ id: 'red', value: '#f00', label: 'Urgent' }],
-  users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
   tasks: baseTasks(),
 };
 const ALL = ['todo', 'doing', 'done'];
@@ -134,7 +133,7 @@ const GROUP_IDS = ExportPage.FIELD_GROUPS.map((g) => g.id);
 const OPTIONAL_IDS = ['timeline', 'comments', 'attachments', 'created', 'url'];
 const OTHER_IDS = GROUP_IDS.filter((id) => id !== 'fields' && OPTIONAL_IDS.indexOf(id) === -1);
 const choose = (extra) => Object.assign(
-  { columns: ALL, fields: GROUP_IDS, period: '', from: '', to: '', user: '', color: '', label: '' }, extra);
+  { columns: ALL, fields: GROUP_IDS, period: '', from: '', to: '', color: '', label: '' }, extra);
 const ids = (choices) => ExportPage.selectTasks(dataset, choices, NOW).map((t) => t.id);
 
 check('selectTasks keeps everything for the defaults', ids(choose({})), ['t1', 't2', 't3', 't4', 't5']);
@@ -146,23 +145,22 @@ check('selectTasks last 7 days', ids(choose({ period: '7' })), ['t1', 't2', 't4'
 check('selectTasks last 3 days drops a task done five days ago', ids(choose({ period: '3' })), ['t1', 't2']);
 check('selectTasks custom range includes both end days', ids(choose({ period: 'custom', from: '2026-04-20', to: '2026-06-10' })), ['t1', 't2', 't4', 't5']);
 check('selectTasks custom range stops after the to day', ids(choose({ period: 'custom', from: '2026-04-20', to: '2026-06-09' })), ['t1', 't2', 't5']);
-check('selectTasks by user', ids(choose({ user: 'u1' })), ['t1', 't3']);
-check('selectTasks by unassigned user', ids(choose({ user: ReportBreakdown.NONE })), ['t5']);
 check('selectTasks by color', ids(choose({ color: 'red' })), ['t1', 't4']);
 check('selectTasks by label', ids(choose({ label: 'ui' })), ['t2', 't4']);
-check('selectTasks combines the filters', ids(choose({ columns: ['done'], period: 'this-month', user: 'u2', color: 'red', label: 'ui' })), ['t4']);
+check('selectTasks combines the filters', ids(choose({ columns: ['done'], period: 'this-month', color: 'red', label: 'ui' })), ['t4']);
 
 const records = ExportPage.recordsFor(dataset, choose({ columns: ['todo', 'doing'], label: 'api' }), []);
 check('recordsFor maps the kept tasks to records',
-  records.map((r) => [r.number, r.name, r.column, r.color, r.members, r.labels]),
-  [['A-1', 'Plan', 'To do', 'Urgent', 'ann', 'api'], ['A-2', 'Build', 'Doing', '', 'bob', 'ui, api']]);
+  records.map((r) => [r.number, r.name, r.column, r.color, r.labels]),
+  [['A-1', 'Plan', 'To do', 'Urgent', 'api'], ['A-2', 'Build', 'Doing', '', 'ui, api']]);
+check('a record carries no members key', records.map((r) => 'members' in r), [false, false]);
 check('recordsFor on no match is empty', ExportPage.recordsFor(dataset, choose({ columns: [] }), []), []);
 
 const covered = [].concat(...ExportPage.FIELD_GROUPS.map((g) => g.keys)).sort();
 check('every export column belongs to exactly one field group',
   covered, ExportPage.COLUMNS.map((c) => c.key).concat(['fields']).sort());
 check('the field groups list the step 3 choices in order', ExportPage.FIELD_GROUPS.map((g) => g.label), [
-  'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Members', 'Time spent', 'Labels',
+  'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Time spent', 'Labels',
   'Timeline', 'Due dates', 'Subtasks', 'Comments', 'Attachments', 'Relations', 'Grouping date',
   'Created timestamp', 'Task URL', 'Custom fields']);
 
@@ -226,12 +224,12 @@ check('the six optional groups are the ones marked optional',
   ExportPage.FIELD_GROUPS.filter((g) => g.optional).map((g) => g.id), OPTIONAL_IDS);
 
 const shaped = ExportPage.createWizard(choose({
-  columns: ['todo', 'doing'], fields: ['name', 'url'], period: '30', user: 'u1', color: 'red', label: 'ui',
+  columns: ['todo', 'doing'], fields: ['name', 'url'], period: '30', color: 'red', label: 'ui',
 }));
 const stored = ExportPage.templateChoices(shaped);
 check('ExportPage.templateChoices holds the columns, filters and fields the wizard shows', stored, {
   columns: ['todo', 'doing'],
-  filters: { period: '30', from: '', to: '', user: 'u1', color: 'red', label: 'ui' },
+  filters: { period: '30', from: '', to: '', color: 'red', label: 'ui' },
   fields: ['name', 'url'],
 });
 stored.columns.pop();
@@ -241,16 +239,16 @@ check('ExportPage.templateChoices hands out copies of the lists', [shaped.choice
 const target = ExportPage.createWizard(choose({}));
 ExportPage.applyTemplate(target, {
   columns: ['done', 'gone', 'todo'],
-  filters: { period: 'custom', from: '2026-06-01', to: '2026-06-30', user: 'u2', color: 'red', label: 'api' },
+  filters: { period: 'custom', from: '2026-06-01', to: '2026-06-30', color: 'red', label: 'api' },
   fields: ['spent', 'name', 'removed'],
 });
 check('ExportPage.applyTemplate sets every choice and drops a column the board no longer has', [
   target.choices.columns, target.choices.fields, target.choices.period, target.choices.from, target.choices.to,
-  target.choices.user, target.choices.color, target.choices.label,
-], [['done', 'todo'], ['spent', 'name'], 'custom', '2026-06-01', '2026-06-30', 'u2', 'red', 'api']);
+  target.choices.color, target.choices.label,
+], [['done', 'todo'], ['spent', 'name'], 'custom', '2026-06-01', '2026-06-30', 'red', 'api']);
 ExportPage.applyTemplate(target, { columns: ['doing'], fields: ['url'] });
 check('ExportPage.applyTemplate clears a filter the template does not hold',
-  [target.choices.columns, target.choices.period, target.choices.user, target.choices.label], [['doing'], '', '', '']);
+  [target.choices.columns, target.choices.period, target.choices.label], [['doing'], '', '']);
 ExportPage.applyTemplate(target, null);
 check('ExportPage.applyTemplate on an unreadable template keeps no choice',
   [target.choices.columns, target.choices.fields, target.choices.period], [[], [], '']);
@@ -363,7 +361,6 @@ const runFormat = async (format, columns, label, fields) => {
     await press('ex-download');
     return JSON.parse(saved[0].blob.text).tasks.map((t) => t.number);
   };
-  check('the User select filters the file', await withFilters({ 'ex-user': 'u2' }), ['A-2', 'A-4']);
   check('the Color select filters the file', await withFilters({ 'ex-color': 'red' }), ['A-1', 'A-4']);
   check('a custom Period for Done filters the file',
     await withFilters({ 'ex-period': 'custom', 'ex-from': '2026-06-11', 'ex-to': '2026-06-30' }), ['A-1', 'A-2']);
@@ -371,16 +368,15 @@ const runFormat = async (format, columns, label, fields) => {
   await session('json');
   tick(ALL);
   await press('ex-next');
-  const shown = () => ['ex-user', 'ex-color', 'ex-from', 'ex-to'].map((id) => el(id).value);
-  el('ex-user').value = 'u2';
+  const shown = () => ['ex-color', 'ex-from', 'ex-to'].map((id) => el(id).value);
   el('ex-color').value = 'red';
   el('ex-from').value = '2026-06-01';
   el('ex-to').value = '2026-06-30';
   await press('ex-cancel');
-  ['ex-user', 'ex-color', 'ex-from', 'ex-to'].forEach((id) => { el(id).value = 'wiped'; });
+  ['ex-color', 'ex-from', 'ex-to'].forEach((id) => { el(id).value = 'wiped'; });
   formatButtons[0].handlers.click();
   await settle();
-  check('reopening restores user, color and the custom dates', shown(), ['u2', 'red', '2026-06-01', '2026-06-30']);
+  check('reopening restores color and the custom dates', shown(), ['red', '2026-06-01', '2026-06-30']);
 
   await session('json');
   tick(ALL);
@@ -569,7 +565,6 @@ const runFormat = async (format, columns, label, fields) => {
   tick(['doing', 'done']);
   await press('ex-next');
   el('ex-period').value = '30';
-  el('ex-user').value = 'u2';
   el('ex-label').value = 'ui';
   await press('ex-next');
   tickFields(['name', 'url']);
@@ -581,7 +576,7 @@ const runFormat = async (format, columns, label, fields) => {
       name: 'Weekly',
       choices: {
         columns: ['doing', 'done'],
-        filters: { period: '30', from: '', to: '', user: 'u2', color: '', label: 'ui' },
+        filters: { period: '30', from: '', to: '', color: '', label: 'ui' },
         fields: ['name', 'url'],
       },
     }]);
@@ -610,8 +605,8 @@ const runFormat = async (format, columns, label, fields) => {
   el('ex-template').value = 'tpl2';
   el('ex-template').handlers.change();
   check('choosing a template fills the columns and the filters',
-    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-user').value, el('ex-label').value, el('ex-template-name').value],
-    [[false, true, true], '30', 'u2', 'ui', 'Weekly']);
+    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-label').value, el('ex-template-name').value],
+    [[false, true, true], '30', 'ui', 'Weekly']);
   await press('ex-next');
   await press('ex-next');
   check('choosing a template fills the fields', fieldBoxes().filter((b) => b.checked).map((b) => b.value), ['name', 'url']);
@@ -620,7 +615,7 @@ const runFormat = async (format, columns, label, fields) => {
   el('ex-template').value = 'old';
   el('ex-template').handlers.change();
   check('a column the board no longer has is dropped and an absent filter is cleared',
-    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-user').value, el('ex-label').value], [[true, false, false], '7', '', '']);
+    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-label').value], [[true, false, false], '7', '']);
 
   el('ex-template').value = 'tpl2';
   el('ex-template').handlers.change();

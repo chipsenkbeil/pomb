@@ -24,35 +24,34 @@ var fixture = {
     { id: 'c1', value: 'custom1', label: '', background_hex: '#123456' },
     { id: 'blue', value: 'blue', label: '', background_hex: '#3b82f6' },
   ],
-  users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
   tasks: [
-    { id: 't1', column_id: 'todo', color_id: 'red', labels: ['x', 'y'], member_ids: ['u1', 'u2'], estimate_hours: 1.5, completed_at: null },
-    { id: 't2', column_id: 'todo', color_id: null, labels: [], member_ids: [], estimate_hours: 0.1, completed_at: null },
-    { id: 't3', column_id: 'doing', color_id: 'c1', labels: ['x'], member_ids: ['u2'], estimate_hours: 0.2, completed_at: null },
-    { id: 't4', column_id: 'doing', color_id: 'ghost', labels: ['y'], member_ids: ['u9'], estimate_hours: null, completed_at: null },
-    { id: 't5', column_id: 'doing', color_id: 'blue', labels: ['x'], member_ids: ['u1'], estimate_hours: -2, completed_at: null },
-    { id: 't6', column_id: 'gone', color_id: 'red', labels: ['x'], member_ids: ['u1'], estimate_hours: 5, completed_at: null },
-    { id: 'd1', column_id: 'done', color_id: 'red', labels: ['x'], member_ids: ['u1'], estimate_hours: 2, completed_at: '2026-10-28T04:59:59Z' },
-    { id: 'd2', column_id: 'done', color_id: 'red', labels: ['x'], member_ids: ['u2'], estimate_hours: 3, completed_at: '2026-10-28T05:00:00Z' },
-    { id: 'd3', column_id: 'done', color_id: 'blue', labels: ['y'], member_ids: [], estimate_hours: 0.7, completed_at: '2026-10-31T04:59:59Z' },
-    { id: 'd4', column_id: 'done', color_id: 'blue', labels: [], member_ids: ['u1'], estimate_hours: 1.1, completed_at: '2026-11-01T04:59:59Z' },
-    { id: 'd5', column_id: 'done', color_id: 'c1', labels: ['x'], member_ids: ['u2'], estimate_hours: 0.3, completed_at: '2026-11-01T05:00:00Z' },
-    { id: 'd6', column_id: 'done', color_id: 'red', labels: ['y'], member_ids: ['u1'], estimate_hours: 4, completed_at: '2026-11-02T05:30:00Z' },
-    { id: 'd7', column_id: 'done', color_id: 'red', labels: [], member_ids: [], estimate_hours: 6, completed_at: '2026-11-02T06:00:00Z' },
-    { id: 'd8', column_id: 'done', color_id: 'blue', labels: ['x'], member_ids: ['u2'], estimate_hours: 0.4, completed_at: '2026-11-04T05:59:59Z' },
-    { id: 'd9', column_id: 'done', color_id: 'blue', labels: ['x'], member_ids: ['u2'], estimate_hours: 8, completed_at: '2026-11-04T06:00:00Z' },
-    { id: 'd10', column_id: 'done', color_id: 'red', labels: [], member_ids: [], estimate_hours: 1, completed_at: 'sometime' },
-    { id: 'd11', column_id: 'done', color_id: 'red', labels: ['y'], member_ids: ['u2'], estimate_hours: 2.5, completed_at: null },
-    { id: 'm1', column_id: 'done', color_id: 'c1', labels: ['x'], member_ids: ['u1'], estimate_hours: 1.25, completed_at: '2026-03-06T05:59:59Z' },
-    { id: 'm2', column_id: 'done', color_id: 'c1', labels: ['x'], member_ids: ['u1'], estimate_hours: 1.75, completed_at: '2026-03-06T06:00:00Z' },
-    { id: 'm3', column_id: 'done', color_id: 'blue', labels: ['y'], member_ids: ['u2'], estimate_hours: 0.5, completed_at: '2026-03-09T04:59:59Z' },
-    { id: 'm4', column_id: 'done', color_id: 'blue', labels: ['y'], member_ids: ['u2'], estimate_hours: 0.6, completed_at: '2026-03-09T05:00:00Z' },
+    { id: 't1', column_id: 'todo', color_id: 'red', labels: ['x', 'y'], estimate_hours: 1.5, completed_at: null },
+    { id: 't2', column_id: 'todo', color_id: null, labels: [], estimate_hours: 0.1, completed_at: null },
+    { id: 't3', column_id: 'doing', color_id: 'c1', labels: ['x'], estimate_hours: 0.2, completed_at: null },
+    { id: 't4', column_id: 'doing', color_id: 'ghost', labels: ['y'], estimate_hours: null, completed_at: null },
+    { id: 't5', column_id: 'doing', color_id: 'blue', labels: ['x'], estimate_hours: -2, completed_at: null },
+    { id: 't6', column_id: 'gone', color_id: 'red', labels: ['x'], estimate_hours: 5, completed_at: null },
+    { id: 'd1', column_id: 'done', color_id: 'red', labels: ['x'], estimate_hours: 2, completed_at: '2026-10-28T04:59:59Z' },
+    { id: 'd2', column_id: 'done', color_id: 'red', labels: ['x'], estimate_hours: 3, completed_at: '2026-10-28T05:00:00Z' },
+    { id: 'd3', column_id: 'done', color_id: 'blue', labels: ['y'], estimate_hours: 0.7, completed_at: '2026-10-31T04:59:59Z' },
+    { id: 'd4', column_id: 'done', color_id: 'blue', labels: [], estimate_hours: 1.1, completed_at: '2026-11-01T04:59:59Z' },
+    { id: 'd5', column_id: 'done', color_id: 'c1', labels: ['x'], estimate_hours: 0.3, completed_at: '2026-11-01T05:00:00Z' },
+    { id: 'd6', column_id: 'done', color_id: 'red', labels: ['y'], estimate_hours: 4, completed_at: '2026-11-02T05:30:00Z' },
+    { id: 'd7', column_id: 'done', color_id: 'red', labels: [], estimate_hours: 6, completed_at: '2026-11-02T06:00:00Z' },
+    { id: 'd8', column_id: 'done', color_id: 'blue', labels: ['x'], estimate_hours: 0.4, completed_at: '2026-11-04T05:59:59Z' },
+    { id: 'd9', column_id: 'done', color_id: 'blue', labels: ['x'], estimate_hours: 8, completed_at: '2026-11-04T06:00:00Z' },
+    { id: 'd10', column_id: 'done', color_id: 'red', labels: [], estimate_hours: 1, completed_at: 'sometime' },
+    { id: 'd11', column_id: 'done', color_id: 'red', labels: ['y'], estimate_hours: 2.5, completed_at: null },
+    { id: 'm1', column_id: 'done', color_id: 'c1', labels: ['x'], estimate_hours: 1.25, completed_at: '2026-03-06T05:59:59Z' },
+    { id: 'm2', column_id: 'done', color_id: 'c1', labels: ['x'], estimate_hours: 1.75, completed_at: '2026-03-06T06:00:00Z' },
+    { id: 'm3', column_id: 'done', color_id: 'blue', labels: ['y'], estimate_hours: 0.5, completed_at: '2026-03-09T04:59:59Z' },
+    { id: 'm4', column_id: 'done', color_id: 'blue', labels: ['y'], estimate_hours: 0.6, completed_at: '2026-03-09T05:00:00Z' },
   ],
 };
 
 var FALL = '2026-11-03T18:00:00Z';
 var SPRING = '2026-03-12T15:00:00Z';
-var GROUPS = ['total', 'color', 'label', 'user'];
+var GROUPS = ['total', 'color', 'label'];
 var PERIODS = [
   { period: '7' },
   { period: '30' },
@@ -61,7 +60,7 @@ var PERIODS = [
   { period: 'custom', from: '2026-11-01', to: '2026-11-01' },
   { period: 'custom', from: '2026-10-28', to: '2026-11-03' },
 ];
-var FILTERS = [{ user: 'u2' }, { user: 'none' }, { color: 'none' }, { color: 'red' }, { label: 'x' }, { user: 'u1', label: 'y' }];
+var FILTERS = [{ color: 'none' }, { color: 'red' }, { label: 'x' }];
 
 function withKeys(base, extra) { return Object.assign({}, base, extra); }
 
@@ -81,14 +80,12 @@ specs.push(['task-count', SPRING, { group: 'color', period: 'this-month' }]);
 GROUPS.forEach(function (group) { specs.push(['time-estimate', FALL, { group: group, period: '7' }]); });
 PERIODS.forEach(function (period) { specs.push(['time-estimate', FALL, withKeys(period, { group: 'total' })]); });
 FILTERS.forEach(function (filter) { specs.push(['time-estimate', FALL, withKeys(filter, { group: 'color', period: '30' })]); });
-specs.push(['time-estimate', SPRING, { group: 'user', period: '7' }]);
 specs.push(['time-estimate', SPRING, { group: 'total', period: 'custom', from: '2026-03-08', to: '2026-03-08' }]);
 
 function expected(report, now, query) {
   var opts = {
     group: query.group,
     range: ReportBreakdown.periodRange(query.period, query.from || '', query.to || '', new Date(now)),
-    user: query.user || '',
     color: query.color || '',
     label: query.label || '',
   };

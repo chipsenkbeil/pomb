@@ -762,11 +762,10 @@ fn menu_actions(html: &str, menu_id: &str, attribute: &str) -> Vec<String> {
         .collect()
 }
 
-const WRITE_CARD_ACTIONS: [&str; 10] = [
+const WRITE_CARD_ACTIONS: [&str; 9] = [
     "timer",
     "move",
     "color",
-    "assign-members",
     "make-epic",
     "add-to-epic",
     "grouping-date",
@@ -817,7 +816,7 @@ async fn board_page_should_offer_a_viewer_no_bulk_menu_entry() {
 async fn board_page_should_keep_the_swimlane_and_bulk_menu_entries_a_role_can_use() {
     // The bulk entries a writing role keeps
     let fx = Fixture::new();
-    let bulk = ["move", "color", "members", "members-menu", "delete"];
+    let bulk = ["move", "color", "delete"];
 
     // A member keeps every bulk entry and sees no swimlane entry
     let member = fx.send(MEMBER, "GET", &fx.fill("/b/{board}"), None).await;
@@ -846,6 +845,7 @@ async fn board_page_should_keep_a_member_the_card_write_entries_but_not_the_colu
     for action in WRITE_CARD_ACTIONS.into_iter().chain(["task-url"]) {
         assert!(cards.iter().any(|found| found == action), "{action}");
     }
+    assert!(!cards.iter().any(|found| found == "assign-members"));
     assert_eq!(
         menu_actions(html, "column-menu", "data-col-act"),
         ["details", "watch"]
@@ -865,6 +865,7 @@ async fn board_page_should_keep_the_owner_every_column_and_card_menu_entry() {
     for action in WRITE_CARD_ACTIONS.into_iter().chain(["task-url"]) {
         assert!(cards.iter().any(|found| found == action), "{action}");
     }
+    assert!(!cards.iter().any(|found| found == "assign-members"));
 }
 
 const MODAL_WRITE_CONTROLS: [&str; 8] = [
@@ -1042,7 +1043,7 @@ async fn board_page_should_name_each_member_with_a_role_in_its_avatar_popover() 
         let avatar = format!("data-member-name=\"{name}\" data-member-role=\"{role}\"");
         assert!(html.contains(&avatar), "{name}");
     }
-    assert!(html.contains("id=\"member-popover-filter\""));
+    assert!(!html.contains("id=\"member-popover-filter\""));
     assert!(!html.contains("dave"));
 }
 

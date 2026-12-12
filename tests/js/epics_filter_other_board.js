@@ -23,7 +23,7 @@ const classes = () => {
 const card = (id, epicId) => {
   const tag = epicId ? { dataset: { epicId } } : null;
   return {
-    dataset: { taskId: id, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+    dataset: { taskId: id, labels: '[]', filterFields: '{}', dueAt: '' },
     style: {},
     classList: classes(),
     closest: () => null,

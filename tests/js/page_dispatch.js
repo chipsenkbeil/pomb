@@ -7,7 +7,6 @@ const pages = fs.readFileSync('static/pages.js', 'utf8');
 
 const TASK_SETTINGS = [
   'board-settings-due-time',
-  'board-settings-default-member',
   'board-settings-estimate-unit',
   'board-settings-numbering',
   'board-settings-seats',
@@ -16,7 +15,6 @@ const TASK_SETTINGS = [
 
 const WIRED = {
   'board-settings-due-time': ['due-time-edit:click', 'due-time-save:click'],
-  'board-settings-default-member': ['default-member-edit:click', 'default-member-save:click'],
   'board-settings-estimate-unit': ['estimate-unit-switch:click'],
   'board-settings-numbering': ['numbering-activate:click', 'numbering-wizard-next:click', 'numbering-rename:click'],
   'board-settings-seats': ['seat-add:click', 'seat-table:click'],

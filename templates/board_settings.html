@@ -226,8 +226,6 @@
             (<a href="/b/{{ board_id }}/settings/colors">change on the Colors tab</a>)</dd>
           <dt>Position of new tasks</dt>
           <dd><span id="ntp-value">{% if new_tasks_at_top %}Top of column{% else %}Bottom of column{% endif %}</span> <button type="button" class="kf-btn kf-btn-link" id="ntp-edit">Edit</button></dd>
-          <dt>Default member</dt>
-          <dd><span id="default-member-label">{{ default_member_label }}</span> <button type="button" class="kf-btn kf-btn-link" id="default-member-edit">Edit</button></dd>
         </dl>
       </section>
       <section class="settings-section">
@@ -273,22 +271,6 @@
           </div>
         </div>
         <div hidden data-page="board-settings-due-time"></div>
-        <div id="default-member-dialog" class="dlg-overlay" hidden>
-          <div class="dlg dlg-light" role="dialog" aria-label="Change default task member">
-            <div class="dlg-title">Change default task member</div>
-            <label class="check-label"><input type="radio" name="default-member" value="none"{% if default_member == "none" %} checked{% endif %}> None</label>
-            <label class="check-label"><input type="radio" name="default-member" value="creator"{% if default_member == "creator" %} checked{% endif %}> Task creator</label>
-            {% for m in members %}
-            <label class="check-label"><input type="radio" name="default-member" value="{{ m.id }}"{% if default_member == m.id %} checked{% endif %}> {{ m.display_name }}</label>
-            {% endfor %}
-            <div id="default-member-error" class="form-error" hidden></div>
-            <div class="dlg-actions">
-              <button type="button" class="btn" id="default-member-cancel">Cancel</button>
-              <button type="button" class="btn btn-success" id="default-member-save">Set default</button>
-            </div>
-          </div>
-        </div>
-        <div hidden data-page="board-settings-default-member"></div>
         <div hidden data-page="board-settings-estimate-unit"></div>
         <div id="numbering-wizard" class="dlg-overlay" hidden>
           <div class="dlg dlg-light" role="dialog" aria-label="Activate task numbering">

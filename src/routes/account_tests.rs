@@ -176,7 +176,7 @@ async fn members_should_show_the_full_name_or_the_handle() {
 }
 
 #[tokio::test]
-async fn card_and_modal_should_show_the_full_name_and_its_initials() {
+async fn card_should_show_the_full_name_and_its_initials_and_modal_no_member_chip() {
     let fx = Fixture::new();
     let task = fx.assigned_task();
     fx.send(
@@ -189,7 +189,7 @@ async fn card_and_modal_should_show_the_full_name_and_its_initials() {
     assert!(card.contains(r#"title="Ada Lovelace""#), "{card}");
     assert!(card.contains(">AL<"), "{card}");
     let modal = fx.page(&format!("/api/tasks/{task}/modal")).await;
-    assert!(modal.contains(r#"title="Ada Lovelace""#), "{modal}");
+    assert!(!modal.contains(r#"title="Ada Lovelace""#), "{modal}");
     assert!(!modal.contains("(Responsible)"), "{modal}");
 }
 
@@ -374,7 +374,7 @@ async fn an_uploaded_image_should_show_in_the_top_bar_members_and_cards() {
     let card = fx.page(&format!("/api/tasks/{task}/card")).await;
     assert!(card.contains(&src), "{card}");
     let modal = fx.page(&format!("/api/tasks/{task}/modal")).await;
-    assert!(modal.contains(&src), "{modal}");
+    assert!(!modal.contains(&src), "{modal}");
     let members = fx.send("GET", "/api/members", None).await;
     assert!(
         members.body[0]["avatar"]["image"]

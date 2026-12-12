@@ -40,7 +40,7 @@ function select(value) {
 function card(id, epicId) {
   var tag = epicId ? { dataset: { epicId: epicId } } : null;
   return {
-    dataset: { taskId: id, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+    dataset: { taskId: id, labels: '[]', filterFields: '{}', dueAt: '' },
     style: {},
     classList: classes(),
     closest: function () { return null; },

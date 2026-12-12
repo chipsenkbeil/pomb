@@ -17,10 +17,10 @@ var data = {
   users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
   colors: [{ id: 'c1', value: '#f00', label: 'Red' }, { id: 'c2', value: '#0f0', label: '' }],
   tasks: [
-    { id: 'a', member_ids: ['u1'], color_id: 'c1', labels: ['x', 'y'] },
-    { id: 'b', member_ids: ['u2'], color_id: 'c2', labels: ['x'] },
-    { id: 'c', member_ids: [], color_id: null, labels: [] },
-    { id: 'd', member_ids: ['u1', 'u2'], labels: ['y'] },
+    { id: 'a', color_id: 'c1', labels: ['x', 'y'] },
+    { id: 'b', color_id: 'c2', labels: ['x'] },
+    { id: 'c', color_id: null, labels: [] },
+    { id: 'd', labels: ['y'] },
   ],
 };
 function ids(values) {
@@ -34,12 +34,11 @@ function with_(patch) {
 }
 
 check('no filter keeps every task', ids(all), ['a', 'b', 'c', 'd']);
-check('user filter keeps tasks the user is on', ids(with_({ user: 'u1' })), ['a', 'd']);
-check('unassigned keeps tasks with no member', ids(with_({ user: 'unassigned' })), ['c']);
+check('the user value leaves the client filter alone', ids(with_({ user: 'u1' })), ['a', 'b', 'c', 'd']);
 check('color filter keeps that color', ids(with_({ color: 'c1' })), ['a']);
 check('labels in all mode need every chosen label', ids(with_({ labels: ['x', 'y'] })), ['a']);
 check('labels in any mode need one chosen label', ids(with_({ labels: ['x', 'y'], labelMode: ReportFilter.MODE_ANY })), ['a', 'b', 'd']);
-check('filters combine', ids(with_({ user: 'u1', labels: ['y'] })), ['a', 'd']);
+check('filters combine', ids(with_({ color: 'c1', labels: ['y'] })), ['a']);
 
 var controls = ReportFilter.taskControls(data);
 check('control ids', controls.map(function (c) { return c.id; }), ['user', 'color', 'labels', 'labelMode']);

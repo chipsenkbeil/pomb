@@ -50,8 +50,6 @@ function names(filters) {
 
 check('tasks list by column then position', names({}), ['Second', 'First', 'Old done', 'New done']);
 check('columns narrow the sheet', names({ columns: ['c2'] }), ['Old done', 'New done']);
-check('user narrows', names({ user: 'u2' }), ['Old done']);
-check('unassigned narrows', names({ user: '__unassigned__' }), ['Second', 'New done']);
 check('color narrows', names({ color: 'k1' }), ['First']);
 check('label narrows', names({ label: 'api' }), ['First', 'Old done']);
 check('period keeps open tasks and recent done tasks', names({ period: 'this-month' }), ['Second', 'First', 'New done']);
@@ -68,7 +66,7 @@ check('estimate and spent', sheet.indexOf('1h 30m') >= 0 && sheet.indexOf('1h 15
 check('relation names the other task', sheet.indexOf('Depends on Second') >= 0, true);
 check('a child link prints its server phrase', sheet.indexOf('Umbrella of Second') >= 0, true);
 check('a date-only timeline prints as stored', sheet.indexOf('2026-10-01 to 2026-10-03') >= 0, true);
-check('members and color', sheet.indexOf('ann') >= 0 && sheet.indexOf('Urgent') >= 0, true);
+check('color prints and members do not', [sheet.indexOf('Urgent') >= 0, sheet.indexOf('ann') >= 0], [true, false]);
 
 var bare = PrintBoard.sheetHtml(board, {
   columns: ['c1'], props: [], user: '', color: '', label: '', period: 'all',
@@ -83,15 +81,9 @@ const noColumns = PrintBoard.sheetHtml(board, {
 check('choose_a_column_when_none_is_selected', noColumns.indexOf('Choose at least one column to print.') >= 0, true);
 check('choose_a_column_when_none_is_selected also drops the filter message', noColumns.indexOf('No tasks match the filters.') < 0, true);
 
-check('print_starts_from_board_filter user', PrintBoard.startFilters(board, {
+check('print_starts_from_board_filter leaves the user out', 'user' in PrintBoard.startFilters(board, {
   user: 'user:u2', color: 'all', labels: [],
-}).user, 'u2');
-check('print_starts_from_board_filter unassigned', PrintBoard.startFilters(board, {
-  user: 'unassigned', color: 'all', labels: [],
-}).user, '__unassigned__');
-check('print_starts_from_board_filter unknown user', PrintBoard.startFilters(board, {
-  user: 'user:u9', color: 'all', labels: [],
-}).user, '');
+}), false);
 check('print_starts_from_board_filter color value maps to the id', PrintBoard.startFilters(board, {
   user: 'all', color: 'blue', labels: [],
 }).color, 'k2');
@@ -104,17 +96,14 @@ check('print_starts_from_board_filter several labels stay at All', PrintBoard.st
 check('print_starts_from_board_filter a label no task holds stays at All', PrintBoard.startFilters(board, {
   user: 'all', color: 'all', labels: ['web'],
 }).label, '');
-check('print_starts_from_board_filter timer user stays at All', PrintBoard.startFilters(board, {
-  user: 'timer', color: 'all', labels: [],
-}).user, '');
 check('print_starts_from_board_filter unknown color stays at All', PrintBoard.startFilters(board, {
   user: 'all', color: 'green', labels: [],
 }).color, '');
 check('print_starts_unfiltered', PrintBoard.startFilters(board, {
   user: 'all', color: 'all', labels: [],
-}), { user: '', color: '', label: '' });
+}), { color: '', label: '' });
 check('print_starts_unfiltered without a filter object', PrintBoard.startFilters(board), {
-  user: '', color: '', label: '',
+  color: '', label: '',
 });
 
 const stubs = {};
@@ -141,7 +130,7 @@ const toast = (message) => { throw new Error(message); };
 PrintBoard.open('b1', { user: 'user:u2', color: 'blue', labels: ['api'] });
 setTimeout(() => {
   check('print_starts_from_board_filter open sets the selects', [
-    stub('print-board-user').value, stub('print-board-color').value, stub('print-board-label').value,
-  ], ['u2', 'k2', 'api']);
+    stub('print-board-color').value, stub('print-board-label').value,
+  ], ['k2', 'api']);
   finish();
 }, 20);

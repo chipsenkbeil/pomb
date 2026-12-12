@@ -13,7 +13,7 @@ function select(value, key) {
 
 function card(id, labels, fields) {
   return {
-    dataset: { taskId: id, labels: JSON.stringify(labels), filterFields: JSON.stringify(fields), memberIds: '', dueAt: '' },
+    dataset: { taskId: id, labels: JSON.stringify(labels), filterFields: JSON.stringify(fields), dueAt: '' },
     style: {},
     classList: { toggle: function () {} },
     querySelector: function () { return null; },

@@ -2692,7 +2692,7 @@ impl ColumnDisplay {
 /// left out keeps every card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WidgetFilter {
-    /// A member id of the board, or `unassigned` for the cards with no member.
+    /// No widget applies it, and a member that is not on the board is still refused.
     #[serde(default)]
     pub member: Option<String>,
     /// The id of a color of the board.

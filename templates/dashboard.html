@@ -30,7 +30,7 @@
   <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
-    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-member="{{ widget.filter_member() }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}" data-widget-display="{{ widget.display_json() }}"{% endif %}>
+    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}" data-widget-display="{{ widget.display_json() }}"{% endif %}>
       <header class="dashboard-tile-head" data-dash-handle>
         <h2 class="dashboard-tile-name"{% if !widget.description.is_empty() %} title="{{ widget.description }}"{% endif %}>{{ widget.name }}</h2>
 {% if widget.is_markdown() %}
@@ -110,9 +110,6 @@
       </fieldset>
     </div>
     <div id="bw-panel-filter" hidden>
-      <label class="dlg-field"><span>User</span>
-        <select id="bw-filter-member"><option value="">All users</option></select>
-      </label>
       <label class="dlg-field"><span>Color</span>
         <select id="bw-filter-color"><option value="">All colors</option></select>
       </label>

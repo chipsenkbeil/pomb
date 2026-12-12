@@ -4,7 +4,7 @@
 {% block shell_class %} bshell-nonav bshell-report{% endblock %}
 {% block shell_title %}Export{% endblock %}
 {% block shell_body %}
-<p class="settings-hint">Download the tasks on <strong>{{ board_name }}</strong> as a file. A wizard asks which columns, filters and task information to use. The information you can include covers each task's name, description, column, swimlane, color, labels, members, due date, timeline, time estimate, time spent, subtasks, comments, attachments, relations, grouping date, timestamps and address.</p>
+<p class="settings-hint">Download the tasks on <strong>{{ board_name }}</strong> as a file. A wizard asks which columns, filters and task information to use. The information you can include covers each task's name, description, column, swimlane, color, labels, due date, timeline, time estimate, time spent, subtasks, comments, attachments, relations, grouping date, timestamps and address.</p>
 <div class="kf-btn-row" role="group" aria-label="Export format">
   <button type="button" class="kf-btn" data-export-format="excel">Excel (.xls)</button>
   <button type="button" class="kf-btn" data-export-format="csv">CSV (.csv)</button>
@@ -47,8 +47,6 @@
         <label class="dlg-field"><span>From</span><input type="date" id="ex-from"></label>
         <label class="dlg-field"><span>To</span><input type="date" id="ex-to"></label>
       </div>
-      <label class="dlg-field"><span>User</span>
-        <select id="ex-user"><option value="">Any user</option></select></label>
       <label class="dlg-field"><span>Color</span>
         <select id="ex-color"><option value="">Any color</option></select></label>
       <label class="dlg-field"><span>Label</span>

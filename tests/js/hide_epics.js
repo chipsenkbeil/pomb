@@ -11,7 +11,7 @@ function select(value) {
 function card(id, kind, parent) {
   let tag = parent ? { dataset: { epicId: parent } } : null;
   return {
-    dataset: { taskId: id, kind: kind, labels: '[]', filterFields: '{}', memberIds: '', dueAt: '' },
+    dataset: { taskId: id, kind: kind, labels: '[]', filterFields: '{}', dueAt: '' },
     style: {},
     classList: { toggle: function () {} },
     querySelector: function (sel) { return sel === '.card-epic-tag' ? tag : null; },
