@@ -3798,13 +3798,23 @@ pub struct BoardUse {
 impl BoardUse {
     /// Adds the bytes of `task` and its attachment files.
     fn add_task(&mut self, task: &TaskRow) -> DbResult<()> {
-        self.bytes += serde_json::to_vec(task)?.len() as u64;
+        let row_len = serde_json::to_vec(task)?.len() as u64;
+        self.bytes += row_board_bytes(row_len, &task.attachments);
         for attachment in &task.attachments {
-            self.bytes += attachment.stored_bytes();
             self.largest_file = self.largest_file.max(attachment.size);
         }
         Ok(())
     }
+}
+
+/// Returns the bytes a task row of `row_len` serialized bytes with `attachments` adds to its
+/// board: the row plus each attachment file.
+fn row_board_bytes(row_len: u64, attachments: &[TaskAttachment]) -> u64 {
+    row_len
+        + attachments
+            .iter()
+            .map(TaskAttachment::stored_bytes)
+            .sum::<u64>()
 }
 
 /// Returns what board `board_id` holds in task rows, attachment files and its recycle bin, read
@@ -5030,6 +5040,7 @@ fn txn_remove_board(txn: &WriteTransaction, board: &BoardRow) -> DbResult<Vec<St
         boards.remove(id)?;
         mmap_remove(txn, BOARDS_BY_OWNER, &board.owner_id, id)?;
         txn.open_table(BOARD_ACTIVITY)?.remove(id)?;
+        txn.open_table(BOARD_USAGE)?.remove(id)?;
         let mut feed_tokens = txn.open_table(FEED_TOKENS)?;
         for feed in board.feeds() {
             feed_tokens.remove(feed_token_key(&feed.token).as_str())?;

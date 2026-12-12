@@ -14,8 +14,8 @@ use super::{
     DASHBOARDS, Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES,
     MAX_FIELD_DEF_ROW_BYTES, MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES,
     SWIMLANES_BY_BOARD, Store, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES,
-    WEBHOOKS, board_use_in, read_in, rows_in, txn_member_quotas, txn_mmap_get,
-    txn_refuse_over_quota,
+    WEBHOOKS, board_use_in, column_board_in, read_in, row_board_bytes, rows_in, txn_member_quotas,
+    txn_mmap_get, txn_refuse_over_quota,
 };
 use crate::disk::MIB;
 use crate::models::{
@@ -389,10 +389,51 @@ pub(crate) fn txn_write_task(
             )?;
         }
     }
+    let added = row_board_bytes(bytes, &task.attachments);
+    let removed = before
+        .as_ref()
+        .map_or(0, |row| row_board_bytes(held_bytes, &row.attachments));
+    let old_column = before.as_ref().map(|row| row.column_id.as_str());
+    txn_count_task_boards(txn, &task.column_id, old_column, added, removed)?;
     tasks.insert(task.id.as_str(), raw.as_slice())?;
     txn_record_events(txn, before.as_ref(), task, actor)?;
     txn_record_task_notifications(txn, before.as_ref(), task, actor)?;
     Ok(before)
+}
+
+/// Counts a task write against the boards of its columns, inside an open write transaction: adds
+/// `added` bytes to the board of `new_column` and takes `removed` off the board of `old_column`.
+/// A column with no board counts nowhere.
+fn txn_count_task_boards(
+    txn: &WriteTransaction,
+    new_column: &str,
+    old_column: Option<&str>,
+    added: u64,
+    removed: u64,
+) -> DbResult<()> {
+    // Resolve the board each side counts against
+    let new_board = column_board_in(txn, new_column)?;
+    let old_board = match old_column {
+        Some(column) => column_board_in(txn, column)?,
+        None => None,
+    };
+
+    // Count both amounts at once when the task stays on its board
+    if new_board == old_board {
+        if let Some(board) = new_board {
+            txn_count_board_usage(txn, &board, added, removed)?;
+        }
+        return Ok(());
+    }
+
+    // Shift the bytes from the old board to the new one
+    if let Some(board) = old_board {
+        txn_count_board_usage(txn, &board, 0, removed)?;
+    }
+    if let Some(board) = new_board {
+        txn_count_board_usage(txn, &board, added, 0)?;
+    }
+    Ok(())
 }
 
 /// Refuses a write of `task`, which takes `bytes` stored and replaces the stored row `before`
@@ -775,9 +816,9 @@ mod tests {
         mutate_task_as, push_column_event,
     };
     use crate::models::{
-        AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, EntryKind, FieldColumn, FieldKind,
+        AccountId, Actor, BIN_RETENTION_DAYS, BoardRole, Cap, EntryKind, FieldColumn, FieldKind,
         FieldOwner, HistoryKind, InstanceMode, LinkKind, SECONDS_PER_DAY, TaskEvent, TaskKind,
-        WebhookEvent,
+        TextCap, TooLong, WebhookEvent,
     };
 
     /// An open database with its admin and a member with one column.
@@ -844,6 +885,19 @@ mod tests {
         let mut kept = db.stored_bytes_by_account().expect("usage");
         kept.retain(|_, bytes| *bytes > 0);
         assert_eq!(kept, recounted(db));
+    }
+
+    /// Asserts that the kept bytes of each board in `boards` match a scan of that board, and
+    /// returns what they hold in the same order.
+    fn assert_board_counts_match(db: &Db, boards: &[&str]) -> Vec<u64> {
+        boards
+            .iter()
+            .map(|board| {
+                let kept = db.stored_board_usage(board).expect("kept");
+                assert_eq!(kept, scanned_board_bytes(db, board), "board {board}");
+                kept
+            })
+            .collect()
     }
 
     #[test]
@@ -1446,6 +1500,107 @@ mod tests {
             db.stored_board_usage(&board).expect("read"),
             scanned_board_bytes(&db, &board)
         );
+    }
+
+    #[test]
+    fn board_usage_should_follow_task_writes() {
+        // Create a task
+        let fx = fixture();
+        let task = fx
+            .db
+            .create_task(&fx.column, None, "Task", 1, None)
+            .expect("task");
+        let created = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(created > 0, "the new row counts");
+
+        // Edit its name and description
+        fx.db
+            .update_task(&task, Some("Renamed"), Some("A description"), None, None)
+            .expect("update");
+        let edited = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(edited > created, "the longer row counts");
+
+        // Give it an attachment
+        fx.db
+            .add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &[7; 4096],
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+        let attached = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(attached >= edited + 4096, "the file counts");
+    }
+
+    #[test]
+    fn board_usage_should_follow_a_task_between_boards() {
+        // Set up a task with a file on the first board
+        let fx = fixture();
+        let other = fx.db.create_board(&fx.member, "Other").expect("board");
+        let other_column = fx.db.create_column(&other, "Todo", None).expect("column");
+        let sibling = fx
+            .db
+            .create_column(&fx.board, "Doing", None)
+            .expect("column");
+        let task = fx
+            .db
+            .create_task(&fx.column, None, "Task", 1, None)
+            .expect("task");
+        fx.db
+            .add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &[7; 2048],
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+        let boards = [fx.board.as_str(), other.as_str()];
+        let before = assert_board_counts_match(&fx.db, &boards);
+
+        // Move to another column of the same board
+        fx.db.move_task(&task, &sibling, None, 1.0).expect("move");
+        assert_board_counts_match(&fx.db, &boards);
+
+        // Move to a column of the other board
+        fx.db
+            .move_task(&task, &other_column, None, 1.0)
+            .expect("move");
+        let moved = assert_board_counts_match(&fx.db, &boards);
+        assert!(moved[0] < before[0], "the first board gives the task up");
+        assert!(moved[1] >= 2048, "the second board takes the file");
+
+        // Move back to the first board
+        fx.db.move_task(&task, &fx.column, None, 1.0).expect("back");
+        assert_board_counts_match(&fx.db, &boards);
+    }
+
+    #[test]
+    fn board_usage_should_ignore_a_refused_task_write() {
+        // Set up a task and read the count before the write
+        let fx = fixture();
+        let task = fx
+            .db
+            .create_task(&fx.column, None, "Task", 1, None)
+            .expect("task");
+        let before = assert_board_counts_match(&fx.db, &[&fx.board]);
+
+        // Refuse a description one byte past its cap
+        let Cap::Bytes(cap) = TextCap::DESCRIPTION.cap else {
+            panic!("the description cap counts bytes");
+        };
+        let refusal = fx
+            .db
+            .update_task(&task, None, Some(&"x".repeat(cap + 1)), None, None)
+            .expect_err("a description past its cap is refused");
+        assert!(refusal.downcast_ref::<TooLong>().is_some(), "{refusal}");
+
+        // The refused write leaves the count where it was
+        assert_eq!(assert_board_counts_match(&fx.db, &[&fx.board]), before);
     }
 
     #[test]
