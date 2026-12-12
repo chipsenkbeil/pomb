@@ -4096,6 +4096,13 @@ enum RowWrite {
     Keep,
 }
 
+impl RowWrite {
+    /// Returns [`RowWrite::Stamp`] when the task changed and [`RowWrite::Skip`] otherwise.
+    fn stamp_if(changed: bool) -> Self {
+        if changed { Self::Stamp } else { Self::Skip }
+    }
+}
+
 /// Removes every link to a task in `deleted` from the tasks that hold one,
 /// and drops the deleted tasks' own index entries. Runs before the rows go.
 fn unlink_deleted_tasks(txn: &WriteTransaction, deleted: &[String]) -> DbResult<()> {
@@ -12967,14 +12974,7 @@ impl Db {
     {
         self.change_task(task_id, false, ChildLinks::Keep, actor, |task, _| {
             let (result, changed) = f(task);
-            (
-                result,
-                if changed {
-                    RowWrite::Stamp
-                } else {
-                    RowWrite::Skip
-                },
-            )
+            (result, RowWrite::stamp_if(changed))
         })
     }
 
@@ -12993,14 +12993,7 @@ impl Db {
     {
         self.change_task(task_id, true, children, actor, |task, context| {
             let (result, changed) = f(task, context);
-            (
-                result,
-                if changed {
-                    RowWrite::Stamp
-                } else {
-                    RowWrite::Skip
-                },
-            )
+            (result, RowWrite::stamp_if(changed))
         })
     }
 
@@ -13189,11 +13182,7 @@ impl Db {
                     "Owner grabbed by {} (fence {}){}",
                     owner.holder.label(),
                     task.claim_fence,
-                    owner
-                        .lease_expires_at
-                        .as_ref()
-                        .map(|end| format!(" until {end}"))
-                        .unwrap_or_default()
+                    owner.until_suffix()
                 );
                 push_event(task, HistoryKind::Claimed, detail, actor);
                 task.owner = Some(owner.clone());
@@ -22508,6 +22497,17 @@ mod rename_label_tests {
         let mut held = labels(&["a", "b"]);
         assert!(!rename_label(&mut held, "old", "new"));
         assert_eq!(held, labels(&["a", "b"]));
+    }
+}
+
+#[cfg(test)]
+mod row_write_tests {
+    use super::*;
+
+    #[test]
+    fn stamp_if_should_choose_stamp_or_skip() {
+        assert!(matches!(RowWrite::stamp_if(true), RowWrite::Stamp));
+        assert!(matches!(RowWrite::stamp_if(false), RowWrite::Skip));
     }
 }
 

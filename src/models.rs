@@ -1480,6 +1480,16 @@ impl Owner {
         lease_holds(self.lease_expires_at.as_deref(), now)
     }
 
+    /// Returns the text that ends a message about the lease: `" until END"`, or nothing for a
+    /// lease that never ends.
+    #[must_use]
+    pub fn until_suffix(&self) -> String {
+        self.lease_expires_at
+            .as_ref()
+            .map(|end| format!(" until {end}"))
+            .unwrap_or_default()
+    }
+
     /// Returns the owner a task with these holders gets: the live claim's holder, else the
     /// responsible actor, else the first member, else none. A claim carries its lease over. Only
     /// the migration of an older file and the import of an older export hold a claim.
@@ -6908,6 +6918,29 @@ mod count_noun_tests {
         assert_eq!(count_noun(0, "board"), "0 boards");
         assert_eq!(count_noun(1, "board"), "1 board");
         assert_eq!(count_noun(3, "unused board"), "3 unused boards");
+    }
+}
+
+#[cfg(test)]
+mod owner_suffix_tests {
+    use super::*;
+
+    fn owner(lease_expires_at: Option<&str>) -> Owner {
+        Owner {
+            holder: OwnerHolder::Human { id: "m".into() },
+            lease_expires_at: lease_expires_at.map(str::to_string),
+            role: None,
+            since: None,
+        }
+    }
+
+    #[test]
+    fn until_suffix_should_end_with_the_lease_end() {
+        assert_eq!(
+            owner(Some("2026-01-02T03:04:05+00:00")).until_suffix(),
+            " until 2026-01-02T03:04:05+00:00"
+        );
+        assert_eq!(owner(None).until_suffix(), "");
     }
 }
 

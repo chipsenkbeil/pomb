@@ -14633,11 +14633,7 @@ fn owner_fence_required(headers: &HeaderMap) -> Result<u64, AppError> {
 /// Refuses a request that meets another holder's live lease.
 fn owner_conflict(owner: &Owner) -> AppError {
     let holder = owner.holder.label();
-    let until = owner
-        .lease_expires_at
-        .as_ref()
-        .map(|end| format!(" until {end}"))
-        .unwrap_or_default();
+    let until = owner.until_suffix();
     AppError::conflict(format!("task owned by {holder}{until}")).with_code(ErrorCode::OwnerHeld)
 }
 
