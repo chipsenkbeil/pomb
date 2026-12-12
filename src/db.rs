@@ -1325,7 +1325,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 129;
+pub const SCHEMA_VERSION: u64 = 130;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1461,6 +1461,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "12e08aa82ce7d926c63f395df55501312f95d8c39e51bee370686639d40469cf",
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
+    "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -13231,7 +13232,7 @@ impl Db {
                     task.claim_fence,
                     owner.until_suffix()
                 );
-                push_event(task, HistoryKind::Claimed, detail, actor);
+                push_event(task, HistoryKind::OwnerGrabbed, detail, actor);
                 task.owner = Some(owner.clone());
                 (
                     OwnerOutcome::Granted(owner, task.claim_fence),
@@ -13306,7 +13307,7 @@ impl Db {
             }
             end_lease(task, now);
             let detail = format!("Owner {} (fence {fence}) released", live.holder.label());
-            push_event(task, HistoryKind::ClaimReleased, detail, actor);
+            push_event(task, HistoryKind::OwnerReleased, detail, actor);
             (OwnerOutcome::Released, true)
         })?;
         Ok(outcome.unwrap_or(OwnerOutcome::NotFound))

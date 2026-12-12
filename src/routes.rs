@@ -34528,7 +34528,11 @@ send it.
 
 A lapsed lease is free to grab, with the name still on the task and `live` false. Lapse is checked
 on use, with no background job running. `GET /api/tasks/{id}` shows the `owner` with `live` and
-the fence."#;
+the fence.
+
+The task history records a grab, including a take over, as an `owner_grabbed` event and a release
+as an `owner_released` event. A renewal writes no event. Events of the older `claimed`,
+`claim_released` and `claim_expired` kinds can still appear in the history of an older task."#;
 
 /// Concept prose for the `Links` tag.
 const LINKS_DOC: &str = r#"A link joins two tasks: `blocked_by`, its inverse `blocks`, or `related`. A `blocks` link is

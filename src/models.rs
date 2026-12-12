@@ -3926,6 +3926,8 @@ history_kinds! {
     Claimed, "claimed";
     ClaimReleased, "claim_released";
     ClaimExpired, "claim_expired";
+    OwnerGrabbed, "owner_grabbed";
+    OwnerReleased, "owner_released";
     SwimlaneMerged, "swimlane_merged";
     Watched, "watched";
     Unwatched, "unwatched";
@@ -3985,6 +3987,8 @@ impl HistoryKind {
             Self::Claimed => "Claimed",
             Self::ClaimReleased => "Claim released",
             Self::ClaimExpired => "Claim expired",
+            Self::OwnerGrabbed => "Owner grabbed",
+            Self::OwnerReleased => "Owner released",
             Self::SwimlaneMerged => "Swimlane merged",
             Self::Watched => "Watching",
             Self::Unwatched => "Stopped watching",
@@ -6740,6 +6744,27 @@ mod history_kind_tests {
         let event: TaskEvent = serde_json::from_str(stored).expect("older event");
         assert_eq!(event.kind, HistoryKind::TimeLogged);
         assert_eq!(event.kind.label(), "Time spent");
+    }
+
+    #[test]
+    fn a_claim_event_stored_before_the_owner_kinds_should_read_with_its_label() {
+        let cases = [
+            ("claimed", HistoryKind::Claimed, "Claimed"),
+            (
+                "claim_released",
+                HistoryKind::ClaimReleased,
+                "Claim released",
+            ),
+            ("claim_expired", HistoryKind::ClaimExpired, "Claim expired"),
+        ];
+        for (name, kind, label) in cases {
+            let stored = format!(
+                r#"{{"id":"e1","kind":"{name}","detail":"Claimed by a","actor":"admin","created_at":"2026-01-01T00:00:00+00:00"}}"#
+            );
+            let event: TaskEvent = serde_json::from_str(&stored).expect("older event");
+            assert_eq!(event.kind, kind);
+            assert_eq!(event.kind.label(), label);
+        }
     }
 
     #[test]

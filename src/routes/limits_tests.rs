@@ -1837,8 +1837,8 @@ async fn history_should_store_at_most_200_characters_of_any_text() {
     assert_eq!(stored.name, long);
     for kind in [
         HistoryKind::Renamed,
-        HistoryKind::Claimed,
-        HistoryKind::ClaimReleased,
+        HistoryKind::OwnerGrabbed,
+        HistoryKind::OwnerReleased,
     ] {
         let event = stored
             .history

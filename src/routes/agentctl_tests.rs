@@ -1754,7 +1754,7 @@ async fn concurrent_grabs_should_grant_exactly_one() {
         assert_eq!((granted, refused), (1, 15), "round {round}: {statuses:?}");
         let row = fx.db.task(&id).expect("read").expect("task");
         assert_eq!(row.claim_fence, 1, "round {round}: one fence issued");
-        assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::Claimed), 1);
+        assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::OwnerGrabbed), 1);
     }
 }
 
@@ -5423,8 +5423,8 @@ async fn claims_releases_and_patches_should_survive_a_neighbour_moving_in_and_ou
     );
     let row = fx.db.task(&s).expect("read").expect("task");
     assert_eq!(row.claim_fence, 60);
-    assert_eq!(count(&event_kinds(&fx, &s), HistoryKind::Claimed), 60);
-    assert_eq!(count(&event_kinds(&fx, &s), HistoryKind::ClaimReleased), 60);
+    assert_eq!(count(&event_kinds(&fx, &s), HistoryKind::OwnerGrabbed), 60);
+    assert_eq!(count(&event_kinds(&fx, &s), HistoryKind::OwnerReleased), 60);
     let metadata = row.metadata.expect("metadata");
     assert_eq!(metadata.len(), 60, "no metadata write was lost");
 }
@@ -5641,7 +5641,48 @@ async fn a_same_holder_grab_should_change_only_the_lease() {
         claimed,
         "a repeat grab is lease-only, like a renewal"
     );
-    assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::Claimed), 1);
+    assert_eq!(count(&event_kinds(&fx, &id), HistoryKind::OwnerGrabbed), 1);
+}
+
+#[tokio::test]
+async fn owner_calls_should_write_owner_history_kinds() {
+    let (_dir, fx) = fixture();
+
+    // Grab and release as the first holder
+    let (id, granted) = grab_task(&fx, "History", "a", 60).await;
+    let fence = granted["fence"].as_u64().expect("fence");
+    let (status, _) = owner_call(&fx, &id, "/release", json!({"name": "a"}), Some(fence)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Grab as a second holder
+    let (status, _) = grab(&fx, &id, json!({"name": "b", "ttl_seconds": 60})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Take over as the signed-in member
+    let uri = format!("/api/tasks/{id}/owner");
+    let take_over = json!({"take_over": true});
+    let (status, body) = request(&fx, As::Admin, "POST", &uri, Some(take_over), true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Only owner events are written
+    let kinds = event_kinds(&fx, &id);
+    let owner_kinds: Vec<_> = kinds
+        .iter()
+        .copied()
+        .filter(|kind| matches!(kind, HistoryKind::OwnerGrabbed | HistoryKind::OwnerReleased))
+        .collect();
+    assert_eq!(
+        owner_kinds,
+        [
+            HistoryKind::OwnerGrabbed,
+            HistoryKind::OwnerReleased,
+            HistoryKind::OwnerGrabbed,
+            HistoryKind::OwnerGrabbed,
+        ],
+        "a grab, a release, a grab and a take over each write one owner event"
+    );
+    assert_eq!(count(&kinds, HistoryKind::Claimed), 0);
+    assert_eq!(count(&kinds, HistoryKind::ClaimReleased), 0);
 }
 
 fn token_with(fx: &Fixture, name: &str, scope: AuthScope) -> String {
@@ -7668,12 +7709,12 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
     let name = Some("claude-code@laptop".to_string());
     let history = events(&id);
     for kind in [
-        HistoryKind::Claimed,
+        HistoryKind::OwnerGrabbed,
         HistoryKind::CommentAdded,
         HistoryKind::TimeLogged,
         HistoryKind::LinkAdded,
         HistoryKind::AttachmentAdded,
-        HistoryKind::ClaimReleased,
+        HistoryKind::OwnerReleased,
     ] {
         assert!(
             history.contains(&(kind, name.clone())),
