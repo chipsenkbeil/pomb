@@ -1325,7 +1325,7 @@ const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 130;
+pub const SCHEMA_VERSION: u64 = 131;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1461,6 +1461,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "12e08aa82ce7d926c63f395df55501312f95d8c39e51bee370686639d40469cf",
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
+    "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
 ];
 
@@ -1708,6 +1709,9 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
     }
     if from.is_none_or(|version| version < 129) {
         grant_lead_role_epics_manage(txn)?;
+    }
+    if from.is_none_or(|version| version < 131) {
+        close_finished_epics_in_done(txn)?;
     }
     Ok(())
 }
@@ -2308,6 +2312,52 @@ fn mark_parents_as_epics(txn: &WriteTransaction) -> DbResult<()> {
             return false;
         }
         task.insert("kind".to_string(), serde_json::Value::from("epic"));
+        true
+    })
+}
+
+/// Closes each stored epic that sits in a Done column and has no child outside a Done column, as
+/// a move into Done closes it, and leaves an epic with an open child as it is.
+fn close_finished_epics_in_done(txn: &WriteTransaction) -> DbResult<()> {
+    // Collect the columns flagged as Done
+    let mut done_columns = HashSet::new();
+    rewrite_rows(txn, COLUMNS, |id, column| {
+        if column.get("is_done").and_then(serde_json::Value::as_bool) == Some(true) {
+            done_columns.insert(id.to_string());
+        }
+        false
+    })?;
+    let in_done = |task: &JsonObject| {
+        task.get("column_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|column| done_columns.contains(column))
+    };
+
+    // Collect each parent that has a child outside a Done column
+    let mut with_open_child = HashSet::new();
+    rewrite_rows(txn, TASKS, |_, task| {
+        if in_done(task) {
+            return false;
+        }
+        let links = task.get("links").and_then(serde_json::Value::as_array);
+        for link in links.into_iter().flatten() {
+            if link.get("kind").and_then(serde_json::Value::as_str) == Some("parent")
+                && let Some(target) = link.get("target_id").and_then(serde_json::Value::as_str)
+            {
+                with_open_child.insert(target.to_string());
+            }
+        }
+        false
+    })?;
+
+    // Close each open epic in Done that has no open child
+    rewrite_rows(txn, TASKS, |id, task| {
+        let epic = task.get("kind").and_then(serde_json::Value::as_str) == Some("epic");
+        let open = task.get("closed").and_then(serde_json::Value::as_bool) != Some(true);
+        if !epic || !open || !in_done(task) || with_open_child.contains(id) {
+            return false;
+        }
+        task.insert("closed".to_string(), serde_json::Value::from(true));
         true
     })
 }
@@ -17165,6 +17215,79 @@ mod schema_version_tests {
         assert_eq!(role_index(&db), expected);
         drop(db);
         assert_eq!(stamp_of(&path), Some(SCHEMA_VERSION));
+    }
+
+    /// Writes an epic in a Done column with one child in a Done column and another in a Done
+    /// column or not as `child_in_done` says, an epic with no child outside Done and a plain task
+    /// in Done, reopens the file as a version-130 file whose epics are not closed, and returns
+    /// whether each of the three is closed after the upgrade.
+    fn closed_after_version_130_upgrade(child_in_done: bool) -> [bool; 3] {
+        let (_dir, path) = temp_path();
+        let rows = {
+            // Build the epics, the children and the plain task
+            let db = Db::connect(&path).expect("connect");
+            let board = db
+                .create_board(&AccountId::ownerless(), "Old")
+                .expect("board");
+            let todo = db.create_column(&board, "Todo", None).expect("column");
+            let done = db.create_column(&board, "Done", None).expect("column");
+            db.set_column_done(&done, true).expect("done flag");
+            let make_epic = |column: &str, title: &str| {
+                let epic = db.create_task(column, None, title, 1, None).expect("epic");
+                db.apply_task_change(&epic, Actor::SYSTEM, |row| {
+                    row.kind = TaskKind::Epic;
+                    ((), true)
+                })
+                .expect("epic kind");
+                epic
+            };
+            let epic = make_epic(&done, "Epic");
+            let outside = make_epic(&todo, "Outside");
+            let plain = db.create_task(&done, None, "Plain", 1, None).expect("task");
+            let finished = db
+                .create_task(&done, None, "Finished", 1, None)
+                .expect("child");
+            let last = if child_in_done { &done } else { &todo };
+            let other = db.create_task(last, None, "Other", 1, None).expect("child");
+            for child in [&finished, &other] {
+                db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+                    .expect("link");
+            }
+            [epic, outside, plain]
+        };
+
+        // Rewind the file to version 130 with every epic open
+        for id in &rows {
+            edit_raw(&path, TASKS, id, |object| {
+                object.insert("closed".to_string(), serde_json::Value::Bool(false));
+            });
+        }
+        stamp(&path, 130);
+
+        // Reopen the file and read each row
+        let db = Db::connect(&path).expect("open version 130");
+        rows.map(|id| db.task(&id).expect("read").expect("row kept").closed)
+    }
+
+    /// A version-130 file's epic in a Done column whose every child is in a Done column is closed
+    /// by the upgrade.
+    #[test]
+    fn open_should_close_a_finished_epic_in_done() {
+        assert!(closed_after_version_130_upgrade(true)[0]);
+    }
+
+    /// A version-130 file's epic in a Done column with a child outside a Done column stays open.
+    #[test]
+    fn open_should_keep_an_epic_with_an_open_child_open() {
+        assert!(!closed_after_version_130_upgrade(false)[0]);
+    }
+
+    /// A version-130 file's epic outside a Done column and its plain task in Done stay open.
+    #[test]
+    fn open_should_leave_an_epic_outside_done_and_a_plain_task_in_done_open() {
+        let [_, outside, plain] = closed_after_version_130_upgrade(true);
+        assert!(!outside);
+        assert!(!plain);
     }
 
     /// Applies `edit` to the row `key` of `table` as stored.
