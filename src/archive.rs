@@ -30,8 +30,7 @@ use crate::db::{BoardSnapshot, DbResult, OfflineDb};
 use crate::models::{
     ActorKind, BoardRow, ColorRow, ColumnRow, ColumnStage, FieldColumn, FieldDefRow, FieldKind,
     FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, RepeatSchedule,
-    Responsible, SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow,
-    repeat_or_legacy,
+    SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow, repeat_or_legacy,
 };
 use crate::taskjson::TaskArray;
 use crate::text::cut_to_bytes;
@@ -312,7 +311,9 @@ struct TaskInfo {
     labels: Vec<String>,
     /// The handles of the accounts the task is assigned to.
     assignees: Vec<String>,
-    /// The task's responsible actor, or null.
+    /// The responsible actor of an older export, which an import maps to the owner. An export no
+    /// longer writes it.
+    #[serde(default, skip_serializing)]
     responsible: Option<ResponsibleInfo>,
     /// The task's owner, or null when it has none. A missing key differs from null.
     #[serde(default, deserialize_with = "present")]
@@ -865,15 +866,6 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             assignees.push(handle);
         }
     }
-    let responsible = match &row.responsible {
-        Some(Responsible::Member { id }) => lookup
-            .handle(snapshot, id)?
-            .map(|handle| ResponsibleInfo::Member { handle }),
-        Some(Responsible::Session { name }) => {
-            Some(ResponsibleInfo::Session { name: name.clone() })
-        }
-        None => None,
-    };
     let owner = match &row.owner {
         Some(owner) => {
             let holder = match &owner.holder {
@@ -1003,7 +995,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
         timeline_end: row.timeline_end,
         labels: row.labels,
         assignees,
-        responsible,
+        responsible: None,
         owner,
         watching: row.watched,
         due_at: row.due_at,
@@ -1666,61 +1658,15 @@ mod tests {
     }
 
     #[test]
-    fn responsible_should_survive_an_export_and_import_round_trip() {
+    fn board_json_should_write_no_responsible_on_a_task() {
         let dir = tempfile::tempdir().expect("tempdir");
         let seeded = seed(dir.path());
-        let member = seeded.db.owner().expect("read").expect("owner").id;
-        seeded
-            .db
-            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
-                row.responsible = Some(Responsible::Session {
-                    name: "coordinator".to_string(),
-                });
-                ((), true)
-            })
-            .expect("session responsible");
-        let read_back = |seeded: &Seeded| {
-            let spool_dir = tempfile::tempdir().expect("tempdir");
-            let spool = Spool::create(spool_dir.path()).expect("spool");
-            let account = AccountId::new("acc");
-            let importer = Importer {
-                handle: "chip",
-                account: &account,
-                activities: &[],
-                max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
-            };
-            read_board(archive_bytes(seeded).as_slice(), &importer, &spool)
-                .expect("import")
-                .0
-                .tasks
-                .remove(0)
-                .row
-                .responsible
-        };
-        assert_eq!(
-            read_back(&seeded),
-            Some(Responsible::Session {
-                name: "coordinator".to_string()
-            })
-        );
-
-        seeded
-            .db
-            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
-                row.responsible = Some(Responsible::Member { id: member });
-                ((), true)
-            })
-            .expect("member responsible");
-        assert_eq!(
-            document(&archive_of(&seeded))["tasks"][0]["responsible"],
-            json!({"kind": "member", "handle": "chip"})
-        );
-        assert_eq!(
-            read_back(&seeded),
-            Some(Responsible::Member {
-                id: "acc".to_string()
-            })
-        );
+        let doc = document(&archive_of(&seeded));
+        let tasks = doc["tasks"].as_array().expect("tasks");
+        assert!(!tasks.is_empty());
+        for task in tasks {
+            assert!(task.get("responsible").is_none(), "{task}");
+        }
     }
 
     #[test]

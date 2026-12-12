@@ -43,7 +43,7 @@ use super::{AppError, found};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::db::AccountDb;
-use crate::models::{ColorRow, ColumnRow, Responsible, SwimlaneRow, TaskRow, UserRow, WeekStart};
+use crate::models::{ColorRow, ColumnRow, SwimlaneRow, TaskRow, UserRow, WeekStart};
 
 /// Days a period for archived columns may reach back.
 const MAX_PERIOD_DAYS: u64 = 36_500;
@@ -124,8 +124,6 @@ pub(crate) enum Group {
     Color,
     /// One row for each label, with a task under each of its labels.
     Label,
-    /// One row for each responsible member or session.
-    Responsible,
     /// One row for each member, with a task under each of its members.
     User,
     /// One row for each swimlane.
@@ -140,7 +138,6 @@ impl Group {
             "total" => Some(Self::Total),
             "color" => Some(Self::Color),
             "label" => Some(Self::Label),
-            "responsible" => Some(Self::Responsible),
             "user" => Some(Self::User),
             "swimlane" => Some(Self::Swimlane),
             _ => None,
@@ -210,9 +207,9 @@ pub(crate) struct ReportParams {
     /// of `cycle-lead` follow, and the days of a `timeline`. `UTC` when absent.
     tz: Option<String>,
     /// What each row stands for in `task-count` and `time-estimate`: `total` (the default),
-    /// `color`, `label`, `responsible`, `user` or `swimlane`. For `throughput`, the days each value
-    /// adds up: `day`, `week` (the default), `2w`, `3w`, `4w` or `month`. For `due-date`, the same
-    /// sizes group the due dates.
+    /// `color`, `label`, `user` or `swimlane`. For `throughput`, the days each value adds up:
+    /// `day`, `week` (the default), `2w`, `3w`, `4w` or `month`. For `due-date`, the same sizes
+    /// group the due dates.
     group: Option<String>,
     /// For `task-count` and `time-estimate`, the days of archived columns to keep: a number of
     /// days ending today (`7`, the default), `this-month`, `last-month` or `custom`. For
@@ -551,9 +548,7 @@ impl ReportQuery {
         let group = match params.group.as_deref() {
             None | Some("") => Group::Total,
             Some(name) => Group::parse(name).ok_or_else(|| {
-                QueryError(
-                    "group must be total, color, label, responsible, user or swimlane".to_string(),
-                )
+                QueryError("group must be total, color, label, user or swimlane".to_string())
             })?,
         };
         let period = parse_period(&params, DEFAULT_PERIOD_DAYS)?;
@@ -832,13 +827,6 @@ impl Lookup<'_> {
                 .iter()
                 .map(|label| Cell::new(label, label, None))
                 .collect(),
-            Group::Responsible => vec![match &task.responsible {
-                Some(Responsible::Member { id }) => {
-                    Cell::new(format!("u:{id}"), self.user_name(id), None)
-                }
-                Some(Responsible::Session { name }) => Cell::new(format!("s:{name}"), name, None),
-                None => Cell::new("", "Unassigned", None),
-            }],
             Group::User if task.member_ids.is_empty() => vec![Cell::new("", "Unassigned", None)],
             Group::User => task
                 .member_ids

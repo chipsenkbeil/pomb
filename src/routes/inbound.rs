@@ -977,7 +977,7 @@ fn apply_member_preset(account: &AccountDb, address: &InboundAddressRow, row: &m
     if !members.contains(member) {
         members.push(member.clone());
     }
-    row.set_members(members);
+    row.member_ids = members;
 }
 
 /// Returns the actor that records a forwarded mail's changes, the server's `email` actor.

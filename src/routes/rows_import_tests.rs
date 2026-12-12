@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::MAX_IMPORT_ROWS;
 use super::test_support::{Fixture, Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call_bearer};
 use crate::auth::new_api_token_record;
-use crate::models::{AuthScope, HistoryKind, InstanceMode, Responsible};
+use crate::models::{AuthScope, HistoryKind, InstanceMode};
 
 impl Fixture {
     async fn import(&self, board: &str, rows: Vec<Value>) -> Reply {
@@ -341,34 +341,29 @@ async fn rows_import_should_give_each_task_the_boards_default_member() {
 }
 
 #[tokio::test]
-async fn rows_import_should_assign_members_and_responsible() {
+async fn rows_import_should_assign_members_and_ignore_a_responsible_name() {
     let fx = Fixture::new();
     let (board, _) = fx.seeded_board().await;
 
-    // Default to the creator without making it responsible, so only the row can name one
+    // Default to the creator, so a row that names no member keeps one
     let uri = format!("/api/boards/{board}/config");
-    let config = json!({"default_member": "creator", "default_member_responsible": false});
-    let set = fx.send("PUT", &uri, Some(config)).await;
+    let set = fx
+        .send("PUT", &uri, Some(json!({"default_member": "creator"})))
+        .await;
     assert_eq!(set.status, StatusCode::OK, "{}", set.body);
 
-    // Import a row that names the member and the responsible with other casing and spacing
+    // Import a row that names the member with other casing and spacing, and a responsible
     let row = json!({"name": "Owned", "members": " ADMIN , admin", "responsible": "Admin"});
     let reply = fx.import(&board, vec![row, json!({"name": "Bare"})]).await;
 
-    // The stored task holds the member and the responsible, and a row without them has no responsible
+    // Both rows import, and the stored task holds the member the row names
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["created"], 2);
+    assert!(skipped(&reply).is_empty());
     let tasks = fx.db.board_tasks(&board).expect("tasks");
     let task = |name: &str| tasks.iter().find(|task| task.name == name).expect(name);
-    let owned = task("Owned");
-    assert_eq!(owned.member_ids, [fx.admin.as_str()]);
-    assert_eq!(
-        owned.responsible,
-        Some(Responsible::Member {
-            id: fx.admin.as_str().to_string()
-        })
-    );
+    assert_eq!(task("Owned").member_ids, [fx.admin.as_str()]);
     assert_eq!(task("Bare").member_ids, [fx.admin.as_str()]);
-    assert_eq!(task("Bare").responsible, None);
 }
 
 #[tokio::test]
@@ -386,7 +381,7 @@ async fn rows_import_should_drop_unknown_member_names() {
     // Import a row that names a stranger and the admin, and one that names only a stranger
     let rows = vec![
         json!({"name": "Mixed", "members": "ghost, admin"}),
-        json!({"name": "Alone", "members": "ghost", "responsible": "ghost"}),
+        json!({"name": "Alone", "members": "ghost"}),
     ];
     let reply = fx.import(&board, rows).await;
 

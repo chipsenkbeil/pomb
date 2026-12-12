@@ -395,7 +395,6 @@ fn tracked(task: &TaskRow, column_name: &str) -> Vec<(&'static str, Value)> {
         ("estimate_hours", json!(task.estimate_hours)),
         ("labels", json!(task.labels)),
         ("member_ids", json!(task.member_ids)),
-        ("responsible", json!(task.responsible)),
         ("due_at", json!(task.due_at)),
         ("due_repeat", json!(task.due_repeat)),
         ("due_done", json!(task.due_done)),

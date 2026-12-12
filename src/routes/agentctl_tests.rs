@@ -12440,13 +12440,12 @@ async fn time_entries_logged_before_roles_should_list_without_them() {
 }
 
 #[tokio::test]
-async fn the_first_added_member_should_become_responsible_and_show_in_the_api_and_modal() {
+async fn a_task_should_show_no_responsible_in_the_api_or_the_modal() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let (_, task) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(task["responsible"], Value::Null);
-
     let admin = fx.user_id.as_str();
+
+    // Assign a member and read the patch reply
     let (status, task) = call(
         &fx,
         "PATCH",
@@ -12455,12 +12454,19 @@ async fn the_first_added_member_should_become_responsible_and_show_in_the_api_an
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["responsible"], json!({"kind": "member", "id": admin}));
+    assert!(task.get("responsible").is_none(), "{task}");
 
+    // Read the task back
+    let (_, fetched) = call(&fx, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert!(fetched.get("responsible").is_none(), "{fetched}");
+
+    // Render the modal
     let html = modal_html(&fx, &id).await;
-    assert!(html.contains("tm-member-responsible"), "{html}");
-    assert!(html.contains("(Responsible)"), "{html}");
+    assert!(!html.contains("tm-member-responsible"), "{html}");
+    assert!(!html.contains("tm-member-session"), "{html}");
+    assert!(!html.contains("(Responsible)"), "{html}");
 
+    // List the board's tasks
     let (_, listed) = call_list(
         &fx,
         "GET",
@@ -12468,157 +12474,47 @@ async fn the_first_added_member_should_become_responsible_and_show_in_the_api_an
         None,
     )
     .await;
-    assert_eq!(
-        listed[0]["responsible"],
-        json!({"kind": "member", "id": admin})
-    );
+    assert!(listed[0].get("responsible").is_none(), "{}", listed[0]);
 }
 
 #[tokio::test]
-async fn patch_should_set_a_member_or_a_session_responsible_and_clear_it_with_null() {
+async fn task_patch_should_ignore_the_responsible_field() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
     let uri = format!("/api/tasks/{id}");
     let admin = fx.user_id.as_str();
+
+    // Record the task and its history before any responsible patch
     call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
+    let (_, mut before) = call(&fx, "GET", &uri, None).await;
+    before.as_object_mut().expect("task").remove("updated_at");
+    let events = fx.db.task(&id).expect("read").expect("task").history.len();
 
-    let (status, task) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "session", "name": "  coordinator  "}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(
-        task["responsible"],
-        json!({"kind": "session", "name": "coordinator"})
-    );
+    // Patch each responsible shape and expect the same task back
+    for responsible in [
+        json!({"kind": "session", "name": "coordinator"}),
+        json!({"kind": "member", "id": admin}),
+        Value::Null,
+    ] {
+        let (status, mut task) = call(
+            &fx,
+            "PATCH",
+            &uri,
+            Some(json!({"responsible": responsible})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{task}");
+        task.as_object_mut().expect("task").remove("updated_at");
+        assert_eq!(task, before);
+        assert!(task.get("responsible").is_none(), "{task}");
+    }
 
-    let (status, task) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "member", "id": admin}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["responsible"], json!({"kind": "member", "id": admin}));
-
-    let (_, task) = call(&fx, "PATCH", &uri, Some(json!({"name": "Renamed"}))).await;
-    assert_eq!(task["responsible"], json!({"kind": "member", "id": admin}));
-
-    let (status, task) = call(&fx, "PATCH", &uri, Some(json!({"responsible": null}))).await;
-    assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["responsible"], Value::Null);
-}
-
-#[tokio::test]
-async fn patch_should_reject_a_responsible_member_who_is_not_on_the_task() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let admin = fx.user_id.as_str();
-
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "member", "id": admin}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "session", "name": "   "}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    let (_, task) = call(&fx, "GET", &uri, None).await;
-    assert_eq!(task["responsible"], Value::Null);
-}
-
-#[tokio::test]
-async fn patch_should_refuse_a_responsible_body_that_mixes_the_fields_of_both_kinds() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let admin = fx.user_id.as_str();
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
-
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "member", "id": admin, "name": "Ada"}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "session", "name": "coordinator", "id": admin}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-    let (_, task) = call(&fx, "GET", &uri, None).await;
-    assert_eq!(task["responsible"], json!({"kind": "member", "id": admin}));
-}
-
-#[tokio::test]
-async fn removing_the_responsible_member_should_clear_it_when_no_member_remains() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let admin = fx.user_id.as_str();
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
-
-    let (status, task) = call(&fx, "PATCH", &uri, Some(json!({"member_ids": []}))).await;
-    assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["responsible"], Value::Null);
-}
-
-#[tokio::test]
-async fn a_responsible_session_should_outlive_the_token_that_set_it() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let (record, raw) = new_api_token_record(&fx.user_id, "child", AuthScope::Admin, None);
-    fx.db.create_api_token(&record).expect("token");
-
-    let (status, body) = request(
-        &fx,
-        As::Bearer(&raw),
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "session", "name": "coordinator"}})),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        fx.db
-            .delete_api_token(&fx.user_id, &record.id)
-            .expect("revoke")
-    );
-
-    let (status, _) = request(&fx, As::Bearer(&raw), "GET", &uri, None, true).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (_, task) = call(&fx, "GET", &uri, None).await;
-    assert_eq!(
-        task["responsible"],
-        json!({"kind": "session", "name": "coordinator"})
-    );
-    let html = modal_html(&fx, &id).await;
-    assert!(html.contains("tm-member-session"), "{html}");
-    assert!(html.contains("coordinator"), "{html}");
+    // Read the stored task and its history after the patches
+    let (_, mut after) = call(&fx, "GET", &uri, None).await;
+    after.as_object_mut().expect("task").remove("updated_at");
+    assert_eq!(after, before);
+    let task = fx.db.task(&id).expect("read").expect("task");
+    assert_eq!(task.history.len(), events);
 }
 
 #[tokio::test]
@@ -12812,59 +12708,29 @@ async fn only_an_admin_token_should_detach_an_attachment_and_free_its_storage() 
     );
 }
 
-fn responsible_events(fx: &Fixture, id: &str) -> Vec<String> {
-    let row = fx.db.task(id).expect("read").expect("task");
-    row.history
-        .iter()
-        .filter(|event| event.kind == HistoryKind::ResponsibleUpdated)
-        .map(|event| event.detail.clone())
-        .collect()
-}
-
 #[tokio::test]
-async fn a_responsible_change_should_show_in_history() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let admin = fx.user_id.as_str();
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
-    assert_eq!(responsible_events(&fx, &id).len(), 1);
-
-    call(
-        &fx,
-        "PATCH",
-        &uri,
-        Some(json!({"responsible": {"kind": "session", "name": "coordinator"}})),
-    )
-    .await;
-    call(&fx, "PATCH", &uri, Some(json!({"name": "Renamed"}))).await;
-    call(&fx, "PATCH", &uri, Some(json!({"responsible": null}))).await;
-
-    let events = responsible_events(&fx, &id);
-    assert_eq!(events.len(), 3, "{events:?}");
-    assert_eq!(events[1], "Set the responsible to coordinator");
-    assert_eq!(events[2], "Cleared the responsible");
-}
-
-#[tokio::test]
-async fn the_automatic_responsible_change_on_members_should_show_in_history() {
+async fn a_member_change_should_log_no_responsible_event() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
     let uri = format!("/api/tasks/{id}");
     let admin = fx.user_id.as_str();
 
+    // Add a member and then clear the members
     call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
-    let events = responsible_events(&fx, &id);
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert!(
-        events[0].starts_with("Set the responsible to "),
-        "{events:?}"
-    );
-
     call(&fx, "PATCH", &uri, Some(json!({"member_ids": []}))).await;
-    let events = responsible_events(&fx, &id);
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert_eq!(events[1], "Cleared the responsible");
+
+    // Count the history events each change logged
+    let row = fx.db.task(&id).expect("read").expect("task");
+    let kinds: Vec<HistoryKind> = row.history.iter().map(|event| event.kind).collect();
+    let members = kinds
+        .iter()
+        .filter(|kind| **kind == HistoryKind::MembersUpdated)
+        .count();
+    assert_eq!(members, 2, "{kinds:?}");
+    assert!(
+        !kinds.contains(&HistoryKind::ResponsibleUpdated),
+        "{kinds:?}"
+    );
 }
 
 #[tokio::test]

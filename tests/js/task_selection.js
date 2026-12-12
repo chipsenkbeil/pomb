@@ -35,7 +35,6 @@ var membersBulkIds = null;
 var membersDialogTaskId = 'old';
 var membersRoster = [];
 var membersAssigned = [];
-var membersResponsible = 'old';
 function initMembersDialog() {}
 function renderMembersList(filter) { rendered.push(filter); }
 function fetchJson() { return Promise.resolve([{ id: 'u1', username: 'me' }]); }

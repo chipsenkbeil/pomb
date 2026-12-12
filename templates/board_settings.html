@@ -281,7 +281,6 @@
             {% for m in members %}
             <label class="check-label"><input type="radio" name="default-member" value="{{ m.id }}"{% if default_member == m.id %} checked{% endif %}> {{ m.display_name }}</label>
             {% endfor %}
-            <label class="check-label" id="default-member-responsible-row"><input type="checkbox" id="default-member-responsible"{% if default_member_responsible %} checked{% endif %}> Set as responsible</label>
             <div id="default-member-error" class="form-error" hidden></div>
             <div class="dlg-actions">
               <button type="button" class="btn" id="default-member-cancel">Cancel</button>
@@ -839,7 +838,7 @@
         {% endfor %}
       </select>
     </label>
-    <label class="dlg-field"><span>Responsible member</span>
+    <label class="dlg-field"><span>Assigned member</span>
       <select id="ib-settings-member">
         <option value="">None</option>
         {% for m in members %}

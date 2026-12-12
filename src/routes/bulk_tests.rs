@@ -400,7 +400,7 @@ async fn bulk_color_should_set_the_size_of_the_color_without_an_estimate_event()
 }
 
 #[tokio::test]
-async fn bulk_members_should_keep_the_responsible_consistent_with_the_members() {
+async fn bulk_members_should_add_and_then_unassign_the_members() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let a = fx.task(&columns[0], "a").await;
@@ -408,25 +408,13 @@ async fn bulk_members_should_keep_the_responsible_consistent_with_the_members() 
 
     let add = json!({"task_ids": [a], "action": "members", "add_member_ids": [me]});
     assert_eq!(fx.bulk(&board, add).await.status, StatusCode::OK);
-    assert!(
-        fx.db
-            .task(&a)
-            .expect("read")
-            .expect("task")
-            .responsible
-            .is_some()
-    );
+    let members = fx.db.task(&a).expect("read").expect("task").member_ids;
+    assert_eq!(members, [fx.admin.as_str()]);
 
     let unassign = json!({"task_ids": [a], "action": "unassign_members"});
     assert_eq!(fx.bulk(&board, unassign).await.status, StatusCode::OK);
-    assert!(
-        fx.db
-            .task(&a)
-            .expect("read")
-            .expect("task")
-            .responsible
-            .is_none()
-    );
+    let members = fx.db.task(&a).expect("read").expect("task").member_ids;
+    assert!(members.is_empty(), "{members:?}");
 }
 
 #[tokio::test]

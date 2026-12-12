@@ -151,9 +151,6 @@ impl LimitMode {
 /// Key in a board's config bag of the member new tasks start with.
 pub const DEFAULT_MEMBER_KEY: &str = "default_member";
 
-/// Key in a board's config bag of the flag that makes the default member responsible.
-pub const DEFAULT_MEMBER_RESPONSIBLE_KEY: &str = "default_member_responsible";
-
 /// Wire name of "no default member".
 const DEFAULT_MEMBER_NONE: &str = "none";
 
@@ -420,8 +417,6 @@ impl TextCap {
     pub const REMEMBERED_FILTER: Self = Self::bytes("remembered_filter.filter", 4 * 1024);
     /// Most boards that remember a filter, in the account settings.
     pub const REMEMBERED_FILTERS: Self = Self::items("remembered_filters", 50);
-    /// The name of the agent session a task is the responsibility of.
-    pub const RESPONSIBLE_SESSION: Self = Self::chars("responsible.name", 200);
     /// The change a reviewer suggests with a seat verdict.
     pub const SEAT_REVISION: Self = Self::bytes("revision", 4 * 1024);
     /// Most time spent bookmarks, in the account settings.
@@ -732,14 +727,6 @@ impl BoardRow {
             .map_or(DefaultMember::None, |value| {
                 DefaultMember::from_wire(&value)
             })
-    }
-
-    /// Returns whether the default member also becomes responsible, which holds unless the board
-    /// turned it off.
-    pub fn default_member_responsible(&self) -> bool {
-        self.config_value(DEFAULT_MEMBER_RESPONSIBLE_KEY)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(true)
     }
 
     /// Returns the user ids a new task created by `creator` starts with.
@@ -1112,10 +1099,6 @@ pub struct TaskRow {
     /// written before members existed.
     #[serde(default)]
     pub member_ids: Vec<String>,
-    /// The one actor the task is the responsibility of, or null. The first member added becomes
-    /// the responsible member, and a session name stays on the task after its token expires.
-    #[serde(default)]
-    pub responsible: Option<Responsible>,
     /// The one holder of the task, or null.
     #[serde(default)]
     pub owner: Option<Owner>,
@@ -1224,8 +1207,9 @@ pub struct TaskRow {
     pub repeat_last_at: Option<String>,
 }
 
-/// The actor a task is the responsibility of: a member account, or a named agent session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// The actor an older task named as responsible: a member account, or a named agent session. A
+/// task no longer stores it, and the owner migration and the import of an older export read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1294,17 +1278,6 @@ impl TryFrom<ResponsibleWire> for Responsible {
                 .name
                 .map(|name| Self::Session { name })
                 .ok_or("a session responsible needs a name"),
-        }
-    }
-}
-
-impl Responsible {
-    /// Returns the member's user id, or `None` for a session.
-    #[must_use]
-    pub fn member_id(&self) -> Option<&str> {
-        match self {
-            Self::Member { id } => Some(id),
-            Self::Session { .. } => None,
         }
     }
 }
@@ -1734,9 +1707,6 @@ pub struct TaskCard {
     /// Assigned member user ids (KanbanFlow parity).
     #[serde(default)]
     pub member_ids: Vec<String>,
-    /// The one actor the task is the responsibility of, or null.
-    #[serde(default)]
-    pub responsible: Option<Responsible>,
     /// Override date used when the column groups tasks by date.
     #[serde(default)]
     pub grouping_date: Option<String>,
@@ -1845,7 +1815,6 @@ impl From<&TaskRow> for TaskCard {
             color_id: row.color_id.clone(),
             subtasks: row.subtasks.clone(),
             member_ids: row.member_ids.clone(),
-            responsible: row.responsible.clone(),
             grouping_date: row.grouping_date.clone(),
             timeline_start: row.timeline_start.clone(),
             timeline_end: row.timeline_end.clone(),
@@ -2093,27 +2062,6 @@ impl TaskRow {
         self.kind.is_work()
     }
 
-    /// Replaces the members with `ids`, and keeps the responsible actor consistent with them.
-    ///
-    /// The first member added to a task with no responsible actor and no members becomes
-    /// responsible. A responsible member who is no longer listed gives way to the first member
-    /// left, or to nobody. A responsible session stays.
-    pub fn set_members(&mut self, ids: Vec<String>) {
-        let had_members = !self.member_ids.is_empty();
-        self.member_ids = ids;
-        let reassign = match &self.responsible {
-            None => !had_members,
-            Some(Responsible::Member { id }) => !self.member_ids.contains(id),
-            Some(Responsible::Session { .. }) => false,
-        };
-        if reassign {
-            self.responsible = self
-                .member_ids
-                .first()
-                .map(|id| Responsible::Member { id: id.clone() });
-        }
-    }
-
     /// Returns the owner whose lease holds at `now`. An owner with no claim fence behind it holds
     /// nothing.
     #[must_use]
@@ -2160,11 +2108,6 @@ impl TaskRow {
         }
         if self.member_ids.len() > before.map_or(0, |row| row.member_ids.len()) {
             TextCap::MEMBERS.check_count(&self.member_ids)?;
-        }
-        if let Some(Responsible::Session { name }) = &self.responsible
-            && before.and_then(|row| row.responsible.as_ref()) != self.responsible.as_ref()
-        {
-            TextCap::RESPONSIBLE_SESSION.check(name)?;
         }
         Ok(())
     }
@@ -6973,7 +6916,7 @@ mod owner_suffix_tests {
 mod responsible_tests {
     use super::*;
 
-    fn task(members: &[&str], responsible: Option<Responsible>) -> TaskRow {
+    fn task(members: &[&str]) -> TaskRow {
         let mut row: TaskRow = serde_json::from_value(serde_json::json!({
             "id": "t",
             "column_id": "c",
@@ -6988,63 +6931,7 @@ mod responsible_tests {
         }))
         .unwrap();
         row.member_ids = members.iter().map(|id| (*id).to_string()).collect();
-        row.responsible = responsible;
         row
-    }
-
-    fn member(id: &str) -> Option<Responsible> {
-        Some(Responsible::Member { id: id.into() })
-    }
-
-    fn ids(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|id| (*id).to_string()).collect()
-    }
-
-    #[test]
-    fn set_members_should_make_the_first_added_member_responsible() {
-        let mut row = task(&[], None);
-        row.set_members(ids(&["a", "b"]));
-        assert_eq!(row.responsible, member("a"));
-    }
-
-    #[test]
-    fn set_members_should_keep_the_responsible_member_when_another_is_added() {
-        let mut row = task(&["a"], member("a"));
-        row.set_members(ids(&["a", "b"]));
-        assert_eq!(row.responsible, member("a"));
-    }
-
-    #[test]
-    fn set_members_should_not_pick_a_responsible_when_the_task_already_had_members() {
-        let mut row = task(&["a"], None);
-        row.set_members(ids(&["a", "b"]));
-        assert_eq!(row.responsible, None);
-    }
-
-    #[test]
-    fn set_members_should_promote_the_next_member_when_the_responsible_is_removed() {
-        let mut row = task(&["a", "b"], member("a"));
-        row.set_members(ids(&["b", "c"]));
-        assert_eq!(row.responsible, member("b"));
-    }
-
-    #[test]
-    fn set_members_should_clear_the_responsible_when_no_member_remains() {
-        let mut row = task(&["a"], member("a"));
-        row.set_members(Vec::new());
-        assert_eq!(row.responsible, None);
-    }
-
-    #[test]
-    fn set_members_should_leave_a_responsible_session_alone() {
-        let session = Some(Responsible::Session {
-            name: "coord".into(),
-        });
-        let mut row = task(&[], session.clone());
-        row.set_members(ids(&["a"]));
-        assert_eq!(row.responsible, session);
-        row.set_members(Vec::new());
-        assert_eq!(row.responsible, session);
     }
 
     #[test]
@@ -7067,7 +6954,7 @@ mod responsible_tests {
     fn member_cap_should_refuse_51_distinct_members() {
         let members =
             |count: usize| -> Vec<String> { (0..count).map(|n| format!("user-{n}")).collect() };
-        let mut row = task(&[], None);
+        let mut row = task(&[]);
         row.member_ids = members(51);
         assert_eq!(
             row.check_caps(None),
@@ -7190,15 +7077,6 @@ mod default_member_tests {
         ] {
             assert_eq!(board_with(config).default_member(), DefaultMember::None);
         }
-    }
-
-    #[test]
-    fn default_member_responsible_should_hold_unless_the_bag_says_false() {
-        assert!(board_with(r#"{"default_member_responsible":"no"}"#).default_member_responsible());
-        assert!(board_with("not json").default_member_responsible());
-        assert!(
-            !board_with(r#"{"default_member_responsible":false}"#).default_member_responsible()
-        );
     }
 
     #[test]

@@ -60,7 +60,8 @@ const bare = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l2', 'Second')] },
 check('a form with no swimlane select still fills', bare.user.children.length, 1);
 
 var tc = fs.readFileSync('templates/_report_breakdown.html', 'utf8');
-check('six Group by values, Color the default', [(tc.match(/<option value="(total|color|label|responsible|user|swimlane)"/g) || []).length, /value="color" selected/.test(tc)], [6, true]);
+check('five Group by values, Color the default', [(tc.match(/<option value="(total|color|label|user|swimlane)"/g) || []).length, /value="color" selected/.test(tc)], [5, true]);
+check('the form offers no Responsible group', tc.indexOf('responsible'), -1);
 check('the form carries a hidden Swimlane select', /<label hidden>Swimlane\s*<select id="rb-swimlane">/.test(tc), true);
 check('Last 7 days is the default period', /value="7" selected/.test(tc), true);
 check('both reports include the sidebar', ['task_count', 'time_estimate'].every(function (n) {

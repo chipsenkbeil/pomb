@@ -108,7 +108,6 @@ const at = (y, m, d) => new Date(y, m, d, 9, 0, 0).toISOString();
 const baseTasks = () => [
   {
     id: 't1', number: 'A-1', name: 'Plan', column_id: 'todo', member_ids: ['u1'], color_id: 'red', labels: ['api'],
-    responsible: { kind: 'member', id: 'u1' },
     attachments: [{ name: 'a.png' }, { name: 'b.pdf' }],
     links: [{ kind: 'blocked_by', target_id: 't2' }, { kind: 'related', target_id: 'gone-9' }],
     grouping_date: '2026-06-01',
@@ -116,7 +115,6 @@ const baseTasks = () => [
   },
   {
     id: 't2', number: 'A-2', name: 'Build', column_id: 'doing', member_ids: ['u2'], labels: ['ui', 'api'],
-    responsible: { kind: 'session', name: 'agent-1' },
   },
   { id: 't3', number: 'A-3', name: 'Ship old', column_id: 'done', member_ids: ['u1'], completed_at: at(2026, 3, 2) },
   { id: 't4', number: 'A-4', name: 'Ship june', column_id: 'done', member_ids: ['u2'], color_id: 'red', labels: ['ui'], completed_at: at(2026, 5, 10) },
@@ -133,7 +131,7 @@ dataset = {
 };
 const ALL = ['todo', 'doing', 'done'];
 const GROUP_IDS = ExportPage.FIELD_GROUPS.map((g) => g.id);
-const OPTIONAL_IDS = ['responsible', 'timeline', 'comments', 'attachments', 'created', 'url'];
+const OPTIONAL_IDS = ['timeline', 'comments', 'attachments', 'created', 'url'];
 const OTHER_IDS = GROUP_IDS.filter((id) => id !== 'fields' && OPTIONAL_IDS.indexOf(id) === -1);
 const choose = (extra) => Object.assign(
   { columns: ALL, fields: GROUP_IDS, period: '', from: '', to: '', user: '', color: '', label: '' }, extra);
@@ -164,19 +162,17 @@ const covered = [].concat(...ExportPage.FIELD_GROUPS.map((g) => g.keys)).sort();
 check('every export column belongs to exactly one field group',
   covered, ExportPage.COLUMNS.map((c) => c.key).concat(['fields']).sort());
 check('the field groups list the step 3 choices in order', ExportPage.FIELD_GROUPS.map((g) => g.label), [
-  'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Responsible', 'Members', 'Time spent', 'Labels',
+  'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Members', 'Time spent', 'Labels',
   'Timeline', 'Due dates', 'Subtasks', 'Comments', 'Attachments', 'Relations', 'Grouping date',
   'Created timestamp', 'Task URL', 'Custom fields']);
 
 const rich = ExportPage.recordsFor(dataset, choose({ columns: ['todo', 'doing'] }), [], 'https://pomb.test');
-check('a member is responsible by name and a session by its own name', rich.map((r) => r.responsible), ['ann', 'agent-1']);
+check('a record carries no responsible key', rich.map((r) => 'responsible' in r), [false, false]);
 check('attachments join their file names', [rich[0].attachments, rich[1].attachments], ['a.png, b.pdf', '']);
 check('relations name the other task, or its id when it is not on the board',
   [rich[0].relations, rich[1].relations], ['Blocked by Build\nRelated to gone-9', '']);
 check('the grouping date and the task address come through',
   [rich[0].grouping_date, rich[1].grouping_date, rich[0].url], ['2026-06-01', '', 'https://pomb.test/open/t1']);
-check('a task with no responsible actor has an empty one',
-  ExportPage.recordsFor(dataset, choose({ columns: ['done'] }), [], '').map((r) => r.responsible), ['', '', '']);
 
 const sample = { number: 'A-1', name: 'Plan', column: 'To do', time_spent_hours: '9', pomodori_completed: '1', fields: { t: [] }, url: 'u' };
 check('projectRecord keeps the keys of the chosen groups in record order',
@@ -463,22 +459,22 @@ const runFormat = async (format, columns, label, fields) => {
 
   const urls = JSON.parse((await runFormat('json', ['todo'], '', ['url']))[0].text).tasks;
   check('the task address is the page origin and the served template with the id', urls, [{ url: 'https://pomb.test/open/t1' }]);
-  const people = JSON.parse((await runFormat('json', ['todo', 'doing'], '', ['responsible', 'relations', 'attachments', 'grouping']))[0].text).tasks;
+  const people = JSON.parse((await runFormat('json', ['todo', 'doing'], '', ['relations', 'attachments', 'grouping']))[0].text).tasks;
   check('the new groups reach the file',
-    people.map((t) => [t.responsible, t.relations, t.attachments, t.grouping_date]),
-    [['ann', 'Blocked by Build\nRelated to gone-9', 'a.png, b.pdf', '2026-06-01'], ['agent-1', '', '', '']]);
+    people.map((t) => [t.relations, t.attachments, t.grouping_date]),
+    [['Blocked by Build\nRelated to gone-9', 'a.png, b.pdf', '2026-06-01'], ['', '', '']]);
 
   dataset.tasks[0].comments = [{ author: 'ann', body: 'Looks good' }, { author: 'bob', body: 'Ship it\nnow' }];
   dataset.tasks[0].timeline_start = '2026-06-01';
   dataset.tasks[0].created_at = '2026-05-30T09:00:00Z';
-  const optionalKeys = ['responsible', 'timeline_start', 'timeline_end', 'comments', 'attachments', 'created_at', 'completed_at', 'url'];
+  const optionalKeys = ['timeline_start', 'timeline_end', 'comments', 'attachments', 'created_at', 'completed_at', 'url'];
   const defaultTask = JSON.parse((await runFormat('json', ['todo'], ''))[0].text).tasks[0];
-  check('default_leaves_optional_out: the default export holds none of the six',
+  check('default_leaves_optional_out: the default export holds none of the five',
     [defaultTask.name, optionalKeys.filter((key) => key in defaultTask)], ['Plan', []]);
   const optionalTask = JSON.parse((await runFormat('json', ['todo'], '', OPTIONAL_IDS))[0].text).tasks[0];
   check('comments_as_text: every optional group reaches the export when ticked, with its value',
-    [Object.keys(optionalTask).sort(), optionalTask.timeline_start, optionalTask.created_at, optionalTask.responsible, optionalTask.attachments],
-    [optionalKeys.slice().sort(), '2026-06-01', '2026-05-30T09:00:00Z', 'ann', 'a.png, b.pdf']);
+    [Object.keys(optionalTask).sort(), optionalTask.timeline_start, optionalTask.created_at, optionalTask.attachments],
+    [optionalKeys.slice().sort(), '2026-06-01', '2026-05-30T09:00:00Z', 'a.png, b.pdf']);
   const commentCell = 'ann: Looks good\nbob: Ship it\nnow';
   check('comments_as_text: json writes each comment as author and body on its own line',
     JSON.parse((await runFormat('json', ['todo'], '', ['comments']))[0].text).tasks.map((t) => t.comments), [commentCell]);

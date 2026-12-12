@@ -730,7 +730,6 @@
     membersDialogTaskId = null;
     membersRoster = [];
     membersAssigned = commonMembers(ids);
-    membersResponsible = null;
     var search = document.getElementById('members-search');
     search.value = '';
     document.getElementById('members-list').innerHTML = '<div class="member-row">Loading…</div>';
@@ -7557,59 +7556,6 @@
   var membersBulkIds = null;
   var membersRoster = [];
   var membersAssigned = [];
-  var membersResponsible = null;
-
-  function closeMemberMenu() {
-    var menu = document.getElementById('member-menu');
-    if (!menu || menu.hidden) return;
-    menu.hidden = true;
-    var open = document.querySelector('.member-menu-btn[aria-expanded="true"]');
-    if (open) open.setAttribute('aria-expanded', 'false');
-  }
-
-  function openMemberMenu(button) {
-    var dlg = document.getElementById('members-dialog');
-    var menu = document.getElementById('member-menu');
-    if (!menu) {
-      menu = document.createElement('div');
-      menu.id = 'member-menu';
-      menu.className = 'menu-pop menu-floating';
-      menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', 'Member menu');
-      var item = document.createElement('button');
-      item.type = 'button';
-      item.setAttribute('role', 'menuitem');
-      item.textContent = 'Set as responsible';
-      item.addEventListener('click', function () {
-        var memberId = menu.dataset.memberId;
-        closeMemberMenu();
-        setResponsibleMember(memberId);
-      });
-      menu.appendChild(item);
-      dlg.appendChild(menu);
-    }
-    var wasOpen = !menu.hidden && button.getAttribute('aria-expanded') === 'true';
-    closeMemberMenu();
-    if (wasOpen) return;
-    menu.dataset.memberId = button.dataset.memberId;
-    var rect = button.getBoundingClientRect();
-    menu.style.top = (rect.bottom + 4) + 'px';
-    menu.style.left = Math.max(8, rect.right - 184) + 'px';
-    menu.hidden = false;
-    button.setAttribute('aria-expanded', 'true');
-    menu.querySelector('button').focus();
-  }
-
-  function setResponsibleMember(memberId) {
-    if (!membersDialogTaskId) return;
-    var taskId = membersDialogTaskId;
-    api('/api/tasks/' + encodeURIComponent(taskId), 'PATCH', { responsible: { kind: 'member', id: memberId } })
-      .then(function (res) {
-        if (!res.ok) { toast('Could not set the responsible member.'); return; }
-        membersResponsible = { kind: 'member', id: memberId };
-        refreshAfterMemberChange(taskId);
-      });
-  }
 
   function refreshAfterMemberChange(taskId) {
     renderMembersList(document.getElementById('members-search').value);
@@ -7635,21 +7581,8 @@
       renderMembersList(e.target.value);
     });
     document.getElementById('members-list').addEventListener('click', function (e) {
-      var menuBtn = e.target.closest('.member-menu-btn');
-      if (menuBtn) { openMemberMenu(menuBtn); return; }
-      closeMemberMenu();
       var row = e.target.closest('.member-row[data-member-id]');
       if (row) toggleMemberAssignment(row.dataset.memberId);
-    });
-    dlg.addEventListener('click', function (e) {
-      if (!e.target.closest('#member-menu') && !e.target.closest('.member-menu-btn')) closeMemberMenu();
-    });
-    dlg.addEventListener('keydown', function (e) {
-      var menu = document.getElementById('member-menu');
-      if (e.key === 'Escape' && menu && !menu.hidden) {
-        e.stopPropagation();
-        closeMemberMenu();
-      }
     });
     document.getElementById('members-gear').addEventListener('click', function () {
       window.location.href = '/settings';
@@ -7666,7 +7599,6 @@
     membersDialogTaskId = taskId || null;
     membersRoster = [];
     membersAssigned = [];
-    membersResponsible = null;
     var search = document.getElementById('members-search');
     var list = document.getElementById('members-list');
     search.value = '';
@@ -7685,13 +7617,11 @@
           document.getElementById('members-dialog').hidden) return;
       membersRoster = results[0] || [];
       membersAssigned = (results[1] && results[1].member_ids) || [];
-      membersResponsible = (results[1] && results[1].responsible) || null;
       renderMembersList('');
     });
   }
 
   function renderMembersList(filter) {
-    closeMemberMenu();
     var list = document.getElementById('members-list');
     list.innerHTML = '';
     var q = (filter || '').trim().toLowerCase();
@@ -7722,29 +7652,7 @@
       row.appendChild(box);
       row.appendChild(avatar);
       row.appendChild(name);
-      var line = document.createElement('div');
-      line.className = 'member-line';
-      line.appendChild(row);
-      if (isAssigned && !membersBulkIds) {
-        var isResponsible = !!membersResponsible &&
-          membersResponsible.kind === 'member' && membersResponsible.id === m.id;
-        if (isResponsible) {
-          var tag = document.createElement('span');
-          tag.className = 'member-responsible-tag';
-          tag.textContent = 'Responsible';
-          row.appendChild(tag);
-        }
-        var menuBtn = document.createElement('button');
-        menuBtn.type = 'button';
-        menuBtn.className = 'member-menu-btn';
-        menuBtn.dataset.memberId = m.id;
-        menuBtn.setAttribute('aria-haspopup', 'menu');
-        menuBtn.setAttribute('aria-expanded', 'false');
-        menuBtn.setAttribute('aria-label', 'Menu for ' + m.display_name);
-        menuBtn.innerHTML = '&#8943;';
-        line.appendChild(menuBtn);
-      }
-      list.appendChild(line);
+      list.appendChild(row);
     });
     if (!shown) {
       var empty = document.createElement('div');
@@ -7765,10 +7673,7 @@
       .then(function (res) {
         if (!res.ok) { toast('Could not update members.'); return; }
         membersAssigned = next;
-        return fetchJson('/api/tasks/' + encodeURIComponent(membersDialogTaskId))
-          .then(function (task) { membersResponsible = task.responsible || null; },
-                function () {})
-          .then(function () { refreshAfterMemberChange(membersDialogTaskId); });
+        refreshAfterMemberChange(membersDialogTaskId);
       });
   }
 
@@ -13606,7 +13511,6 @@
       { key: 'column_entered_at', label: 'Added to column at' },
       { key: 'subtasks', label: 'Subtasks' },
       { key: 'comments', label: 'Comments' },
-      { key: 'responsible', label: 'Responsible' },
       { key: 'attachments', label: 'Attachments' },
       { key: 'relations', label: 'Relations' },
       { key: 'grouping_date', label: 'Grouping date' },
@@ -13621,7 +13525,6 @@
       { id: 'estimate', label: 'Time estimate', keys: ['estimate_hours', 'points'] },
       { id: 'description', label: 'Description', keys: ['description'] },
       { id: 'color', label: 'Color', keys: ['color', 'size'] },
-      { id: 'responsible', label: 'Responsible', keys: ['responsible'], optional: true },
       { id: 'members', label: 'Members', keys: ['members'] },
       { id: 'spent', label: 'Time spent', keys: ['time_spent_hours', 'pomodori_completed', 'interruptions'] },
       { id: 'labels', label: 'Labels', keys: ['labels'] },
@@ -13691,13 +13594,6 @@
       return m;
     }
 
-    function responsibleName(responsible, users) {
-      if (!responsible) return '';
-      if (responsible.kind === 'session') return responsible.name || '';
-      const u = users[responsible.id];
-      return u ? u.username : responsible.id || '';
-    }
-
     const RELATION_LABELS = Object.freeze({
       [LinkKind.BLOCKED_BY]: 'Blocked by',
       [LinkKind.RELATED]: 'Related to',
@@ -13747,7 +13643,6 @@
         column_entered_at: t.column_entered_at || '',
         subtasks: (t.subtasks || []).map((s) => (s.done ? '[X] ' : '[  ] ') + s.name).join('\n'),
         comments: (t.comments || []).map((c) => c.author + ': ' + c.body).join('\n'),
-        responsible: responsibleName(t.responsible, lookups.users),
         attachments: (t.attachments || []).map((a) => a.name).join(', '),
         relations: (t.links || []).map((l) => {
           const other = lookups.tasks[l.target_id];
@@ -14263,7 +14158,7 @@
   })();
 
   var ReportBreakdown = (function () {
-    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', responsible: 'Responsible', user: 'User', swimlane: 'Swimlane' };
+    var GROUPS = { total: 'Total', color: 'Color', label: 'Label', user: 'User', swimlane: 'Swimlane' };
 
     var NONE = 'none';
     var DEFAULT_RANGE_DAYS = 6;

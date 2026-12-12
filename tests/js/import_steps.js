@@ -33,10 +33,10 @@ const { renderImportMapping } = globalThis.under;
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-const sample = 'Title,Responsible,Members,Time estimate (hours),Subtasks,Labels,Due dates,Notes\r\n'
-  + 'Write docs,ann,"bob, cy",1.5,"Draft\nReview","a, b",2026-12-01 09:30 PM,skip me\r\n'
-  + ',nobody,,,,,,\r\n'
-  + 'Ship,,,,,,,\r\n';
+const sample = 'Title,Members,Time estimate (hours),Subtasks,Labels,Due dates,Notes\r\n'
+  + 'Write docs,"bob, cy",1.5,"Draft\nReview","a, b",2026-12-01 09:30 PM,skip me\r\n'
+  + ',nobody,,,,,\r\n'
+  + 'Ship,,,,,,\r\n';
 
 const open = (text, send = () => Promise.resolve({ created: 0, skipped: [] }), firstRow = IMPORT_FIRST_ROW.HEADER) => {
   const host = element('div');
@@ -74,7 +74,6 @@ const choose = (select, value) => {
       'Swimlane',
       'Description',
       'Color',
-      'Responsible',
       'Members',
       'Time estimate (hours)',
       'Subtasks',
@@ -83,29 +82,32 @@ const choose = (select, value) => {
       'Points',
     ]);
   check('data_columns_offer_every_field_the_new_fields_use_the_endpoint_keys',
-    IMPORT_FIELDS.filter((field) => ['Responsible', 'Members', 'Time estimate (hours)', 'Subtasks', 'Due dates'].includes(field.label))
+    IMPORT_FIELDS.filter((field) => ['Members', 'Time estimate (hours)', 'Subtasks', 'Due dates'].includes(field.label))
       .map((field) => field.key),
-    [IMPORT_KEY.RESPONSIBLE, IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
+    [IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
   check('data_columns_offer_every_field_the_keys_match_the_rows_endpoint',
-    [IMPORT_KEY.RESPONSIBLE, IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS],
-    ['responsible', 'members', 'estimate_hours', 'subtasks']);
+    [IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS],
+    ['members', 'estimate_hours', 'subtasks']);
+  check('data_columns_offer_every_field_no_field_is_responsible',
+    [IMPORT_KEY.RESPONSIBLE, IMPORT_FIELDS.some((field) => field.label === 'Responsible')], [undefined, false]);
   check('data_columns_offer_every_field_each_option_value_is_its_field_key',
     fresh.selects[0].children.map((option) => option.value), [IMPORT_IGNORED].concat(IMPORT_FIELDS.map((field) => field.key)));
   check('data_columns_offer_every_field_a_field_label_is_never_listed_twice',
     new Set(IMPORT_FIELDS.map((field) => field.key)).size, IMPORT_FIELDS.length);
 
   check('new_fields_match_by_header_name_each_new_label_picks_its_field',
-    autoMatchHeaders(['Responsible', 'Members', 'Time estimate (hours)', 'Subtasks', 'Due dates']),
-    [IMPORT_KEY.RESPONSIBLE, IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
+    autoMatchHeaders(['Members', 'Time estimate (hours)', 'Subtasks', 'Due dates']),
+    [IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
   check('new_fields_match_by_header_name_case_and_punctuation_do_not_matter',
-    autoMatchHeaders(['RESPONSIBLE', ' member-s ', 'time estimate hours', 'sub tasks!', 'due DATES']),
-    [IMPORT_KEY.RESPONSIBLE, IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
+    autoMatchHeaders([' member-s ', 'time estimate hours', 'sub tasks!', 'due DATES']),
+    [IMPORT_KEY.MEMBERS, IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.SUBTASKS, IMPORT_KEY.DUE_AT]);
+  check('new_fields_match_by_header_name_a_responsible_header_is_ignored',
+    autoMatchHeaders(['Responsible']), [IMPORT_IGNORED]);
   check('new_fields_match_by_header_name_an_export_header_still_matches',
     autoMatchHeaders(['Estimate (h)', 'Due date', 'Task']), [IMPORT_KEY.ESTIMATE_HOURS, IMPORT_KEY.DUE_AT, IMPORT_KEY.NAME]);
   check('new_fields_match_by_header_name_the_sample_header_presets_the_selects',
     fresh.selects.map((select) => select.value), [
       IMPORT_IGNORED,
-      IMPORT_KEY.RESPONSIBLE,
       IMPORT_KEY.MEMBERS,
       IMPORT_KEY.ESTIMATE_HOURS,
       IMPORT_KEY.SUBTASKS,
@@ -117,7 +119,7 @@ const choose = (select, value) => {
     [needsImportMapping(parseCsv('Task,Estimate (h)\r\nA,2\r\n')), importRowsFromTable(parseCsv('Task,Estimate (h)\r\nA,2\r\n')).rows],
     [false, [{ name: 'A', estimate_hours: 2 }]]);
   check('new_fields_match_by_header_name_a_file_with_only_new_headers_is_not_an_export',
-    needsImportMapping(parseCsv('Responsible,Members\r\nann,bob\r\n')), true);
+    needsImportMapping(parseCsv('Members,Subtasks\r\nbob,Draft\r\n')), true);
 
   check('steps_walk_first_row_columns_summary_the_first_step_shows_the_first_row_panel',
     [fresh.firstRowShown, fresh.grid.children[0].hidden, fresh.columns.hidden, fresh.summary.hidden, fresh.back.hidden, fresh.next.hidden],
@@ -188,14 +190,13 @@ const choose = (select, value) => {
   check('sample_csv_imports_as_expected_the_header_row_maps_through_the_steps_and_sends_these_rows', flow, [[
     {
       name: 'Write docs',
-      responsible: 'ann',
       members: 'bob, cy',
       estimate_hours: 1.5,
       subtasks: 'Draft\nReview',
       labels: ['a', 'b'],
       due_at: '2026-12-01 21:30',
     },
-    { name: '', responsible: 'nobody' },
+    { name: '', members: 'nobody' },
     { name: 'Ship' },
   ]]);
   check('sample_csv_imports_as_expected_the_ignored_notes_column_stays_out',

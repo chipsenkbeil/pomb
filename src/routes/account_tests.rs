@@ -189,10 +189,8 @@ async fn card_and_modal_should_show_the_full_name_and_its_initials() {
     assert!(card.contains(r#"title="Ada Lovelace""#), "{card}");
     assert!(card.contains(">AL<"), "{card}");
     let modal = fx.page(&format!("/api/tasks/{task}/modal")).await;
-    assert!(
-        modal.contains(r#"title="Ada Lovelace (Responsible)""#),
-        "{modal}"
-    );
+    assert!(modal.contains(r#"title="Ada Lovelace""#), "{modal}");
+    assert!(!modal.contains("(Responsible)"), "{modal}");
 }
 
 #[tokio::test]

@@ -1342,7 +1342,6 @@ impl Builder<'_> {
             color_id,
             subtasks,
             member_ids,
-            responsible,
             owner,
             grouping_date: task.grouping_date,
             timeline_start: task.timeline_start,
@@ -1968,6 +1967,7 @@ impl Builder<'_> {
 
     /// Returns the responsible actor the archive names, mapped to the importing account, or the
     /// first member when the archive names none. A session with a blank name is no responsible.
+    /// Only the owner reads it.
     fn responsible(
         &self,
         archived: Option<ResponsibleInfo>,
@@ -2995,9 +2995,14 @@ mod tests {
         let row = &import.tasks[0].row;
         assert_eq!(row.member_ids, ["acc"]);
         assert_eq!(
-            row.responsible,
-            Some(Responsible::Member {
-                id: "acc".to_string()
+            row.owner,
+            Some(Owner {
+                holder: OwnerHolder::Human {
+                    id: "acc".to_string()
+                },
+                lease_expires_at: None,
+                role: None,
+                since: None,
             })
         );
         assert_eq!(
@@ -3015,7 +3020,7 @@ mod tests {
         stranger["tasks"][0]["assignees"] = json!(["ann"]);
         let (import, _) = read(&stranger).expect("a board");
         assert!(import.tasks[0].row.member_ids.is_empty());
-        assert_eq!(import.tasks[0].row.responsible, None);
+        assert_eq!(import.tasks[0].row.owner, None);
     }
 
     #[must_use]
@@ -3228,63 +3233,90 @@ mod tests {
     }
 
     #[test]
-    fn read_board_should_keep_an_archived_responsible_session_and_map_a_member_to_the_importer() {
+    fn archive_import_still_maps_old_responsible_to_owner_should_hold_for_each_shape() {
+        let human = Some(Owner {
+            holder: OwnerHolder::Human {
+                id: "acc".to_string(),
+            },
+            lease_expires_at: None,
+            role: None,
+            since: None,
+        });
         let mut document = base();
         document["tasks"][0]["assignees"] = json!(["CHIP"]);
         document["tasks"][0]["responsible"] = json!({"kind": "session", "name": "coordinator"});
+
+        // A session becomes an agent owner
         let (import, _) = read(&document).expect("a board");
         assert_eq!(
-            import.tasks[0].row.responsible,
-            Some(Responsible::Session {
-                name: "coordinator".to_string()
+            import.tasks[0].row.owner,
+            Some(Owner {
+                holder: OwnerHolder::Agent {
+                    token_id: None,
+                    name: "coordinator".to_string()
+                },
+                lease_expires_at: None,
+                role: None,
+                since: None,
             })
         );
 
+        // A member handle becomes a human owner
         document["tasks"][0]["responsible"] = json!({"kind": "member", "handle": "chip"});
         let (import, _) = read(&document).expect("a board");
-        assert_eq!(
-            import.tasks[0].row.responsible,
-            Some(Responsible::Member {
-                id: "acc".to_string()
-            })
-        );
+        assert_eq!(import.tasks[0].row.owner, human);
 
+        // A member handle with no assignee still matches the member
         document["tasks"][0]["assignees"] = json!([]);
         let (import, counts) = read(&document).expect("a board");
         assert_eq!(counts.assignees_matched, 1);
         assert_eq!(import.tasks[0].row.member_ids, ["acc"]);
-        assert_eq!(
-            import.tasks[0].row.responsible,
-            Some(Responsible::Member {
-                id: "acc".to_string()
-            })
-        );
+        assert_eq!(import.tasks[0].row.owner, human);
 
+        // A handle that matches no member gives no owner
         document["tasks"][0]["responsible"] = json!({"kind": "member", "handle": "ann"});
         let (import, _) = read(&document).expect("a board");
-        assert_eq!(import.tasks[0].row.responsible, None);
+        assert_eq!(import.tasks[0].row.owner, None);
 
+        // A member that names an id is refused
         document["tasks"][0]["responsible"] =
             json!({"kind": "member", "handle": "chip", "id": "x"});
         assert!(read(&document).is_err());
     }
 
     #[test]
-    fn read_board_should_treat_a_blank_responsible_session_name_as_no_responsible() {
+    fn read_board_should_map_a_blank_responsible_session_name_to_the_first_member() {
         let mut document = base();
         document["tasks"][0]["assignees"] = json!(["chip"]);
         for name in ["", "   ", "\t\n"] {
             document["tasks"][0]["responsible"] = json!({"kind": "session", "name": name});
             let (import, _) = read(&document).expect("a board");
-            assert_eq!(import.tasks[0].row.responsible, None, "{name:?}");
+            assert_eq!(
+                import.tasks[0].row.owner,
+                Some(Owner {
+                    holder: OwnerHolder::Human {
+                        id: "acc".to_string()
+                    },
+                    lease_expires_at: None,
+                    role: None,
+                    since: None,
+                }),
+                "{name:?}"
+            );
         }
 
         document["tasks"][0]["responsible"] = json!({"kind": "session", "name": " coordinator "});
         let (import, _) = read(&document).expect("a board");
         assert_eq!(
-            import.tasks[0].row.responsible,
-            Some(Responsible::Session {
-                name: " coordinator ".to_string()
+            import.tasks[0].row.owner,
+            Some(Owner {
+                holder: OwnerHolder::Agent {
+                    token_id: None,
+                    name: " coordinator ".to_string()
+                },
+                lease_expires_at: None,
+                role: None,
+                since: None,
             })
         );
     }
@@ -3736,7 +3768,6 @@ mod tests {
         }
         let member = db.owner().expect("read").expect("owner").id;
         db.apply_task_change(&task, Actor::SYSTEM, |row| {
-            row.responsible = Some(Responsible::Member { id: member.clone() });
             row.member_ids.push(member);
             row.labels.push("urgent".to_string());
             row.fields.insert("stage".to_string(), json!("draft"));

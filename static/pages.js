@@ -2729,19 +2729,9 @@
     var dialog = document.getElementById('default-member-dialog');
     var error = document.getElementById('default-member-error');
     var label = document.getElementById('default-member-label');
-    var responsible = document.getElementById('default-member-responsible');
-    var responsibleRow = document.getElementById('default-member-responsible-row');
     var boardId = document.querySelector('.board-settings-page').dataset.boardId;
     function chosen() { return dialog.querySelector('input[name="default-member"]:checked'); }
-    function syncResponsible() {
-      var pick = chosen();
-      responsibleRow.hidden = !pick || pick.value === 'none';
-    }
     function close() { dialog.hidden = true; error.hidden = true; }
-    Array.prototype.forEach.call(dialog.querySelectorAll('input[name="default-member"]'), function (radio) {
-      radio.addEventListener('change', syncResponsible);
-    });
-    syncResponsible();
     document.getElementById('default-member-edit').addEventListener('click', function (e) {
       e.preventDefault();
       dialog.hidden = false;
@@ -2754,7 +2744,7 @@
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ default_member: pick.value, default_member_responsible: responsible.checked }),
+        body: JSON.stringify({ default_member: pick.value }),
       }).then(function (res) {
         if (!res.ok) throw new Error('save failed');
         return res.json();

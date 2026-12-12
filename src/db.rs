@@ -302,9 +302,9 @@ pub enum TemplateDeleteOutcome {
 pub enum CopyTasks {
     /// No tasks: the copy starts empty.
     None,
-    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with their members and responsible actor.
+    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with their members.
     Keep,
-    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with no members and no responsible actor.
+    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with no members.
     ClearMembers,
 }
 
@@ -1319,13 +1319,10 @@ const META: TableDefinition<'_, &str, u64> = TableDefinition::new("meta");
 /// Key of the stamp in [`META`]; never rename it, or older binaries read the file as unstamped.
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
-/// The settings key that marks the pass filling Responsible from the first member as done.
-const RESPONSIBLE_FILL_DONE: &str = "responsible_fill_done";
-
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 131;
+pub const SCHEMA_VERSION: u64 = 132;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1463,6 +1460,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "b944e88708292db6c55af3591136dcc57a04db92a7462e7192d390d9392a0d9a",
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
+    "37140c9c521b8b10bc28a9d30fb2c21c3c3d26d7a68d38afbc44968b21b37a8d",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -7479,7 +7477,6 @@ impl Db {
         this.assign_main_swimlanes()?;
         this.normalize_grouping_dates()?;
         this.clear_orphan_repeats()?;
-        this.fill_responsible()?;
         this.seed()?;
         this.move_legacy_attachments()?;
         this.check_attachment_files()?;
@@ -7653,47 +7650,6 @@ impl Db {
             txn_store_owned(&txn, TASK_COLORS, id.as_str(), row, OverQuota::Allow)?;
         }
         write_one(&txn, SETTINGS, "pomodori_restore_done", &true)?;
-        txn.commit()?;
-        Ok(())
-    }
-
-    /// Makes the first member of each task responsible when the task has no responsible actor,
-    /// once per database.
-    ///
-    /// A responsible cleared later stays cleared.
-    fn fill_responsible(&self) -> DbResult<()> {
-        let done: bool = read_one(&self.db, SETTINGS, RESPONSIBLE_FILL_DONE)?.unwrap_or(false);
-        if done {
-            return Ok(());
-        }
-        let txn = self.db.begin_write()?;
-        let filled: Vec<TaskRow> = {
-            let tbl = txn.open_table(TASKS)?;
-            let mut filled = Vec::new();
-            for item in tbl.iter()? {
-                let (_, value) = item?;
-                let mut task: TaskRow = serde_json::from_slice(value.value())?;
-                let changed_by_hand = task
-                    .history
-                    .iter()
-                    .any(|event| event.kind == HistoryKind::ResponsibleUpdated);
-                if task.responsible.is_none()
-                    && !changed_by_hand
-                    && let Some(id) = task.member_ids.first()
-                {
-                    task.responsible = Some(Responsible::Member { id: id.clone() });
-                    filled.push(task);
-                }
-            }
-            filled
-        };
-        {
-            let mut tasks = txn.open_table(TASKS)?;
-            for task in &filled {
-                txn_store_task(&txn, &mut tasks, task, OverQuota::Allow, Actor::SYSTEM)?;
-            }
-        }
-        write_one(&txn, SETTINGS, RESPONSIBLE_FILL_DONE, &true)?;
         txn.commit()?;
         Ok(())
     }
@@ -10035,7 +9991,7 @@ impl Db {
     }
 
     /// Returns the template snapshot of board `board_id` with the tasks `task_ids` names, in that
-    /// order, skipping any that are gone, with their members and responsible actor when `tasks`
+    /// order, skipping any that are gone, with their members when `tasks`
     /// is [`CopyTasks::Keep`]. The snapshot is written one task at a time and refused with
     /// [`QuotaExceeded`] once it passes the `limit` bytes of its bound.
     fn write_template_snapshot(
@@ -10201,7 +10157,6 @@ impl Db {
             });
             if tasks == CopyTasks::Keep {
                 entry["member_ids"] = serde_json::json!(task.member_ids);
-                entry["responsible"] = serde_json::json!(task.responsible);
             }
             if wrote_task {
                 snapshot.push(b',');
@@ -10610,9 +10565,6 @@ impl Db {
                     .get("member_ids")
                     .and_then(|value| serde_json::from_value(value.clone()).ok())
                     .unwrap_or_default(),
-                responsible: task
-                    .get("responsible")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
                 grouping_date: None,
                 timeline_start: None,
                 timeline_end: None,
@@ -10780,7 +10732,6 @@ impl Db {
             color_id: color_id.map(str::to_string),
             subtasks: Vec::new(),
             member_ids: Vec::new(),
-            responsible: None,
             grouping_date: None,
             timeline_start: None,
             timeline_end: None,
@@ -11082,7 +11033,7 @@ impl Db {
     pub fn set_task_members(&self, task_id: &str, member_ids: &[String]) -> DbResult<bool> {
         let ids: Vec<String> = member_ids.to_vec();
         mutate_task(&self.db, task_id, |task| {
-            task.set_members(ids.clone());
+            task.member_ids = ids.clone();
         })
     }
 
@@ -22641,134 +22592,6 @@ mod storage_tests {
 }
 
 #[cfg(test)]
-mod responsible_fill_tests {
-    use super::*;
-
-    fn test_db() -> (tempfile::TempDir, Db) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("test.redb");
-        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
-        (dir, db)
-    }
-
-    fn older_task(db: &Db, responsible: Option<Responsible>) -> String {
-        let board = db
-            .create_board(&AccountId::ownerless(), "Plans")
-            .expect("board");
-        let column = db.create_column(&board, "Todo", None).expect("column");
-        let task = db.create_task(&column, None, "Own", 1, None).expect("task");
-        let members = vec!["a".to_string(), "b".to_string()];
-        mutate_task(&db.db, &task, |row| {
-            row.member_ids = members.clone();
-            row.responsible = responsible.clone();
-        })
-        .expect("mutate");
-        task
-    }
-
-    fn clear_marker(db: &Db) {
-        let txn = db.db.begin_write().expect("write txn");
-        txn.open_table(SETTINGS)
-            .expect("settings table")
-            .remove(RESPONSIBLE_FILL_DONE)
-            .expect("remove marker");
-        txn.commit().expect("commit");
-    }
-
-    fn responsible_of(db: &Db, id: &str) -> Option<Responsible> {
-        db.task(id)
-            .expect("read")
-            .expect("task")
-            .responsible
-            .clone()
-    }
-
-    #[test]
-    fn fill_responsible_should_make_the_first_member_of_an_older_task_responsible() {
-        let (_dir, db) = test_db();
-        let id = older_task(&db, None);
-        clear_marker(&db);
-
-        db.fill_responsible().expect("fill");
-
-        assert_eq!(
-            responsible_of(&db, &id),
-            Some(Responsible::Member { id: "a".into() })
-        );
-    }
-
-    #[test]
-    fn fill_responsible_should_never_replace_a_responsible_a_person_set() {
-        let (_dir, db) = test_db();
-        let session = Responsible::Session {
-            name: "coordinator".into(),
-        };
-        let id = older_task(&db, Some(session.clone()));
-        clear_marker(&db);
-
-        db.fill_responsible().expect("fill");
-
-        assert_eq!(responsible_of(&db, &id), Some(session));
-    }
-
-    #[test]
-    fn fill_responsible_should_change_nothing_when_it_runs_twice() {
-        let (_dir, db) = test_db();
-        let id = older_task(&db, None);
-        clear_marker(&db);
-        db.fill_responsible().expect("fill");
-        mutate_task(&db.db, &id, |row| row.responsible = None).expect("clear");
-
-        db.fill_responsible().expect("second fill");
-
-        assert_eq!(responsible_of(&db, &id), None);
-    }
-
-    #[test]
-    fn fill_responsible_should_leave_a_task_with_a_logged_responsible_change_alone() {
-        let (_dir, db) = test_db();
-        let id = older_task(&db, None);
-        mutate_task(&db.db, &id, |row| {
-            row.history.push(TaskEvent {
-                id: "e1".to_string(),
-                kind: HistoryKind::ResponsibleUpdated,
-                detail: "Cleared the responsible".to_string(),
-                actor: "admin".to_string(),
-                created_at: "2026-10-31T10:00:00+00:00".to_string(),
-                column_id: None,
-                token_name: None,
-                from: None,
-                to: None,
-                parent_token: None,
-                role_id: None,
-                role_name: None,
-                label: None,
-                paid_by: None,
-                previous_description: None,
-            });
-        })
-        .expect("log");
-        clear_marker(&db);
-
-        db.fill_responsible().expect("fill");
-
-        assert_eq!(responsible_of(&db, &id), None);
-    }
-
-    #[test]
-    fn fill_responsible_should_leave_a_task_without_members_alone() {
-        let (_dir, db) = test_db();
-        let id = older_task(&db, None);
-        mutate_task(&db.db, &id, |row| row.member_ids.clear()).expect("clear members");
-        clear_marker(&db);
-
-        db.fill_responsible().expect("fill");
-
-        assert_eq!(responsible_of(&db, &id), None);
-    }
-}
-
-#[cfg(test)]
 mod rename_label_tests {
     use super::rename_label;
 
@@ -22855,9 +22678,9 @@ mod owner_migration_tests {
                 (None, None, Vec::new()),
             ];
             let mut stored_claims = HashMap::new();
+            let mut stored_responsibles = HashMap::new();
             for (id, (claim, responsible, member_ids)) in ids.iter().zip(rows) {
                 mutate_task(&db.db, id, |row| {
-                    row.responsible = responsible.clone();
                     row.member_ids = member_ids.clone();
                     row.owner = None;
                 })
@@ -22865,22 +22688,31 @@ mod owner_migration_tests {
                 if let Some(claim) = claim {
                     stored_claims.insert(id.clone(), claim);
                 }
+                if let Some(responsible) = responsible {
+                    stored_responsibles.insert(id.clone(), responsible);
+                }
             }
             let txn = db.db.begin_write().expect("write txn");
             rewrite_rows(&txn, TASKS, |id, task| {
-                let Some(claim) = stored_claims.get(id) else {
-                    return false;
-                };
-                let stamp = Utc::now().to_rfc3339();
-                let stored = serde_json::json!({
-                    "claimant": claim.claimant, "role": null, "harness": null, "model": null,
-                    "jj_workspace": null, "jj_change_id": null, "session_id": null, "fence": 1,
-                    "started_at": stamp, "heartbeat_at": stamp, "expires_at": claim.expires_at,
-                });
-                task.insert("claim".to_string(), stored);
-                true
+                let claim = stored_claims.get(id);
+                let responsible = stored_responsibles.get(id);
+                if let Some(claim) = claim {
+                    let stamp = Utc::now().to_rfc3339();
+                    let stored = serde_json::json!({
+                        "claimant": claim.claimant, "role": null, "harness": null,
+                        "model": null, "jj_workspace": null, "jj_change_id": null,
+                        "session_id": null, "fence": 1, "started_at": stamp,
+                        "heartbeat_at": stamp, "expires_at": claim.expires_at,
+                    });
+                    task.insert("claim".to_string(), stored);
+                }
+                if let Some(responsible) = responsible {
+                    let stored = serde_json::to_value(responsible).expect("responsible json");
+                    task.insert("responsible".to_string(), stored);
+                }
+                claim.is_some() || responsible.is_some()
             })
-            .expect("store claims");
+            .expect("store claims and responsibles");
             txn.open_table(META)
                 .expect("meta table")
                 .insert(SCHEMA_VERSION_KEY, 73)

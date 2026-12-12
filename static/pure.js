@@ -274,7 +274,6 @@ const IMPORT_KEY = Object.freeze({
   DUE_AT: 'due_at',
   ESTIMATE_HOURS: 'estimate_hours',
   POINTS: 'points',
-  RESPONSIBLE: 'responsible',
   MEMBERS: 'members',
   SUBTASKS: 'subtasks',
 });
@@ -286,7 +285,6 @@ const IMPORT_FIELDS = Object.freeze([
   { label: 'Swimlane', key: IMPORT_KEY.SWIMLANE, header: 'Swimlane' },
   { label: 'Description', key: IMPORT_KEY.DESCRIPTION, header: 'Description' },
   { label: 'Color', key: IMPORT_KEY.COLOR, header: 'Color' },
-  { label: 'Responsible', key: IMPORT_KEY.RESPONSIBLE },
   { label: 'Members', key: IMPORT_KEY.MEMBERS },
   { label: 'Time estimate (hours)', key: IMPORT_KEY.ESTIMATE_HOURS, header: 'Estimate (h)' },
   { label: 'Subtasks', key: IMPORT_KEY.SUBTASKS },

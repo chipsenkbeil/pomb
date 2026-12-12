@@ -6183,8 +6183,6 @@ struct ModalTemplate {
     is_done: bool,
     /// Members currently assigned to the task, for the modal body row.
     assigned_members: Vec<MemberView>,
-    /// Name of the agent session the task is the responsibility of, if one is.
-    responsible_session: Option<String>,
     /// Id of the board the task sits on.
     board_id: String,
     /// Name of the board the task sits on.
@@ -6266,7 +6264,6 @@ impl ModalTemplate {
             && self.panel.owner.lease.is_none()
             && self.panel.seats.iter().all(|seat| seat.circle.is_none())
             && self.assigned_members.is_empty()
-            && self.responsible_session.is_none()
             && self.relation_count == 0
             && !self.is_epic
     }
@@ -6551,8 +6548,6 @@ struct MemberView {
     username: String,
     /// How the member's avatar renders.
     avatar: AvatarView,
-    /// True for the member the task is the responsibility of.
-    responsible: bool,
 }
 
 // ---- Small DB helpers ----
@@ -9693,8 +9688,7 @@ struct CreateTaskInput {
     description: Option<String>,
     /// Labels; trimmed, empties and duplicates dropped.
     labels: Option<Vec<String>>,
-    /// User ids of the task's members, from `GET /api/members`. The first becomes responsible.
-    /// Absent gives the board's default member, and an empty list gives none.
+    /// User ids of the task's members, from `GET /api/members`. Absent gives the board's default member, and an empty list gives none.
     member_ids: Option<Vec<String>>,
     /// Custom field values by key, checked as Fields describes. A field with a default that is not
     /// given starts at its default.
@@ -10384,7 +10378,7 @@ async fn create_task(
     match &input.member_ids {
         Some(member_ids) => {
             check_members(db, member_ids)?;
-            row.set_members(clean_labels(member_ids));
+            row.member_ids = clean_labels(member_ids);
         }
         None => apply_default_members(db, &column.row().board_id, &mut row)?,
     }
@@ -10555,24 +10549,13 @@ where
     Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
-/// The [`Responsible`] body a task PATCH takes, with one shape per kind.
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum ResponsibleInput {
-    /// A member account on the task, by user id.
-    Member { id: String },
-    /// A named agent session.
-    Session { name: String },
-}
-
 /// Returns the id of the board's first unarchived swimlane, or none when every lane is archived.
 fn first_open_swimlane(db: &AccountDb, board_id: &str) -> Result<Option<String>, AppError> {
     let lanes = db.list_swimlanes(board_id).map_err(AppError::from)?;
     Ok(first_unarchived_lane_id(&lanes))
 }
 
-/// Gives `row` the board's default members when they all belong to the caller, and clears the
-/// responsible member unless the board keeps it.
+/// Gives `row` the board's default members when they all belong to the caller.
 fn apply_default_members(
     db: &AccountDb,
     board_id: &str,
@@ -10581,12 +10564,7 @@ fn apply_default_members(
     let board = found(db.board(board_id), "board not found")?;
     let defaults = board.row().default_member_ids(db.account_id().as_str());
     if check_members(db, &defaults).is_ok() {
-        row.set_members(defaults);
-        if !board.row().default_member_responsible()
-            && matches!(row.responsible, Some(Responsible::Member { .. }))
-        {
-            row.responsible = None;
-        }
+        row.member_ids = defaults;
     }
     Ok(())
 }
@@ -10609,14 +10587,6 @@ struct UpdateTaskInput {
     color_id: Option<String>,
     /// Replace the assigned member user ids. Absent leaves them unchanged.
     member_ids: Option<Vec<String>>,
-    /// The one actor the task is the responsibility of: `{"kind": "member", "id": ...}` for a
-    /// member that is on the task, or `{"kind": "session", "name": ...}` for a named agent
-    /// session, whose name stays on the task after its token expires. Null clears it, and absent
-    /// leaves it unchanged. The first member added to a task becomes responsible, and removing
-    /// the responsible member hands it to the next member.
-    #[serde(default, deserialize_with = "de_opt_opt")]
-    #[schema(value_type = Option<Responsible>)]
-    responsible: Option<Option<ResponsibleInput>>,
     /// Grouping-date override ("Edit grouping date") as YYYY-MM-DD that decides the task's
     /// Done-column group. Null or an empty string clears it, and absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
@@ -10711,7 +10681,6 @@ impl UpdateTaskInput {
             size: _,
             color_id: _,
             member_ids,
-            responsible,
             grouping_date,
             labels: _,
             labels_add: _,
@@ -10732,7 +10701,6 @@ impl UpdateTaskInput {
         name.is_none()
             && description.is_none()
             && member_ids.is_none()
-            && responsible.is_none()
             && grouping_date.is_none()
             && due_at.is_none()
             && due_repeat.is_none()
@@ -10810,19 +10778,6 @@ fn member_names(ids: &[String], users: &[UserRow]) -> Option<String> {
         .map(|user| user.username.as_str())
         .collect();
     (!names.is_empty()).then(|| names.join(", "))
-}
-
-/// Returns the name of a responsible member by username, or of a session, or none without one.
-fn responsible_name(responsible: Option<&Responsible>, users: &[UserRow]) -> Option<String> {
-    match responsible? {
-        Responsible::Member { id } => Some(
-            users
-                .iter()
-                .find(|user| &user.id == id)
-                .map_or_else(|| id.clone(), |user| user.username.clone()),
-        ),
-        Responsible::Session { name } => Some(name.clone()),
-    }
 }
 
 /// Returns `repeat` with its problems refused as a 400, among them a start column that is not a
@@ -11015,18 +10970,6 @@ fn update_history(
             to: names,
         };
         events.push((HistoryKind::MembersUpdated, detail, change));
-    }
-    if after.responsible != before.responsible {
-        let to = responsible_name(after.responsible.as_ref(), users);
-        let detail = match &to {
-            Some(name) => format!("Set the responsible to {name}"),
-            None => "Cleared the responsible".to_string(),
-        };
-        let change = EventChange {
-            from: responsible_name(before.responsible.as_ref(), users),
-            to,
-        };
-        events.push((HistoryKind::ResponsibleUpdated, detail, change));
     }
     if after.grouping_date != before.grouping_date {
         let change = EventChange {
@@ -11359,32 +11302,7 @@ async fn update_task(
                     task.points = points.map(round_estimate);
                 }
                 if let Some(member_ids) = &input.member_ids {
-                    task.set_members(unique_members(member_ids));
-                }
-                if let Some(requested) = &input.responsible {
-                    task.responsible = match requested {
-                        None => None,
-                        Some(ResponsibleInput::Member { id }) if task.member_ids.contains(id) => {
-                            Some(Responsible::Member { id: id.clone() })
-                        }
-                        Some(ResponsibleInput::Member { .. }) => {
-                            return Err(AppError::bad_request(
-                                "the responsible member is not on the task",
-                            ));
-                        }
-                        Some(ResponsibleInput::Session { name }) => {
-                            let name = name.trim();
-                            if name.is_empty() {
-                                return Err(AppError::bad_request(
-                                    "the responsible session needs a name",
-                                ));
-                            }
-                            TextCap::RESPONSIBLE_SESSION.check(name)?;
-                            Some(Responsible::Session {
-                                name: name.to_string(),
-                            })
-                        }
-                    };
+                    task.member_ids = unique_members(member_ids);
                 }
                 if let Some(date) = grouping_date {
                     task.grouping_date = date.map(str::to_string);
@@ -11983,9 +11901,6 @@ struct ImportRow {
     /// matches no user is dropped. A row that matches at least one replaces the board's default
     /// members, and one that matches none keeps them.
     members: Option<String>,
-    /// The username of the member responsible for the task. It counts only when it is also among
-    /// the row's matched members.
-    responsible: Option<String>,
     /// The task's subtasks, one per line: `[X] name` when done, `[ ] name` when not, or a bare
     /// name which is not done. Blank lines are skipped.
     subtasks: Option<String>,
@@ -12030,7 +11945,7 @@ struct ImportBook {
     due_time: NaiveTime,
     /// The pomodoro length a size derived from an estimate counts in.
     pomodoro_minutes: u32,
-    /// The users a row's member and responsible names resolve against.
+    /// The users a row's member names resolve against.
     users: Vec<UserRow>,
 }
 
@@ -12124,8 +12039,8 @@ impl ImportBook {
         })
     }
 
-    /// Gives `task` the members and responsible `row` names, leaving the board's default members
-    /// when no name matches a user.
+    /// Gives `task` the members `row` names, leaving the board's default members when no name
+    /// matches a user.
     fn apply_row_members(&self, row: &ImportRow, task: &mut TaskRow) {
         let mut ids: Vec<String> = Vec::new();
         for name in row.members.as_deref().unwrap_or_default().split(',') {
@@ -12141,17 +12056,7 @@ impl ImportBook {
         if ids.is_empty() {
             return;
         }
-        let responsible = filled(row.responsible.as_deref()).and_then(|wanted| {
-            self.users
-                .iter()
-                .find(|u| same_name(&u.username, wanted) && ids.contains(&u.id))
-        });
-        task.set_members(ids);
-        if let Some(user) = responsible {
-            task.responsible = Some(Responsible::Member {
-                id: user.id.clone(),
-            });
-        }
+        task.member_ids = ids;
     }
 
     /// Returns what `row` names on the board, or the reason the row is skipped.
@@ -12302,8 +12207,8 @@ impl ImportBook {
 /// column and swimlane each row names. A row whose name is blank, whose column, swimlane or color
 /// the board lacks, whose due date does not parse, whose estimate or points are refused, or whose
 /// column's rules refuse the task is skipped with its 1-based `row` number and a `reason`, and the
-/// other rows still import. A row's `members`, `responsible` and `subtasks` set the task's members,
-/// its responsible member and its subtasks. A username that matches no user is dropped without
+/// other rows still import. A row's `members` and `subtasks` set the task's members and its
+/// subtasks. A username that matches no user is dropped without
 /// skipping the row, and a subtask name past its cap or too many subtasks skip it. Rows past 500 are skipped with the reason `over the row limit`. The
 /// tasks are made in one write that follows the board's task quota and writes none of them when it
 /// refuses. An import ignores WIP limits and puts every task at the bottom of its cell, so the
@@ -12757,7 +12662,7 @@ fn run_bulk_members(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError>
         show_members,
         None,
         |task, _| {
-            task.set_members(merged_members(&task.member_ids, add, remove));
+            task.member_ids = merged_members(&task.member_ids, add, remove);
             Ok(())
         },
     )
@@ -12773,7 +12678,7 @@ fn run_bulk_unassign_members(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, 
         show_members,
         None,
         |task, _| {
-            task.set_members(Vec::new());
+            task.member_ids = Vec::new();
             Ok(())
         },
     )
@@ -13902,9 +13807,6 @@ struct TaskDetail {
     /// RFC3339 time of the last change to the task.
     updated_at: String,
     member_ids: Vec<String>,
-    /// The one actor the task is the responsibility of, or null. A member is one of `member_ids`,
-    /// and a session is a name that stays on the task after its token expires.
-    responsible: Option<Responsible>,
     grouping_date: Option<String>,
     /// First day of the task's timeline as `YYYY-MM-DD`, or null when it has none.
     timeline_start: Option<String>,
@@ -14140,7 +14042,6 @@ impl TaskDetail {
             created_at: task.created_at,
             completed_at: task.completed_at,
             member_ids: task.member_ids,
-            responsible: task.responsible,
             grouping_date: task.grouping_date,
             timeline_start: task.timeline_start,
             timeline_end: task.timeline_end,
@@ -15376,7 +15277,7 @@ async fn convert_subtask(
     );
     row.due_at = sub.due_at.clone();
     row.labels = clean_labels(&input.labels);
-    row.set_members(unique_members(&input.member_ids));
+    row.member_ids = unique_members(&input.member_ids);
     for def in db.list_fields(&board_id).map_err(AppError::from)? {
         if let Some(default) = def.default.filter(|value| !value.is_null()) {
             row.fields.insert(def.key, default);
@@ -18937,11 +18838,6 @@ async fn task_modal(
         markdown::render_in(&task.description, scope)
     };
     let description_hash = markdown::hash(&task.description);
-    let responsible_id = row
-        .row()
-        .responsible
-        .as_ref()
-        .and_then(Responsible::member_id);
     let users = db.list_users().map_err(AppError::from)?;
     let settings = db.settings().map_err(AppError::from)?;
     let assigned_members: Vec<MemberView> = users
@@ -18952,14 +18848,9 @@ async fn task_modal(
             MemberView {
                 avatar: AvatarView::of(&settings, &name),
                 username: name,
-                responsible: responsible_id == Some(user.id.as_str()),
             }
         })
         .collect();
-    let responsible_session = match &row.row().responsible {
-        Some(Responsible::Session { name }) => Some(name.clone()),
-        _ => None,
-    };
     let subtask_chips = subtask_member_chips(&row.row().subtasks, &users, &settings);
     let board_name = board
         .as_ref()
@@ -19025,7 +18916,6 @@ async fn task_modal(
         task,
         is_done,
         assigned_members,
-        responsible_session,
         column_name,
         created_short,
         composer_initials: user_initials(&settings.display_name(&user.username)),
@@ -23107,9 +22997,6 @@ struct TaskSummary {
     color_id: Option<String>,
     /// The task's subtasks in their stored order, each with its done flag.
     subtasks: Vec<Subtask>,
-    /// The one actor the task is the responsibility of, or null. A member is one of `member_ids`,
-    /// and a session is a name that stays on the task after its token expires.
-    responsible: Option<Responsible>,
     /// RFC3339 time the task entered its current column: its creation, or its latest move to
     /// another column. A move within the same column leaves it unchanged.
     column_entered_at: String,
@@ -23156,7 +23043,6 @@ impl TaskSummary {
             member_ids: task.member_ids,
             color_id: task.color_id,
             subtasks: task.subtasks,
-            responsible: task.responsible,
             metadata: task.metadata,
             blocked,
             fields: task.fields,
@@ -24774,7 +24660,7 @@ struct CreateBoardInput {
     /// and links stay behind.
     #[serde(default)]
     copy_tasks: bool,
-    /// With `copy_tasks`, leaves the copied tasks with no members and no responsible actor.
+    /// With `copy_tasks`, leaves the copied tasks with no members.
     #[serde(default)]
     clear_members: bool,
     /// With `copy_tasks` or a template, true creates the board even when a column ends over its
@@ -25163,9 +25049,6 @@ struct BoardConfigInput {
     /// The member new tasks start with: `none` (the default), `creator` for the account that
     /// creates the task, or the user id of one member from `GET /api/members`.
     default_member: Option<String>,
-    /// Whether the default member also becomes the task's responsible member. True when never
-    /// set.
-    default_member_responsible: Option<bool>,
     /// The id of the column a posted question moves its card to, which must be a column of this
     /// board. An empty string clears it.
     blocked_column_id: Option<String>,
@@ -25345,8 +25228,6 @@ struct BoardConfigView {
     /// The member new tasks start with: `none`, `creator` or a user id.
     #[schema(value_type = String)]
     default_member: DefaultMember,
-    /// Whether the default member also becomes responsible.
-    default_member_responsible: bool,
     /// The id of the board's Blocked column, where a posted question moves its card, or null when
     /// it has none.
     blocked_column_id: Option<String>,
@@ -25446,12 +25327,6 @@ async fn update_board_config(
             serde_json::Value::String(member.as_wire().to_string()),
         );
     }
-    if let Some(responsible) = input.default_member_responsible {
-        updates.insert(
-            DEFAULT_MEMBER_RESPONSIBLE_KEY.to_string(),
-            serde_json::Value::Bool(responsible),
-        );
-    }
     if let Some(in_points) = input.estimate_in_points {
         updates.insert(
             ESTIMATE_IN_POINTS_KEY.to_string(),
@@ -25530,7 +25405,6 @@ async fn update_board_config(
         show_card_counts: board.row().config_bool(SHOW_CARD_COUNTS_KEY),
         limit_mode: board.row().limit_mode(),
         default_member: board.row().default_member(),
-        default_member_responsible: board.row().default_member_responsible(),
         blocked_column_id: board.row().blocked_column_id(),
         commit_url_template: board.row().commit_url_template(),
         estimate_in_points: board.row().config_bool(ESTIMATE_IN_POINTS_KEY),
@@ -27918,8 +27792,6 @@ struct BoardSettingsTemplate {
     default_member: String,
     /// What the Default member row shows.
     default_member_label: String,
-    /// Whether the default member also becomes responsible.
-    default_member_responsible: bool,
     /// Registered users, one Default member choice each.
     members: Vec<MemberDetail>,
     /// The locked labels, one per line, for the Column rules tab.
@@ -28499,7 +28371,6 @@ fn board_settings_context(
         inbound,
         inbound_labels,
         own_member_id: db.account_id().as_str().to_string(),
-        default_member_responsible: board.default_member_responsible(),
         default_member: default_member.as_wire().to_string(),
         default_member_label,
         members,
@@ -29739,8 +29610,7 @@ async fn account_archive(
 /// and the avatar stay as they are. A file that pins favorite boards or holds remembered board
 /// filters is refused. Each saved time spent report loses its
 /// `spent-board` and `spent-color` filters. Each template is saved as a new one, so importing a
-/// file twice saves its templates twice, and the members and the responsible actors of a
-/// template's tasks are left out. Each time entry is logged on no task, as new, by your handle.
+/// file twice saves its templates twice, and the members of a template's tasks are left out. Each time entry is logged on no task, as new, by your handle.
 /// The handle, the role and the time the file names are not applied, and the file never creates
 /// an account or a token.
 ///
@@ -36678,7 +36548,6 @@ mod tests {
             labels: Vec::new(),
             subtasks: Vec::new(),
             member_ids: Vec::new(),
-            responsible: None,
             watched: false,
             grouping_date: None,
             timeline_start: None,
@@ -44698,7 +44567,6 @@ mod tests {
                 "blocked_column_id",
                 "commit_url_template",
                 "default_member",
-                "default_member_responsible",
                 "due_time",
                 "estimate_in_points",
                 "lane_names_folded",

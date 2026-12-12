@@ -7,7 +7,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_DOING_COLUMN, TEST_TODO_COLUMN, held_disk};
 use crate::db::{BOARD_COPY_TASK_CAP, ColumnPatch, ColumnWatch, Db};
 use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS, category_of};
-use crate::models::{AccountId, Actor, BoardRole, Responsible, TaskRow};
+use crate::models::{AccountId, Actor, BoardRole, TaskRow};
 use crate::{AppState, BODY_LIMIT_BYTES};
 
 struct Fixture {
@@ -233,12 +233,6 @@ async fn copying_tasks_should_keep_members_without_clear_members() {
 
     let tasks = tasks_of(&fx, &id);
     assert_eq!(tasks[0].member_ids, ["ann", "bob"]);
-    assert_eq!(
-        tasks[0].responsible,
-        Some(Responsible::Member {
-            id: "ann".to_string()
-        })
-    );
 }
 
 #[tokio::test]
@@ -250,7 +244,6 @@ async fn clear_members_should_remove_members_from_the_copied_tasks() {
     let tasks = tasks_of(&fx, &id);
     assert_eq!(tasks.len(), 1);
     assert!(tasks[0].member_ids.is_empty());
-    assert_eq!(tasks[0].responsible, None);
     let kept = fx.db.task(&source).expect("read").expect("task");
     assert_eq!(kept.member_ids, ["ann", "bob"]);
 }
@@ -339,12 +332,6 @@ async fn add_task(fx: &Fixture, extra: Value) -> TaskRow {
     fx.db.task(id).expect("read").expect("task")
 }
 
-fn owner_member(fx: &Fixture) -> Responsible {
-    Responsible::Member {
-        id: fx.owner.as_str().to_string(),
-    }
-}
-
 #[tokio::test]
 async fn a_task_without_members_should_get_the_creator_as_default_member() {
     let (_dir, fx) = fixture();
@@ -354,7 +341,6 @@ async fn a_task_without_members_should_get_the_creator_as_default_member() {
 
     let task = add_task(&fx, json!({})).await;
     assert_eq!(task.member_ids, [fx.owner.as_str()]);
-    assert_eq!(task.responsible, Some(owner_member(&fx)));
 }
 
 #[tokio::test]
@@ -365,22 +351,6 @@ async fn a_task_without_members_should_get_the_chosen_default_member() {
 
     let task = add_task(&fx, json!({})).await;
     assert_eq!(task.member_ids, [chosen]);
-}
-
-#[tokio::test]
-async fn set_as_responsible_off_should_leave_the_default_member_not_responsible() {
-    let (_dir, fx) = fixture();
-    let (status, config) = set_default(
-        &fx,
-        json!({"default_member": "creator", "default_member_responsible": false}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{config}");
-    assert_eq!(config["default_member_responsible"], false);
-
-    let task = add_task(&fx, json!({})).await;
-    assert_eq!(task.member_ids, [fx.owner.as_str()]);
-    assert_eq!(task.responsible, None);
 }
 
 #[tokio::test]
@@ -397,7 +367,10 @@ async fn no_default_member_should_leave_new_tasks_unassigned() {
     let (_dir, fx) = fixture();
     let (_, config) = set_default(&fx, json!({})).await;
     assert_eq!(config["default_member"], "none");
-    assert_eq!(config["default_member_responsible"], true);
+    assert!(
+        config.get("default_member_responsible").is_none(),
+        "{config}"
+    );
 
     assert!(add_task(&fx, json!({})).await.member_ids.is_empty());
 }
@@ -524,24 +497,6 @@ async fn a_foreign_member_given_on_create_should_be_refused() {
     let (status, _) = send(&fx, "POST", "/api/tasks", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(fx.db.board_task_ids(&fx.board_id).expect("ids").is_empty());
-}
-
-#[tokio::test]
-async fn a_chosen_default_member_should_follow_set_as_responsible() {
-    let (_dir, fx) = fixture();
-    let chosen = fx.owner.as_str();
-    set_default(
-        &fx,
-        json!({"default_member": chosen, "default_member_responsible": false}),
-    )
-    .await;
-    assert_eq!(add_task(&fx, json!({})).await.responsible, None);
-
-    set_default(&fx, json!({"default_member_responsible": true})).await;
-    assert_eq!(
-        add_task(&fx, json!({})).await.responsible,
-        Some(owner_member(&fx))
-    );
 }
 
 #[tokio::test]

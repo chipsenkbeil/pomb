@@ -151,12 +151,12 @@ fn replay(report: &str) -> usize {
 
 #[test]
 fn task_count_report_should_match_the_js_golden() {
-    assert_eq!(replay("task-count"), 32);
+    assert_eq!(replay("task-count"), 31);
 }
 
 #[test]
 fn time_estimate_report_should_match_the_js_golden() {
-    assert_eq!(replay("time-estimate"), 19);
+    assert_eq!(replay("time-estimate"), 18);
 }
 
 fn params(value: Value) -> Result<ReportQuery, String> {
@@ -181,12 +181,10 @@ fn report_query_should_refuse_an_unknown_report_name() {
 #[test]
 fn report_query_should_refuse_a_bad_group_or_period() {
     let error = params(json!({"group": "size"})).expect_err("group");
-    assert_eq!(
-        error,
-        "group must be total, color, label, responsible, user or swimlane"
-    );
+    assert_eq!(error, "group must be total, color, label, user or swimlane");
     for bad in [
         json!({"group": "size"}),
+        json!({"group": "responsible"}),
         json!({"period": "soon"}),
         json!({"period": "0"}),
         json!({"period": "custom"}),
@@ -206,13 +204,13 @@ fn task_count_should_group_by_swimlane_with_empty_lanes_as_zero_rows() {
         "users": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "swimlane_id": "old", "color_id": null,
-             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "labels": [], "member_ids": [], "estimate_hours": null,
              "completed_at": null},
             {"id": "b", "column_id": "done", "swimlane_id": "main", "color_id": null,
-             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "labels": [], "member_ids": [], "estimate_hours": null,
              "completed_at": null},
             {"id": "c", "column_id": "todo", "swimlane_id": null, "color_id": null,
-             "labels": [], "member_ids": [], "responsible": null, "estimate_hours": null,
+             "labels": [], "member_ids": [], "estimate_hours": null,
              "completed_at": null},
         ],
     }));
@@ -300,7 +298,7 @@ fn report_build_should_keep_an_inherited_property_name_as_a_label() {
         "users": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "color_id": null, "labels": ["constructor"],
-             "member_ids": [], "responsible": null, "estimate_hours": null,
+             "member_ids": [], "estimate_hours": null,
              "completed_at": null},
         ],
     }));
