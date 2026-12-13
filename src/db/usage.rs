@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use redb::{ReadTransaction, ReadableTable, Table, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, Table};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -14,8 +14,8 @@ use super::{
     DASHBOARDS, Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES,
     MAX_FIELD_DEF_ROW_BYTES, MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES,
     SWIMLANES_BY_BOARD, Store, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES,
-    WEBHOOKS, board_use_in, column_board_in, read_in, row_board_bytes, rows_in, txn_member_quotas,
-    txn_mmap_get, txn_refuse_over_quota,
+    WEBHOOKS, WriteTxn, board_use_in, column_board_in, read_in, row_board_bytes, rows_in,
+    txn_member_quotas, txn_mmap_get, txn_refuse_over_quota,
 };
 use crate::disk::MIB;
 use crate::models::{
@@ -55,10 +55,7 @@ const MAX_TIMER_OVERAGE_BYTES: u64 = 1_048_576;
 
 /// Returns the account that owns the board column `column_id` sits on, read inside an open write
 /// transaction.
-pub(crate) fn txn_column_owner(
-    txn: &WriteTransaction,
-    column_id: &str,
-) -> DbResult<Option<String>> {
+pub(crate) fn txn_column_owner(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<Option<String>> {
     let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, column_id)? else {
         return Ok(None);
     };
@@ -66,7 +63,7 @@ pub(crate) fn txn_column_owner(
 }
 
 /// Returns the account that owns the board `board_id`, read inside an open write transaction.
-fn txn_board_owner(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<String>> {
+fn txn_board_owner(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<String>> {
     Ok(read_in::<BoardRow>(txn, BOARDS, board_id)?.map(|board| board.owner_id))
 }
 
@@ -77,11 +74,11 @@ pub(crate) trait Counted: Serialize + DeserializeOwned {
     const MAX_ROW: Option<(Bound, usize)> = None;
 
     /// Returns the account that owns the row, read inside an open write transaction.
-    fn owner(&self, txn: &WriteTransaction) -> DbResult<Option<String>>;
+    fn owner(&self, txn: &WriteTxn<'_>) -> DbResult<Option<String>>;
 }
 
 impl Counted for BoardRow {
-    fn owner(&self, _: &WriteTransaction) -> DbResult<Option<String>> {
+    fn owner(&self, _: &WriteTxn<'_>) -> DbResult<Option<String>> {
         Ok(Some(self.owner_id.clone()))
     }
 }
@@ -90,7 +87,7 @@ impl Counted for BoardRow {
 macro_rules! counted_by_board {
     ($($row:ty),*) => {$(
         impl Counted for $row {
-            fn owner(&self, txn: &WriteTransaction) -> DbResult<Option<String>> {
+            fn owner(&self, txn: &WriteTxn<'_>) -> DbResult<Option<String>> {
                 txn_board_owner(txn, &self.board_id)
             }
         }
@@ -106,7 +103,7 @@ counted_by_board!(
 );
 
 impl Counted for DashboardRow {
-    fn owner(&self, _: &WriteTransaction) -> DbResult<Option<String>> {
+    fn owner(&self, _: &WriteTxn<'_>) -> DbResult<Option<String>> {
         Ok(Some(self.account_id.clone()))
     }
 }
@@ -115,7 +112,7 @@ impl Counted for FieldDefRow {
     const MAX_ROW: Option<(Bound, usize)> =
         Some((Bound::FieldDefRowBytes, MAX_FIELD_DEF_ROW_BYTES));
 
-    fn owner(&self, txn: &WriteTransaction) -> DbResult<Option<String>> {
+    fn owner(&self, txn: &WriteTxn<'_>) -> DbResult<Option<String>> {
         txn_board_owner(txn, &self.board_id)
     }
 }
@@ -136,7 +133,7 @@ pub(crate) fn refuse_row_past(bound: Bound, max: usize, bytes: u64, held: u64) -
 /// in its size against its owner. Unless `over` is [`OverQuota::Allow`], a write that grows the
 /// row past its [`Counted::MAX_ROW`] or its owner past the stored-bytes quota is refused.
 pub(crate) fn txn_store_owned<T: Counted>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: Rows,
     key: &str,
     row: &T,
@@ -165,7 +162,7 @@ pub(crate) fn txn_store_owned<T: Counted>(
 /// Removes `key` from `table`, inside an open write transaction, takes its bytes off its owner,
 /// and returns the removed row.
 pub(crate) fn txn_remove_owned<T: Counted>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: Rows,
     key: &str,
 ) -> DbResult<Option<T>> {
@@ -203,11 +200,7 @@ pub(crate) fn mutate_owned<T: Counted>(
 
 /// Returns the bytes the stored rows `keys` of `table` take, read inside an open write
 /// transaction.
-pub(crate) fn txn_rows_bytes(
-    txn: &WriteTransaction,
-    table: Rows,
-    keys: &[String],
-) -> DbResult<u64> {
+pub(crate) fn txn_rows_bytes(txn: &WriteTxn<'_>, table: Rows, keys: &[String]) -> DbResult<u64> {
     let tbl = txn.open_table(table)?;
     let mut bytes = 0;
     for key in keys {
@@ -219,7 +212,7 @@ pub(crate) fn txn_rows_bytes(
 }
 
 /// Returns the bytes `owner` stores, read inside an open write transaction.
-fn txn_usage(txn: &WriteTransaction, owner: &str) -> DbResult<u64> {
+fn txn_usage(txn: &WriteTxn<'_>, owner: &str) -> DbResult<u64> {
     Ok(txn
         .open_table(ACCOUNT_USAGE)?
         .get(owner)?
@@ -229,7 +222,7 @@ fn txn_usage(txn: &WriteTransaction, owner: &str) -> DbResult<u64> {
 /// Adds `added` bytes to what `owner` stores and takes `removed` away, inside an open write
 /// transaction. The count never drops below zero.
 pub(crate) fn txn_count_usage(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: &str,
     added: u64,
     removed: u64,
@@ -246,7 +239,7 @@ pub(crate) fn txn_count_usage(
 /// Adds `added` bytes to what board `board_id` holds and takes `removed` away, inside an open
 /// write transaction. The count never drops below zero.
 pub(crate) fn txn_count_board_usage(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     added: u64,
     removed: u64,
@@ -265,7 +258,7 @@ pub(crate) fn txn_count_board_usage(
 /// what `owner` stores when that leaves it past its stored-bytes quota, inside that write's
 /// transaction. A write that grows nothing is never refused.
 pub(crate) fn txn_refuse_over_bytes(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: &str,
     added: u64,
     removed: u64,
@@ -277,7 +270,7 @@ pub(crate) fn txn_refuse_over_bytes(
 /// that leaves it more than `allowance` bytes past its stored-bytes quota, inside that write's
 /// transaction.
 fn txn_refuse_past_bytes(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: &str,
     grown: u64,
     allowance: u64,
@@ -338,7 +331,7 @@ fn refuse_past_quota(quotas: &Quotas, after: u64, allowance: u64) -> DbResult<()
 /// under [`OverQuota::Allow`] changes no user text and never moves a task to another account's
 /// board, so it is only counted.
 pub(crate) fn txn_store_task(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &mut Table<'_, &'static str, &'static [u8]>,
     task: &TaskRow,
     over: OverQuota,
@@ -351,7 +344,7 @@ pub(crate) fn txn_store_task(
 /// Stores `task` like [`txn_store_task`] but queues no webhook event, and returns the row it
 /// replaced.
 pub(crate) fn txn_write_task(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &mut Table<'_, &'static str, &'static [u8]>,
     task: &TaskRow,
     over: OverQuota,
@@ -405,7 +398,7 @@ pub(crate) fn txn_write_task(
 /// `added` bytes to the board of `new_column` and takes `removed` off the board of `old_column`.
 /// A column with no board counts nowhere.
 fn txn_count_task_boards(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     new_column: &str,
     old_column: Option<&str>,
     added: u64,
@@ -440,7 +433,7 @@ fn txn_count_task_boards(
 /// of `held_bytes`, past a text cap, the subtask quota, the row cap or `allowance` bytes past the
 /// stored-bytes quota, and counts it against the owners of its old and new column.
 fn txn_check_task(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task: &TaskRow,
     before: Option<&TaskRow>,
     bytes: u64,
@@ -489,7 +482,7 @@ pub(crate) struct Shares {
 
 impl Shares {
     /// Takes every payer's share off its account, inside an open write transaction.
-    pub(crate) fn release_payers(&self, txn: &WriteTransaction) -> DbResult<()> {
+    pub(crate) fn release_payers(&self, txn: &WriteTxn<'_>) -> DbResult<()> {
         for (payer, bytes) in &self.payers {
             txn_count_usage(txn, payer, 0, *bytes)?;
         }
@@ -526,7 +519,7 @@ fn row_shares(task: &TaskRow, len: u64) -> DbResult<Shares> {
 /// every account that holds a part, inside an open write transaction. With an `allowance`, the
 /// write is first refused when it grows an account past its stored-bytes quota.
 fn txn_charge_task(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: Option<&str>,
     after: &Shares,
     held_owner: Option<&str>,
@@ -579,7 +572,7 @@ fn task_shares(raw: &[u8]) -> DbResult<Shares> {
 /// Returns the bytes the board `board_id` counts against its owner: its tasks and layout rows,
 /// read inside an open write transaction. Recycle bin rows count against the account that
 /// deleted them.
-pub(crate) fn txn_board_bytes(txn: &WriteTransaction, board_id: &str) -> DbResult<u64> {
+pub(crate) fn txn_board_bytes(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<u64> {
     let column_ids = txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)?;
     let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)?;
     let color_ids = txn_mmap_get(txn, COLORS_BY_BOARD, board_id)?;
@@ -598,7 +591,7 @@ pub(crate) fn txn_board_bytes(txn: &WriteTransaction, board_id: &str) -> DbResul
 
 /// Returns the shares the stored rows of `task_ids` and their attachment files take, read inside
 /// an open write transaction, for a delete that removes them all.
-pub(crate) fn txn_task_bytes(txn: &WriteTransaction, task_ids: &[String]) -> DbResult<Shares> {
+pub(crate) fn txn_task_bytes(txn: &WriteTxn<'_>, task_ids: &[String]) -> DbResult<Shares> {
     let tasks = txn.open_table(TASKS)?;
     let mut shares = Shares::default();
     for id in task_ids {
@@ -615,7 +608,7 @@ pub(crate) fn txn_task_bytes(txn: &WriteTransaction, task_ids: &[String]) -> DbR
 /// it takes the account past its time entry quota or its day past its most entries, or grows the
 /// account past its stored-bytes quota by more than [`OverQuota::allowance`].
 pub(crate) fn txn_store_entry(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     entry: &TimeEntryRow,
     over: OverQuota,
 ) -> DbResult<()> {
@@ -644,7 +637,7 @@ pub(crate) fn txn_store_entry(
 /// transaction, drops it from the indexes of its account and day, and takes its bytes off its
 /// account. Returns the removed entry.
 pub(crate) fn txn_remove_entry(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     entries: &mut Table<'_, &'static str, &'static [u8]>,
     id: &str,
 ) -> DbResult<Option<TimeEntryRow>> {
@@ -659,7 +652,7 @@ pub(crate) fn txn_remove_entry(
 
 /// Adds the bytes every task row and its attachment files take to the usage of the task's owner,
 /// read inside an open write transaction.
-fn count_tasks(txn: &WriteTransaction, usage: &mut HashMap<String, u64>) -> DbResult<()> {
+fn count_tasks(txn: &WriteTxn<'_>, usage: &mut HashMap<String, u64>) -> DbResult<()> {
     let mut owners: HashMap<String, Option<String>> = HashMap::new();
     let tasks = txn.open_table(TASKS)?;
     for item in tasks.iter()? {
@@ -687,7 +680,7 @@ fn count_tasks(txn: &WriteTransaction, usage: &mut HashMap<String, u64>) -> DbRe
 /// Adds the bytes of every row of `table` to its owner in `usage`, inside an open write
 /// transaction.
 fn count_owned<T: Counted>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: Rows,
     usage: &mut HashMap<String, u64>,
 ) -> DbResult<()> {
@@ -704,7 +697,7 @@ fn count_owned<T: Counted>(
 /// Rebuilds what every account stores from its boards with their columns, swimlanes, colors,
 /// dashboards, field definitions and webhooks, its task rows, time entries, saved templates and
 /// attachment files, inside an open write transaction.
-pub(crate) fn txn_recount_usage(txn: &WriteTransaction) -> DbResult<()> {
+pub(crate) fn txn_recount_usage(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut usage: HashMap<String, u64> = HashMap::new();
     count_tasks(txn, &mut usage)?;
     txn_bin_usage(txn, &mut usage)?;
@@ -742,7 +735,7 @@ pub(crate) fn txn_recount_usage(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds what every board holds in task rows, attachment files and its recycle bin, inside an
 /// open write transaction.
-pub(crate) fn txn_recount_board_usage(txn: &WriteTransaction) -> DbResult<()> {
+pub(crate) fn txn_recount_board_usage(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.open_table(BOARD_USAGE)?.retain(|_, _| false)?;
     let boards: Vec<BoardRow> = rows_in(&txn.open_table(BOARDS)?)?;
     for board in boards {

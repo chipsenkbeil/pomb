@@ -1,12 +1,11 @@
 use chrono::Utc;
-use redb::WriteTransaction;
 
 use super::agents::txn_remove_grants_of_board;
 use super::membership::handle_owner_in;
 use super::usage::{OverQuota, txn_board_bytes, txn_count_usage, txn_refuse_over_bytes};
 use super::{
     ACTIVE_TIMER, BOARD_MEMBERS, BOARDS, BOARDS_BY_MEMBER, BOARDS_BY_OWNER, COLUMNS, Db, DbResult,
-    MEMBERS_BY_BOARD, Reads, RoleDenied, TASKS, USERNAMES, USERS, index_in, mmap_insert,
+    MEMBERS_BY_BOARD, Reads, RoleDenied, TASKS, USERNAMES, USERS, WriteTxn, index_in, mmap_insert,
     mmap_remove, read_in, txn_clear_timer_if, txn_mmap_get, txn_prune_token_sets, txn_read_one,
     txn_refuse_over_quota, txn_store_board, write_one,
 };
@@ -95,7 +94,7 @@ pub(crate) fn task_role_in(
 
 /// Returns the accounts that hold a role on board `board_id`: its owner, then its members, read
 /// inside an open write transaction.
-pub(crate) fn txn_board_accounts(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
+pub(crate) fn txn_board_accounts(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<String>> {
     let mut accounts: Vec<String> = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
         .map(|board| board.owner_id)
         .into_iter()
@@ -107,7 +106,7 @@ pub(crate) fn txn_board_accounts(txn: &WriteTransaction, board_id: &str) -> DbRe
 /// Deletes every member row of board `board_id` inside an open write transaction, with the active
 /// timer of each member that runs on one of `task_ids`.
 pub(crate) fn txn_remove_members_of_board(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     task_ids: &[String],
 ) -> DbResult<()> {
@@ -121,7 +120,7 @@ pub(crate) fn txn_remove_members_of_board(
 }
 
 /// Deletes every member row of `account` inside an open write transaction.
-pub(crate) fn txn_remove_memberships_of(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_memberships_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     for board_id in txn_mmap_get(txn, BOARDS_BY_MEMBER, account)? {
         txn_unjoin(txn, &board_id, account)?;
     }
@@ -130,13 +129,13 @@ pub(crate) fn txn_remove_memberships_of(txn: &WriteTransaction, account: &str) -
 
 /// Returns whether `account` holds a role on a board it does not own, read inside an open
 /// write transaction.
-pub(crate) fn txn_has_memberships(txn: &WriteTransaction, account: &str) -> DbResult<bool> {
+pub(crate) fn txn_has_memberships(txn: &WriteTxn<'_>, account: &str) -> DbResult<bool> {
     Ok(!txn_mmap_get(txn, BOARDS_BY_MEMBER, account)?.is_empty())
 }
 
 /// Deletes the member row of `account` on `board_id` and its index entries inside an open write
 /// transaction, and returns whether the account held a row.
-fn txn_drop_member_row(txn: &WriteTransaction, board_id: &str, account: &str) -> DbResult<bool> {
+fn txn_drop_member_row(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<bool> {
     let removed = txn
         .open_table(BOARD_MEMBERS)?
         .remove(member_key(board_id, account).as_str())?
@@ -149,7 +148,7 @@ fn txn_drop_member_row(txn: &WriteTransaction, board_id: &str, account: &str) ->
 /// Removes the member row of `account` on `board_id` as a leave, so the board also leaves every
 /// token and device request of the account, inside an open write transaction. It returns whether
 /// the account held a row.
-fn txn_unjoin(txn: &WriteTransaction, board_id: &str, account: &str) -> DbResult<bool> {
+fn txn_unjoin(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<bool> {
     let removed = txn_drop_member_row(txn, board_id, account)?;
     if removed {
         txn_prune_token_sets(txn, account, board_id)?;
@@ -331,7 +330,7 @@ impl Db {
 /// `task_id`, inside an open write transaction, so a timer never starts on a board the account
 /// only reads. A task that is gone is left to the caller.
 pub(crate) fn txn_refuse_timer_below_member(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &AccountId,
     task_id: &str,
 ) -> DbResult<()> {
@@ -352,7 +351,7 @@ pub(crate) fn txn_refuse_timer_below_member(
 
 /// Drops `account`'s active timer when it runs on a task of board `board_id`, inside an open write
 /// transaction.
-fn txn_clear_timer_on_board(txn: &WriteTransaction, account: &str, board_id: &str) -> DbResult<()> {
+fn txn_clear_timer_on_board(txn: &WriteTxn<'_>, account: &str, board_id: &str) -> DbResult<()> {
     let timer: Option<ActiveTimer> = txn_read_one(txn, ACTIVE_TIMER, account)?;
     let Some(task_id) = timer.and_then(|timer| timer.task_id) else {
         return Ok(());

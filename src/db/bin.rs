@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableTable;
 
 use super::events::txn_record_task_deleted;
 use super::outbox::{txn_queue_task_deleted, txn_queue_task_restored};
@@ -11,10 +11,10 @@ use super::usage::{
 use super::{
     BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbContext,
     DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
-    TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, blocked_before,
-    blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert, mmap_remove,
-    parent_chain_reaches, push_column_event, push_event, read_in, read_one, remove_label,
-    rename_label, row_board_bytes, task_in, task_owner_in, txn_board_accounts,
+    TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, WriteTxn,
+    blocked_before, blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert,
+    mmap_remove, parent_chain_reaches, push_column_event, push_event, read_in, read_one,
+    remove_label, rename_label, row_board_bytes, task_in, task_owner_in, txn_board_accounts,
     txn_board_task_count, txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one,
     txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
 };
@@ -85,7 +85,7 @@ fn files_bytes(row: &BinRow) -> u64 {
 
 /// Removes the tasks in the recycle bin of `board_id` and returns their attachment ids and bytes.
 pub(crate) fn txn_remove_board_bin(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
 ) -> DbResult<(Vec<String>, u64)> {
     let mut attachment_ids = Vec::new();
@@ -103,7 +103,7 @@ pub(crate) fn txn_remove_board_bin(
 }
 
 /// Returns every label on the tasks in the recycle bin of `board_id` and on their time entries.
-pub(crate) fn txn_bin_labels(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
+pub(crate) fn txn_bin_labels(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<String>> {
     let mut labels = Vec::new();
     let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
     for task_id in ids {
@@ -119,7 +119,7 @@ pub(crate) fn txn_bin_labels(txn: &WriteTransaction, board_id: &str) -> DbResult
 /// Renames the label `old` to `new` on the tasks in the recycle bin of `board_id` and on their
 /// time entries, and counts the change in size against the owner of each.
 pub(crate) fn txn_rename_bin_labels(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     old: &str,
     new: &str,
@@ -153,7 +153,7 @@ pub(crate) fn txn_rename_bin_labels(
 /// Drops the label `label` from the tasks in the recycle bin of `board_id` and from their time
 /// entries, and counts the change in size against the owner of each.
 pub(crate) fn txn_remove_bin_label(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     label: &str,
 ) -> DbResult<()> {
@@ -184,10 +184,7 @@ pub(crate) fn txn_remove_bin_label(
 }
 
 /// Adds the bytes of every task in the recycle bins to `usage`, by owning account.
-pub(crate) fn txn_bin_usage(
-    txn: &WriteTransaction,
-    usage: &mut HashMap<String, u64>,
-) -> DbResult<()> {
+pub(crate) fn txn_bin_usage(txn: &WriteTxn<'_>, usage: &mut HashMap<String, u64>) -> DbResult<()> {
     for item in txn.open_table(BIN)?.iter()? {
         let (_, raw) = item?;
         let row: BinRow = serde_json::from_slice(raw.value())?;
@@ -197,7 +194,7 @@ pub(crate) fn txn_bin_usage(
 }
 
 /// Returns the first column of `board_id` by position, read inside an open write transaction.
-fn first_column(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<ColumnRow>> {
+fn first_column(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<ColumnRow>> {
     let mut first: Option<ColumnRow> = None;
     for id in txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)? {
         if let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &id)?
@@ -213,11 +210,7 @@ fn first_column(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<Colum
 
 /// Returns the swimlane the restored task lands in: its old lane when it still exists, else the
 /// board's first lane, else none.
-fn restore_lane(
-    txn: &WriteTransaction,
-    board_id: &str,
-    old: Option<&str>,
-) -> DbResult<Option<String>> {
+fn restore_lane(txn: &WriteTxn<'_>, board_id: &str, old: Option<&str>) -> DbResult<Option<String>> {
     let mut first: Option<SwimlaneRow> = None;
     for id in txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)? {
         if let Some(lane) = read_in::<SwimlaneRow>(txn, SWIMLANES, &id)? {
@@ -237,7 +230,7 @@ fn restore_lane(
 
 /// Moves the task `id` into the recycle bin in `txn`, writes its `task_deleted` event to the board
 /// and returns its row, or [`None`] when the task is unknown.
-fn bin_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
+fn bin_task_in(txn: &WriteTxn<'_>, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
     let row = take_task_in(txn, id, actor).context("Failed to bin the task")?;
     if let Some(row) = &row {
         txn_record_task_deleted(txn, &row.board_id, &row.task, actor)
@@ -248,7 +241,7 @@ fn bin_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<O
 
 /// Moves the task `id` into the recycle bin in `txn` and returns its row, or [`None`] when the
 /// task is unknown. It writes no board event.
-fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
+fn take_task_in(txn: &WriteTxn<'_>, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
     let Some(mut task) = txn_read_one::<TaskRow>(txn, TASKS, id)? else {
         return Ok(None);
     };
@@ -304,7 +297,7 @@ fn take_task_in(txn: &WriteTransaction, id: &str, actor: Actor<'_>) -> DbResult<
 }
 
 /// Returns the links `task` holds and the links other tasks hold to it, read before they go.
-fn links_around(txn: &WriteTransaction, id: &str, task: &TaskRow) -> DbResult<Vec<BinLink>> {
+fn links_around(txn: &WriteTxn<'_>, id: &str, task: &TaskRow) -> DbResult<Vec<BinLink>> {
     let mut links: Vec<BinLink> = task
         .links
         .iter()
@@ -336,7 +329,7 @@ fn links_around(txn: &WriteTransaction, id: &str, task: &TaskRow) -> DbResult<Ve
 
 /// Hands `bin_link` to the deleted task `id` so its restore puts the link back, and drops it when
 /// that task is gone.
-fn defer_link(txn: &WriteTransaction, id: &str, bin_link: &BinLink) -> DbResult<()> {
+fn defer_link(txn: &WriteTxn<'_>, id: &str, bin_link: &BinLink) -> DbResult<()> {
     let Some(mut row) = txn_read_one::<BinRow>(txn, BIN, id)? else {
         return Ok(());
     };
@@ -354,7 +347,7 @@ fn defer_link(txn: &WriteTransaction, id: &str, bin_link: &BinLink) -> DbResult<
 /// Puts back each of `links` whose holder and target are both on the board again and that
 /// still fits the link rules, and skips the rest. A link whose other task is still in the bin
 /// waits in that task's row.
-fn restore_links_in(txn: &WriteTransaction, links: &[BinLink], actor: Actor<'_>) -> DbResult<()> {
+fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> DbResult<()> {
     let mut tasks = txn.open_table(TASKS)?;
     for bin_link in links {
         let link = &bin_link.link;
@@ -404,7 +397,7 @@ fn restore_links_in(txn: &WriteTransaction, links: &[BinLink], actor: Actor<'_>)
 }
 
 /// Takes `row` out of the recycle bin in `txn` and its bytes off its account.
-fn unbin_in(txn: &WriteTransaction, row: &BinRow) -> DbResult<()> {
+fn unbin_in(txn: &WriteTxn<'_>, row: &BinRow) -> DbResult<()> {
     txn_count_usage(txn, &row.account_id, 0, bin_bytes(row)?)?;
     let binned = task_row_bytes(row).context("Failed to size the binned task")? + files_bytes(row);
     txn_count_board_usage(txn, &row.board_id, 0, binned)
@@ -652,7 +645,7 @@ impl Db {
     /// takes their bytes off their accounts. Returns how many it deleted.
     fn purge_bin_where(
         &self,
-        pick: impl Fn(&WriteTransaction, &BinRow) -> DbResult<bool>,
+        pick: impl Fn(&WriteTxn<'_>, &BinRow) -> DbResult<bool>,
     ) -> DbResult<u64> {
         let txn = self.db.begin_write()?;
         let mut rows = Vec::new();

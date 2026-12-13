@@ -3,15 +3,14 @@ use std::fmt::{self, Write as _};
 
 use chrono::{DateTime, Utc};
 use rand::{RngCore, thread_rng};
-use redb::WriteTransaction;
 use uuid::Uuid;
 
 use super::outbox::txn_remove_webhook_outbox;
 use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
     Bound, COLUMNS, Db, DbContext, DbResult, MAX_WEBHOOKS_PER_BOARD, QuotaExceeded, WEBHOOKS,
-    WEBHOOKS_BY_BOARD, mmap_get, mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
-    txn_refuse_stranded_board,
+    WEBHOOKS_BY_BOARD, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one, txn_mmap_get,
+    txn_read_one, txn_refuse_stranded_board,
 };
 use crate::models::{ColumnRow, WebhookEvent, WebhookRow};
 
@@ -64,11 +63,7 @@ impl Error for WebhookColumnMissing {}
 
 /// Refuses a column filter that names no column of board `board_id`, read inside an open write
 /// transaction.
-fn txn_check_filter(
-    txn: &WriteTransaction,
-    board_id: &str,
-    column_id: Option<&str>,
-) -> DbResult<()> {
+fn txn_check_filter(txn: &WriteTxn<'_>, board_id: &str, column_id: Option<&str>) -> DbResult<()> {
     let Some(column_id) = column_id else {
         return Ok(());
     };

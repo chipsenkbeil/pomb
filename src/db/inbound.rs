@@ -3,14 +3,13 @@ use std::fmt::{self, Write as _};
 
 use chrono::Utc;
 use rand::{RngCore, thread_rng};
-use redb::WriteTransaction;
 use uuid::Uuid;
 
 use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
     Bound, COLUMNS, Db, DbContext, DbResult, INBOUND_ADDRESSES, INBOUND_BY_BOARD, INBOUND_BY_HASH,
-    MAX_INBOUND_PER_BOARD, QuotaExceeded, TASK_COLORS, mmap_get, mmap_insert, mmap_remove, read_in,
-    read_one, txn_mmap_get, txn_read_one, txn_refuse_stranded_board,
+    MAX_INBOUND_PER_BOARD, QuotaExceeded, TASK_COLORS, WriteTxn, mmap_get, mmap_insert,
+    mmap_remove, read_in, read_one, txn_mmap_get, txn_read_one, txn_refuse_stranded_board,
 };
 use crate::auth::{constant_time_eq, hash_inbound_address};
 use crate::models::{ColorRow, ColumnRow, InboundAddressRow};
@@ -100,7 +99,7 @@ impl fmt::Display for InboundColorMissing {
 impl Error for InboundColorMissing {}
 
 /// Refuses a column that is not on board `board_id`, read inside an open write transaction.
-fn txn_check_column(txn: &WriteTransaction, board_id: &str, column_id: &str) -> DbResult<()> {
+fn txn_check_column(txn: &WriteTxn<'_>, board_id: &str, column_id: &str) -> DbResult<()> {
     match txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? {
         Some(column) if column.board_id == board_id => Ok(()),
         _ => Err(Box::new(InboundColumnMissing)),
@@ -124,7 +123,7 @@ fn new_address(prefix: &str) -> String {
 
 /// Removes inbound address `id` and its hash entry without counting the freed bytes, inside an
 /// open write transaction, for the removal of a whole board that counts them once.
-pub(crate) fn txn_drop_inbound(txn: &WriteTransaction, id: &str) -> DbResult<()> {
+pub(crate) fn txn_drop_inbound(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
     if let Some(row) = txn_read_one::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)? {
         txn.open_table(INBOUND_BY_HASH)?
             .remove(row.token_hash.as_str())?;
@@ -135,7 +134,7 @@ pub(crate) fn txn_drop_inbound(txn: &WriteTransaction, id: &str) -> DbResult<()>
 
 /// Removes inbound address `id`, its hash entry and its stored bytes, inside an open write
 /// transaction.
-pub(crate) fn txn_remove_inbound(txn: &WriteTransaction, id: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_inbound(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
     if let Some(row) = txn_remove_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)? {
         txn.open_table(INBOUND_BY_HASH)?
             .remove(row.token_hash.as_str())?;

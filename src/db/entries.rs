@@ -1,10 +1,10 @@
 use chrono::{DateTime, Days, NaiveDate, TimeZone, Utc};
-use redb::{ReadableMultimapTable, WriteTransaction};
+use redb::ReadableMultimapTable;
 
 use super::usage::OverQuota;
 use super::{
-    Bound, Db, DbResult, ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY, QuotaExceeded, TIME_ENTRIES, day_in,
-    index_in, read_in, rows_in, txn_refuse_over_quota,
+    Bound, Db, DbResult, ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY, QuotaExceeded, TIME_ENTRIES, WriteTxn,
+    day_in, index_in, read_in, rows_in, txn_refuse_over_quota,
 };
 use crate::models::{AccountId, Quota, TimeEntryRow};
 
@@ -52,7 +52,7 @@ fn entry_day_key(entry: &TimeEntryRow) -> Option<String> {
 /// by a token, inside that write's transaction. A write under [`OverQuota::Allow`] is never
 /// refused.
 pub(crate) fn txn_refuse_entry(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     entry: &TimeEntryRow,
     before: Option<&TimeEntryRow>,
     over: OverQuota,
@@ -99,7 +99,7 @@ pub(crate) fn txn_refuse_entry(
 /// Indexes `entry` by its account and day, dropping the day of `before`, the entry it replaces,
 /// inside an open write transaction.
 pub(crate) fn txn_index_entry(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     entry: &TimeEntryRow,
     before: Option<&TimeEntryRow>,
 ) -> DbResult<()> {
@@ -116,7 +116,7 @@ pub(crate) fn txn_index_entry(
 }
 
 /// Drops `entry` from the indexes of its account and day, inside an open write transaction.
-pub(crate) fn txn_unindex_entry(txn: &WriteTransaction, entry: &TimeEntryRow) -> DbResult<()> {
+pub(crate) fn txn_unindex_entry(txn: &WriteTxn<'_>, entry: &TimeEntryRow) -> DbResult<()> {
     txn.open_multimap_table(ENTRIES_BY_ACCOUNT)?
         .remove(entry.account_id.as_str(), entry.id.as_str())?;
     if let Some(key) = entry_day_key(entry) {
@@ -127,7 +127,7 @@ pub(crate) fn txn_unindex_entry(txn: &WriteTransaction, entry: &TimeEntryRow) ->
 }
 
 /// Rebuilds the indexes of every time entry by account and day, inside an open write transaction.
-pub(crate) fn txn_reindex_entries(txn: &WriteTransaction) -> DbResult<()> {
+pub(crate) fn txn_reindex_entries(txn: &WriteTxn<'_>) -> DbResult<()> {
     for index in [ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY] {
         txn.delete_multimap_table(index)?;
         txn.open_multimap_table(index)?;

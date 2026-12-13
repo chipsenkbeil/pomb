@@ -1,13 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
 
-use redb::WriteTransaction;
-
 use super::membership::txn_delete_account;
 use super::sharing::txn_has_memberships;
 use super::{
-    BOARDS, BOARDS_BY_OWNER, Db, DbResult, PRUNE_STATUS_KEY, SETTINGS, USERS, read_one, rows_in,
-    txn_instance_settings, txn_mark_unrecorded_boards_used, txn_owner_boards, txn_read_one,
-    txn_remove_board, write_one,
+    BOARDS, BOARDS_BY_OWNER, Db, DbResult, PRUNE_STATUS_KEY, SETTINGS, USERS, WriteTxn, read_one,
+    rows_in, txn_instance_settings, txn_mark_unrecorded_boards_used, txn_owner_boards,
+    txn_read_one, txn_remove_board, write_one,
 };
 use crate::models::{
     AccountId, AccountRole, AccountStatus, BoardRow, InstanceMode, InstanceSettings, PruneNotice,
@@ -99,7 +97,7 @@ impl Db {
     /// it at `now`.
     fn unused_board_in(
         &self,
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         id: &str,
         now: i64,
     ) -> DbResult<Option<BoardRow>> {

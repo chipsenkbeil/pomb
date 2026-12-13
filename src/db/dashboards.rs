@@ -1,11 +1,10 @@
 use chrono::Utc;
-use redb::WriteTransaction;
 use uuid::Uuid;
 
 use super::usage::{OverQuota, txn_remove_owned, txn_store_owned};
 use super::{
-    Bound, DASHBOARDS, DASHBOARDS_BY_ACCOUNT, Db, DbContext, DbResult, QuotaExceeded, mmap_get,
-    mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
+    Bound, DASHBOARDS, DASHBOARDS_BY_ACCOUNT, Db, DbContext, DbResult, QuotaExceeded, WriteTxn,
+    mmap_get, mmap_insert, mmap_remove, read_one, txn_mmap_get, txn_read_one,
 };
 use crate::models::{DashboardRow, DashboardWidget, WidgetData, WidgetDisplay, WidgetFilter};
 
@@ -72,7 +71,7 @@ pub struct WidgetEdit {
 
 /// Removes dashboard `id` and its index entry, inside an open write transaction, and returns
 /// whether it existed.
-fn txn_delete_dashboard(txn: &WriteTransaction, id: &str) -> DbResult<bool> {
+fn txn_delete_dashboard(txn: &WriteTxn<'_>, id: &str) -> DbResult<bool> {
     let removed = txn_remove_owned::<DashboardRow>(txn, DASHBOARDS, id)
         .context("Failed to remove the dashboard")?;
     let Some(row) = removed else {
@@ -83,7 +82,7 @@ fn txn_delete_dashboard(txn: &WriteTransaction, id: &str) -> DbResult<bool> {
 }
 
 /// Removes every dashboard of `account`, inside an open write transaction.
-pub(crate) fn txn_remove_dashboards_of(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_dashboards_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     for id in txn_mmap_get(txn, DASHBOARDS_BY_ACCOUNT, account)? {
         txn_delete_dashboard(txn, &id)?;
     }

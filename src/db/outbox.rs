@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableTable;
 use serde_json::{Map, Value, json};
 
 use super::{
     COLUMNS, Db, DbContext, DbResult, META, USERNAMES, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_DUE,
-    WEBHOOK_OUTBOX_BY_HOOK, WEBHOOKS, WEBHOOKS_BY_BOARD, mmap_get, mmap_insert, mmap_remove,
-    read_in, read_one, txn_indexed_rows, txn_mmap_get, write_one,
+    WEBHOOK_OUTBOX_BY_HOOK, WEBHOOKS, WEBHOOKS_BY_BOARD, WriteTxn, mmap_get, mmap_insert,
+    mmap_remove, read_in, read_one, txn_indexed_rows, txn_mmap_get, write_one,
 };
 use crate::models::{
     Actor, ActorKind, ColumnRow, HistoryKind, OutboxRow, TaskComment, TaskRow, WebhookEvent,
@@ -117,7 +117,7 @@ fn happenings<'a>(before: Option<&'a TaskRow>, after: &'a TaskRow) -> Vec<Happen
 /// Queues the events the write of task `before` into `after` makes for the board's webhooks, inside
 /// the open write transaction that stores `after`.
 pub(crate) fn txn_queue_events(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     before: Option<&TaskRow>,
     after: &TaskRow,
     actor: Actor<'_>,
@@ -127,7 +127,7 @@ pub(crate) fn txn_queue_events(
 
 /// Queues a task deleted event for `task`, inside the open write transaction that deletes it.
 pub(crate) fn txn_queue_task_deleted(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task: &TaskRow,
     actor: Actor<'_>,
 ) -> DbResult<()> {
@@ -136,7 +136,7 @@ pub(crate) fn txn_queue_task_deleted(
 
 /// Queues a task restored event for `task`, inside the open write transaction that puts it back.
 pub(crate) fn txn_queue_task_restored(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task: &TaskRow,
     actor: Actor<'_>,
 ) -> DbResult<()> {
@@ -146,7 +146,7 @@ pub(crate) fn txn_queue_task_restored(
 /// Queues each of `happenings` on `task` once for every enabled webhook of its board that
 /// subscribes to it and watches its column, and trims each webhook's queue.
 fn txn_queue(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task: &TaskRow,
     happenings: &[Happening<'_>],
     actor: Actor<'_>,
@@ -181,7 +181,7 @@ fn txn_queue(
 
 /// Returns the enabled webhooks of `column`'s board that watch it, read inside an open write
 /// transaction.
-fn txn_hooks_for(txn: &WriteTransaction, column: &ColumnRow) -> DbResult<Vec<WebhookRow>> {
+fn txn_hooks_for(txn: &WriteTxn<'_>, column: &ColumnRow) -> DbResult<Vec<WebhookRow>> {
     Ok(
         txn_indexed_rows::<WebhookRow>(txn, WEBHOOKS_BY_BOARD, &column.board_id, WEBHOOKS)?
             .into_iter()
@@ -195,7 +195,7 @@ fn txn_hooks_for(txn: &WriteTransaction, column: &ColumnRow) -> DbResult<Vec<Web
 /// Stores each of `bodies` once for every webhook of `hooks` that subscribes to its event, and
 /// trims the queue of each webhook to its bounds.
 fn txn_queue_rows(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     hooks: &[WebhookRow],
     bodies: &[(WebhookEvent, String)],
     now: &str,
@@ -228,7 +228,7 @@ fn txn_queue_rows(
 }
 
 /// Returns who `actor` is in a payload, read inside an open write transaction.
-fn txn_who(txn: &WriteTransaction, actor: Actor<'_>) -> DbResult<Who> {
+fn txn_who(txn: &WriteTxn<'_>, actor: Actor<'_>) -> DbResult<Who> {
     let account = if actor.kind == ActorKind::User {
         let usernames = txn.open_table(USERNAMES)?;
         usernames.get(actor.name)?.map(|id| id.value().to_string())
@@ -246,7 +246,7 @@ fn txn_who(txn: &WriteTransaction, actor: Actor<'_>) -> DbResult<Who> {
 }
 
 /// Returns the highest sequence number handed out, or 0 when none was.
-fn txn_last_seq(txn: &WriteTransaction) -> DbResult<u64> {
+fn txn_last_seq(txn: &WriteTxn<'_>) -> DbResult<u64> {
     let meta = txn.open_table(META)?;
     Ok(meta.get(OUTBOX_SEQ_KEY)?.map_or(0, |seq| seq.value()))
 }
@@ -254,7 +254,7 @@ fn txn_last_seq(txn: &WriteTransaction) -> DbResult<u64> {
 /// Drops the oldest events of webhook `webhook_id` until it holds at most
 /// [`MAX_OUTBOX_PER_WEBHOOK`] events and [`MAX_OUTBOX_BYTES_PER_WEBHOOK`] stored bytes, keeping
 /// its newest event.
-fn txn_trim_outbox(txn: &WriteTransaction, webhook_id: &str) -> DbResult<()> {
+fn txn_trim_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
     let keys = txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)?;
     let mut sizes = Vec::with_capacity(keys.len());
     {
@@ -290,7 +290,7 @@ pub(crate) fn due_stamp(row: &OutboxRow) -> &str {
 }
 
 /// Removes event `key` and its due index entry inside an open write transaction and returns it.
-pub(crate) fn txn_remove_event(txn: &WriteTransaction, key: &str) -> DbResult<Option<OutboxRow>> {
+pub(crate) fn txn_remove_event(txn: &WriteTxn<'_>, key: &str) -> DbResult<Option<OutboxRow>> {
     let raw = txn
         .open_table(WEBHOOK_OUTBOX)
         .context("Failed to open the outbox")?
@@ -310,7 +310,7 @@ pub(crate) fn txn_remove_event(txn: &WriteTransaction, key: &str) -> DbResult<Op
 
 /// Adds every stored event to the due index, an unreadable one under the empty stamp so the next
 /// claim finds and drops it, inside an open write transaction.
-pub(crate) fn txn_index_outbox_by_due(txn: &WriteTransaction) -> DbResult<()> {
+pub(crate) fn txn_index_outbox_by_due(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut entries = Vec::new();
     {
         let table = txn
@@ -334,7 +334,7 @@ pub(crate) fn txn_index_outbox_by_due(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Removes every event queued for webhook `webhook_id`, inside an open write transaction.
-pub(crate) fn txn_remove_webhook_outbox(txn: &WriteTransaction, webhook_id: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_webhook_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
     for key in txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)? {
         txn_remove_event(txn, &key)?;
     }
@@ -345,7 +345,7 @@ pub(crate) fn txn_remove_webhook_outbox(txn: &WriteTransaction, webhook_id: &str
 
 /// Returns the JSON body of `happening` on `task`, which sits in `column`.
 fn payload(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     happening: &Happening<'_>,
     task: &TaskRow,
     column: &ColumnRow,
@@ -430,7 +430,7 @@ fn task_value(task: &TaskRow, column: &ColumnRow) -> Value {
 /// Returns each field that differs between `before` and `after` as its old and new value, where
 /// `column` is the column `after` sits in, read inside an open write transaction.
 fn changed_properties(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     before: &TaskRow,
     after: &TaskRow,
     column: &ColumnRow,

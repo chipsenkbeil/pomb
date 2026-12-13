@@ -1,8 +1,8 @@
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableTable;
 
 use super::usage::{txn_count_usage, txn_refuse_over_bytes};
 use super::{
-    ACCOUNT_SETTINGS, AVATARS, Db, DbResult, settings_or_default, txn_read_one,
+    ACCOUNT_SETTINGS, AVATARS, Db, DbResult, WriteTxn, settings_or_default, txn_read_one,
     txn_refuse_stranded, write_one,
 };
 use crate::models::{AccountId, Avatar, AvatarKind, Settings};
@@ -71,7 +71,7 @@ impl Db {
 
 /// Removes the uploaded avatar image of `account` inside an open write transaction, and takes its
 /// bytes off the account.
-fn txn_drop_avatar_image(txn: &WriteTransaction, account: &AccountId) -> DbResult<()> {
+fn txn_drop_avatar_image(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let removed = txn
         .open_table(AVATARS)?
         .remove(account.as_str())?

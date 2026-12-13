@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use redb::WriteTransaction;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -12,10 +11,10 @@ use super::{
     ACCOUNT_SETTINGS, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD, Db, DbContext,
     DbResult, ENTRIES_BY_TASK, FIELD_DEFS, FIELDS_BY_BOARD, LINKS_BY_TARGET,
     MAX_TEMPLATE_ROW_BYTES, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS, TASKS_BY_COLUMN,
-    TEMPLATES_BY_OWNER, index_in, mmap_insert, settings_or_default, txn_ensure_board_colors,
-    txn_ensure_single_default, txn_insert_board, txn_merge_board_config, txn_read_one,
-    txn_refuse_board_over_bytes, txn_refuse_over_quota, txn_refuse_stranded, txn_store_board,
-    txn_store_template, write_one,
+    TEMPLATES_BY_OWNER, WriteTxn, index_in, mmap_insert, settings_or_default,
+    txn_ensure_board_colors, txn_ensure_single_default, txn_insert_board, txn_merge_board_config,
+    txn_read_one, txn_refuse_board_over_bytes, txn_refuse_over_quota, txn_refuse_stranded,
+    txn_store_board, txn_store_template, write_one,
 };
 use crate::models::{
     AccountId, Actor, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, FieldDefRow, LimitGroup,
@@ -276,7 +275,7 @@ impl Db {
     /// write transaction.
     fn import_task(
         &self,
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         owner: &AccountId,
         task: TaskImport,
         actor: Actor<'_>,

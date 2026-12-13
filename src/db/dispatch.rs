@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use redb::{ReadableMultimapTable, ReadableTable, WriteTransaction};
+use redb::{ReadableMultimapTable, ReadableTable};
 
 use super::outbox::{due_stamp, txn_remove_event};
 use super::{
     Db, DbContext, DbResult, WEBHOOK_OUTBOX, WEBHOOK_OUTBOX_BY_DUE, WEBHOOK_OUTBOX_BY_HOOK,
-    WEBHOOKS, mmap_insert, mmap_remove, txn_read_one, write_one,
+    WEBHOOKS, WriteTxn, mmap_insert, mmap_remove, txn_read_one, write_one,
 };
 use crate::models::{OutboxRow, WebhookEvent, WebhookRow};
 
@@ -45,7 +45,7 @@ fn is_due(row: &OutboxRow, now: DateTime<Utc>) -> bool {
 }
 
 /// Removes event `key` and its index entry inside an open write transaction.
-fn txn_drop_event(txn: &WriteTransaction, key: &str) -> DbResult<()> {
+fn txn_drop_event(txn: &WriteTxn<'_>, key: &str) -> DbResult<()> {
     if let Some(row) = txn_remove_event(txn, key)? {
         mmap_remove(txn, WEBHOOK_OUTBOX_BY_HOOK, &row.webhook_id, key)?;
     }
@@ -53,7 +53,7 @@ fn txn_drop_event(txn: &WriteTransaction, key: &str) -> DbResult<()> {
 }
 
 /// Removes every index entry whose event is gone, inside an open write transaction.
-fn txn_drop_orphan_index_entries(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_drop_orphan_index_entries(txn: &WriteTxn<'_>) -> DbResult<()> {
     let events = txn.open_table(WEBHOOK_OUTBOX)?;
     let mut index = txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)?;
     let mut orphans = Vec::new();

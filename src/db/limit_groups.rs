@@ -1,9 +1,8 @@
-use redb::WriteTransaction;
 use uuid::Uuid;
 
 use super::usage::OverQuota;
 use super::{
-    BOARDS, COLUMNS, COLUMNS_BY_BOARD, Db, DbResult, txn_indexed_rows, txn_read_one,
+    BOARDS, COLUMNS, COLUMNS_BY_BOARD, Db, DbResult, WriteTxn, txn_indexed_rows, txn_read_one,
     txn_store_board, txn_wip_cards,
 };
 use crate::models::{BoardRow, ColumnRow, LimitGroup, MAX_LIMIT_GROUPS};
@@ -33,7 +32,7 @@ pub enum ColumnMove {
 }
 
 /// Returns the ids of a board's columns in board order.
-fn txn_column_order(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<String>> {
+fn txn_column_order(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<String>> {
     let mut columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
     columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
     Ok(columns.into_iter().map(|column| column.id).collect())
@@ -43,7 +42,7 @@ fn txn_column_order(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<Stri
 /// from column `from` into column `to` would put the group over it. A move between two columns
 /// of the same group adds nothing to it.
 pub(crate) fn txn_group_over_limit(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     task_id: &str,
     from: &str,
@@ -71,7 +70,7 @@ pub(crate) fn txn_group_over_limit(
 
 /// Takes column `column_id` out of its group, and drops the group when under two columns remain.
 pub(crate) fn txn_leave_limit_groups(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     column_id: &str,
 ) -> DbResult<()> {
@@ -96,7 +95,7 @@ pub(crate) fn txn_leave_limit_groups(
 
 /// Returns whether a board's columns in `order` leave a limit group split apart.
 pub(crate) fn txn_order_splits_group(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     order: &[&str],
 ) -> DbResult<bool> {
@@ -110,11 +109,7 @@ pub(crate) fn txn_order_splits_group(
 }
 
 /// Puts the columns of each group of a board into the board order of `order`.
-pub(crate) fn txn_sort_groups(
-    txn: &WriteTransaction,
-    board_id: &str,
-    order: &[&str],
-) -> DbResult<()> {
+pub(crate) fn txn_sort_groups(txn: &WriteTxn<'_>, board_id: &str, order: &[&str]) -> DbResult<()> {
     let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
         return Ok(());
     };

@@ -1,9 +1,9 @@
 use chrono::Utc;
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableTable;
 
 use super::{
     ACCOUNT_SETTINGS, BOARDS, COLUMNS, Db, DbContext, DbResult, MAX_HISTORY_TEXT_CHARS, META,
-    NOTIFICATIONS, cut_text, read_in,
+    NOTIFICATIONS, WriteTxn, cut_text, read_in,
 };
 use crate::models::{
     AccountId, Actor, ActorKind, BoardRow, ColumnRow, NotificationKind, NotificationRow, Settings,
@@ -106,7 +106,7 @@ fn notification(
 
 /// Appends `rows` to `account`, inside an open write transaction, except the kinds the account
 /// muted, and drops its oldest past [`MAX_NOTIFICATIONS_PER_ACCOUNT`].
-fn txn_append(txn: &WriteTransaction, account: &str, rows: &[NotificationRow]) -> DbResult<()> {
+fn txn_append(txn: &WriteTxn<'_>, account: &str, rows: &[NotificationRow]) -> DbResult<()> {
     let muted = read_in::<Settings>(txn, ACCOUNT_SETTINGS, account)?
         .map(|settings| settings.muted_notifications)
         .unwrap_or_default();
@@ -153,7 +153,7 @@ fn txn_append(txn: &WriteTransaction, account: &str, rows: &[NotificationRow]) -
 /// Writes the notifications the save of task `before` into `after` makes for the owner of its
 /// board, inside the open write transaction that stores `after`. A task with no `before` is new.
 pub(crate) fn txn_record_task_notifications(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     before: Option<&TaskRow>,
     after: &TaskRow,
     actor: Actor<'_>,
@@ -221,7 +221,7 @@ pub(crate) fn txn_record_task_notifications(
 }
 
 /// Removes every notification of `account`, inside an open write transaction.
-pub(crate) fn txn_remove_notifications(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_notifications(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     let mut table = txn.open_table(NOTIFICATIONS)?;
     let (first, last) = account_keys(account);
     let keys = table
@@ -239,7 +239,7 @@ pub(crate) fn txn_remove_notifications(txn: &WriteTransaction, account: &str) ->
 }
 
 /// Returns how many notifications of `account` are unread, inside an open write transaction.
-fn txn_unread(txn: &WriteTransaction, account: &str) -> DbResult<usize> {
+fn txn_unread(txn: &WriteTxn<'_>, account: &str) -> DbResult<usize> {
     let table = txn.open_table(NOTIFICATIONS)?;
     let (first, last) = account_keys(account);
     let mut unread = 0;
@@ -261,10 +261,10 @@ impl Db {
         let at = Utc::now().to_rfc3339();
         let (board, task, kind, detail) = match change {
             Change::TaskDeleted(task) => {
-                let Some(column) = read_in::<ColumnRow>(&*txn, COLUMNS, &task.column_id)? else {
+                let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &task.column_id)? else {
                     return Ok(());
                 };
-                let Some(board) = read_in::<BoardRow>(&*txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
                     return Ok(());
                 };
                 if !follows(&board.owner_id, task) {
@@ -273,13 +273,13 @@ impl Db {
                 (board, Some(task), NotificationKind::TaskDeleted, None)
             }
             Change::ColumnRenamed { column, name } => {
-                let Some(board) = read_in::<BoardRow>(&*txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
                     return Ok(());
                 };
                 (board, None, NotificationKind::ColumnRenamed, Some(name))
             }
             Change::ColumnDeleted(column) => {
-                let Some(board) = read_in::<BoardRow>(&*txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
                     return Ok(());
                 };
                 (

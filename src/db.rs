@@ -61,7 +61,6 @@ use chrono::{DateTime, Utc};
 use redb::{
     Database, MultimapTableDefinition, ReadTransaction, ReadableDatabase, ReadableMultimapTable,
     ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle, UntypedTableHandle,
-    WriteTransaction,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1498,7 +1497,11 @@ impl std::error::Error for SchemaTooNew {}
 
 /// Reads the stamp; `None` for a file that predates the `meta` table.
 fn read_schema_version(db: &impl ReadableDatabase) -> DbResult<Option<u64>> {
-    let txn = db.begin_read()?;
+    read_stamp(&db.begin_read()?)
+}
+
+/// Reads the stamp through an open read transaction.
+fn read_stamp(txn: &ReadTransaction) -> DbResult<Option<u64>> {
     let tbl = match txn.open_table(META) {
         Ok(tbl) => tbl,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -1537,7 +1540,7 @@ fn preflight_schema_version(path: &str) -> DbResult<bool> {
 /// Gives the free pages of the database file at `path` back to the file system, so a file that
 /// grew past the size limit shrinks once data is deleted, and logs its size before and after. A
 /// failed compaction is logged and leaves the file as it was.
-fn compact(db: &mut Database, path: &str) {
+fn compact(db: &mut Store, path: &str) {
     let size = || std::fs::metadata(path).map_or(0, |meta| meta.len()) as f64 / MIB as f64;
     let before = size();
     match db.compact() {
@@ -1552,7 +1555,7 @@ fn compact(db: &mut Database, path: &str) {
 /// Brings a file stamped `from` (`None`: unstamped) up to [`SCHEMA_VERSION`].
 /// The schema is additive with serde defaults, so most changes need no row rewritten;
 /// a non-additive change transforms rows here.
-fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
+fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 5) {
         rename_write_scope(txn)?;
     }
@@ -1718,7 +1721,7 @@ fn upgrade_schema(txn: &WriteTransaction, from: Option<u64>) -> DbResult<()> {
 
 /// Replaces each stored rate limit that still holds its old default with the raised default, and
 /// leaves `ip_per_minute` and any value the admin changed as it is.
-fn raise_default_rate_limits(txn: &WriteTransaction) -> DbResult<()> {
+fn raise_default_rate_limits(txn: &WriteTxn<'_>) -> DbResult<()> {
     let raised = [
         ("token_burst", 100, RateLimits::DEFAULT_TOKEN_BURST),
         ("token_per_second", 20, RateLimits::DEFAULT_TOKEN_PER_SECOND),
@@ -1753,7 +1756,7 @@ fn raise_default_rate_limits(txn: &WriteTransaction) -> DbResult<()> {
 /// Gives `webhooks.manage` to every stored token and device request that holds every other
 /// permission of the admin preset, so the admin tokens made before it joined the preset work
 /// again. A token short of any other admin permission keeps its set.
-fn grant_webhooks_manage(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_webhooks_manage(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut rest = Preset::Admin.permissions();
     rest.remove(&Permission::WebhooksManage);
     for table in TOKEN_TABLES {
@@ -1781,7 +1784,7 @@ fn grant_webhooks_manage(txn: &WriteTransaction) -> DbResult<()> {
 /// Gives `links.delete` to every stored token and device request issued as a lead role, and to
 /// every one that holds exactly the lead preset without it, so the lead tokens made before it
 /// joined the preset work again. A token with any other set keeps it.
-fn grant_links_delete(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_links_delete(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut old = Preset::Lead.permissions();
     old.remove(&Permission::LinksDelete);
     let lead_key = serde_json::json!(StandardKey::Lead);
@@ -1820,7 +1823,7 @@ fn grant_links_delete(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Adds `links.delete` to each stored role whose standard key is lead and whose permissions are
 /// exactly the lead standard role without it, and leaves any other role as the owner set it.
-fn grant_lead_role_links_delete(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_lead_role_links_delete(txn: &WriteTxn<'_>) -> DbResult<()> {
     let added = Permission::LinksDelete.name();
     let lead_key = serde_json::json!(StandardKey::Lead);
     let old: BTreeSet<&str> = STANDARD_ROLES
@@ -1855,7 +1858,7 @@ fn grant_lead_role_links_delete(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Adds `epics.manage` to each stored role whose standard key is lead and whose permissions are
 /// exactly the lead standard role without it, and leaves any other role as the owner set it.
-fn grant_lead_role_epics_manage(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_lead_role_epics_manage(txn: &WriteTxn<'_>) -> DbResult<()> {
     let added = Permission::EpicsManage.name();
     let lead_key = serde_json::json!(StandardKey::Lead);
     let old: BTreeSet<&str> = STANDARD_ROLES
@@ -1887,7 +1890,7 @@ fn grant_lead_role_epics_manage(txn: &WriteTransaction) -> DbResult<()> {
 /// Adds `comments.decide_locked` to each stored role whose standard key is lead and whose
 /// permissions are exactly the lead standard role without it, and to every stored token and device
 /// request issued as one of those roles. A role the owner edited and its tokens keep their sets.
-fn grant_lead_decide_locked(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_lead_decide_locked(txn: &WriteTxn<'_>) -> DbResult<()> {
     // Find the lead set as it stood before the new permission
     let added = Permission::CommentsDecideLocked.name();
     let lead_key = serde_json::json!(StandardKey::Lead);
@@ -1953,7 +1956,7 @@ const SETTINGS_READ_SPLIT: [Permission; 2] = [Permission::RolesRead, Permission:
 
 /// Gives every row of `tables` that holds `settings.read` the permissions split out of it, so
 /// no stored token or role loses a read.
-fn split_settings_reads(txn: &WriteTransaction, tables: &[Rows]) -> DbResult<()> {
+fn split_settings_reads(txn: &WriteTxn<'_>, tables: &[Rows]) -> DbResult<()> {
     for &table in tables {
         rewrite_rows(txn, table, |_, row| {
             let Some(held) = row
@@ -1985,7 +1988,7 @@ fn split_settings_reads(txn: &WriteTransaction, tables: &[Rows]) -> DbResult<()>
 /// Sets the standard key of each stored role whose name is a standard role's and that was made in
 /// one transaction with another standard-named role of its account, as the seeded roles are. A
 /// lone standard-named role is a custom one and keeps no key.
-fn assign_role_keys(txn: &WriteTransaction) -> DbResult<()> {
+fn assign_role_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut named: BTreeMap<(String, i64), BTreeSet<String>> = BTreeMap::new();
     for role in rows_in::<AgentRoleRow, _>(&txn.open_table(AGENT_ROLES)?)? {
         if STANDARD_ROLES
@@ -2026,7 +2029,7 @@ fn assign_role_keys(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Sets each stored column's stage from its current name.
-fn assign_column_stages(txn: &WriteTransaction) -> DbResult<()> {
+fn assign_column_stages(txn: &WriteTxn<'_>) -> DbResult<()> {
     rewrite_rows(txn, COLUMNS, |_, column| {
         let stage = column
             .get("name")
@@ -2043,7 +2046,7 @@ fn assign_column_stages(txn: &WriteTransaction) -> DbResult<()> {
 /// Adds `added` to each stored role whose name pairs with a set in `old` and whose permissions are
 /// exactly that set, and leaves any other role as the owner set it.
 fn grant_permission(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     added: Permission,
     old: &[(&str, BTreeSet<&str>)],
 ) -> DbResult<()> {
@@ -2115,13 +2118,13 @@ fn lead_role_v79() -> BTreeSet<&'static str> {
 
 /// Adds `seats.manage` to each stored role named `lead` whose permissions are exactly the lead
 /// standard role of version 77, and leaves any other lead role as the owner set it.
-fn grant_lead_role_seats_manage(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_lead_role_seats_manage(txn: &WriteTxn<'_>) -> DbResult<()> {
     grant_permission(txn, Permission::SeatsManage, &[("lead", lead_role_v77())])
 }
 
 /// Adds `seats.take` to each stored role named `reviewer`, `verifier` or `lead` whose permissions
 /// are exactly that standard role of version 79, and leaves any other role as the owner set it.
-fn grant_standard_roles_seats_take(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_standard_roles_seats_take(txn: &WriteTxn<'_>) -> DbResult<()> {
     let old = [
         ("reviewer", reviewer_role_v79()),
         ("verifier", verifier_role_v79()),
@@ -2131,7 +2134,7 @@ fn grant_standard_roles_seats_take(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Gives each account that holds no agent role the standard roles.
-fn seed_standard_roles(txn: &WriteTransaction) -> DbResult<()> {
+fn seed_standard_roles(txn: &WriteTxn<'_>) -> DbResult<()> {
     let users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
     for user in users {
         txn_seed_standard_roles(txn, &user.id)?;
@@ -2170,7 +2173,7 @@ const LEAD_ROLE_V73_ADDED: [Permission; 4] = [
 
 /// Adds [`LEAD_ROLE_V73_ADDED`] to each stored role named `lead` whose permissions are exactly
 /// [`LEAD_ROLE_V72`], and leaves any other lead role as the owner set it.
-fn widen_lead_role(txn: &WriteTransaction) -> DbResult<()> {
+fn widen_lead_role(txn: &WriteTxn<'_>) -> DbResult<()> {
     let old = BTreeSet::from(LEAD_ROLE_V72);
     rewrite_rows(txn, AGENT_ROLES, |_, role| {
         if role.get("name").and_then(serde_json::Value::as_str) != Some("lead") {
@@ -2196,7 +2199,7 @@ fn widen_lead_role(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Sets the stored role named `lead` to exactly the permissions of the lead standard role.
-fn fit_lead_role(txn: &WriteTransaction) -> DbResult<()> {
+fn fit_lead_role(txn: &WriteTxn<'_>) -> DbResult<()> {
     let fitted: Vec<serde_json::Value> = STANDARD_ROLES
         .iter()
         .filter(|standard| standard.name == "lead")
@@ -2221,7 +2224,7 @@ fn fit_lead_role(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Gives every stored role that bears a standard name `boards.read`, which the base of the standard
 /// roles gained.
-fn grant_standard_roles_boards_read(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_standard_roles_boards_read(txn: &WriteTxn<'_>) -> DbResult<()> {
     let added = serde_json::Value::from(Permission::BoardsRead.name());
     rewrite_rows(txn, AGENT_ROLES, |_, role| {
         let standard = role
@@ -2261,7 +2264,7 @@ const SPLIT_WRITES: [(&str, &[Permission]); 2] = [
 
 /// Replaces `tasks.write` and `subtasks.write` in every token and device request with the
 /// permissions they split into, which keeps every ability each had.
-fn split_write_permissions(txn: &WriteTransaction) -> DbResult<()> {
+fn split_write_permissions(txn: &WriteTxn<'_>) -> DbResult<()> {
     for table in [API_TOKENS, SUSPENDED_TOKENS, DEVICE_AUTHS] {
         rewrite_rows(txn, table, |_, row| split_writes_in(row))?;
     }
@@ -2294,7 +2297,7 @@ fn split_writes_in(row: &mut JsonObject) -> bool {
 }
 
 /// Sets the kind of every task that is the target of a parent link to epic.
-fn mark_parents_as_epics(txn: &WriteTransaction) -> DbResult<()> {
+fn mark_parents_as_epics(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut parents = HashSet::new();
     rewrite_rows(txn, TASKS, |_, task| {
         let links = task.get("links").and_then(serde_json::Value::as_array);
@@ -2318,7 +2321,7 @@ fn mark_parents_as_epics(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Closes each stored epic that sits in a Done column and has no child outside a Done column, as
 /// a move into Done closes it, and leaves an epic with an open child as it is.
-fn close_finished_epics_in_done(txn: &WriteTransaction) -> DbResult<()> {
+fn close_finished_epics_in_done(txn: &WriteTxn<'_>) -> DbResult<()> {
     // Collect the columns flagged as Done
     let mut done_columns = HashSet::new();
     rewrite_rows(txn, COLUMNS, |id, column| {
@@ -2364,7 +2367,7 @@ fn close_finished_epics_in_done(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Gives each stored task, binned ones included, the owner its live claim, responsible actor or
 /// first member names.
-fn assign_task_owners(txn: &WriteTransaction) -> DbResult<()> {
+fn assign_task_owners(txn: &WriteTxn<'_>) -> DbResult<()> {
     let now = Utc::now();
     rewrite_rows(txn, TASKS, |_, task| set_owner_of(task, now))?;
     rewrite_rows(txn, BIN, |_, bin| {
@@ -2395,7 +2398,7 @@ fn set_owner_of(task: &mut JsonObject, now: DateTime<Utc>) -> bool {
 
 /// Moves each task's `column_added_at` to `column_entered_at`, keeping a value the new name
 /// already holds.
-fn rename_column_stamp(txn: &WriteTransaction) -> DbResult<()> {
+fn rename_column_stamp(txn: &WriteTxn<'_>) -> DbResult<()> {
     rewrite_rows(txn, TASKS, |_, task| {
         let Some(stamp) = task.remove("column_added_at") else {
             return false;
@@ -2412,7 +2415,7 @@ fn rename_column_stamp(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Gives every task without a `column_entered_at` the time of its latest `moved` history event, or
 /// its creation time when it has none.
-fn stamp_column_entry(txn: &WriteTransaction) -> DbResult<()> {
+fn stamp_column_entry(txn: &WriteTxn<'_>) -> DbResult<()> {
     rewrite_rows(txn, TASKS, |_, task| {
         if task
             .get("column_entered_at")
@@ -2438,7 +2441,7 @@ fn stamp_column_entry(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Records every board without a recorded use as used at `now`.
-fn txn_mark_unrecorded_boards_used(txn: &WriteTransaction, now: i64) -> DbResult<()> {
+fn txn_mark_unrecorded_boards_used(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
     let boards = txn.open_table(BOARDS)?;
     let mut used = txn.open_table(BOARD_ACTIVITY)?;
     for item in boards.iter()? {
@@ -2453,7 +2456,7 @@ fn txn_mark_unrecorded_boards_used(txn: &WriteTransaction, now: i64) -> DbResult
 /// Rewrites every row of `table` that holds an object through `edit`, which reports whether it
 /// changed the row.
 fn rewrite_rows(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: Rows,
     mut edit: impl FnMut(&str, &mut JsonObject) -> bool,
 ) -> DbResult<()> {
@@ -2485,7 +2488,7 @@ const OWNER_ID_FIELD: &str = "owner_id";
 
 /// Sets `field` to `owner` on every row of `table`.
 fn set_owner_field(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: Rows,
     field: &str,
     owner: &AccountId,
@@ -2497,7 +2500,7 @@ fn set_owner_field(
 }
 
 /// Moves the row `from` of `table` to the key `to`, when it exists.
-fn move_row(txn: &WriteTransaction, table: Rows, from: &str, to: &str) -> DbResult<()> {
+fn move_row(txn: &WriteTxn<'_>, table: Rows, from: &str, to: &str) -> DbResult<()> {
     let mut tbl = txn.open_table(table)?;
     let row = tbl.remove(from)?.map(|guard| guard.value().to_vec());
     if let Some(raw) = row {
@@ -2508,7 +2511,7 @@ fn move_row(txn: &WriteTransaction, table: Rows, from: &str, to: &str) -> DbResu
 
 /// Moves the row `from` of `from_table` to the key `to` of `to_table`, when it exists.
 fn move_row_to(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     from_table: Rows,
     from: &str,
     to_table: Rows,
@@ -2527,7 +2530,7 @@ fn move_row_to(
 /// Runs the version 10 upgrade: gives every board, token, approved device request, saved template,
 /// time entry, the settings and the active timer to the instance's one user, who becomes its
 /// admin, and stores single mode. Without a user the rows stay ownerless.
-fn assign_rows_to_owner(txn: &WriteTransaction, now: i64) -> DbResult<()> {
+fn assign_rows_to_owner(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
     let owner = txn
         .open_table(USERS)?
         .first()?
@@ -2555,7 +2558,7 @@ fn assign_rows_to_owner(txn: &WriteTransaction, now: i64) -> DbResult<()> {
 }
 
 /// Makes every stored user an active admin created at `now`, keeping a stored creation time.
-fn make_users_admins(txn: &WriteTransaction, now: i64) -> DbResult<()> {
+fn make_users_admins(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
     let role = serde_json::to_value(AccountRole::Admin)?;
     let status = serde_json::to_value(AccountStatus::Active)?;
     rewrite_rows(txn, USERS, |_, user| {
@@ -2567,7 +2570,7 @@ fn make_users_admins(txn: &WriteTransaction, now: i64) -> DbResult<()> {
 }
 
 /// Gives every board to `owner` and indexes it under that owner.
-fn assign_boards(txn: &WriteTransaction, owner: &AccountId) -> DbResult<()> {
+fn assign_boards(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
     let mut boards = Vec::new();
     rewrite_rows(txn, BOARDS, |id, board| {
         boards.push(id.to_owned());
@@ -2582,7 +2585,7 @@ fn assign_boards(txn: &WriteTransaction, owner: &AccountId) -> DbResult<()> {
 }
 
 /// Gives every approved or issued device request to `owner`, whose token it mints.
-fn assign_decided_devices(txn: &WriteTransaction, owner: &AccountId) -> DbResult<()> {
+fn assign_decided_devices(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
     let decided = [DeviceAuthStatus::Approved, DeviceAuthStatus::Issued]
         .map(serde_json::to_value)
         .into_iter()
@@ -2599,7 +2602,7 @@ fn assign_decided_devices(txn: &WriteTransaction, owner: &AccountId) -> DbResult
 }
 
 /// Gives every saved template to `owner` and marks every built-in one as owned by none.
-fn assign_saved_templates(txn: &WriteTransaction, owner: &AccountId) -> DbResult<()> {
+fn assign_saved_templates(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
     rewrite_rows(txn, TEMPLATES, |_, template| {
         let built_in = template.get("built_in") == Some(&serde_json::Value::Bool(true));
         let owner_id = if built_in {
@@ -2614,7 +2617,7 @@ fn assign_saved_templates(txn: &WriteTransaction, owner: &AccountId) -> DbResult
 
 /// Gives every ownerless row to `account`, inside the transaction that stores the instance's
 /// first user.
-fn claim_ownerless_rows(txn: &WriteTransaction, account: &AccountId) -> DbResult<()> {
+fn claim_ownerless_rows(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let ownerless = AccountId::ownerless();
     claim_ownerless_boards(txn, account)?;
     for (table, field) in [
@@ -2643,7 +2646,7 @@ fn claim_ownerless_rows(txn: &WriteTransaction, account: &AccountId) -> DbResult
 
 /// Moves the snapshot of every template row that still holds one to [`TEMPLATE_SNAPSHOTS`], one
 /// row at a time, and rebuilds [`TEMPLATES_BY_OWNER`].
-fn split_template_snapshots(txn: &WriteTransaction) -> DbResult<()> {
+fn split_template_snapshots(txn: &WriteTxn<'_>) -> DbResult<()> {
     let ids: Vec<String> = {
         let tbl = txn.open_table(TEMPLATES)?;
         let mut ids = Vec::new();
@@ -2681,7 +2684,7 @@ fn template_owner_key(template: &BoardTemplateRow) -> &str {
 }
 
 /// Rebuilds [`TEMPLATES_BY_OWNER`] from the template rows, inside an open write transaction.
-fn txn_reindex_templates(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_templates(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(TEMPLATES_BY_OWNER)?;
     let mut index = txn.open_multimap_table(TEMPLATES_BY_OWNER)?;
     for item in txn.open_table(TEMPLATES)?.iter()? {
@@ -2695,7 +2698,7 @@ fn txn_reindex_templates(txn: &WriteTransaction) -> DbResult<()> {
 /// Stores `template` with its `snapshot`, inside an open write transaction, and returns the bytes
 /// both take. The row's `snapshot_bytes` is set from `snapshot`.
 fn txn_store_template(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     template: &mut BoardTemplateRow,
     snapshot: &[u8],
 ) -> DbResult<u64> {
@@ -2716,10 +2719,7 @@ fn txn_store_template(
 
 /// Removes template `id` with its snapshot, inside an open write transaction, and returns it
 /// with the bytes both took.
-fn txn_remove_template(
-    txn: &WriteTransaction,
-    id: &str,
-) -> DbResult<Option<(BoardTemplateRow, u64)>> {
+fn txn_remove_template(txn: &WriteTxn<'_>, id: &str) -> DbResult<Option<(BoardTemplateRow, u64)>> {
     let raw = txn
         .open_table(TEMPLATES)?
         .remove(id)?
@@ -2751,7 +2751,7 @@ fn txn_template_snapshot(txn: &impl Reads, id: &str) -> DbResult<Option<serde_js
 }
 
 /// Gives every ownerless board to `account` and moves it to that account's index.
-fn claim_ownerless_boards(txn: &WriteTransaction, account: &AccountId) -> DbResult<()> {
+fn claim_ownerless_boards(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let ownerless = AccountId::ownerless();
     let boards = txn_mmap_get(txn, BOARDS_BY_OWNER, ownerless.as_str())?;
     let mut tbl = txn.open_table(BOARDS)?;
@@ -2771,7 +2771,7 @@ fn claim_ownerless_boards(txn: &WriteTransaction, account: &AccountId) -> DbResu
 const LEGACY_PASSWORD_HASH: &str = "password_hash";
 
 /// Removes the stored password hash from every user row that still holds one.
-fn drop_password_hashes(txn: &WriteTransaction) -> DbResult<()> {
+fn drop_password_hashes(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut tbl = txn.open_table(USERS)?;
     let mut rewritten = Vec::new();
     for item in tbl.iter()? {
@@ -2795,16 +2795,13 @@ const LEGACY_WRITE_SCOPE: &str = "write";
 
 /// Rewrites each stored `scopes` list in token and device rows to the single `scope` its highest
 /// entry names. A stored `write` scope becomes `admin`, which has the same power.
-fn rename_write_scope(txn: &WriteTransaction) -> DbResult<()> {
+fn rename_write_scope(txn: &WriteTxn<'_>) -> DbResult<()> {
     rewrite_scopes_in(txn, API_TOKENS)?;
     rewrite_scopes_in(txn, DEVICE_AUTHS)
 }
 
 /// Replaces `scopes` with `scope` in every row of `table` that still holds the list.
-fn rewrite_scopes_in(
-    txn: &WriteTransaction,
-    table: TableDefinition<'_, &str, &[u8]>,
-) -> DbResult<()> {
+fn rewrite_scopes_in(txn: &WriteTxn<'_>, table: TableDefinition<'_, &str, &[u8]>) -> DbResult<()> {
     let mut tbl = txn.open_table(table)?;
     let mut rewritten = Vec::new();
     for item in tbl.iter()? {
@@ -2839,7 +2836,7 @@ fn rewrite_scopes_in(
 
 /// Gives every token and device request all boards and the permissions of the preset its scope
 /// stands for, except the ungranted permissions.
-fn grant_scope_permissions(txn: &WriteTransaction) -> DbResult<()> {
+fn grant_scope_permissions(txn: &WriteTxn<'_>) -> DbResult<()> {
     grant_permissions_in(txn, API_TOKENS, "api_tokens")?;
     grant_permissions_in(txn, SUSPENDED_TOKENS, "suspended_tokens")?;
     grant_permissions_in(txn, DEVICE_AUTHS, "device_auths")
@@ -2855,7 +2852,7 @@ const UNGRANTED: [Permission; 3] = [
 
 /// Gives `added` to every token and device request that holds the whole lead or admin preset of
 /// its scope as it stood before they existed, less the ungranted permissions.
-fn grant_added_permissions(txn: &WriteTransaction, added: &[Permission]) -> DbResult<()> {
+fn grant_added_permissions(txn: &WriteTxn<'_>, added: &[Permission]) -> DbResult<()> {
     for table in [API_TOKENS, SUSPENDED_TOKENS, DEVICE_AUTHS] {
         rewrite_rows(txn, table, |_, row| grant_to_preset(row, added))?;
     }
@@ -2908,7 +2905,7 @@ fn grant_to_preset(row: &mut JsonObject, added: &[Permission]) -> bool {
 
 /// Sets `permissions` and `boards` on every row of `table` from its scope, and fails on a row whose
 /// scope is not one of the four, so no row is granted by guesswork.
-fn grant_permissions_in(txn: &WriteTransaction, table: Rows, name: &str) -> DbResult<()> {
+fn grant_permissions_in(txn: &WriteTxn<'_>, table: Rows, name: &str) -> DbResult<()> {
     let mut tbl = txn.open_table(table)?;
     let mut rewritten = Vec::new();
     for item in tbl.iter()? {
@@ -2948,8 +2945,8 @@ fn has_legacy_attachment_table(mut tables: impl Iterator<Item = UntypedTableHand
 
 /// Refuses a newer file before any write transaction, stamps an older or
 /// unstamped one, and leaves an equal one untouched.
-fn ensure_schema_version(db: &Database, path: &str, repaired: bool) -> DbResult<()> {
-    let found = read_schema_version(db)?;
+fn ensure_schema_version(db: &Store, path: &str, repaired: bool) -> DbResult<()> {
+    let found = read_stamp(&db.begin_read()?)?;
     refuse_newer(path, found, repaired)?;
     if found == Some(SCHEMA_VERSION) {
         println!("pomb: database {path} is at schema version {SCHEMA_VERSION}");
@@ -3558,7 +3555,7 @@ fn settings_or_default(stored: Option<Settings>) -> Settings {
 
 /// Writes one JSON row inside an open write transaction.
 fn write_one<T: Serialize>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: TableDefinition<'_, &str, &[u8]>,
     key: &str,
     value: &T,
@@ -3680,19 +3677,6 @@ trait Reads {
 }
 
 impl Reads for ReadTransaction {
-    fn rows(&self, table: Rows) -> DbResult<impl ReadableTable<&'static str, &'static [u8]> + '_> {
-        Ok(self.open_table(table)?)
-    }
-
-    fn index(
-        &self,
-        index: Index,
-    ) -> DbResult<impl ReadableMultimapTable<&'static str, &'static str> + '_> {
-        Ok(self.open_multimap_table(index)?)
-    }
-}
-
-impl Reads for WriteTransaction {
     fn rows(&self, table: Rows) -> DbResult<impl ReadableTable<&'static str, &'static [u8]> + '_> {
         Ok(self.open_table(table)?)
     }
@@ -3870,7 +3854,7 @@ fn highest_number_in(txn: &impl Reads, board_id: &str, prefix: &str) -> DbResult
 
 /// Stores `numbering` in the config bag of `board`, or removes it with none.
 fn txn_store_numbering(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board: &mut BoardRow,
     numbering: Option<&Numbering>,
 ) -> DbResult<()> {
@@ -3890,7 +3874,7 @@ fn txn_store_numbering(
 
 /// Takes the next number of board `board_id`'s numbering inside an open write transaction and
 /// returns its label, or none when the board has no numbering.
-fn txn_take_task_number(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<String>> {
+fn txn_take_task_number(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<String>> {
     let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
         return Ok(None);
     };
@@ -3933,7 +3917,7 @@ fn board_color_uses_in(txn: &impl Reads, board_id: &str, color_id: &str) -> DbRe
 }
 
 /// The board a column belongs to, read inside a write transaction.
-fn column_board_in(txn: &WriteTransaction, column_id: &str) -> DbResult<Option<String>> {
+fn column_board_in(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<Option<String>> {
     let columns = txn.open_table(COLUMNS)?;
     let column: Option<ColumnRow> = columns
         .get(column_id)?
@@ -3944,7 +3928,7 @@ fn column_board_in(txn: &WriteTransaction, column_id: &str) -> DbResult<Option<S
 
 /// A board's field definitions by position, read inside a write
 /// transaction.
-fn board_fields_in(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<FieldDefRow>> {
+fn board_fields_in(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<FieldDefRow>> {
     let ids = txn_mmap_get(txn, FIELDS_BY_BOARD, board_id)?;
     let defs = txn.open_table(FIELD_DEFS)?;
     let mut fields = Vec::new();
@@ -3989,7 +3973,7 @@ pub enum ChildLinks {
 
 /// Returns the ids of the tasks that hold a parent link to `epic_id`.
 fn child_ids_in(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &impl ReadableTable<&'static str, &'static [u8]>,
     epic_id: &str,
 ) -> DbResult<Vec<String>> {
@@ -4012,7 +3996,7 @@ fn child_ids_in(
 /// Returns how many of `child_ids` sit in a column that is not a Done column, reading the task
 /// rows from `tasks`, which the caller already holds open.
 fn open_among(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &impl ReadableTable<&'static str, &'static [u8]>,
     child_ids: &[String],
 ) -> DbResult<usize> {
@@ -4057,7 +4041,7 @@ fn txn_open_children(txn: &impl Reads, epic_id: &str, finishing: &[String]) -> D
 
 /// Removes each child's parent link to `epic_id` and records a `link_removed` event on the child.
 fn txn_unlink_children(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &mut redb::Table<'_, &'static str, &'static [u8]>,
     epic_id: &str,
     actor: Actor<'_>,
@@ -4091,11 +4075,7 @@ fn txn_unlink_children(
 
 /// Points each open question choice of `task` at the column of the same name on `board_id`, and
 /// clears a choice whose column the board lacks. A choice already on `board_id` stays.
-fn remap_question_choices(
-    txn: &WriteTransaction,
-    task: &mut TaskRow,
-    board_id: &str,
-) -> DbResult<()> {
+fn remap_question_choices(txn: &WriteTxn<'_>, task: &mut TaskRow, board_id: &str) -> DbResult<()> {
     let target: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
     for comment in &mut task.comments {
         let Some(question) = comment
@@ -4125,7 +4105,7 @@ fn remap_question_choices(
     Ok(())
 }
 
-fn task_context_in(txn: &WriteTransaction, task: &TaskRow) -> DbResult<TaskContext> {
+fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> {
     let board_id = column_board_in(txn, &task.column_id)?;
     let fields = match &board_id {
         Some(board_id) => board_fields_in(txn, board_id)?,
@@ -4177,7 +4157,7 @@ impl RowWrite {
 
 /// Removes every link to a task in `deleted` from the tasks that hold one,
 /// and drops the deleted tasks' own index entries. Runs before the rows go.
-fn unlink_deleted_tasks(txn: &WriteTransaction, deleted: &[String]) -> DbResult<()> {
+fn unlink_deleted_tasks(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
     let epics: Vec<String> = parent_epics(txn, deleted)?
         .into_iter()
         .filter(|epic| !deleted.contains(epic))
@@ -4189,7 +4169,7 @@ fn unlink_deleted_tasks(txn: &WriteTransaction, deleted: &[String]) -> DbResult<
 }
 
 /// Removes every link to a task in `deleted` and drops those tasks' own index entries.
-fn unlink_deleted_rows(txn: &WriteTransaction, deleted: &[String]) -> DbResult<()> {
+fn unlink_deleted_rows(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
     let mut tasks = txn.open_table(TASKS)?;
     let mut by_target = txn.open_multimap_table(LINKS_BY_TARGET)?;
     for id in deleted {
@@ -4227,7 +4207,7 @@ fn unlink_deleted_rows(txn: &WriteTransaction, deleted: &[String]) -> DbResult<(
 
 /// Tasks holding a `blocked_by` link to any of `targets`, read inside a
 /// write transaction.
-fn blocked_dependents(txn: &WriteTransaction, targets: &[String]) -> DbResult<Vec<String>> {
+fn blocked_dependents(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<Vec<String>> {
     let mut holder_ids: Vec<String> = Vec::new();
     for target in targets {
         for holder_id in txn_mmap_get(txn, LINKS_BY_TARGET, target)? {
@@ -4253,7 +4233,7 @@ fn blocked_dependents(txn: &WriteTransaction, targets: &[String]) -> DbResult<Ve
 }
 
 /// Each task's `blocked` value, read inside a write transaction.
-fn blocked_states(txn: &WriteTransaction, ids: &[String]) -> DbResult<HashMap<String, bool>> {
+fn blocked_states(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<HashMap<String, bool>> {
     let mut open = HashMap::new();
     let mut states = HashMap::new();
     for id in ids {
@@ -4266,13 +4246,13 @@ fn blocked_states(txn: &WriteTransaction, ids: &[String]) -> DbResult<HashMap<St
 }
 
 /// Returns the `blocked` value of each task that depends on one of `targets`.
-fn blocked_before(txn: &WriteTransaction, targets: &[String]) -> DbResult<HashMap<String, bool>> {
+fn blocked_before(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<HashMap<String, bool>> {
     blocked_states(txn, &blocked_dependents(txn, targets)?)
 }
 
 /// Returns the epics that hold a `parent` link from any of `ids`, read inside a write
 /// transaction.
-fn parent_epics(txn: &WriteTransaction, ids: &[String]) -> DbResult<Vec<String>> {
+fn parent_epics(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<Vec<String>> {
     let mut epics = Vec::new();
     for id in ids {
         let Some(task) = read_in::<TaskHead>(txn, TASKS, id)? else {
@@ -4293,7 +4273,7 @@ fn parent_epics(txn: &WriteTransaction, ids: &[String]) -> DbResult<Vec<String>>
 
 /// Returns the `blocked` value of each task that depends on one of `ids` or on an epic one of
 /// them is a child of, to catch a done epic's dependents flipping when a child opens or closes.
-fn blocked_around(txn: &WriteTransaction, ids: &[String]) -> DbResult<HashMap<String, bool>> {
+fn blocked_around(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<HashMap<String, bool>> {
     let mut targets = ids.to_vec();
     for epic in parent_epics(txn, ids)? {
         if !targets.contains(&epic) {
@@ -4341,7 +4321,7 @@ fn links_blocked_in(
 
 /// Stamps `updated_at` on each task whose `blocked` value differs from
 /// `before`, inside the same write transaction as the change.
-fn bump_flipped(txn: &WriteTransaction, before: &HashMap<String, bool>) -> DbResult<()> {
+fn bump_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult<()> {
     let ids: Vec<String> = before.keys().cloned().collect();
     let after = blocked_states(txn, &ids)?;
     let mut tasks = txn.open_table(TASKS)?;
@@ -4360,7 +4340,7 @@ fn bump_flipped(txn: &WriteTransaction, before: &HashMap<String, bool>) -> DbRes
 /// Makes `completed_at` agree with the column's done flag for every task in it: stamp those without
 /// one when the column is done, clear it when the column is not. `updated_at` is left alone so the
 /// ready feed still lists only blocked dependents.
-fn restamp_column_tasks(txn: &WriteTransaction, column_id: &str, is_done: bool) -> DbResult<()> {
+fn restamp_column_tasks(txn: &WriteTxn<'_>, column_id: &str, is_done: bool) -> DbResult<()> {
     let ids = txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)?;
     let mut tasks = txn.open_table(TASKS)?;
     for id in ids {
@@ -4448,7 +4428,7 @@ fn cut_text(text: &str, max: usize) -> String {
 }
 
 /// Returns the minutes `account` logged on a task inside `txn`.
-fn txn_account_minutes(txn: &WriteTransaction, account: &str, task_id: &str) -> DbResult<i64> {
+fn txn_account_minutes(txn: &WriteTxn<'_>, account: &str, task_id: &str) -> DbResult<i64> {
     let mut total = 0;
     for entry_id in txn_mmap_get(txn, ENTRIES_BY_TASK, task_id)? {
         if let Some(held) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, &entry_id)?
@@ -4472,7 +4452,7 @@ struct EventCharge<'a> {
 /// Appends a history event that changed a value to the task `task_id` inside `txn`, storing the
 /// task under `charge`. Returns false, writing nothing, when the task does not exist.
 fn txn_push_task_event(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task_id: &str,
     kind: HistoryKind,
     detail: &str,
@@ -4639,7 +4619,7 @@ impl LabelHolders {
 }
 
 /// Reads the rows of board `board_id` that store a label name inside an open write transaction.
-fn txn_label_holders(txn: &WriteTransaction, board_id: &str) -> DbResult<LabelHolders> {
+fn txn_label_holders(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LabelHolders> {
     let mut task_ids = Vec::new();
     let column_ids =
         txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id).context("Failed to list the columns")?;
@@ -4777,7 +4757,7 @@ fn link_event_detail(
 /// Records `kind` on the task `link` targets, worded as that task sees the link held by
 /// `holder`, and stores it. A target that is gone is skipped.
 fn txn_log_link_on_target(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tasks: &mut redb::Table<'_, &'static str, &'static [u8]>,
     holder: &TaskRow,
     link: &TaskLink,
@@ -4924,7 +4904,7 @@ fn renew_own_lease(
 }
 
 fn mmap_insert(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: MultimapTableDefinition<'_, &str, &str>,
     key: &str,
     value: &str,
@@ -4935,7 +4915,7 @@ fn mmap_insert(
 }
 
 fn mmap_remove(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: MultimapTableDefinition<'_, &str, &str>,
     key: &str,
     value: &str,
@@ -4964,7 +4944,7 @@ fn mmap_get(
 
 /// Returns whether `owner` has an unarchived board other than `except`, read inside an open write
 /// transaction.
-fn other_active_board_exists(txn: &WriteTransaction, owner: &str, except: &str) -> DbResult<bool> {
+fn other_active_board_exists(txn: &WriteTxn<'_>, owner: &str, except: &str) -> DbResult<bool> {
     for board in txn_owner_boards(txn, owner)? {
         if board.id != except && !board.config_bool("archived") {
             return Ok(true);
@@ -4977,7 +4957,7 @@ fn other_active_board_exists(txn: &WriteTransaction, owner: &str, except: &str) 
 /// tasks, time entries, task colors, fields and webhooks with their queued events, and its
 /// owner's active timer when it runs on one of its tasks. Returns the ids of its attachments,
 /// whose files the caller deletes once the transaction commits.
-fn txn_remove_board(txn: &WriteTransaction, board: &BoardRow) -> DbResult<Vec<String>> {
+fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String>> {
     let id = board.id.as_str();
     let column_ids = txn_mmap_get(txn, COLUMNS_BY_BOARD, id)?;
     let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, id)?;
@@ -5081,7 +5061,7 @@ fn txn_remove_board(txn: &WriteTransaction, board: &BoardRow) -> DbResult<Vec<St
 
 /// Returns the ids of the attachments on the tasks `task_ids`, read inside an open write
 /// transaction.
-fn txn_attachment_ids(txn: &WriteTransaction, task_ids: &[String]) -> DbResult<Vec<String>> {
+fn txn_attachment_ids(txn: &WriteTxn<'_>, task_ids: &[String]) -> DbResult<Vec<String>> {
     let mut attachment_ids = Vec::new();
     for task_id in task_ids {
         if let Some(task) = txn_read_one::<TaskRow>(txn, TASKS, task_id)? {
@@ -5096,13 +5076,13 @@ fn txn_attachment_ids(txn: &WriteTransaction, task_ids: &[String]) -> DbResult<V
 }
 
 /// Returns every board `owner` owns, read inside an open write transaction.
-fn txn_owner_boards(txn: &WriteTransaction, owner: &str) -> DbResult<Vec<BoardRow>> {
+fn txn_owner_boards(txn: &WriteTxn<'_>, owner: &str) -> DbResult<Vec<BoardRow>> {
     txn_indexed_rows(txn, BOARDS_BY_OWNER, owner, BOARDS)
 }
 
 /// Reads one JSON row by id inside an open write transaction.
 fn txn_read_one<T: DeserializeOwned>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: TableDefinition<'_, &str, &[u8]>,
     key: &str,
 ) -> DbResult<Option<T>> {
@@ -5169,7 +5149,7 @@ where
 
 /// Stores a user row and its username index entry. The instance's first user claims every
 /// ownerless row in the same transaction.
-fn txn_insert_user(txn: &WriteTransaction, user: &UserRow) -> DbResult<()> {
+fn txn_insert_user(txn: &WriteTxn<'_>, user: &UserRow) -> DbResult<()> {
     let first = txn.open_table(USERS)?.is_empty()?;
     write_one(txn, USERS, &user.id, user)?;
     txn.open_table(USERNAMES)?
@@ -5183,7 +5163,7 @@ fn txn_insert_user(txn: &WriteTransaction, user: &UserRow) -> DbResult<()> {
 
 /// Returns whether a stored passkey already holds the credential of `passkey`, read inside an
 /// open write transaction.
-fn txn_credential_registered(txn: &WriteTransaction, passkey: &PasskeyRow) -> DbResult<bool> {
+fn txn_credential_registered(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<bool> {
     let key = credential_key(&passkey.passkey()?);
     Ok(txn
         .open_table(PASSKEYS_BY_CREDENTIAL)?
@@ -5198,7 +5178,7 @@ fn credential_key(credential: &Passkey) -> String {
 
 /// Stores `passkey` and indexes it under its user, inside an open write transaction. Refuses, with
 /// [`QuotaExceeded`], a passkey past [`MAX_PASSKEYS_PER_ACCOUNT`].
-fn txn_store_passkey(txn: &WriteTransaction, passkey: &PasskeyRow) -> DbResult<()> {
+fn txn_store_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> {
     let held = txn
         .open_multimap_table(PASSKEYS_BY_USER)?
         .get(passkey.user_id.as_str())?
@@ -5214,7 +5194,7 @@ fn txn_store_passkey(txn: &WriteTransaction, passkey: &PasskeyRow) -> DbResult<(
 
 /// Stores `passkey` and indexes it under its user, inside an open write transaction, past
 /// [`MAX_PASSKEYS_PER_ACCOUNT`], for a recovery that replaces lost passkeys.
-fn txn_insert_passkey(txn: &WriteTransaction, passkey: &PasskeyRow) -> DbResult<()> {
+fn txn_insert_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> {
     write_one(txn, PASSKEYS, &passkey.id, passkey)?;
     txn.open_table(PASSKEYS_BY_CREDENTIAL)?.insert(
         credential_key(&passkey.passkey()?).as_str(),
@@ -5225,7 +5205,7 @@ fn txn_insert_passkey(txn: &WriteTransaction, passkey: &PasskeyRow) -> DbResult<
 
 /// Removes the passkey `id` from [`PASSKEYS`] and [`PASSKEYS_BY_CREDENTIAL`], inside an open write
 /// transaction. A row whose credential does not parse has no credential entry to remove.
-fn txn_remove_passkey(txn: &WriteTransaction, id: &str) -> DbResult<()> {
+fn txn_remove_passkey(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
     let credential = txn
         .open_table(PASSKEYS)?
         .remove(id)?
@@ -5239,7 +5219,7 @@ fn txn_remove_passkey(txn: &WriteTransaction, id: &str) -> DbResult<()> {
 }
 
 /// Removes every passkey of `user`, inside an open write transaction.
-fn txn_remove_passkeys_of(txn: &WriteTransaction, user: &str) -> DbResult<()> {
+fn txn_remove_passkeys_of(txn: &WriteTxn<'_>, user: &str) -> DbResult<()> {
     for id in txn_mmap_get(txn, PASSKEYS_BY_USER, user)? {
         txn_remove_passkey(txn, &id)?;
     }
@@ -5249,7 +5229,7 @@ fn txn_remove_passkeys_of(txn: &WriteTransaction, user: &str) -> DbResult<()> {
 }
 
 /// Rebuilds [`PASSKEYS_BY_USER`] from the passkey rows, inside an open write transaction.
-fn txn_reindex_passkeys(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_passkeys(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(PASSKEYS_BY_USER)?;
     let rows: Vec<PasskeyRow> = rows_in(&txn.open_table(PASSKEYS)?)?;
     let mut index = txn.open_multimap_table(PASSKEYS_BY_USER)?;
@@ -5261,7 +5241,7 @@ fn txn_reindex_passkeys(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`PASSKEYS_BY_CREDENTIAL`] from the passkey rows, inside an open write transaction. A
 /// row whose credential does not parse gets no entry.
-fn txn_reindex_credentials(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_credentials(txn: &WriteTxn<'_>) -> DbResult<()> {
     let rows: Vec<PasskeyRow> = rows_in(&txn.open_table(PASSKEYS)?)?;
     let mut index = txn.open_table(PASSKEYS_BY_CREDENTIAL)?;
     index.retain(|_, _| false)?;
@@ -5275,7 +5255,7 @@ fn txn_reindex_credentials(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`TOKENS_BY_ACCOUNT`] from the live and suspended tokens, inside an open write
 /// transaction.
-fn txn_reindex_tokens(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(TOKENS_BY_ACCOUNT)?;
     let mut index = txn.open_multimap_table(TOKENS_BY_ACCOUNT)?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
@@ -5288,7 +5268,7 @@ fn txn_reindex_tokens(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`TOKEN_IDS_BY_HASH`] and [`SALTED_TOKENS_BY_LAST4`] from the live and suspended
 /// tokens, inside an open write transaction.
-fn txn_reindex_token_keys(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_token_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.open_table(TOKEN_IDS_BY_HASH)?.retain(|_, _| false)?;
     txn.delete_multimap_table(SALTED_TOKENS_BY_LAST4)?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
@@ -5301,7 +5281,7 @@ fn txn_reindex_token_keys(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`TOKEN_IDS_BY_NAME`] from the live and suspended tokens, inside an open write
 /// transaction.
-fn txn_reindex_token_names(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_token_names(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(TOKEN_IDS_BY_NAME)
         .context("Failed to clear the token name index")?;
     txn.open_multimap_table(TOKEN_IDS_BY_NAME)
@@ -5318,7 +5298,7 @@ fn txn_reindex_token_names(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Rebuilds [`DEVICES_BY_USER_CODE`] from the device requests, inside an open write transaction.
-fn txn_reindex_device_codes(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_device_codes(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(DEVICES_BY_USER_CODE)?;
     let mut index = txn.open_multimap_table(DEVICES_BY_USER_CODE)?;
     let tbl = txn.open_table(DEVICE_AUTHS)?;
@@ -5331,7 +5311,7 @@ fn txn_reindex_device_codes(txn: &WriteTransaction) -> DbResult<()> {
 }
 
 /// Rebuilds [`DEVICES_BY_EXPIRY`] from the device requests, inside an open write transaction.
-fn txn_reindex_device_expiry(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_device_expiry(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(DEVICES_BY_EXPIRY)?;
     let mut index = txn.open_multimap_table(DEVICES_BY_EXPIRY)?;
     let tbl = txn.open_table(DEVICE_AUTHS)?;
@@ -5345,7 +5325,7 @@ fn txn_reindex_device_expiry(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`SESSIONS_BY_USER`] from the sessions, inside an open write transaction. A session
 /// that does not parse is deleted.
-fn txn_reindex_sessions(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_sessions(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(SESSIONS_BY_USER)?;
     let mut index = txn.open_multimap_table(SESSIONS_BY_USER)?;
     txn.open_table(SESSIONS)?.retain(|key, raw| {
@@ -5359,7 +5339,7 @@ fn txn_reindex_sessions(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`DEVICES_BY_ACCOUNT`] from the device requests that name an account, inside an open
 /// write transaction.
-fn txn_reindex_devices(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_devices(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(DEVICES_BY_ACCOUNT)?;
     let mut index = txn.open_multimap_table(DEVICES_BY_ACCOUNT)?;
     let tbl = txn.open_table(DEVICE_AUTHS)?;
@@ -5375,7 +5355,7 @@ fn txn_reindex_devices(txn: &WriteTransaction) -> DbResult<()> {
 
 /// Rebuilds [`TOKENS_BY_ROLE_BOARD`] from the live and suspended tokens that name a role, inside an
 /// open write transaction.
-fn txn_reindex_role_tokens(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_role_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
     txn.delete_multimap_table(TOKENS_BY_ROLE_BOARD)?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
         for token in rows_in::<ApiTokenRecord, _>(&txn.open_table(table)?)? {
@@ -5403,7 +5383,7 @@ fn role_board_keys(token: &ApiTokenRecord) -> Vec<String> {
 }
 
 /// Adds `token` under every key [`role_board_keys`] lists, inside an open write transaction.
-fn txn_index_role_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_index_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     for key in role_board_keys(token) {
         mmap_insert(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)?;
     }
@@ -5411,7 +5391,7 @@ fn txn_index_role_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbRes
 }
 
 /// Removes `token` from every key [`role_board_keys`] lists, inside an open write transaction.
-fn txn_unindex_role_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_unindex_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     for key in role_board_keys(token) {
         mmap_remove(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)?;
     }
@@ -5421,7 +5401,7 @@ fn txn_unindex_role_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbR
 /// Returns the ids of the tokens issued as `role_id` that reach `board_id`, or every token issued
 /// as it when `board_id` is [`None`], read inside an open write transaction.
 fn txn_role_token_ids(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     role_id: &str,
     board_id: Option<&str>,
 ) -> DbResult<BTreeSet<String>> {
@@ -5464,7 +5444,7 @@ fn issue_as_role(record: &mut ApiTokenRecord, role: &mut AgentRoleRow) {
 /// transaction. Answers [`DevicePoll::TooManyTokens`] when they would pass the per-account token
 /// cap and [`DevicePoll::Denied`] when any grant's role is gone, writing nothing in either case.
 fn txn_issue_device_tokens(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     row: &DeviceAuthRow,
     account: &AccountId,
     mut records: Vec<ApiTokenRecord>,
@@ -5514,7 +5494,7 @@ fn txn_issue_device_tokens(
 /// Stores a new `token` when its account is active, below the per-account token cap and holds no
 /// other live or suspended token of the same name, whatever its letter case, inside an open write
 /// transaction.
-fn txn_create_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_create_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     let account = AccountId::new(token.account_id.as_str());
     txn_refuse_stranded(txn, &account)?;
     if !txn_account_active(txn, &account)? {
@@ -5539,7 +5519,7 @@ fn txn_create_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<
 /// issued and the child would hold `tokens.issue`, allows its children fewer than `hours`, or
 /// another live token of the account has the name.
 fn txn_check_child_token(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     record: &mut ApiTokenRecord,
     hours: Hours,
     now: i64,
@@ -5596,29 +5576,25 @@ fn token_name_key(account: &str, name: &str) -> String {
 
 /// Returns the ids of the tokens of `account` that hold `name`, whatever its letter case, inside
 /// an open write transaction.
-fn txn_token_name_holders(
-    txn: &WriteTransaction,
-    account: &str,
-    name: &str,
-) -> DbResult<Vec<String>> {
+fn txn_token_name_holders(txn: &WriteTxn<'_>, account: &str, name: &str) -> DbResult<Vec<String>> {
     txn_mmap_get(txn, TOKEN_IDS_BY_NAME, &token_name_key(account, name))
 }
 
 /// Adds `token` to the holders of its name in [`TOKEN_IDS_BY_NAME`], inside an open write
 /// transaction.
-fn txn_index_token_name(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_index_token_name(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     let key = token_name_key(&token.account_id, &token.name);
     mmap_insert(txn, TOKEN_IDS_BY_NAME, &key, &token.id)
 }
 
 /// Removes the entry [`txn_index_token_name`] made for `token`, inside an open write transaction.
-fn txn_unindex_token_name(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_unindex_token_name(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     let key = token_name_key(&token.account_id, &token.name);
     mmap_remove(txn, TOKEN_IDS_BY_NAME, &key, &token.id)
 }
 
 /// Returns the tokens of `account`, live and suspended, inside an open write transaction.
-fn txn_account_tokens(txn: &WriteTransaction, account: &str) -> DbResult<Vec<ApiTokenRecord>> {
+fn txn_account_tokens(txn: &WriteTxn<'_>, account: &str) -> DbResult<Vec<ApiTokenRecord>> {
     let mut tokens = Vec::new();
     for id in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)? {
         for table in [API_TOKENS, SUSPENDED_TOKENS] {
@@ -5632,7 +5608,7 @@ fn txn_account_tokens(txn: &WriteTransaction, account: &str) -> DbResult<Vec<Api
 /// write transaction, with the tokens they issued, and drops them from `tokens`. Returns how many
 /// live ones it deleted.
 fn txn_remove_expired_issued_tokens(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     tokens: &mut Vec<ApiTokenRecord>,
     now: i64,
@@ -5653,7 +5629,7 @@ fn txn_remove_expired_issued_tokens(
 
 /// Stores `token` and indexes it under its account and its key, inside an open write
 /// transaction.
-fn txn_store_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_store_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     write_one(txn, API_TOKENS, &token.id, token)?;
     mmap_insert(txn, TOKENS_BY_ACCOUNT, &token.account_id, &token.id)?;
     txn_index_role_token(txn, token)?;
@@ -5663,7 +5639,7 @@ fn txn_store_token(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<(
 
 /// Indexes `token` by its SHA-256, or by its last four characters while it is under a salted
 /// hash, inside an open write transaction.
-fn txn_index_token_key(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_index_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     if token.salt.is_empty() {
         txn.open_table(TOKEN_IDS_BY_HASH)?
             .insert(token.token_hash.as_str(), token.id.as_str())?;
@@ -5675,7 +5651,7 @@ fn txn_index_token_key(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResu
 
 /// Removes the index entry [`txn_index_token_key`] made for `token`, inside an open write
 /// transaction.
-fn txn_unindex_token_key(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbResult<()> {
+fn txn_unindex_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     if token.salt.is_empty() {
         txn.open_table(TOKEN_IDS_BY_HASH)?
             .remove(token.token_hash.as_str())?;
@@ -5687,7 +5663,7 @@ fn txn_unindex_token_key(txn: &WriteTransaction, token: &ApiTokenRecord) -> DbRe
 
 /// Deletes the token `id` of `account` and the children it issued, reading the account's tokens
 /// once, inside an open write transaction, and returns how many live tokens it deleted.
-fn txn_remove_token(txn: &WriteTransaction, account: &str, id: &str) -> DbResult<u64> {
+fn txn_remove_token(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<u64> {
     let tokens = txn_account_tokens(txn, account)?;
     txn_remove_token_from(txn, account, &tokens, id)
 }
@@ -5695,7 +5671,7 @@ fn txn_remove_token(txn: &WriteTransaction, account: &str, id: &str) -> DbResult
 /// Deletes the token `id` of `account` and every token `tokens` holds beneath it, inside an open
 /// write transaction, and returns how many live tokens it deleted. It does not recurse.
 fn txn_remove_token_from(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     tokens: &[ApiTokenRecord],
     id: &str,
@@ -5727,7 +5703,7 @@ fn token_subtree_ids(tokens: &[ApiTokenRecord], id: &str) -> Vec<String> {
 
 /// Deletes the token `id` of `account` from [`API_TOKENS`] and [`SUSPENDED_TOKENS`] and its index
 /// entries, inside an open write transaction, and returns 1 when it deleted a live token, else 0.
-fn txn_delete_token_rows(txn: &WriteTransaction, account: &str, id: &str) -> DbResult<u64> {
+fn txn_delete_token_rows(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<u64> {
     let live = txn
         .open_table(API_TOKENS)?
         .remove(id)?
@@ -5751,7 +5727,7 @@ fn txn_delete_token_rows(txn: &WriteTransaction, account: &str, id: &str) -> DbR
 /// transaction, skipping an id an earlier subtree already deleted, and returns how many live
 /// tokens it deleted.
 fn txn_remove_subtrees(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     tokens: &[ApiTokenRecord],
     ids: &[String],
@@ -5770,7 +5746,7 @@ fn txn_remove_subtrees(
 
 /// Deletes every token of `account`, live or suspended, from [`API_TOKENS`], [`SUSPENDED_TOKENS`]
 /// and the index, inside an open write transaction, and returns how many live ones it deleted.
-fn txn_remove_tokens_of(txn: &WriteTransaction, account: &str) -> DbResult<u64> {
+fn txn_remove_tokens_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<u64> {
     let tokens = txn_account_tokens(txn, account)?;
     let ids = txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)?;
     txn_remove_subtrees(txn, account, &tokens, &ids)
@@ -5778,7 +5754,7 @@ fn txn_remove_tokens_of(txn: &WriteTransaction, account: &str) -> DbResult<u64> 
 
 /// Ends every session of `user` except the one under the key `keep`, inside an open write
 /// transaction, and returns how many it ended.
-fn txn_end_sessions_of(txn: &WriteTransaction, user: &str, keep: Option<&str>) -> DbResult<u64> {
+fn txn_end_sessions_of(txn: &WriteTxn<'_>, user: &str, keep: Option<&str>) -> DbResult<u64> {
     let mut ended = 0;
     for key in txn_mmap_get(txn, SESSIONS_BY_USER, user)? {
         if Some(key.as_str()) == keep {
@@ -5809,7 +5785,7 @@ fn feed_token_key(raw: &str) -> String {
 
 /// Stores `board` under its id, inside an open write transaction, keeping [`FEED_TOKENS`] in step
 /// with its calendar-feed tokens, and counts the change in its size against its owner.
-fn txn_store_board(txn: &WriteTransaction, board: &BoardRow, over: OverQuota) -> DbResult<()> {
+fn txn_store_board(txn: &WriteTxn<'_>, board: &BoardRow, over: OverQuota) -> DbResult<()> {
     let held: Vec<String> = read_in::<BoardRow>(txn, BOARDS, &board.id)?
         .map(|held| held.feeds().into_iter().map(|feed| feed.token).collect())
         .unwrap_or_default();
@@ -5829,7 +5805,7 @@ fn txn_store_board(txn: &WriteTransaction, board: &BoardRow, over: OverQuota) ->
 }
 
 /// Rebuilds [`FEED_TOKENS`] from the boards, inside an open write transaction.
-fn txn_reindex_feed_tokens(txn: &WriteTransaction) -> DbResult<()> {
+fn txn_reindex_feed_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
     let boards: Vec<BoardRow> = rows_in(&txn.open_table(BOARDS)?)?;
     let mut tokens = txn.open_table(FEED_TOKENS)?;
     tokens.retain(|_, _| false)?;
@@ -5851,7 +5827,7 @@ fn session_expired(session: &SessionRow, now: i64) -> bool {
 
 /// Deletes every session older than [`SESSION_MAX_AGE_SECONDS`] at `now`, inside an open write
 /// transaction, and returns how many it deleted. A row that does not parse is deleted too.
-fn txn_sweep_sessions(txn: &WriteTransaction, now: i64) -> DbResult<u64> {
+fn txn_sweep_sessions(txn: &WriteTxn<'_>, now: i64) -> DbResult<u64> {
     let mut ended = Vec::new();
     txn.open_table(SESSIONS)?.retain(|token, raw| {
         let user = match serde_json::from_slice::<SessionRow>(raw) {
@@ -5885,7 +5861,7 @@ struct PendingCount {
 /// Counts the requests in the open device table `tbl` that bear on storing `row` at `now`, finding
 /// them through [`DEVICES_BY_EXPIRY`] instead of reading the whole table.
 fn count_pending<T>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     tbl: &T,
     row: &DeviceAuthRow,
     now: i64,
@@ -5929,7 +5905,7 @@ where
 
 /// Adds the device request under `key` to [`DEVICES_BY_EXPIRY`] at `expires_at`, inside an open
 /// write transaction.
-fn txn_index_device_expiry(txn: &WriteTransaction, expires_at: i64, key: &str) -> DbResult<()> {
+fn txn_index_device_expiry(txn: &WriteTxn<'_>, expires_at: i64, key: &str) -> DbResult<()> {
     txn.open_multimap_table(DEVICES_BY_EXPIRY)?
         .insert(expires_at, key)?;
     Ok(())
@@ -5937,7 +5913,7 @@ fn txn_index_device_expiry(txn: &WriteTransaction, expires_at: i64, key: &str) -
 
 /// Removes the device request under `key` from [`DEVICES_BY_EXPIRY`], inside an open write
 /// transaction.
-fn txn_unindex_device_expiry(txn: &WriteTransaction, expires_at: i64, key: &str) -> DbResult<()> {
+fn txn_unindex_device_expiry(txn: &WriteTxn<'_>, expires_at: i64, key: &str) -> DbResult<()> {
     txn.open_multimap_table(DEVICES_BY_EXPIRY)?
         .remove(expires_at, key)?;
     Ok(())
@@ -5952,7 +5928,7 @@ pub const ACCOUNT_GONE: &str = "this account no longer exists";
 
 /// Refuses a write that would store a row for the ownerless id once a user exists, or for an
 /// account that no longer exists, inside that write's transaction, so no row is ever stranded.
-fn txn_refuse_stranded(txn: &WriteTransaction, owner: &AccountId) -> DbResult<()> {
+fn txn_refuse_stranded(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
     let users = txn.open_table(USERS)?;
     if owner.is_ownerless() {
         if !users.is_empty()? {
@@ -5969,7 +5945,7 @@ const ACCOUNT_NOT_ACTIVE: &str = "this account is pending or suspended, so it ho
 
 /// Returns whether `account` exists and is active, read inside an open write transaction. The
 /// ownerless id counts as active until the first account claims its rows.
-fn txn_account_active(txn: &WriteTransaction, account: &AccountId) -> DbResult<bool> {
+fn txn_account_active(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<bool> {
     if account.is_ownerless() {
         return Ok(txn.open_table(USERS)?.is_empty()?);
     }
@@ -6320,7 +6296,7 @@ pub const MAX_BOARD_COPY_BYTES: usize = 67_108_864;
 /// [`MAX_API_TOKENS_PER_ACCOUNT`] tokens made by hand, read inside that write's transaction. A
 /// token another token issued does not count.
 fn txn_token_cap_reached(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     adding: usize,
 ) -> DbResult<Option<QuotaExceeded>> {
@@ -6378,7 +6354,7 @@ fn txn_refuse_over_quota(
 /// Refuses, with [`QuotaExceeded`], a write that leaves board `board_id` holding `after` items of
 /// the per-board `quota`.
 fn txn_refuse_board_over_quota(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     quota: Quota,
     after: usize,
@@ -6390,7 +6366,7 @@ fn txn_refuse_board_over_quota(
 }
 
 /// Returns whether swimlane `lane_id` is archived, read inside an open write transaction.
-fn txn_lane_archived(txn: &WriteTransaction, lane_id: Option<&str>) -> DbResult<bool> {
+fn txn_lane_archived(txn: &WriteTxn<'_>, lane_id: Option<&str>) -> DbResult<bool> {
     let Some(lane_id) = lane_id else {
         return Ok(false);
     };
@@ -6400,7 +6376,7 @@ fn txn_lane_archived(txn: &WriteTransaction, lane_id: Option<&str>) -> DbResult<
 
 /// Returns the work tasks of column `column_id` that count toward its limits, which leaves out
 /// those in an archived swimlane, read inside an open write transaction.
-pub(crate) fn txn_wip_cards(txn: &WriteTransaction, column_id: &str) -> DbResult<Vec<TaskRow>> {
+pub(crate) fn txn_wip_cards(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<Vec<TaskRow>> {
     let held: Vec<TaskRow> = txn_indexed_rows(txn, TASKS_BY_COLUMN, column_id, TASKS)?;
     let mut cards = Vec::new();
     for task in column_work_tasks(&held, column_id) {
@@ -6416,7 +6392,7 @@ pub(crate) fn txn_wip_cards(txn: &WriteTransaction, column_id: &str) -> DbResult
 /// task leaves, none for a task that is new to the board. A task that stays in its column, and a
 /// task that holds no work, never add to it.
 fn txn_wip_refusal(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     task: &TaskRow,
     target: &ColumnRow,
     from: Option<&str>,
@@ -6466,14 +6442,14 @@ fn txn_wip_refusal(
 }
 
 /// Returns how board `board_id` enforces its limits, read inside an open write transaction.
-fn txn_limit_mode(txn: &WriteTransaction, board_id: &str) -> DbResult<LimitMode> {
+fn txn_limit_mode(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LimitMode> {
     let board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?;
     Ok(board.map_or_else(LimitMode::default, |board| board.limit_mode()))
 }
 
 /// Returns the refusal for the first column of board `board_id` that holds more work than its
 /// limit, read inside an open write transaction.
-fn txn_board_over_wip(txn: &WriteTransaction, board_id: &str) -> DbResult<Option<WipRefused>> {
+fn txn_board_over_wip(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<WipRefused>> {
     let columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
     let points_board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
         .is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY));
@@ -6503,7 +6479,7 @@ fn txn_board_over_wip(txn: &WriteTransaction, board_id: &str) -> DbResult<Option
 }
 
 /// Returns how many tasks board `board_id` holds, read inside an open write transaction.
-fn txn_board_task_count(txn: &WriteTransaction, board_id: &str) -> DbResult<usize> {
+fn txn_board_task_count(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<usize> {
     let mut count = 0;
     for column in txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)? {
         count += txn_mmap_get(txn, TASKS_BY_COLUMN, &column)?.len();
@@ -6513,7 +6489,7 @@ fn txn_board_task_count(txn: &WriteTransaction, board_id: &str) -> DbResult<usiz
 
 /// Refuses a write into board `board_id` when the board is gone or its owner may not write, inside
 /// that write's transaction.
-fn txn_refuse_stranded_board(txn: &WriteTransaction, board_id: &str) -> DbResult<()> {
+fn txn_refuse_stranded_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
     let board: BoardRow = txn_read_one(txn, BOARDS, board_id)?
         .ok_or_else(|| format!("board {board_id} not found"))?;
     txn_refuse_stranded(txn, &AccountId::new(board.owner_id))
@@ -6533,7 +6509,7 @@ fn new_user(username: &str, role: AccountRole) -> UserRow {
 /// Values stored under `key` in a multimap, read inside an open write
 /// transaction.
 fn txn_mmap_get(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     table: MultimapTableDefinition<'_, &str, &str>,
     key: &str,
 ) -> DbResult<Vec<String>> {
@@ -6548,7 +6524,7 @@ fn txn_mmap_get(
 /// Rows that `index[key]` points at in `table`, read inside an open write
 /// transaction. Dangling index entries are skipped.
 fn txn_indexed_rows<T: DeserializeOwned>(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     index: MultimapTableDefinition<'_, &str, &str>,
     key: &str,
     table: TableDefinition<'_, &str, &[u8]>,
@@ -6565,7 +6541,7 @@ fn txn_indexed_rows<T: DeserializeOwned>(
 /// Drops `account`'s active timer when it runs on a task `is_removed` says is being deleted,
 /// inside that deletion's write transaction.
 fn txn_clear_timer_if(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     is_removed: impl Fn(&str) -> bool,
 ) -> DbResult<()> {
@@ -6581,7 +6557,7 @@ fn txn_clear_timer_if(
 
 /// Returns the name of a card in swimlane `lane_id` that any account's timer runs on, inside an
 /// open write transaction.
-fn txn_timer_card_in_lane(txn: &WriteTransaction, lane_id: &str) -> DbResult<Option<String>> {
+fn txn_timer_card_in_lane(txn: &WriteTxn<'_>, lane_id: &str) -> DbResult<Option<String>> {
     let timers: Vec<ActiveTimer> = rows_in(&txn.open_table(ACTIVE_TIMER)?)?;
     for task_id in timers.into_iter().filter_map(|timer| timer.task_id) {
         let task = txn_read_one::<TaskRow>(txn, TASKS, &task_id)?;
@@ -6595,7 +6571,7 @@ fn txn_timer_card_in_lane(txn: &WriteTransaction, lane_id: &str) -> DbResult<Opt
 /// One column x swimlane cell's tasks in position order (id breaks ties),
 /// read inside an open write transaction.
 fn txn_cell_tasks(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     column_id: &str,
     swimlane_id: Option<&str>,
 ) -> DbResult<Vec<TaskRow>> {
@@ -6612,7 +6588,7 @@ fn txn_cell_tasks(
 /// Rewrites one cell's positions as dense 0..n inside an open write
 /// transaction. Tasks whose position changes get `updated_at` stamped.
 fn txn_renumber_cell(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     column_id: &str,
     swimlane_id: Option<&str>,
 ) -> DbResult<()> {
@@ -6637,7 +6613,7 @@ fn next_position(positions: impl Iterator<Item = i64>) -> i64 {
 /// Inserts a color row for a standard value inside an open write
 /// transaction; returns its id.
 fn txn_insert_color(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     color: NewColor<'_>,
     over: OverQuota,
@@ -6680,7 +6656,7 @@ fn txn_insert_color(
 }
 
 /// A board's colors in sort order, read inside an open write transaction.
-fn txn_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<ColorRow>> {
+fn txn_board_colors(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<ColorRow>> {
     let mut colors: Vec<ColorRow> = txn_indexed_rows(txn, COLORS_BY_BOARD, board_id, TASK_COLORS)?;
     colors.sort_by(|a, b| {
         a.sort_order
@@ -6692,7 +6668,7 @@ fn txn_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<Vec<Colo
 
 /// Gives an existing board without colors the standard palette inside an
 /// open write transaction. Returns true when it wrote rows.
-fn txn_ensure_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<bool> {
+fn txn_ensure_board_colors(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<bool> {
     if !txn_mmap_get(txn, COLORS_BY_BOARD, board_id)?.is_empty()
         || txn_read_one::<BoardRow>(txn, BOARDS, board_id)?.is_none()
     {
@@ -6704,7 +6680,7 @@ fn txn_ensure_board_colors(txn: &WriteTransaction, board_id: &str) -> DbResult<b
 
 /// Inserts one color row per spec into a board inside an open write transaction.
 fn txn_insert_color_specs(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     specs: Vec<(&'static str, &'static str, bool, bool, i64)>,
 ) -> DbResult<()> {
@@ -6729,7 +6705,7 @@ fn txn_insert_color_specs(
 
 /// Promotes the first enabled color (else the first color) to default when
 /// a board has none, inside an open write transaction.
-fn txn_ensure_single_default(txn: &WriteTransaction, board_id: &str) -> DbResult<()> {
+fn txn_ensure_single_default(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
     let colors = txn_board_colors(txn, board_id)?;
     if colors.iter().any(|color| color.is_default) {
         return Ok(());
@@ -6751,7 +6727,7 @@ fn txn_ensure_single_default(txn: &WriteTransaction, board_id: &str) -> DbResult
 /// Appends a column to a board inside an open write transaction; returns
 /// its id.
 fn txn_insert_column(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     name: &str,
     wip_limit: Option<i64>,
@@ -6787,7 +6763,7 @@ fn txn_insert_column(
 /// Appends a swimlane to a board inside an open write transaction and returns its id. A board's
 /// first lane becomes its main lane.
 fn txn_insert_swimlane(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     name: &str,
     over: OverQuota,
@@ -6818,7 +6794,7 @@ fn txn_insert_swimlane(
 
 /// Moves swimlane `id` to `position` in its board's order inside an open write transaction.
 /// Positions are renumbered densely. Returns false when the swimlane is unknown.
-fn txn_move_swimlane(txn: &WriteTransaction, id: &str, position: i64) -> DbResult<bool> {
+fn txn_move_swimlane(txn: &WriteTxn<'_>, id: &str, position: i64) -> DbResult<bool> {
     let Some(lane) = txn_read_one::<SwimlaneRow>(txn, SWIMLANES, id)? else {
         return Ok(false);
     };
@@ -6838,7 +6814,7 @@ fn txn_move_swimlane(txn: &WriteTransaction, id: &str, position: i64) -> DbResul
 /// Points a board's `blocked_column_id` at `column_id`, or removes the key when `blocked` is false
 /// and it names `column_id`, inside an open write transaction.
 fn txn_set_blocked_column(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     column_id: &str,
     blocked: bool,
@@ -6862,7 +6838,7 @@ fn txn_set_blocked_column(
 /// Merges `updates` into a board's config bag inside an open write
 /// transaction; an unknown board is left alone.
 fn txn_merge_board_config(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board_id: &str,
     updates: serde_json::Map<String, serde_json::Value>,
 ) -> DbResult<()> {
@@ -6898,7 +6874,7 @@ pub(crate) fn first_unarchived_lane_id(lanes: &[SwimlaneRow]) -> Option<String> 
 /// Inserts a bare board row for `owner` inside an open write transaction, joining the set of the
 /// API token `joining_token`, and returns its id.
 fn txn_insert_board(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: &AccountId,
     name: &str,
     joining_token: &str,
@@ -6928,7 +6904,7 @@ fn txn_insert_board(
 }
 
 /// Adds board `board_id` to the set of API token `token_id`, when that token has one.
-fn txn_join_token_set(txn: &WriteTransaction, token_id: &str, board_id: &str) -> DbResult<()> {
+fn txn_join_token_set(txn: &WriteTxn<'_>, token_id: &str, board_id: &str) -> DbResult<()> {
     let Some(mut token) = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, token_id)? else {
         return Ok(());
     };
@@ -6950,7 +6926,7 @@ fn txn_join_token_set(txn: &WriteTransaction, token_id: &str, board_id: &str) ->
 
 /// Removes board `board_id` from the set of every token and device request of `owner`.
 pub(crate) fn txn_prune_token_sets(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     owner: &str,
     board_id: &str,
 ) -> DbResult<()> {
@@ -7358,7 +7334,7 @@ impl Db {
             .set_cache_size(Self::CACHE_BYTES)
             .create(path)
         {
-            Ok(db) => db,
+            Ok(db) => Store::new(db),
             Err(err) if repaired => {
                 return Err(format!(
                     "was not closed cleanly and needs redb's crash repair, which failed: {err}"
@@ -7450,7 +7426,7 @@ impl Db {
         compact(&mut db, path);
 
         let this = Self {
-            db: Arc::new(Store::new(db)),
+            db: Arc::new(db),
             path: Arc::from(Path::new(path)),
             files: AttachmentFiles::open(Path::new(path))?,
             session_seq: Arc::new(AtomicU64::new(session_seed())),
@@ -10275,7 +10251,7 @@ impl Db {
     /// Builds a board named `name` for `owner` from a template's `snapshot` inside an open write
     /// transaction, and returns its id.
     fn build_from_template(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         owner: &AccountId,
         snapshot: &serde_json::Value,
         name: &str,
@@ -10429,7 +10405,7 @@ impl Db {
     /// fall back gracefully. Timer stats are not part of a template, so new tasks start fresh and
     /// those in a done column are complete as of now.
     fn apply_template_tasks(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         board_id: &str,
         snapshot: &serde_json::Value,
         over: OverQuota,
@@ -10815,7 +10791,7 @@ impl Db {
     /// Stores a new task in `txn` as [`Db::insert_task_checked`] does, leaving the commit to the
     /// caller. Nothing is stored when the result is `Err`.
     fn txn_insert_task(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         mut row: TaskRow,
         placement: NewTaskPlacement,
         actor: Actor<'_>,
@@ -11341,7 +11317,7 @@ impl Db {
     /// Moves a task into `column_id` inside the caller's transaction with the history event a
     /// move logs and the target's WIP limit enforced.
     fn move_for_question(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         task_id: &str,
         to: QuestionMove<'_>,
         actor: Actor<'_>,
@@ -11481,7 +11457,7 @@ impl Db {
     /// Links `task_id` to `target_id` inside the caller's write transaction, which the caller
     /// commits when the outcome is [`LinkAddOutcome::Added`] and drops otherwise.
     fn add_link_in(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         task_id: &str,
         kind: LinkKind,
         target_id: &str,
@@ -11761,7 +11737,7 @@ impl Db {
     /// Returns the link `task_id` shows under `link_id`, held by the task itself or by a task that
     /// targets it, as `task_id` sees it.
     fn seen_link_in(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         task_id: &str,
         link_id: &str,
     ) -> DbResult<Option<TaskLink>> {
@@ -11840,7 +11816,7 @@ impl Db {
 
     /// Returns the id of the link `task_id` shows with `target_id` as `kind`, held by either end.
     fn held_link_in(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         task_id: &str,
         kind: LinkKind,
         target_id: &str,
@@ -11872,7 +11848,7 @@ impl Db {
     /// Deletes a link listed on `task_id` inside the caller's write transaction, which the caller
     /// commits when the outcome is [`LinkDeleteOutcome::Deleted`] and drops otherwise.
     fn delete_link_in(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         task_id: &str,
         link_id: &str,
         owner: Option<&str>,
@@ -13549,7 +13525,7 @@ impl Db {
 
     /// Deletes the time entry `entry_id` inside `txn` and writes its `time_deleted` event, and
     /// returns false when the entry does not exist.
-    fn delete_entry_in(txn: &WriteTransaction, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
+    fn delete_entry_in(txn: &WriteTxn<'_>, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
         let Some(entry) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, entry_id)? else {
             return Ok(false);
         };
@@ -13679,7 +13655,7 @@ impl Db {
     /// outcome is [`MoveOutcome::Moved`] or [`MoveOutcome::MovedOver`] and drops otherwise. A
     /// sibling whose position changes in the source or target cell is stamped with `updated_at`.
     fn move_in(
-        txn: &WriteTransaction,
+        txn: &WriteTxn<'_>,
         id: &str,
         column_id: &str,
         swimlane_id: Option<&str>,
@@ -19823,9 +19799,9 @@ mod schema_version_tests {
         // A writable open/close cycle rewrites redb's header on its own, so
         // compare against a control file that goes through the same cycle.
         drop(Database::create(&control).expect("raw open control"));
-        let db = Database::create(&path).expect("raw open");
-        ensure_schema_version(&db, &path, false).expect("equal version");
-        drop(db);
+        let store = Store::new(Database::create(&path).expect("raw open"));
+        ensure_schema_version(&store, &path, false).expect("equal version");
+        drop(store);
         assert_eq!(
             file_hash(&path),
             file_hash(&control),
@@ -20616,7 +20592,7 @@ mod ownership_tests {
     }
 
     /// Writes `row` as raw JSON, the way a version 9 binary stored it.
-    fn put(txn: &WriteTransaction, table: Rows, key: &str, row: serde_json::Value) {
+    fn put(txn: &WriteTxn<'_>, table: Rows, key: &str, row: serde_json::Value) {
         let raw = serde_json::to_vec(&row).expect("json");
         txn.open_table(table)
             .expect("table")
@@ -21997,7 +21973,7 @@ mod token_index_tests {
         let path = dir.path().join("tokens.redb");
         drop(db);
         {
-            let raw_db = Database::create(&path).expect("raw open");
+            let raw_db = Store::new(Database::create(&path).expect("raw open"));
             let txn = raw_db.begin_write().expect("write");
             write_one(&txn, API_TOKENS, &old.id, &old).expect("row");
             txn.open_table(META)
@@ -22076,7 +22052,7 @@ mod token_index_tests {
         let path = dir.path().join("tokens.redb");
         drop(db);
         {
-            let raw_db = Database::create(&path).expect("raw open");
+            let raw_db = Store::new(Database::create(&path).expect("raw open"));
             let txn = raw_db.begin_write().expect("write");
             write_one(&txn, SUSPENDED_TOKENS, &old.id, &old).expect("row");
             mmap_insert(&txn, TOKENS_BY_ACCOUNT, &old.account_id, &old.id).expect("account");
@@ -22802,7 +22778,7 @@ mod role_key_upgrade_tests {
     }
 
     fn rewrite_roles(path: &str, mut edit: impl FnMut(&mut JsonObject)) {
-        let raw = redb::Database::create(path).expect("raw open");
+        let raw = Store::new(redb::Database::create(path).expect("raw open"));
         let txn = raw.begin_write().expect("write txn");
         rewrite_rows(&txn, AGENT_ROLES, |_, role| {
             edit(role);

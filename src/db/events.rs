@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableTable;
 use tokio::sync::watch;
 
 use super::{
-    BOARD_EVENTS, COLUMNS, Db, DbResult, EVENT_WAKEUPS, MAX_HISTORY_TEXT_CHARS, cut_text, read_in,
+    BOARD_EVENTS, COLUMNS, Db, DbResult, EVENT_WAKEUPS, MAX_HISTORY_TEXT_CHARS, WriteTxn, cut_text,
+    read_in,
 };
 use crate::models::{Actor, BoardEventRow, ColumnRow, EventKind, TaskComment, TaskRow};
 
@@ -69,7 +70,7 @@ fn newest_seq(
 
 /// Returns the boards that have events written in the open write transaction, and forgets them, so
 /// that no committed file holds one.
-pub(crate) fn txn_take_wakeups(txn: &WriteTransaction) -> DbResult<Vec<String>> {
+pub(crate) fn txn_take_wakeups(txn: &WriteTxn<'_>) -> DbResult<Vec<String>> {
     let mut table = txn.open_table(EVENT_WAKEUPS)?;
     let boards = table
         .iter()?
@@ -84,7 +85,7 @@ pub(crate) fn txn_take_wakeups(txn: &WriteTransaction) -> DbResult<Vec<String>> 
 /// Writes the events the change of task `before` into `after` makes, inside the open write
 /// transaction that stores `after`. A task with no `before` is new.
 pub(crate) fn txn_record_events(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     before: Option<&TaskRow>,
     after: &TaskRow,
     actor: Actor<'_>,
@@ -121,7 +122,7 @@ pub(crate) fn txn_record_events(
 /// Writes the `task_deleted` event of `task`, which sat on `board`, inside the open write
 /// transaction that bins it.
 pub(crate) fn txn_record_task_deleted(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board: &str,
     task: &TaskRow,
     actor: Actor<'_>,
@@ -134,7 +135,7 @@ pub(crate) fn txn_record_task_deleted(
 /// Appends `events` to `board`, inside an open write transaction, and drops its oldest events
 /// past `keep`.
 fn txn_append_events(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     board: &str,
     events: &[BoardEventRow],
     keep: usize,
@@ -158,7 +159,7 @@ fn txn_append_events(
 }
 
 /// Removes every event of `board`, inside an open write transaction.
-pub(crate) fn txn_remove_events(txn: &WriteTransaction, board: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_events(txn: &WriteTxn<'_>, board: &str) -> DbResult<()> {
     let mut table = txn.open_table(BOARD_EVENTS)?;
     let (first, last) = board_keys(board);
     let keys = table

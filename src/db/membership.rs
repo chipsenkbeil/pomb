@@ -1,5 +1,5 @@
 use chrono::Utc;
-use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata};
 use serde::de::DeserializeOwned;
 
 use super::activity::txn_mark_boards_used;
@@ -12,12 +12,12 @@ use super::{
     BUILT_IN_TEMPLATES, DEVICE_AUTHS, DEVICES_BY_ACCOUNT, DEVICES_BY_USER_CODE, Db, DbResult,
     ENTRIES_BY_ACCOUNT, INSTANCE_SETTINGS_KEY, INVITES, PASSKEYS_BY_USER, RECOVERY_CODES, Rows,
     SETTINGS, STARTER_BOARD_NAME, SUSPENDED_TOKENS, TEMPLATES_BY_OWNER, TIME_ENTRIES,
-    TOKENS_BY_ACCOUNT, USERNAMES, USERS, index_in, mmap_remove, move_row_to, read_one, row_in,
-    rows_in, txn_credential_registered, txn_end_sessions_of, txn_insert_passkey, txn_insert_user,
-    txn_instance_settings, txn_mmap_get, txn_owner_boards, txn_read_one, txn_refuse_stranded,
-    txn_remove_board, txn_remove_entry, txn_remove_memberships_of, txn_remove_passkeys_of,
-    txn_remove_template, txn_remove_tokens_of, txn_store_passkey, txn_template_snapshot,
-    txn_templates_of, txn_unindex_device_expiry, write_one,
+    TOKENS_BY_ACCOUNT, USERNAMES, USERS, WriteTxn, index_in, mmap_remove, move_row_to, read_one,
+    row_in, rows_in, txn_credential_registered, txn_end_sessions_of, txn_insert_passkey,
+    txn_insert_user, txn_instance_settings, txn_mmap_get, txn_owner_boards, txn_read_one,
+    txn_refuse_stranded, txn_remove_board, txn_remove_entry, txn_remove_memberships_of,
+    txn_remove_passkeys_of, txn_remove_template, txn_remove_tokens_of, txn_store_passkey,
+    txn_template_snapshot, txn_templates_of, txn_unindex_device_expiry, write_one,
 };
 use crate::models::{
     AccountId, AccountRole, AccountStatus, Actor, DeviceAuthRow, DeviceAuthStatus, InstanceMode,
@@ -181,7 +181,7 @@ where
 
 /// Deletes every row of `table` that `owned` picks, inside an open write transaction, and returns
 /// how many it deleted. A row that does not parse stays.
-fn remove_rows<T>(txn: &WriteTransaction, table: Rows, owned: impl Fn(&T) -> bool) -> DbResult<u64>
+fn remove_rows<T>(txn: &WriteTxn<'_>, table: Rows, owned: impl Fn(&T) -> bool) -> DbResult<u64>
 where
     T: DeserializeOwned,
 {
@@ -200,7 +200,7 @@ where
 /// everything in them, templates, time entries, tokens, device requests, sessions, passkeys,
 /// recovery code, invites, settings, timer, notifications, activity and handle. Returns the ids of
 /// its attachments, whose files the caller deletes once the transaction commits.
-pub(crate) fn txn_delete_account(txn: &WriteTransaction, user: &UserRow) -> DbResult<Vec<String>> {
+pub(crate) fn txn_delete_account(txn: &WriteTxn<'_>, user: &UserRow) -> DbResult<Vec<String>> {
     let id = user.id.as_str();
     let mut attachment_ids = Vec::new();
     for board in txn_owner_boards(txn, id)? {
@@ -252,7 +252,7 @@ pub(crate) fn txn_delete_account(txn: &WriteTransaction, user: &UserRow) -> DbRe
 }
 
 /// Builds `account`'s first board from the built-in template, inside an open write transaction.
-fn txn_build_starter_board(txn: &WriteTransaction, account: &AccountId) -> DbResult<()> {
+fn txn_build_starter_board(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let starter = txn_templates_of(txn, BUILT_IN_TEMPLATES)?
         .into_iter()
         .find(|template| template.name == Db::BUILTIN_TEMPLATE_NAME)
@@ -273,7 +273,7 @@ fn txn_build_starter_board(txn: &WriteTransaction, account: &AccountId) -> DbRes
 
 /// Marks every device request `account` approved but whose token is not minted yet as denied,
 /// inside an open write transaction, so lifting a suspension never revives it.
-fn txn_deny_approved_devices(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+fn txn_deny_approved_devices(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     let mut tbl = txn.open_table(DEVICE_AUTHS)?;
     for key in txn_mmap_get(txn, DEVICES_BY_ACCOUNT, account)? {
         let Some(mut row) = row_in::<DeviceAuthRow, _>(&tbl, &key)? else {
@@ -288,7 +288,7 @@ fn txn_deny_approved_devices(txn: &WriteTransaction, account: &str) -> DbResult<
 }
 
 /// Returns how many accounts wait for approval, read inside an open write transaction.
-fn txn_pending_count(txn: &WriteTransaction) -> DbResult<u64> {
+fn txn_pending_count(txn: &WriteTxn<'_>) -> DbResult<u64> {
     let users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
     Ok(users
         .iter()
@@ -300,7 +300,7 @@ fn txn_pending_count(txn: &WriteTransaction) -> DbResult<u64> {
 /// approval builds the account's starter board. A suspension ends the account's sessions, denies
 /// its approved device requests and moves its tokens to the suspended ones, which never
 /// authenticate. Lifting it moves those tokens back.
-fn txn_apply_action(txn: &WriteTransaction, user: &UserRow, action: AccountAction) -> DbResult<()> {
+fn txn_apply_action(txn: &WriteTxn<'_>, user: &UserRow, action: AccountAction) -> DbResult<()> {
     let id = user.id.as_str();
     let (_, to) = action.transition();
     write_one(

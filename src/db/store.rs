@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use redb::{
-    Database, ReadTransaction, ReadableDatabase, StorageError, TransactionError, WriteTransaction,
+    CompactionError, Database, Key, MultimapTable, MultimapTableDefinition, MultimapTableHandle,
+    ReadTransaction, ReadableDatabase, StorageError, Table, TableDefinition, TableError,
+    TableHandle, TransactionError, UntypedTableHandle, Value, WriteTransaction,
 };
 use tokio::sync::watch;
 
@@ -91,6 +92,15 @@ impl Store {
         })
     }
 
+    /// Gives the free pages of the database file back to the file system.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be compacted.
+    pub fn compact(&mut self) -> Result<bool, CompactionError> {
+        self.database.compact()
+    }
+
     /// Returns a receiver that sees every commit that wrote events of `board` from now on, and
     /// forgets the feeds nobody waits on.
     #[must_use]
@@ -127,9 +137,65 @@ impl fmt::Debug for WriteTxn<'_> {
 }
 
 impl WriteTxn<'_> {
+    /// Opens a table of the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the table cannot be opened.
+    pub fn open_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        definition: TableDefinition<'_, K, V>,
+    ) -> Result<Table<'_, K, V>, TableError> {
+        self.txn.open_table(definition)
+    }
+
+    /// Opens a multimap table of the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the table cannot be opened.
+    pub fn open_multimap_table<K: Key + 'static, V: Key + 'static>(
+        &self,
+        definition: MultimapTableDefinition<'_, K, V>,
+    ) -> Result<MultimapTable<'_, K, V>, TableError> {
+        self.txn.open_multimap_table(definition)
+    }
+
+    /// Deletes a table and returns whether it existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the table cannot be deleted.
+    pub fn delete_table(&self, table: impl TableHandle) -> Result<bool, TableError> {
+        self.txn.delete_table(table)
+    }
+
+    /// Deletes a multimap table and returns whether it existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the table cannot be deleted.
+    pub fn delete_multimap_table(
+        &self,
+        table: impl MultimapTableHandle,
+    ) -> Result<bool, TableError> {
+        self.txn.delete_multimap_table(table)
+    }
+
+    /// Lists the tables of the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the table list cannot be read.
+    pub fn list_tables(
+        &self,
+    ) -> Result<impl Iterator<Item = UntypedTableHandle> + '_, StorageError> {
+        self.txn.list_tables()
+    }
+
     /// Commits the transaction, then wakes the waiters on the events it wrote.
     pub fn commit(self) -> DbResult<()> {
-        let boards = txn_take_wakeups(&self.txn)?;
+        let boards = txn_take_wakeups(&self)?;
         self.txn.commit()?;
         if !boards.is_empty() {
             self.store.wake(&boards);
@@ -143,17 +209,32 @@ impl WriteTxn<'_> {
     }
 }
 
-impl Deref for WriteTxn<'_> {
-    type Target = WriteTransaction;
-
-    fn deref(&self) -> &WriteTransaction {
-        &self.txn
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_txn_should_open_a_table_and_read_back_its_committed_row() {
+        const ROWS: TableDefinition<'_, &str, &str> = TableDefinition::new("rows");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::new(Database::create(dir.path().join("pomb.redb")).expect("create"));
+
+        // Write a row through the wrapper
+        let txn = store.begin_write().expect("begin write");
+        txn.open_table(ROWS)
+            .expect("open table")
+            .insert("key", "value")
+            .expect("insert");
+
+        // Commit it
+        txn.commit().expect("commit");
+
+        // Read the row back through a read transaction
+        let read = store.begin_read().expect("begin read");
+        let table = read.open_table(ROWS).expect("open table");
+        let row = table.get("key").expect("get").expect("row");
+        assert_eq!(row.value(), "value");
+    }
 
     #[test]
     fn close_watch_should_report_closed_after_the_file_is_released() {

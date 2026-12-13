@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::mem;
 use std::sync::{Mutex, MutexGuard};
 
-use redb::{ReadableTable, TableDefinition, WriteTransaction};
+use redb::{ReadableTable, TableDefinition};
 
 use super::{
-    ACTIVITY, BOARD_ACTIVITY, BOARDS, BOARDS_BY_OWNER, Db, DbResult, Rows, USERS, txn_mmap_get,
+    ACTIVITY, BOARD_ACTIVITY, BOARDS, BOARDS_BY_OWNER, Db, DbResult, Rows, USERS, WriteTxn,
+    txn_mmap_get,
 };
 use crate::models::AccountId;
 
@@ -166,11 +167,7 @@ impl Db {
 
     /// Returns when board `board` was last used, read inside an open write transaction: the later
     /// of its stored time and a touch recorded since.
-    pub(crate) fn last_used_in(
-        &self,
-        txn: &WriteTransaction,
-        board: &str,
-    ) -> DbResult<Option<i64>> {
+    pub(crate) fn last_used_in(&self, txn: &WriteTxn<'_>, board: &str) -> DbResult<Option<i64>> {
         let stored = txn
             .open_table(BOARD_ACTIVITY)?
             .get(board)?
@@ -180,11 +177,7 @@ impl Db {
 
     /// Returns when `account` was last seen, read inside an open write transaction: the later of
     /// its stored time and a touch recorded since.
-    pub(crate) fn last_seen_in(
-        &self,
-        txn: &WriteTransaction,
-        account: &str,
-    ) -> DbResult<Option<i64>> {
+    pub(crate) fn last_seen_in(&self, txn: &WriteTxn<'_>, account: &str) -> DbResult<Option<i64>> {
         let stored = txn.open_table(ACTIVITY)?.get(account)?.map(|at| at.value());
         Ok(stored.max(self.activity().seen.get(account).copied()))
     }
@@ -202,7 +195,7 @@ fn lock(activity: &Mutex<Activity>) -> MutexGuard<'_, Activity> {
 
 /// Records every board of `owner` as used at `now`, inside an open write transaction, never moving
 /// a stored time backwards.
-pub(crate) fn txn_mark_boards_used(txn: &WriteTransaction, owner: &str, now: i64) -> DbResult<()> {
+pub(crate) fn txn_mark_boards_used(txn: &WriteTxn<'_>, owner: &str, now: i64) -> DbResult<()> {
     let mut stored = txn.open_table(BOARD_ACTIVITY)?;
     for board in txn_mmap_get(txn, BOARDS_BY_OWNER, owner)? {
         let at = stored.get(board.as_str())?.map(|at| at.value());
@@ -222,7 +215,7 @@ fn merge_touches(stored: &mut HashMap<String, i64>, activity: &Activity) {
 /// Writes `touches` into `store` for every key that still has a row in `rows`, inside an open
 /// write transaction, keeping a later stored time, and returns the keys that no longer have one.
 fn write_touches(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     touches: &HashMap<String, i64>,
     rows: Rows,
     store: TableDefinition<'_, &str, i64>,

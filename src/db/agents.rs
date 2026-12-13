@@ -3,13 +3,12 @@ use std::error::Error;
 use std::fmt;
 
 use chrono::Utc;
-use redb::WriteTransaction;
 use uuid::Uuid;
 
 use super::{
     AGENT_ROLE_GRANTS, AGENT_ROLES, AGENT_ROLES_BY_ACCOUNT, BOARDS, Bound, Db, DbResult,
     GRANTS_BY_BOARD, GRANTS_BY_ROLE, MAX_AGENT_ROLES_PER_ACCOUNT, OwnedBoard, QuotaExceeded,
-    RoleTokenRefusal, mmap_get, mmap_insert, mmap_remove, read_one, txn_account_tokens,
+    RoleTokenRefusal, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one, txn_account_tokens,
     txn_check_child_token, txn_create_token, txn_mmap_get, txn_read_one, txn_remove_token_from,
     txn_role_token_ids, write_one,
 };
@@ -45,7 +44,7 @@ fn grant_key(role_id: &str, board_id: &str) -> String {
 /// Refuses with [`AgentRoleNameTaken`] when a role of `account` other than `except` holds `name`,
 /// read inside an open write transaction.
 fn txn_refuse_taken_name(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     name: &str,
     except: Option<&str>,
@@ -65,7 +64,7 @@ fn txn_refuse_taken_name(
 
 /// Stores the grant of `role_id` on `board_id` for `account` unless it exists, inside an open write
 /// transaction.
-fn txn_grant(txn: &WriteTransaction, account: &str, role_id: &str, board_id: &str) -> DbResult<()> {
+fn txn_grant(txn: &WriteTxn<'_>, account: &str, role_id: &str, board_id: &str) -> DbResult<()> {
     let key = grant_key(role_id, board_id);
     if txn_read_one::<AgentRoleGrantRow>(txn, AGENT_ROLE_GRANTS, &key)?.is_none() {
         let grant = AgentRoleGrantRow {
@@ -82,7 +81,7 @@ fn txn_grant(txn: &WriteTransaction, account: &str, role_id: &str, board_id: &st
 
 /// Removes the grant of `role_id` on `board_id` and its index entries, inside an open write
 /// transaction, and returns whether it existed.
-fn txn_remove_grant(txn: &WriteTransaction, role_id: &str, board_id: &str) -> DbResult<bool> {
+fn txn_remove_grant(txn: &WriteTxn<'_>, role_id: &str, board_id: &str) -> DbResult<bool> {
     let removed = txn
         .open_table(AGENT_ROLE_GRANTS)?
         .remove(grant_key(role_id, board_id).as_str())?
@@ -96,7 +95,7 @@ fn txn_remove_grant(txn: &WriteTransaction, role_id: &str, board_id: &str) -> Db
 /// issued as it when `board_id` is [`None`], with the tokens they issued, found through the role
 /// and board index, inside an open write transaction. Returns how many live tokens it deleted.
 fn txn_revoke_role_tokens(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     role_id: &str,
     board_id: Option<&str>,
@@ -114,7 +113,7 @@ fn txn_revoke_role_tokens(
 }
 
 /// Removes every agent role's grant on board `board_id`, inside an open write transaction.
-pub(crate) fn txn_remove_grants_of_board(txn: &WriteTransaction, board_id: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_grants_of_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
     for role_id in txn_mmap_get(txn, GRANTS_BY_BOARD, board_id)? {
         txn_remove_grant(txn, &role_id, board_id)?;
     }
@@ -123,7 +122,7 @@ pub(crate) fn txn_remove_grants_of_board(txn: &WriteTransaction, board_id: &str)
 
 /// Creates every role of [`STANDARD_ROLES`] for `account` when it holds no role, with no board
 /// granted, inside an open write transaction.
-pub(crate) fn txn_seed_standard_roles(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+pub(crate) fn txn_seed_standard_roles(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     if !txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)?.is_empty() {
         return Ok(());
     }
@@ -142,7 +141,7 @@ pub(crate) fn txn_seed_standard_roles(txn: &WriteTransaction, account: &str) -> 
 }
 
 /// Removes every agent role of `account` with its grants, inside an open write transaction.
-pub(crate) fn txn_remove_agent_roles_of(txn: &WriteTransaction, account: &str) -> DbResult<()> {
+pub(crate) fn txn_remove_agent_roles_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
     for role_id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)? {
         for board_id in txn_mmap_get(txn, GRANTS_BY_ROLE, &role_id)? {
             txn_remove_grant(txn, &role_id, &board_id)?;
@@ -161,11 +160,7 @@ fn owned_role(account: &str, role: Option<AgentRoleRow>) -> Option<AgentRoleRow>
 }
 
 /// Returns agent role `id` when `account` holds it, read inside an open write transaction.
-fn txn_owned_role(
-    txn: &WriteTransaction,
-    account: &str,
-    id: &str,
-) -> DbResult<Option<AgentRoleRow>> {
+fn txn_owned_role(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<Option<AgentRoleRow>> {
     Ok(owned_role(
         account,
         txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, id)?,
@@ -207,13 +202,13 @@ fn new_agent_role(
 }
 
 /// Stores `role` and indexes it under its account, inside an open write transaction.
-fn txn_insert_role(txn: &WriteTransaction, role: &AgentRoleRow) -> DbResult<()> {
+fn txn_insert_role(txn: &WriteTxn<'_>, role: &AgentRoleRow) -> DbResult<()> {
     write_one(txn, AGENT_ROLES, &role.id, role)?;
     mmap_insert(txn, AGENT_ROLES_BY_ACCOUNT, &role.account_id, &role.id)
 }
 
 /// Returns the agent roles `account` holds, read inside an open write transaction.
-fn txn_held_roles(txn: &WriteTransaction, account: &str) -> DbResult<Vec<AgentRoleRow>> {
+fn txn_held_roles(txn: &WriteTxn<'_>, account: &str) -> DbResult<Vec<AgentRoleRow>> {
     let mut held = Vec::new();
     for id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)? {
         held.extend(txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, &id)?);
@@ -227,7 +222,7 @@ fn txn_held_roles(txn: &WriteTransaction, account: &str) -> DbResult<Vec<AgentRo
 /// [`AgentRoleNameTaken`] when that name is taken, inside an open write transaction, and writes
 /// nothing.
 fn txn_missing_standard_roles(
-    txn: &WriteTransaction,
+    txn: &WriteTxn<'_>,
     account: &str,
     held: &[AgentRoleRow],
 ) -> DbResult<Vec<(&'static StandardRole, String)>> {
