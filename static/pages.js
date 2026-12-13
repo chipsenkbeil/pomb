@@ -392,7 +392,6 @@
     var copyBoard = document.getElementById('nb-copy-board');
     var copyName = document.getElementById('nb-copy-name');
     var copyTasks = document.getElementById('nb-copy-tasks');
-    var copyClear = document.getElementById('nb-copy-clear');
     function copyNameFor() {
       var option = copyBoard.options[copyBoard.selectedIndex];
       return option ? option.textContent + ' copy' : '';
@@ -408,10 +407,6 @@
         });
       });
       copyBoard.addEventListener('change', function () { copyName.value = copyNameFor(); });
-      copyTasks.addEventListener('change', function () {
-        copyClear.disabled = !copyTasks.checked;
-        if (!copyTasks.checked) copyClear.checked = false;
-      });
     }
     var selected = document.getElementById('nb-selected');
     function showSelected() {
@@ -487,7 +482,6 @@
           name: name,
           copy_board_id: copyBoard.value,
           copy_tasks: copyTasks.checked,
-          clear_members: copyClear.checked,
         };
       }
       window.WipGuard.run((force) => fetch('/api/boards', {
@@ -3556,7 +3550,6 @@
     let deleteId = null;
     const settingsOverlay = document.getElementById('ib-settings-overlay');
     const settingsColor = document.getElementById('ib-settings-color');
-    const settingsMember = document.getElementById('ib-settings-member');
     const settingsLabels = document.getElementById('ib-settings-labels');
     const settingsSubtasks = document.getElementById('ib-settings-subtasks');
     const settingsSender = document.getElementById('ib-settings-sender');
@@ -3613,8 +3606,6 @@
         document.getElementById('ib-settings-name').textContent = row.dataset.name;
         settingsColor.value = row.dataset.colorId;
         if (settingsColor.selectedIndex < 0) settingsColor.value = '';
-        settingsMember.value = row.dataset.memberId;
-        if (settingsMember.selectedIndex < 0) settingsMember.value = '';
         const labels = JSON.parse(row.dataset.labels);
         settingsLabels.querySelectorAll('option[data-stored]').forEach((option) => option.remove());
         labels.filter((label) => ![...settingsLabels.options].some((option) => option.value === label)).forEach((label) => {
@@ -3638,7 +3629,6 @@
       errorBox.hidden = true;
       webhookRequest('PATCH', `/api/inbound-addresses/${encodeURIComponent(settingsId)}`, {
         color_id: settingsColor.value || null,
-        member_id: settingsMember.value || null,
         labels: [...settingsLabels.selectedOptions].map((option) => option.value),
         subtasks: settingsLines(settingsSubtasks),
         add_sender: settingsSender.checked,

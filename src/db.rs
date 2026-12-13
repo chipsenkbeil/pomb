@@ -301,10 +301,8 @@ pub enum TemplateDeleteOutcome {
 pub enum CopyTasks {
     /// No tasks: the copy starts empty.
     None,
-    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with their members.
+    /// The first [`BOARD_COPY_TASK_CAP`] tasks.
     Keep,
-    /// The first [`BOARD_COPY_TASK_CAP`] tasks, with no members.
-    ClearMembers,
 }
 
 /// Most tasks a board copy takes from its source.
@@ -1324,7 +1322,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 134;
+pub const SCHEMA_VERSION: u64 = 135;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1465,6 +1463,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "37140c9c521b8b10bc28a9d30fb2c21c3c3d26d7a68d38afbc44968b21b37a8d",
     "577b8a7a58d570f25aabec2a1365bac8e56f8dfdf2ac44d3d223334457a105cf",
     "3fcc2be4a3090d3f615a4b943a59e0b098a373124136247dbad4a3d869e68563",
+    "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1719,6 +1718,9 @@ fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 131) {
         close_finished_epics_in_done(txn)?;
         txn_recount_usage(txn)?;
+    }
+    if from.is_none_or(|version| version < 135) {
+        watch_tasks_of_old_board_owner_members(txn)?;
     }
     Ok(())
 }
@@ -2379,6 +2381,73 @@ fn assign_task_owners(txn: &WriteTxn<'_>) -> DbResult<()> {
             .and_then(serde_json::Value::as_object_mut)
             .is_some_and(|task| set_owner_of(task, now))
     })
+}
+
+/// Watches each stored task, binned ones included, whose old member list held the account that
+/// owns its board, so the notifications that membership gave carry on once `member_ids` is gone.
+fn watch_tasks_of_old_board_owner_members(txn: &WriteTxn<'_>) -> DbResult<()> {
+    // Collect the owning account of each board
+    let mut board_owners = HashMap::new();
+    rewrite_rows(txn, BOARDS, |id, board| {
+        if let Some(owner) = board
+            .get(OWNER_ID_FIELD)
+            .and_then(serde_json::Value::as_str)
+        {
+            board_owners.insert(id.to_string(), owner.to_string());
+        }
+        false
+    })?;
+
+    // Collect the owning account of each column's board
+    let mut column_owners = HashMap::new();
+    rewrite_rows(txn, COLUMNS, |id, column| {
+        let owner = column
+            .get("board_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|board| board_owners.get(board));
+        if let Some(owner) = owner {
+            column_owners.insert(id.to_string(), owner.clone());
+        }
+        false
+    })?;
+
+    // Watch each task, live and binned, whose old members held its board's owner
+    rewrite_rows(txn, TASKS, |_, task| {
+        let owner = task
+            .get("column_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|column| column_owners.get(column));
+        owner.is_some_and(|owner| watch_if_member(task, owner))
+    })?;
+    rewrite_rows(txn, BIN, |_, bin| {
+        let Some(owner) = bin
+            .get("board_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|board| board_owners.get(board))
+            .cloned()
+        else {
+            return false;
+        };
+        bin.get_mut("task")
+            .and_then(serde_json::Value::as_object_mut)
+            .is_some_and(|task| watch_if_member(task, &owner))
+    })
+}
+
+/// Sets `watched` on a stored task whose member list holds `account`, and returns whether it
+/// changed the row.
+fn watch_if_member(task: &mut JsonObject, account: &str) -> bool {
+    let watched = task.get("watched").and_then(serde_json::Value::as_bool);
+    let members: Vec<String> = task
+        .get("member_ids")
+        .cloned()
+        .and_then(|members| serde_json::from_value(members).ok())
+        .unwrap_or_default();
+    if watched == Some(true) || !members.iter().any(|member| member == account) {
+        return false;
+    }
+    task.insert("watched".to_string(), serde_json::Value::from(true));
+    true
 }
 
 /// Sets `owner` on a stored task from its claim, responsible actor and members, and returns
@@ -10177,7 +10246,6 @@ impl Db {
         let snapshot = self.write_template_snapshot(
             board_id,
             &self.board_task_ids(board_id)?,
-            CopyTasks::ClearMembers,
             (Bound::TemplateRowBytes, MAX_TEMPLATE_ROW_BYTES),
         )?;
         let mut row = BoardTemplateRow {
@@ -10201,14 +10269,12 @@ impl Db {
     }
 
     /// Returns the template snapshot of board `board_id` with the tasks `task_ids` names, in that
-    /// order, skipping any that are gone, with their members when `tasks`
-    /// is [`CopyTasks::Keep`]. The snapshot is written one task at a time and refused with
-    /// [`QuotaExceeded`] once it passes the `limit` bytes of its bound.
+    /// order, skipping any that are gone. The snapshot is written one task at a time and refused
+    /// with [`QuotaExceeded`] once it passes the `limit` bytes of its bound.
     fn write_template_snapshot(
         &self,
         board_id: &str,
         task_ids: &[String],
-        tasks: CopyTasks,
         limit: (Bound, usize),
     ) -> DbResult<Vec<u8>> {
         let (bound, max) = limit;
@@ -10309,12 +10375,7 @@ impl Db {
             let Some(task) = self.task(task_id)? else {
                 continue;
             };
-            let mut subtasks = task.subtasks.clone();
-            if tasks != CopyTasks::Keep {
-                for subtask in &mut subtasks {
-                    subtask.member_ids.clear();
-                }
-            }
+            let subtasks = &task.subtasks;
 
             // The start column is written by name and position, like the due target column
             let repeat_start = task
@@ -10329,7 +10390,7 @@ impl Db {
                     start_column_id: None,
                     ..repeat
                 });
-            let mut entry = serde_json::json!({
+            let entry = serde_json::json!({
                 "name": task.name,
                 "description": task.description,
                 "size": task.size,
@@ -10365,9 +10426,6 @@ impl Db {
                 "kind": task.kind,
                 "closed": task.closed,
             });
-            if tasks == CopyTasks::Keep {
-                entry["member_ids"] = serde_json::json!(task.member_ids);
-            }
             if wrote_task {
                 snapshot.push(b',');
             }
@@ -10401,14 +10459,13 @@ impl Db {
         }
         let mut task_ids = match tasks {
             CopyTasks::None => Vec::new(),
-            CopyTasks::Keep | CopyTasks::ClearMembers => self.board_task_ids(source_id)?,
+            CopyTasks::Keep => self.board_task_ids(source_id)?,
         };
         let left_out = task_ids.len().saturating_sub(BOARD_COPY_TASK_CAP);
         task_ids.truncate(BOARD_COPY_TASK_CAP);
         let snapshot = self.write_template_snapshot(
             source_id,
             &task_ids,
-            tasks,
             (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
         )?;
         let snapshot: serde_json::Value = serde_json::from_slice(&snapshot)?;
@@ -10771,10 +10828,6 @@ impl Db {
                     .get("subtasks")
                     .and_then(|value| serde_json::from_value::<Vec<Subtask>>(value.clone()).ok())
                     .unwrap_or_default(),
-                member_ids: task
-                    .get("member_ids")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_default(),
                 grouping_date: None,
                 timeline_start: None,
                 timeline_end: None,
@@ -10941,7 +10994,6 @@ impl Db {
             interruptions: 0,
             color_id: color_id.map(str::to_string),
             subtasks: Vec::new(),
-            member_ids: Vec::new(),
             grouping_date: None,
             timeline_start: None,
             timeline_end: None,
@@ -11171,7 +11223,6 @@ impl Db {
             name: name.to_string(),
             done: false,
             due_at: None,
-            member_ids: Vec::new(),
         };
         let added = sub.clone();
         let found = mutate_task(&self.db, task_id, |task| {
@@ -11236,14 +11287,6 @@ impl Db {
                 }
             }
             task.subtasks = ordered;
-        })
-    }
-
-    /// Replaces a task's assigned member user ids.
-    pub fn set_task_members(&self, task_id: &str, member_ids: &[String]) -> DbResult<bool> {
-        let ids: Vec<String> = member_ids.to_vec();
-        mutate_task(&self.db, task_id, |task| {
-            task.member_ids = ids.clone();
         })
     }
 
@@ -14808,7 +14851,6 @@ mod template_repeat_tests {
             .write_template_snapshot(
                 &board,
                 &["gone".to_string(), kept],
-                CopyTasks::ClearMembers,
                 (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
             )
             .expect("snapshot");
@@ -14832,12 +14874,7 @@ mod template_repeat_tests {
             .create_task(&column, None, "Kept", 1, None)
             .expect("task");
         let refused = db
-            .write_template_snapshot(
-                &board,
-                &[task],
-                CopyTasks::ClearMembers,
-                (Bound::BoardCopyBytes, TINY_LIMIT_BYTES),
-            )
+            .write_template_snapshot(&board, &[task], (Bound::BoardCopyBytes, TINY_LIMIT_BYTES))
             .expect_err("past the bound");
         let refusal = refused
             .downcast_ref::<QuotaExceeded>()
@@ -14911,7 +14948,6 @@ mod template_repeat_tests {
             .write_template_snapshot(
                 &board,
                 &[epic],
-                CopyTasks::ClearMembers,
                 (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
             )
             .expect("snapshot");
@@ -22948,12 +22984,13 @@ mod owner_migration_tests {
             ];
             let mut stored_claims = HashMap::new();
             let mut stored_responsibles = HashMap::new();
+            let mut stored_members = HashMap::new();
             for (id, (claim, responsible, member_ids)) in ids.iter().zip(rows) {
                 mutate_task(&db.db, id, |row| {
-                    row.member_ids = member_ids.clone();
                     row.owner = None;
                 })
                 .expect("mutate");
+                stored_members.insert(id.clone(), member_ids);
                 if let Some(claim) = claim {
                     stored_claims.insert(id.clone(), claim);
                 }
@@ -22979,9 +23016,13 @@ mod owner_migration_tests {
                     let stored = serde_json::to_value(responsible).expect("responsible json");
                     task.insert("responsible".to_string(), stored);
                 }
-                claim.is_some() || responsible.is_some()
+                let Some(members) = stored_members.get(id) else {
+                    return false;
+                };
+                task.insert("member_ids".to_string(), serde_json::json!(members));
+                true
             })
-            .expect("store claims and responsibles");
+            .expect("store claims, responsibles and members");
             txn.open_table(META)
                 .expect("meta table")
                 .insert(SCHEMA_VERSION_KEY, 73)
@@ -23026,6 +23067,86 @@ mod owner_migration_tests {
         );
         assert_eq!(owners[3], unleased(human("m1")));
         assert_eq!(owners[4], None);
+    }
+
+    #[test]
+    fn upgrade_should_watch_tasks_whose_old_members_held_the_board_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let path = path.to_str().expect("utf8 path");
+
+        // Store the old member lists on a file stamped before the step
+        let (board, ids) = {
+            let db = Db::connect(path).expect("connect");
+            let owner = db.create_user("owner").expect("owner");
+            let board = db.create_board(&owner, "Plans").expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            let mut ids = Vec::new();
+            for name in [
+                "owned",
+                "other",
+                "none",
+                "binned owned",
+                "binned other",
+                "binned none",
+            ] {
+                ids.push(db.create_task(&column, None, name, 1, None).expect("task"));
+            }
+            for id in &ids[3..] {
+                assert!(db.delete_task(id, Actor::SYSTEM).expect("bin"));
+            }
+            let held = [members(&[owner.as_str(), "z"]), members(&["z"]), Vec::new()];
+            let stored: HashMap<String, Vec<String>> = ids
+                .iter()
+                .cloned()
+                .zip(held.iter().cycle().cloned())
+                .collect();
+            let store = |task: &mut JsonObject| {
+                let id = task.get("id").and_then(serde_json::Value::as_str);
+                let Some(members) = id.and_then(|id| stored.get(id)) else {
+                    return false;
+                };
+                let members = serde_json::json!(members);
+                task.insert("member_ids".to_string(), members);
+                task.insert("watched".to_string(), serde_json::Value::from(false));
+                true
+            };
+            let txn = db.db.begin_write().expect("write txn");
+            rewrite_rows(&txn, TASKS, |_, task| store(task)).expect("store live members");
+            rewrite_rows(&txn, BIN, |_, bin| {
+                bin.get_mut("task")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .is_some_and(store)
+            })
+            .expect("store binned members");
+            txn.open_table(META)
+                .expect("meta table")
+                .insert(SCHEMA_VERSION_KEY, 134)
+                .expect("stamp");
+            txn.commit().expect("commit");
+            (board, ids)
+        };
+
+        // Upgrade by reconnecting
+        let db = Db::connect(path).expect("reconnect");
+
+        // Check that the owner's tasks are watched, in the board and in the bin
+        let live: Vec<bool> = ids[..3]
+            .iter()
+            .map(|id| db.task(id).expect("read").expect("task").watched)
+            .collect();
+        assert_eq!(live, [true, false, false]);
+        let binned = db.binned_tasks(&board).expect("bin");
+        let watched_in_bin = |id: &String| {
+            binned
+                .iter()
+                .find(|row| row.task.id == *id)
+                .expect("binned row")
+                .task
+                .watched
+        };
+        let in_bin: Vec<bool> = ids[3..].iter().map(watched_in_bin).collect();
+        assert_eq!(in_bin, [true, false, false]);
     }
 }
 

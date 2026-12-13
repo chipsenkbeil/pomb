@@ -194,13 +194,13 @@ fn task_count_should_group_by_swimlane_with_empty_lanes_as_zero_rows() {
         "colors": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "swimlane_id": "old", "color_id": null,
-             "labels": [], "member_ids": [], "estimate_hours": null,
+             "labels": [], "estimate_hours": null,
              "completed_at": null},
             {"id": "b", "column_id": "done", "swimlane_id": "main", "color_id": null,
-             "labels": [], "member_ids": [], "estimate_hours": null,
+             "labels": [], "estimate_hours": null,
              "completed_at": null},
             {"id": "c", "column_id": "todo", "swimlane_id": null, "color_id": null,
-             "labels": [], "member_ids": [], "estimate_hours": null,
+             "labels": [], "estimate_hours": null,
              "completed_at": null},
         ],
     }));
@@ -288,7 +288,7 @@ fn report_build_should_keep_an_inherited_property_name_as_a_label() {
         "colors": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "color_id": null, "labels": ["constructor"],
-             "member_ids": [], "estimate_hours": null,
+             "estimate_hours": null,
              "completed_at": null},
         ],
     }));
@@ -306,18 +306,18 @@ fn report_build_should_keep_an_inherited_property_name_as_a_label() {
 }
 
 #[test]
-fn task_count_and_time_estimate_should_keep_the_tasks_of_one_member() {
-    // Put one task on each member and one on none
+fn task_count_and_time_estimate_should_ignore_a_user_filter() {
+    // Put three tasks on the board
     let rows = rows_of(&json!({
         "columns": [{"id": "todo", "name": "To do"}],
         "colors": [],
         "tasks": [
             {"id": "a", "column_id": "todo", "color_id": null, "labels": [],
-             "member_ids": ["u1"], "estimate_hours": 2.0, "completed_at": null},
+             "estimate_hours": 2.0, "completed_at": null},
             {"id": "b", "column_id": "todo", "color_id": null, "labels": ["x"],
-             "member_ids": ["u2"], "estimate_hours": 3.0, "completed_at": null},
+             "estimate_hours": 3.0, "completed_at": null},
             {"id": "c", "column_id": "todo", "color_id": null, "labels": ["x"],
-             "member_ids": [], "estimate_hours": 4.0, "completed_at": null},
+             "estimate_hours": 4.0, "completed_at": null},
         ],
     }));
 
@@ -334,16 +334,15 @@ fn task_count_and_time_estimate_should_keep_the_tasks_of_one_member() {
     let counted = |filter: Value| seen(ReportName::TaskCount, filter);
     let hours = |filter: Value| seen(ReportName::TimeEstimate, filter);
 
-    // Keep only the tasks of the chosen member
+    // Leave every task in whatever user the query names, and keep the label filter
     assert_eq!(counted(json!({})), (json!([3.0]), json!(3)));
-    assert_eq!(counted(json!({"user": "u2"})), (json!([1.0]), json!(1)));
-    assert_eq!(counted(json!({"user": "none"})), (json!([1.0]), json!(1)));
+    assert_eq!(counted(json!({"user": "u2"})), (json!([3.0]), json!(3)));
+    assert_eq!(counted(json!({"user": "none"})), (json!([3.0]), json!(3)));
     assert_eq!(
         counted(json!({"user": "u1", "label": "x"})),
-        (json!([0.0]), json!(0))
+        (json!([2.0]), json!(2))
     );
-    assert_eq!(hours(json!({"user": "u1"})), (json!([2.0]), json!(1)));
-    assert_eq!(hours(json!({"user": "none"})), (json!([4.0]), json!(1)));
+    assert_eq!(hours(json!({"user": "u1"})), (json!([9.0]), json!(3)));
 }
 
 #[test]
@@ -991,11 +990,11 @@ fn cycle_lead_report_should_keep_only_the_tasks_that_end_inside_the_period() {
 
 #[test]
 fn cycle_lead_report_should_narrow_by_period_and_filters() {
-    // Finish three tasks in two weeks, each with its own member, color and label
-    let task = |id: &str, created: &str, done: &str, member: &str, color: &str, label: &str| {
+    // Finish three tasks in two weeks, each with its own color and label
+    let task = |id: &str, created: &str, done: &str, color: &str, label: &str| {
         history_task(&json!({
             "id": id, "column_id": "done", "created_at": created, "completed_at": done,
-            "member_ids": [member], "color_id": color, "labels": [label], "history": [],
+            "color_id": color, "labels": [label], "history": [],
         }))
     };
     let mut rows = flow_rows();
@@ -1004,7 +1003,6 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
             "p",
             "2026-10-01T12:00:00Z",
             "2026-10-09T12:00:00Z",
-            "u1",
             "red",
             "x",
         ),
@@ -1012,7 +1010,6 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
             "q",
             "2026-10-06T12:00:00Z",
             "2026-10-10T12:00:00Z",
-            "u2",
             "blue",
             "x",
         ),
@@ -1020,7 +1017,6 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
             "r",
             "2026-08-30T12:00:00Z",
             "2026-09-01T12:00:00Z",
-            "u1",
             "blue",
             "y",
         ),
@@ -1051,18 +1047,18 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
     assert_eq!(built["completed"], 3);
 
     // Narrow by each filter, and let the weekly average follow
-    let built = cycle_report(&rows, json!({"user": "u1"}));
-    assert_eq!(ids(&built), ["p", "r"]);
+    let built = cycle_report(&rows, json!({"color": "blue"}));
+    assert_eq!(ids(&built), ["q", "r"]);
     let static_p50 = |params: Value| built_p50(&cycle_report(&rows, params));
     assert_eq!(static_p50(json!({"lines": "static"})), json!(4.0));
     assert_eq!(
-        static_p50(json!({"lines": "static", "user": "u1"})),
+        static_p50(json!({"lines": "static", "color": "blue"})),
         json!(2.0)
     );
-    assert_eq!(cycle_week(&built, "2026-10-05")["span"], json!(8.0));
+    assert_eq!(cycle_week(&built, "2026-10-05")["span"], json!(4.0));
     assert_eq!(built["completed"], 2);
-    let built = cycle_report(&rows, json!({"color": "blue"}));
-    assert_eq!(ids(&built), ["q", "r"]);
+    let built = cycle_report(&rows, json!({"user": "u1"}));
+    assert_eq!(ids(&built), ["p", "q", "r"]);
     let built = cycle_report(&rows, json!({"label": "x"}));
     assert_eq!(ids(&built), ["p", "q"]);
     let built = cycle_report(
@@ -1070,7 +1066,7 @@ fn cycle_lead_report_should_narrow_by_period_and_filters() {
         json!({"labels": "[\"x\",\"y\"]", "label_mode": "or"}),
     );
     assert_eq!(ids(&built), ["p", "q", "r"]);
-    let built = cycle_report(&rows, json!({"user": "u2", "color": "red"}));
+    let built = cycle_report(&rows, json!({"label": "y", "color": "red"}));
     assert!(ids(&built).is_empty());
     assert_eq!(counted(&built), 0);
 
@@ -1475,7 +1471,7 @@ fn time_query(opts: &Value, now: i64) -> TimeQuery {
     if let Some(days) = opts["periodDays"].as_u64() {
         params["period"] = json!(days.to_string());
     }
-    for key in ["user", "color", "label"] {
+    for key in ["color", "label"] {
         params[key] = opts[key].clone();
     }
     let now = DateTime::from_timestamp_millis(now).expect("now");
@@ -1512,7 +1508,7 @@ fn time_in_column_report_should_match_the_js_golden() {
         };
         assert_eq!(wire, case.expected, "{} {}", case.now, case.opts);
     }
-    assert_eq!(golden.boards.len(), 13);
+    assert_eq!(golden.boards.len(), 11);
 }
 
 #[test]
@@ -1798,8 +1794,8 @@ fn cumulative_flow_report_should_match_the_js_golden() {
     }
 
     // Keep the golden whole
-    assert_eq!(cases.len(), 29);
-    assert!(answered > 20);
+    assert_eq!(cases.len(), 26);
+    assert_eq!(answered, 20);
 }
 
 #[test]
@@ -2052,7 +2048,7 @@ fn burndown_report_should_match_the_js_golden() {
     }
 
     // Keep the golden whole
-    assert_eq!(cases.len(), 39);
+    assert_eq!(cases.len(), 36);
     assert!(answered > 30);
 }
 
@@ -2144,7 +2140,7 @@ fn monte_carlo_basis_should_match_the_js_golden() {
     }
 
     // Keep the golden whole
-    assert_eq!(golden.cases.len(), 48);
+    assert_eq!(golden.cases.len(), 42);
     assert_eq!(golden.picks.len(), 6);
     assert!(answered > 35);
 }
@@ -2347,7 +2343,7 @@ fn monte_carlo_should_forecast_only_with_tasks_and_enough_arrivals() {
     // Skip it when the board count is 0
     let built = at(
         json!({"tz": "America/Chicago", "period": "60", "tasks": "board",
-        "count_column": "todo", "count_user": "none", "count_label": "y"}),
+        "count_column": "todo", "count_label": "absent"}),
     );
     assert_eq!(built["board_count"], 0);
     assert!(built["forecast"].is_null());
@@ -2875,19 +2871,19 @@ fn due_date_report_should_meet_a_column_target_at_its_first_arrival() {
 
 #[test]
 fn due_date_report_should_count_only_the_tasks_the_filters_keep() {
-    // Give three tasks due the same day a member, a color and a label each
-    let task = |id: &str, member: &str, color: &str, label: &str| {
+    // Give three tasks due the same day a color and a label each
+    let task = |id: &str, color: &str, label: &str| {
         history_task(&json!({
             "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
-            "due_at": "2026-10-28T12:00:00Z", "member_ids": [member], "color_id": color,
+            "due_at": "2026-10-28T12:00:00Z", "color_id": color,
             "labels": [label], "history": [],
         }))
     };
     let mut rows = flow_rows();
     rows.tasks = vec![
-        task("a", "u1", "red", "x"),
-        task("b", "u2", "blue", "x"),
-        task("c", "u1", "blue", "y"),
+        task("a", "red", "x"),
+        task("b", "blue", "x"),
+        task("c", "blue", "y"),
     ];
     let ids = |params: Value| -> Vec<String> {
         let built = due_report(&rows, params);
@@ -2909,14 +2905,14 @@ fn due_date_report_should_count_only_the_tasks_the_filters_keep() {
 
     // Narrow by each filter and expect the group counts to follow
     assert_eq!(ids(json!({"period": "30"})), ["a", "b", "c"]);
-    assert_eq!(ids(json!({"period": "30", "user": "u1"})), ["a", "c"]);
+    assert_eq!(ids(json!({"period": "30", "user": "u1"})), ["a", "b", "c"]);
     assert_eq!(ids(json!({"period": "30", "color": "blue"})), ["b", "c"]);
     assert_eq!(ids(json!({"period": "30", "label": "x"})), ["a", "b"]);
     assert_eq!(
         ids(json!({"period": "30", "labels": "[\"x\",\"y\"]", "label_mode": "or"})),
         ["a", "b", "c"]
     );
-    assert!(ids(json!({"period": "30", "user": "u2", "color": "red"})).is_empty());
+    assert!(ids(json!({"period": "30", "label": "y", "color": "red"})).is_empty());
 }
 
 #[test]

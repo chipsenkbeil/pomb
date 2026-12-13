@@ -58,11 +58,11 @@ const makeCard = (id, columnId, extra) => {
 };
 
 const fixtureCards = () => [
-  makeCard('a', 'c1', { labels: '["bug"]', memberIds: 'u1', dueAt: dueOn(-10), dueDone: '0' }),
+  makeCard('a', 'c1', { labels: '["bug"]', dueAt: dueOn(-10), dueDone: '0' }),
   makeCard('b', 'c1', { colorValue: 'blue', labels: '["ui"]' }),
-  makeCard('c', 'c2', { memberIds: 'u2', groupDay: dayStr(0) }),
+  makeCard('c', 'c2', { groupDay: dayStr(0) }),
   makeCard('d', 'c2', { colorValue: 'green', groupDay: dayStr(-40) }),
-  makeCard('e', 'c3', { colorValue: 'blue', labels: '["bug","ui"]', memberIds: 'u1,u2', dueAt: dueOn(30), dueDone: '0' }),
+  makeCard('e', 'c3', { colorValue: 'blue', labels: '["bug","ui"]', dueAt: dueOn(30), dueDone: '0' }),
 ];
 
 const load = (withWip = (send) => send(false)) => {

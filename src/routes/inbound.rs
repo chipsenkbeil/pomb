@@ -1,4 +1,4 @@
-use std::{fmt, slice};
+use std::fmt;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -12,9 +12,9 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::{
-    AppError, Slot, WipWarning, apply_default_members, check_board_column, check_members,
-    de_opt_opt, decode_json_file, ensure_entry_allowed, first_open_swimlane, found, new_task_color,
-    new_task_placement, parse_body, required, upload_identity,
+    AppError, Slot, WipWarning, check_board_column, de_opt_opt, decode_json_file,
+    ensure_entry_allowed, first_open_swimlane, found, new_task_color, new_task_placement,
+    parse_body, required, upload_identity,
 };
 use crate::db::{
     AccountDb, InboundPresets, IssuedInbound, MAX_PREFIX_CHARS, NewInbound, NewTaskPlacement,
@@ -50,8 +50,6 @@ pub(crate) struct InboundAddressView {
     created_at: String,
     /// The color of the board a task made from mail gets, or null for the board default.
     color_id: Option<String>,
-    /// The member a task made from mail is assigned to, or null for the board's default members.
-    member_id: Option<String>,
     /// The labels a task made from mail gets.
     labels: Vec<String>,
     /// The names of the subtasks a task made from mail gets.
@@ -80,7 +78,6 @@ impl From<InboundAddressRow> for InboundAddressView {
             column_id: row.column_id,
             created_at: row.created_at,
             color_id: row.color_id,
-            member_id: row.member_id,
             labels: row.labels,
             subtasks: row.subtasks,
             add_sender: row.add_sender,
@@ -273,10 +270,6 @@ pub(crate) struct UpdateInboundInput {
     #[serde(default, deserialize_with = "de_opt_opt")]
     #[schema(value_type = Option<String>)]
     color_id: Option<Option<String>>,
-    /// The account's member id. Null clears it, and absent leaves it unchanged.
-    #[serde(default, deserialize_with = "de_opt_opt")]
-    #[schema(value_type = Option<String>)]
-    member_id: Option<Option<String>>,
     /// Replaces the labels, at most 50 of at most 50 characters each. Absent leaves them
     /// unchanged.
     labels: Option<Vec<String>>,
@@ -367,7 +360,7 @@ fn check_attachment_patterns(
     request_body = UpdateInboundInput,
     responses(
         (status = 200, description = "The updated inbound address", body = InboundAddressView),
-        (status = 400, description = "A color_id that is not a color of the address's board, a member_id that is not the account, too many labels, subtasks or attachment patterns, or a label, subtask name or attachment pattern that is too long"),
+        (status = 400, description = "A color_id that is not a color of the address's board, too many labels, subtasks or attachment patterns, or a label, subtask name or attachment pattern that is too long"),
         (status = 403, description = "`permission_denied`: the token lacks `inbound.manage`"),
         (status = 404, description = "inbound address not found"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -387,14 +380,6 @@ pub(crate) async fn update_inbound_address(
         Some(None) => None,
         Some(Some(color_id)) => Some(check_color(&account, &held.board_id, color_id)?),
     };
-    let member_id = match input.member_id {
-        None => held.member_id.clone(),
-        Some(None) => None,
-        Some(Some(member_id)) => {
-            check_members(&account, std::slice::from_ref(&member_id))?;
-            Some(member_id)
-        }
-    };
     let labels = match input.labels {
         None => held.labels.clone(),
         Some(labels) => check_preset_labels(&labels)?,
@@ -413,7 +398,6 @@ pub(crate) async fn update_inbound_address(
     };
     let presets = InboundPresets {
         color_id,
-        member_id,
         labels,
         subtasks,
         add_sender: input.add_sender.unwrap_or(held.add_sender),
@@ -894,7 +878,7 @@ async fn read_mail(headers: &HeaderMap, body: Body) -> Result<InboundMail, AppEr
 }
 
 /// Returns the row of the task `mail` makes in `column` and the place it goes, with the board's
-/// field defaults, default members, the presets of `address` that the board still has and the
+/// field defaults, the presets of `address` that the board still has and the
 /// column's entry rules applied.
 fn mail_task(
     account: &AccountDb,
@@ -932,8 +916,6 @@ fn mail_task(
             row.fields.entry(def.key).or_insert(default);
         }
     }
-    apply_default_members(account, &board_id, &mut row)?;
-    apply_member_preset(account, address, &mut row);
     if !address.labels.is_empty() {
         let held = account.board_labels(&board_id).map_err(AppError::from)?;
         row.labels = address
@@ -951,7 +933,6 @@ fn mail_task(
             name: name.clone(),
             done: false,
             due_at: None,
-            member_ids: Vec::new(),
         })
         .collect();
     ensure_entry_allowed(account, column.row(), &board_id, &row)?;
@@ -963,21 +944,6 @@ fn mail_task(
         Some(&column.row().id),
     );
     Ok((row, placement))
-}
-
-/// Adds the member preset of `address` to the members of `row` when the account still accepts it.
-fn apply_member_preset(account: &AccountDb, address: &InboundAddressRow, row: &mut TaskRow) {
-    let Some(member) = &address.member_id else {
-        return;
-    };
-    if check_members(account, slice::from_ref(member)).is_err() {
-        return;
-    }
-    let mut members = row.member_ids.clone();
-    if !members.contains(member) {
-        members.push(member.clone());
-    }
-    row.member_ids = members;
 }
 
 /// Returns the actor that records a forwarded mail's changes, the server's `email` actor.

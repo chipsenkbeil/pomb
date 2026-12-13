@@ -58,7 +58,7 @@ enum TaskCount {
 struct CountFilter {
     /// The id of the column the tasks sit in, or [`None`] for the open tasks of any column.
     column: Option<String>,
-    /// The member, color and label filters.
+    /// The color and label filters.
     filter: Filter,
 }
 
@@ -71,7 +71,7 @@ pub(crate) struct MonteCarloQuery {
     history: (NaiveDate, usize),
     /// The id of the column whose arrivals are counted, or the board's done column for [`None`].
     target: Option<String>,
-    /// The member, color and label filters of the history.
+    /// The color and label filters of the history.
     filter: Filter,
     /// The day the forecast starts.
     start: NaiveDate,
@@ -149,12 +149,7 @@ impl MonteCarloQuery {
             calendar,
             history,
             target: params.target.clone().filter(|target| !target.is_empty()),
-            filter: Filter::new(
-                params.user.clone(),
-                params.color.clone(),
-                params.label.clone(),
-                None,
-            ),
+            filter: Filter::new(params.color.clone(), params.label.clone(), None),
             start,
             tasks,
             count: CountFilter {
@@ -162,12 +157,7 @@ impl MonteCarloQuery {
                     .count_column
                     .clone()
                     .filter(|column| !column.is_empty()),
-                filter: Filter::new(
-                    params.count_user.clone(),
-                    params.count_color.clone(),
-                    params.count_label.clone(),
-                    None,
-                ),
+                filter: Filter::new(params.count_color.clone(), params.count_label.clone(), None),
             },
             seed,
             runs,

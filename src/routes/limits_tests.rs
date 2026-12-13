@@ -1793,7 +1793,7 @@ async fn list_caps_should_refuse_each_list_past_its_cap_with_a_400() {
         assert_too_long(&refused, field, cap);
     }
     let stored = fx.db.task(&task).expect("read").expect("task");
-    assert!(stored.member_ids.is_empty() && stored.attachments.is_empty());
+    assert!(stored.attachments.is_empty());
     assert!(fx.db.list_fields(&board).expect("fields").is_empty());
 }
 
@@ -6578,43 +6578,6 @@ impl Fixture {
     }
 }
 
-impl Fixture {
-    async fn assigned_subtask(&self) -> (String, String, Reply) {
-        let (_, task) = self.member_task();
-        let sub = self.add_subtask(&task, "Step").await;
-        let uri = format!("/api/tasks/{task}/subtasks/{sub}");
-        let body = json!({"member_ids": [self.member.as_str()]});
-        let reply = self.member("PATCH", &uri, Some(body)).await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        (task, sub, reply)
-    }
-}
-
-#[tokio::test]
-async fn update_subtask_should_return_the_members() {
-    let fx = Fixture::multi();
-    let (_, _, updated) = fx.assigned_subtask().await;
-    assert_eq!(updated.body["member_ids"], json!([fx.member.as_str()]));
-}
-
-#[tokio::test]
-async fn update_subtask_should_store_the_members() {
-    let fx = Fixture::multi();
-    let (task, _, _) = fx.assigned_subtask().await;
-    let stored = fx.db.task(&task).expect("read").expect("task");
-    assert_eq!(stored.subtasks[0].member_ids, [fx.member.as_str()]);
-}
-
-#[tokio::test]
-async fn update_subtask_should_record_a_members_event() {
-    let fx = Fixture::multi();
-    let (task, _, _) = fx.assigned_subtask().await;
-    assert_eq!(
-        history_details(&fx, &task, HistoryKind::SubtaskMembersUpdated).len(),
-        1
-    );
-}
-
 fn due_changes(fx: &Fixture, task: &str) -> Vec<(Option<String>, Option<String>)> {
     let row = fx.db.task(task).expect("read").expect("task");
     row.history
@@ -6709,32 +6672,12 @@ async fn create_subtask_should_record_the_new_due_date() {
     );
 }
 
-#[tokio::test]
-async fn update_subtask_should_refuse_an_unknown_member() {
-    let fx = Fixture::multi();
-    let (_, task) = fx.member_task();
-    let sub = fx.add_subtask(&task, "Step").await;
-    let uri = format!("/api/tasks/{task}/subtasks/{sub}");
-
-    let refused = fx
-        .member(
-            "PATCH",
-            &uri,
-            Some(json!({"member_ids": [fx.admin.as_str()]})),
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
-    let stored = fx.db.task(&task).expect("read").expect("task");
-    assert!(stored.subtasks[0].member_ids.is_empty());
-}
-
 impl Fixture {
     async fn convert_styled(&self, setup: &Convertible) -> (String, Reply) {
         let colors = self.db.list_colors(&setup.board).expect("colors");
         let color = colors[1].id.clone();
         let body = json!({
             "color_id": color,
-            "member_ids": [self.member.as_str()],
             "labels": ["bug", "ui"],
             "relation": "none",
         });
@@ -6758,14 +6701,6 @@ async fn convert_subtask_should_take_the_chosen_color() {
     let setup = fx.convertible().await;
     let (color, converted) = fx.convert_styled(&setup).await;
     assert_eq!(converted.body["color_id"], color);
-}
-
-#[tokio::test]
-async fn convert_subtask_should_take_the_chosen_members() {
-    let fx = Fixture::multi();
-    let setup = fx.convertible().await;
-    let (_, converted) = fx.convert_styled(&setup).await;
-    assert_eq!(converted.body["member_ids"], json!([fx.member.as_str()]));
 }
 
 #[tokio::test]
@@ -6912,19 +6847,6 @@ async fn convert_subtask_should_refuse_a_column_of_another_account() {
 
     let refused = fx.convert(&setup, json!({"column_id": theirs})).await;
     assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
-    let parent = fx.db.task(&setup.task).expect("read").expect("task");
-    assert_eq!(parent.subtasks.len(), 1);
-}
-
-#[tokio::test]
-async fn convert_subtask_should_refuse_an_unknown_member() {
-    let fx = Fixture::multi();
-    let setup = fx.convertible().await;
-
-    let refused = fx
-        .convert(&setup, json!({"member_ids": [fx.admin.as_str()]}))
-        .await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
     let parent = fx.db.task(&setup.task).expect("read").expect("task");
     assert_eq!(parent.subtasks.len(), 1);
 }

@@ -672,7 +672,7 @@
           <thead><tr><th>Name</th><th>Prefix</th><th>Column</th><th></th></tr></thead>
           <tbody>
             {% for a in inbound %}
-            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}" data-color-id="{{ a.color_id }}" data-member-id="{{ a.member_id }}" data-labels="{{ a.labels }}" data-subtasks="{{ a.subtasks }}" data-add-sender="{{ a.add_sender }}" data-attachment-allow="{{ a.attachment_allow }}" data-attachment-deny="{{ a.attachment_deny }}" data-html-line-breaks="{{ a.html_line_breaks }}" data-html-over-text="{{ a.html_over_text }}">
+            <tr class="inbound-row" data-inbound-id="{{ a.id }}" data-name="{{ a.name }}" data-color-id="{{ a.color_id }}" data-labels="{{ a.labels }}" data-subtasks="{{ a.subtasks }}" data-add-sender="{{ a.add_sender }}" data-attachment-allow="{{ a.attachment_allow }}" data-attachment-deny="{{ a.attachment_deny }}" data-html-line-breaks="{{ a.html_line_breaks }}" data-html-over-text="{{ a.html_over_text }}">
               <td class="ib-name">{{ a.name }}</td>
               <td class="ib-prefix">{% if a.prefix.is_empty() %}<span class="settings-hint">none</span>{% else %}<code>{{ a.prefix }}</code>{% endif %}</td>
               <td class="ib-column">{{ a.column }}</td>
@@ -829,16 +829,6 @@
         <option value="">None (board default)</option>
         {% for c in colors %}
         <option value="{{ c.id }}">{{ c.display_label() }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label class="dlg-field"><span>Assigned member</span>
-      <select id="ib-settings-member">
-        <option value="">None</option>
-        {% for m in members %}
-        {% if m.id == own_member_id %}
-        <option value="{{ m.id }}">{{ m.display_name }}</option>
-        {% endif %}
         {% endfor %}
       </select>
     </label>

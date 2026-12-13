@@ -129,52 +129,34 @@ fn subtask_reorder_should_persist() {
 }
 
 #[test]
-fn member_assignment_and_grouping_date_should_persist() {
+fn grouping_date_should_persist() {
     let (dir, db) = test_db();
     let task_id = task_in_column(&db);
-    let user_id = db
-        .create_user("chip")
-        .expect("create user")
-        .as_str()
-        .to_string();
 
-    // Defaults are empty
+    // The default is empty
     let task = db.task(&task_id).expect("get").expect("task");
-    assert!(task.member_ids.is_empty());
     assert!(task.grouping_date.is_none());
 
-    // Assign the member and set a grouping date
-    assert!(
-        db.set_task_members(&task_id, std::slice::from_ref(&user_id))
-            .expect("assign")
-    );
+    // Set a grouping date
     assert!(
         db.set_grouping_date(&task_id, Some("2026-10-05"))
             .expect("grouping date")
     );
     let task = db.task(&task_id).expect("get").expect("task");
-    assert_eq!(task.member_ids, vec![user_id.clone()]);
     assert_eq!(task.grouping_date.as_deref(), Some("2026-10-05"));
 
-    // Unassign everyone and clear the date
-    assert!(db.set_task_members(&task_id, &[]).expect("unassign"));
+    // Clear the date
     assert!(db.set_grouping_date(&task_id, None).expect("clear"));
     let task = db.task(&task_id).expect("get").expect("task");
-    assert!(task.member_ids.is_empty());
     assert!(task.grouping_date.is_none());
 
     // Missing tasks report false instead of erroring
-    assert!(!db.set_task_members("nope", &[]).expect("missing task"));
     assert!(
         !db.set_grouping_date("nope", Some("2026-10-05"))
             .expect("missing task")
     );
 
     // State survives a reconnect
-    assert!(
-        db.set_task_members(&task_id, std::slice::from_ref(&user_id))
-            .expect("assign")
-    );
     assert!(
         db.set_grouping_date(&task_id, Some("2026-10-05"))
             .expect("grouping date")
@@ -187,7 +169,6 @@ fn member_assignment_and_grouping_date_should_persist() {
     let path = dir.path().join("test.redb");
     let db = Db::connect(path.to_str().expect("utf8 path")).expect("reconnect");
     let task = db.task(&task_id).expect("get").expect("task");
-    assert_eq!(task.member_ids, vec![user_id]);
     assert_eq!(task.grouping_date.as_deref(), Some("2026-10-05"));
     assert_eq!(task.subtasks.len(), 1);
     assert_eq!(task.subtasks[0].id, sub.id);

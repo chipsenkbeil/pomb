@@ -298,7 +298,7 @@ async fn every_task_write_route_should_be_refused_in_an_archived_lane() {
         (
             "POST",
             format!("/api/boards/{}/tasks/bulk", frozen.board),
-            Some(json!({"task_ids": [task], "action": "unassign_members"})),
+            Some(json!({"task_ids": [task], "action": "labels", "add_labels": ["x"]})),
         ),
     ];
     for (method, uri, body) in cases {

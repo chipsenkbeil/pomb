@@ -316,83 +316,22 @@ async fn rows_import_should_ignore_a_full_wip_limit() {
 }
 
 #[tokio::test]
-async fn rows_import_should_give_each_task_the_boards_default_member() {
+async fn rows_import_should_ignore_members_and_a_responsible_name() {
     let fx = Fixture::new();
     let (board, _) = fx.seeded_board().await;
 
-    // Make the creator the board's default member
-    let uri = format!("/api/boards/{board}/config");
-    let set = fx
-        .send("PUT", &uri, Some(json!({"default_member": "creator"})))
-        .await;
-    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
-
-    // Import a row that names no member
-    let reply = fx.import(&board, vec![json!({"name": "Owned"})]).await;
-
-    // The stored task holds the default member
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let tasks = fx.db.board_tasks(&board).expect("tasks");
-    let owned = tasks
-        .iter()
-        .find(|task| task.name == "Owned")
-        .expect("task");
-    assert_eq!(owned.member_ids, [fx.admin.as_str()]);
-}
-
-#[tokio::test]
-async fn rows_import_should_assign_members_and_ignore_a_responsible_name() {
-    let fx = Fixture::new();
-    let (board, _) = fx.seeded_board().await;
-
-    // Default to the creator, so a row that names no member keeps one
-    let uri = format!("/api/boards/{board}/config");
-    let set = fx
-        .send("PUT", &uri, Some(json!({"default_member": "creator"})))
-        .await;
-    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
-
-    // Import a row that names the member with other casing and spacing, and a responsible
+    // Import a row that names a member and a responsible, and a bare row
     let row = json!({"name": "Owned", "members": " ADMIN , admin", "responsible": "Admin"});
     let reply = fx.import(&board, vec![row, json!({"name": "Bare"})]).await;
 
-    // Both rows import, and the stored task holds the member the row names
+    // Both rows import and neither task holds an owner
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["created"], 2);
     assert!(skipped(&reply).is_empty());
     let tasks = fx.db.board_tasks(&board).expect("tasks");
     let task = |name: &str| tasks.iter().find(|task| task.name == name).expect(name);
-    assert_eq!(task("Owned").member_ids, [fx.admin.as_str()]);
-    assert_eq!(task("Bare").member_ids, [fx.admin.as_str()]);
-}
-
-#[tokio::test]
-async fn rows_import_should_drop_unknown_member_names() {
-    let fx = Fixture::new();
-    let (board, _) = fx.seeded_board().await;
-
-    // Default to the creator so a row that matches no name has a member to keep
-    let uri = format!("/api/boards/{board}/config");
-    let set = fx
-        .send("PUT", &uri, Some(json!({"default_member": "creator"})))
-        .await;
-    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
-
-    // Import a row that names a stranger and the admin, and one that names only a stranger
-    let rows = vec![
-        json!({"name": "Mixed", "members": "ghost, admin"}),
-        json!({"name": "Alone", "members": "ghost"}),
-    ];
-    let reply = fx.import(&board, rows).await;
-
-    // Both rows import, the stranger is dropped and the row with no match keeps the default
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["created"], 2);
-    assert!(skipped(&reply).is_empty());
-    let tasks = fx.db.board_tasks(&board).expect("tasks");
-    let task = |name: &str| tasks.iter().find(|task| task.name == name).expect(name);
-    assert_eq!(task("Mixed").member_ids, [fx.admin.as_str()]);
-    assert_eq!(task("Alone").member_ids, [fx.admin.as_str()]);
+    assert!(task("Owned").owner.is_none());
+    assert!(task("Bare").owner.is_none());
 }
 
 #[tokio::test]

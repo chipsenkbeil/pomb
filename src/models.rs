@@ -3,7 +3,7 @@ use std::fmt;
 
 use chrono::{DateTime, Datelike, Days, FixedOffset, Months, NaiveDate, Utc};
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 use webauthn_rs::prelude::Passkey;
@@ -149,52 +149,6 @@ impl LimitMode {
             Self::Warn => "warn",
             Self::Refuse => "refuse",
         }
-    }
-}
-
-/// Key in a board's config bag of the member new tasks start with.
-pub const DEFAULT_MEMBER_KEY: &str = "default_member";
-
-/// Wire name of "no default member".
-const DEFAULT_MEMBER_NONE: &str = "none";
-
-/// Wire name of "the task's creator is the default member".
-const DEFAULT_MEMBER_CREATOR: &str = "creator";
-
-/// The member new tasks on a board start with, written on the wire as `none`, `creator` or a user
-/// id.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DefaultMember {
-    None,
-    Creator,
-    User(String),
-}
-
-impl DefaultMember {
-    /// Reads a wire name, which is a user id when it is neither `none` nor `creator`.
-    #[must_use]
-    pub fn from_wire(wire: &str) -> Self {
-        match wire {
-            DEFAULT_MEMBER_NONE => Self::None,
-            DEFAULT_MEMBER_CREATOR => Self::Creator,
-            id => Self::User(id.to_string()),
-        }
-    }
-
-    /// Returns the name the member has on the wire and in the stored config.
-    #[must_use]
-    pub fn as_wire(&self) -> &str {
-        match self {
-            Self::None => DEFAULT_MEMBER_NONE,
-            Self::Creator => DEFAULT_MEMBER_CREATOR,
-            Self::User(id) => id,
-        }
-    }
-}
-
-impl Serialize for DefaultMember {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_wire())
     }
 }
 
@@ -413,8 +367,6 @@ impl TextCap {
     pub const LABEL: Self = Self::chars("labels", 50);
     /// Most labels on one task.
     pub const LABELS: Self = Self::items("labels", 50);
-    /// Most members on one task.
-    pub const MEMBERS: Self = Self::items("member_ids", 50);
     /// The role label an owner grab sends.
     pub const OWNER_ROLE: Self = Self::chars("role", 40);
     /// The filter state one board remembers, as JSON, in the account settings.
@@ -721,25 +673,6 @@ impl BoardRow {
         let mut bag: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&self.config_json).ok()?;
         bag.remove(key)
-    }
-
-    /// Returns the board's default member, which is none unless the board chose one.
-    #[must_use]
-    pub fn default_member(&self) -> DefaultMember {
-        self.config_string(DEFAULT_MEMBER_KEY)
-            .filter(|value| !value.is_empty())
-            .map_or(DefaultMember::None, |value| {
-                DefaultMember::from_wire(&value)
-            })
-    }
-
-    /// Returns the user ids a new task created by `creator` starts with.
-    pub fn default_member_ids(&self, creator: &str) -> Vec<String> {
-        match self.default_member() {
-            DefaultMember::None => Vec::new(),
-            DefaultMember::Creator => vec![creator.to_string()],
-            DefaultMember::User(id) => vec![id],
-        }
     }
 
     /// Reads a boolean flag from the board config bag.
@@ -1110,10 +1043,6 @@ pub struct TaskRow {
     /// before subtasks existed.
     #[serde(default)]
     pub subtasks: Vec<Subtask>,
-    /// Assigned member user ids (KanbanFlow parity). Empty for rows
-    /// written before members existed.
-    #[serde(default)]
-    pub member_ids: Vec<String>,
     /// The one holder of the task, or null.
     #[serde(default)]
     pub owner: Option<Owner>,
@@ -1232,7 +1161,7 @@ pub struct TaskRow {
     into = "ResponsibleWire"
 )]
 pub enum Responsible {
-    /// A member account, by user id. The id is one of the task's `member_ids`.
+    /// A member account, by user id.
     Member {
         /// The member's user id.
         id: String,
@@ -1719,9 +1648,6 @@ pub struct TaskCard {
     /// Checklist subtasks (KanbanFlow parity).
     #[serde(default)]
     pub subtasks: Vec<Subtask>,
-    /// Assigned member user ids (KanbanFlow parity).
-    #[serde(default)]
-    pub member_ids: Vec<String>,
     /// Override date used when the column groups tasks by date.
     #[serde(default)]
     pub grouping_date: Option<String>,
@@ -1829,7 +1755,6 @@ impl From<&TaskRow> for TaskCard {
             total_minutes: row.total_minutes,
             color_id: row.color_id.clone(),
             subtasks: row.subtasks.clone(),
-            member_ids: row.member_ids.clone(),
             grouping_date: row.grouping_date.clone(),
             timeline_start: row.timeline_start.clone(),
             timeline_end: row.timeline_end.clone(),
@@ -2117,12 +2042,6 @@ impl TaskRow {
             if changed(&subtask.name, held.map(|held| held.name.as_str())) {
                 TextCap::SUBTASK_NAME.check(&subtask.name)?;
             }
-            if subtask.member_ids.len() > held.map_or(0, |held| held.member_ids.len()) {
-                TextCap::MEMBERS.check_count(&subtask.member_ids)?;
-            }
-        }
-        if self.member_ids.len() > before.map_or(0, |row| row.member_ids.len()) {
-            TextCap::MEMBERS.check_count(&self.member_ids)?;
         }
         Ok(())
     }
@@ -2431,9 +2350,6 @@ pub struct InboundAddressRow {
     /// The color of the board a task made from mail gets, or none for the board default.
     #[serde(default)]
     pub color_id: Option<String>,
-    /// The member a task made from mail is assigned to, or none for the board's default members.
-    #[serde(default)]
-    pub member_id: Option<String>,
     /// The labels a task made from mail gets.
     #[serde(default)]
     pub labels: Vec<String>,
@@ -2470,7 +2386,6 @@ impl fmt::Debug for InboundAddressRow {
             .field("token_hash", &"<redacted>")
             .field("created_at", &self.created_at)
             .field("color_id", &self.color_id)
-            .field("member_id", &self.member_id)
             .field("labels", &self.labels)
             .field("subtasks", &self.subtasks)
             .field("add_sender", &self.add_sender)
@@ -2707,20 +2622,12 @@ impl ColumnDisplay {
 /// left out keeps every card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WidgetFilter {
-    /// No widget applies it, and a member that is not on the board is still refused.
-    #[serde(default)]
-    pub member: Option<String>,
     /// The id of a color of the board.
     #[serde(default)]
     pub color_id: Option<String>,
     /// A label some card of the board carries.
     #[serde(default)]
     pub label: Option<String>,
-}
-
-impl WidgetFilter {
-    /// The `member` that keeps the cards with no member.
-    pub const UNASSIGNED: &str = "unassigned";
 }
 
 impl DashboardRow {
@@ -4134,7 +4041,7 @@ impl BoardEventRow {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {
-    /// The account was made a member of a task.
+    /// The account was made a member of a task. Nothing makes one now, and a stored one still reads.
     TaskAssigned,
     /// A comment was added to a task the account follows.
     CommentAdded,
@@ -4217,9 +4124,6 @@ pub struct Subtask {
     /// Due date/time as RFC3339. Absent when the subtask has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<String>,
-    /// Ids of the accounts the subtask is assigned to.
-    #[serde(default)]
-    pub member_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -6918,24 +6822,6 @@ mod owner_suffix_tests {
 mod responsible_tests {
     use super::*;
 
-    fn task(members: &[&str]) -> TaskRow {
-        let mut row: TaskRow = serde_json::from_value(serde_json::json!({
-            "id": "t",
-            "column_id": "c",
-            "swimlane_id": null,
-            "name": "n",
-            "description": "",
-            "size": 1,
-            "position": 0.0,
-            "created_at": "2026-01-01T00:00:00Z",
-            "completed_at": null,
-            "total_minutes": 0,
-        }))
-        .unwrap();
-        row.member_ids = members.iter().map(|id| (*id).to_string()).collect();
-        row
-    }
-
     #[test]
     fn responsible_should_round_trip_through_json_with_a_kind_tag() {
         let session = Responsible::Session {
@@ -6950,23 +6836,6 @@ mod responsible_tests {
         assert_eq!(back, session);
         let bare = serde_json::json!({"kind": "member"});
         assert!(serde_json::from_value::<Responsible>(bare).is_err());
-    }
-
-    #[test]
-    fn member_cap_should_refuse_51_distinct_members() {
-        let members =
-            |count: usize| -> Vec<String> { (0..count).map(|n| format!("user-{n}")).collect() };
-        let mut row = task(&[]);
-        row.member_ids = members(51);
-        assert_eq!(
-            row.check_caps(None),
-            Err(TooLong {
-                field: "member_ids",
-                cap: Cap::Items(50),
-            })
-        );
-        row.member_ids = members(50);
-        assert_eq!(row.check_caps(None), Ok(()));
     }
 }
 
@@ -7029,66 +6898,6 @@ mod limit_unit_tests {
         }
         assert_eq!(LimitUnit::Count.as_str(), "count");
         assert_eq!(LimitUnit::Hours.as_str(), "hours");
-    }
-}
-
-#[cfg(test)]
-mod default_member_tests {
-    use super::*;
-
-    #[test]
-    fn default_member_should_round_trip_its_wire_names() {
-        let cases = [
-            ("none", DefaultMember::None),
-            ("creator", DefaultMember::Creator),
-            ("user-7", DefaultMember::User("user-7".to_string())),
-        ];
-        for (wire, member) in cases {
-            assert_eq!(DefaultMember::from_wire(wire), member);
-            assert_eq!(member.as_wire(), wire);
-            assert_eq!(serde_json::to_value(&member).unwrap(), wire);
-        }
-    }
-
-    #[test]
-    fn from_wire_should_read_an_empty_name_as_a_user_id() {
-        assert_eq!(
-            DefaultMember::from_wire(""),
-            DefaultMember::User(String::new())
-        );
-    }
-
-    fn board_with(config: &str) -> BoardRow {
-        serde_json::from_value(serde_json::json!({
-            "id": "b",
-            "name": "Board",
-            "position": 0,
-            "config_json": config,
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn default_member_should_fall_back_to_none_for_an_unreadable_bag() {
-        for config in [
-            r#"{"default_member":""}"#,
-            r#"{"default_member":5}"#,
-            "{}",
-            "[1]",
-            "not json",
-        ] {
-            assert_eq!(board_with(config).default_member(), DefaultMember::None);
-        }
-    }
-
-    #[test]
-    fn default_member_should_read_a_stored_user_id() {
-        let board = board_with(r#"{"default_member":"u1"}"#);
-        assert_eq!(
-            board.default_member(),
-            DefaultMember::User("u1".to_string())
-        );
-        assert_eq!(board.default_member_ids("me"), vec!["u1".to_string()]);
     }
 }
 
@@ -7162,7 +6971,6 @@ mod subtask_row_tests {
         assert_eq!(subtask.id, "sub");
         assert_eq!(subtask.name, "Step");
         assert!(subtask.done);
-        assert_eq!(subtask.member_ids, ["m1"]);
     }
 }
 

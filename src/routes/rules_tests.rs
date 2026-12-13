@@ -982,7 +982,9 @@ mod locked {
             (
                 "POST",
                 format!("/api/boards/{}/tasks/bulk", fx.board),
-                Body::Json(json!({"task_ids": [ids.task], "action": "unassign_members"})),
+                Body::Json(
+                    json!({"task_ids": [ids.task], "action": "labels", "add_labels": ["x"]}),
+                ),
             ),
             (
                 "POST",
@@ -2576,7 +2578,7 @@ mod outcomes_lock {
     }
 
     #[tokio::test]
-    async fn outcomes_lock_should_leave_subtask_due_date_and_members_open() {
+    async fn outcomes_lock_should_leave_subtask_due_date_open() {
         let fx = Fixture::new();
         let (id, sub) = locked_card(&fx).await;
         let uri = format!("/api/tasks/{id}/subtasks/{sub}");
@@ -2587,10 +2589,6 @@ mod outcomes_lock {
                 &uri,
                 json!({"due_at": "2030-01-01T10:00:00Z"}),
             )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        let (status, text) = fx
-            .json(Who::Lead, "PATCH", &uri, json!({"member_ids": []}))
             .await;
         assert_eq!(status, StatusCode::OK, "{text}");
         let (_, text) = fx

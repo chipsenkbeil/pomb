@@ -1160,7 +1160,7 @@ fn required_role_should_let_a_member_bulk_edit_tasks() {
 async fn a_member_should_bulk_edit_tasks_and_a_viewer_should_be_refused() {
     let fx = Fixture::new();
     let uri = fx.fill("/api/boards/{board}/tasks/bulk");
-    let body = json!({"task_ids": [fx.task], "action": "unassign_members"});
+    let body = json!({"task_ids": [fx.task], "action": "labels", "add_labels": ["x"]});
     let viewer = fx.send(VIEWER, "POST", &uri, Some(body.clone())).await;
     assert_eq!(viewer.status, StatusCode::FORBIDDEN, "{}", viewer.body);
     let member = fx.send(MEMBER, "POST", &uri, Some(body)).await;

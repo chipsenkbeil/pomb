@@ -71,12 +71,10 @@ impl Fixture {
         }
     }
 
-    /// Returns a task the admin is a member of.
+    /// Returns a task the admin watches.
     fn followed(&self, name: &str) -> String {
         let task = self.unfollowed(name);
-        self.db
-            .set_task_members(&task, &[self.admin.as_str().to_string()])
-            .expect("members");
+        self.db.set_task_watched(&task, true).expect("watch");
         task
     }
 
@@ -111,31 +109,17 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn a_token_assigning_the_owner_should_notify_them() {
+async fn a_patch_naming_the_owner_in_member_ids_should_notify_no_one() {
     let fx = Fixture::new();
     let task = fx.unfollowed("Assign me");
     let uri = format!("/api/tasks/{task}");
     fx.send(
         "PATCH",
         &uri,
-        Some(json!({"member_ids": [fx.admin.as_str()]})),
+        Some(json!({"name": "Renamed", "member_ids": [fx.admin.as_str()]})),
     )
     .await;
-    let rows = fx.notifications();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let row = &rows[0];
-    assert_eq!(row.kind, NotificationKind::TaskAssigned);
-    assert_eq!(row.task_id.as_deref(), Some(task.as_str()));
-    assert_eq!(row.task_name.as_deref(), Some("Assign me"));
-    assert_eq!(
-        (row.board_id.as_str(), row.board_name.as_str()),
-        (fx.board.as_str(), "Work")
-    );
-    assert_eq!(row.token_name.as_deref(), Some("agent-1"));
-    assert!(!row.read);
-    fx.send("PATCH", &uri, Some(json!({"name": "Renamed"})))
-        .await;
-    assert_eq!(fx.notifications().len(), 1, "a rename does not assign");
+    assert!(fx.notifications().is_empty(), "{:?}", fx.notifications());
 }
 
 #[tokio::test]
@@ -284,7 +268,11 @@ async fn the_settings_page_should_list_every_event_with_an_in_app_checkbox() {
     for kind in NotificationKind::ALL {
         let name = serde_json::to_value(kind).expect("kind");
         let input = format!("data-kind=\"{}\"", name.as_str().expect("name"));
-        assert!(html.contains(&input), "{input}");
+        assert_eq!(
+            html.contains(&input),
+            kind != NotificationKind::TaskAssigned,
+            "{input}"
+        );
     }
     for title in ["Task", "Column", "Board"] {
         assert!(
@@ -449,13 +437,8 @@ async fn a_token_without_notifications_read_should_be_refused_notifications() {
 #[tokio::test]
 async fn notifications_read_should_list_notifications_without_settings_read() {
     let fx = Fixture::new();
-    let task = fx.unfollowed("Assign me");
-    fx.send(
-        "PATCH",
-        &format!("/api/tasks/{task}"),
-        Some(json!({"member_ids": [fx.admin.as_str()]})),
-    )
-    .await;
+    let task = fx.followed("Moved");
+    fx.send("DELETE", &format!("/api/tasks/{task}"), None).await;
     let (mut record, raw) = new_api_token_record(&fx.admin, "narrow", AuthScope::Admin, None);
     record.permissions =
         Permission::with_required(&BTreeSet::from([Permission::NotificationsRead]));

@@ -160,7 +160,7 @@ async fn inbound_address_should_store_and_return_its_presets() {
     let created = fx.create(fx.address("Presets")).await;
     let id = text(&created, "id").to_string();
     assert_eq!(created.body["color_id"], Value::Null);
-    assert_eq!(created.body["member_id"], Value::Null);
+    assert!(created.body.get("member_id").is_none(), "{}", created.body);
     assert_eq!(created.body["labels"], json!([]));
     assert_eq!(created.body["subtasks"], json!([]));
     assert_eq!(created.body["add_sender"], json!(false));
@@ -174,7 +174,6 @@ async fn inbound_address_should_store_and_return_its_presets() {
             &uri,
             Some(json!({
                 "color_id": color,
-                "member_id": fx.admin.as_str(),
                 "labels": ["mail", "triage"],
                 "subtasks": ["Reply", "File"],
                 "add_sender": true,
@@ -184,7 +183,6 @@ async fn inbound_address_should_store_and_return_its_presets() {
     assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
     let expected = json!({
         "color_id": color,
-        "member_id": fx.admin.as_str(),
         "labels": ["mail", "triage"],
         "subtasks": ["Reply", "File"],
         "add_sender": true,
@@ -213,17 +211,12 @@ async fn inbound_address_should_store_and_return_its_presets() {
     assert_eq!(renamed.body["subtasks"], json!(["Reply", "File"]));
     assert_eq!(renamed.body["add_sender"], json!(true));
 
-    // A null color and member clear them
+    // A null color clears it
     let cleared = fx
-        .admin(
-            "PATCH",
-            &uri,
-            Some(json!({"color_id": null, "member_id": null})),
-        )
+        .admin("PATCH", &uri, Some(json!({"color_id": null})))
         .await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
     assert_eq!(cleared.body["color_id"], Value::Null);
-    assert_eq!(cleared.body["member_id"], Value::Null);
     assert_eq!(cleared.body["labels"], json!(["only"]));
 
     // An unknown address answers 404
@@ -238,19 +231,17 @@ async fn inbound_address_should_store_and_return_its_presets() {
 }
 
 #[tokio::test]
-async fn inbound_preset_update_should_refuse_an_unknown_color_member_or_label() {
+async fn inbound_preset_update_should_refuse_an_unknown_color_or_label() {
     let fx = Fixture::new();
     let created = fx.create(fx.address("Strict")).await;
     let id = text(&created, "id").to_string();
     let uri = format!("/api/inbound-addresses/{id}");
     let other = fx.db.create_board(&fx.admin, "Other").expect("board");
     let foreign = fx.db.list_colors(&other).expect("colors")[0].id.clone();
-    let stranger = fx.db.create_user("stranger").expect("stranger");
     let many: Vec<String> = (0..51).map(|n| format!("label-{n}")).collect();
     let refused = [
         json!({"color_id": "nope"}),
         json!({"color_id": foreign}),
-        json!({"member_id": stranger.as_str()}),
         json!({"labels": ["x".repeat(51)]}),
         json!({"labels": many}),
         json!({"subtasks": vec!["x"; 201]}),
@@ -272,7 +263,6 @@ async fn inbound_preset_update_should_refuse_an_unknown_color_member_or_label() 
     // None of them stored anything
     let listed = fx.list().await;
     assert_eq!(listed.body[0]["color_id"], Value::Null);
-    assert_eq!(listed.body[0]["member_id"], Value::Null);
     assert_eq!(listed.body[0]["labels"], json!([]));
     assert_eq!(listed.body[0]["subtasks"], json!([]));
     assert_eq!(listed.body[0]["add_sender"], json!(false));
@@ -969,7 +959,6 @@ async fn settings_tab_should_offer_the_task_settings_of_each_address() {
             &issued.row.id,
             InboundPresets {
                 color_id: Some(color.id.clone()),
-                member_id: Some(fx.owner.as_str().to_string()),
                 labels: vec!["triage".to_string(), "gone".to_string()],
                 subtasks: vec!["Reply".to_string(), "Tom & Jerry".to_string()],
                 add_sender: true,
@@ -990,19 +979,19 @@ async fn settings_tab_should_offer_the_task_settings_of_each_address() {
     // The rows carry their presets, escaped, and each has a button that opens the dialog
     assert_eq!(html.matches("class=\"kf-btn ib-settings\"").count(), 2);
     assert!(html.contains(&format!("data-color-id=\"{}\"", color.id)));
-    assert!(html.contains(&format!("data-member-id=\"{}\"", fx.owner.as_str())));
+    assert!(!html.contains("data-member-id"));
     assert!(html.contains("data-labels=\"[&quot;triage&quot;,&quot;gone&quot;]\""));
     assert!(html.contains("data-subtasks=\"[&quot;Reply&quot;,&quot;Tom &amp; Jerry&quot;]\""));
     assert!(html.contains("data-add-sender=\"true\""));
     assert!(html.contains(
-        "data-color-id=\"\" data-member-id=\"\" data-labels=\"[]\" data-subtasks=\"[]\" data-add-sender=\"false\""
+        "data-color-id=\"\" data-labels=\"[]\" data-subtasks=\"[]\" data-add-sender=\"false\""
     ));
 
-    // The dialog offers the board's colors and labels and only the account as a member
+    // The dialog offers the board's colors and labels and no member
     assert!(html.contains("id=\"ib-settings-overlay\""));
     assert!(html.contains(&format!("<option value=\"{}\">", color.id)));
     assert!(html.contains("<option value=\"\">None (board default)</option>"));
-    assert!(html.contains(&format!("<option value=\"{}\">", fx.owner.as_str())));
+    assert!(!html.contains(&format!("<option value=\"{}\">", fx.owner.as_str())));
     assert!(!html.contains(&format!("<option value=\"{}\">", stranger.as_str())));
     assert!(html.contains("<option value=\"mail\">mail</option>"));
     assert!(html.contains("<option value=\"triage\">triage</option>"));
@@ -1038,7 +1027,6 @@ async fn settings_tab_should_offer_the_advanced_inbound_settings() {
             &issued.row.id,
             InboundPresets {
                 color_id: None,
-                member_id: None,
                 labels: Vec::new(),
                 subtasks: Vec::new(),
                 add_sender: false,
@@ -1220,7 +1208,6 @@ async fn post_should_apply_the_presets_to_the_new_task() {
     let (_, address) = fx
         .issue_with(json!({
             "color_id": color.id,
-            "member_id": fx.admin.as_str(),
             "labels": ["triage", "mail"],
             "subtasks": ["Reply", "File"],
         }))
@@ -1235,7 +1222,6 @@ async fn post_should_apply_the_presets_to_the_new_task() {
     assert_eq!(tasks.len(), 2);
     for task in &tasks {
         assert_eq!(task.color_id.as_deref(), Some(color.id.as_str()));
-        assert_eq!(task.member_ids, [fx.admin.as_str()]);
         assert_eq!(task.labels, ["triage", "mail"]);
         let names: Vec<_> = task.subtasks.iter().map(|sub| sub.name.as_str()).collect();
         assert_eq!(names, ["Reply", "File"]);
@@ -1254,17 +1240,12 @@ async fn post_should_apply_the_presets_to_the_new_task() {
 }
 
 #[tokio::test]
-async fn post_should_join_the_preset_member_to_the_default_members_once() {
+async fn post_should_ignore_a_member_id_preset_sent_by_an_older_client() {
     let fx = Fixture::new();
     let (_, address) = fx.issue_with(json!({"member_id": fx.admin.as_str()})).await;
-    let config = format!("/api/boards/{}/config", fx.board);
-    let set = fx
-        .admin("PUT", &config, Some(json!({"default_member": "creator"})))
-        .await;
-    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
     let sent = post_json(&fx.app, &address, &json!({"subject": "Owned"})).await;
     assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
-    assert_eq!(fx.mailed()[0].member_ids, [fx.admin.as_str()]);
+    assert!(fx.mailed()[0].owner.is_none());
 }
 
 #[tokio::test]
@@ -1364,41 +1345,22 @@ async fn post_should_ignore_presets_the_board_no_longer_has() {
             "add_sender": true,
         }))
         .await;
-    let held = fx.db.inbound_address(&id).expect("read").expect("address");
-    let stranger = fx.db.create_user("stranger").expect("stranger");
+    assert!(fx.db.inbound_address(&id).expect("read").is_some());
 
-    // A member of another account cannot be set through the route, so store it directly
-    for member in ["deleted-member", stranger.as_str()] {
-        let stale = InboundPresets {
-            color_id: None,
-            member_id: Some(member.to_string()),
-            labels: held.labels.clone(),
-            subtasks: held.subtasks.clone(),
-            add_sender: held.add_sender,
-            attachment_allow: held.attachment_allow.clone(),
-            attachment_deny: held.attachment_deny.clone(),
-            html_line_breaks: held.html_line_breaks,
-            html_over_text: held.html_over_text,
-        };
-        fx.db
-            .set_inbound_presets(&id, stale)
-            .expect("store")
-            .expect("address");
-
-        // The task still arrives with the presets that remain
-        let mail = json!({"subject": member, "text": "Hi", "from": "ann@example.com"});
-        let sent = post_json(&fx.app, &address, &mail).await;
-        assert_eq!(sent.status, StatusCode::CREATED, "{member}: {}", sent.body);
-    }
+    // The task still arrives with the presets that remain
+    let mail = json!({"subject": "Stale", "text": "Hi", "from": "ann@example.com"});
+    let sent = post_json(&fx.app, &address, &mail).await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
     let tasks = fx.mailed();
-    assert_eq!(tasks.len(), 2);
-    for task in &tasks {
-        assert_eq!(task.labels, ["kept"], "{}", task.name);
-        assert!(task.member_ids.is_empty(), "{}", task.name);
-        let names: Vec<_> = task.subtasks.iter().map(|sub| sub.name.as_str()).collect();
-        assert_eq!(names, ["Reply"], "{}", task.name);
-        assert_eq!(task.description, "Hi\n\nFrom: ann@example.com");
-    }
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].labels, ["kept"]);
+    let names: Vec<_> = tasks[0]
+        .subtasks
+        .iter()
+        .map(|sub| sub.name.as_str())
+        .collect();
+    assert_eq!(names, ["Reply"]);
+    assert_eq!(tasks[0].description, "Hi\n\nFrom: ann@example.com");
 }
 
 #[tokio::test]

@@ -128,10 +128,10 @@ catalog! {
     TasksBin, "tasks.bin", "tasks", Lead, "Move a task to the recycle bin.";
     TasksDelete, "tasks.delete", "tasks", Admin, "Delete a task from the recycle bin for good.";
     BinEmpty, "bin.empty", "bin", Grant, "Empty a board's recycle bin, which deletes every task in it for good and frees the space they use, and which no preset holds.";
-    SubtasksEdit, "subtasks.edit", "subtasks", Work, "Create, rename, assign, reorder and set the due date of subtasks.";
+    SubtasksEdit, "subtasks.edit", "subtasks", Work, "Create, rename, reorder and set the due date of subtasks.";
     SubtasksCheck, "subtasks.check", "subtasks", Work, "Tick and untick subtasks.";
     SubtasksDelete, "subtasks.delete", "subtasks", Lead, "Delete any subtask, whoever created it, and turn a subtask into a task.";
-    OutcomesEditLocked, "outcomes.edit_locked", "outcomes", Admin, "Add, rename, reorder and delete the subtasks of a task in a column that locks its outcomes. Ticking and a subtask's due date and assignees stay open without it.";
+    OutcomesEditLocked, "outcomes.edit_locked", "outcomes", Admin, "Add, rename, reorder and delete the subtasks of a task in a column that locks its outcomes. Ticking and a subtask's due date stay open without it.";
     LinksWrite, "links.write", "links", Work, "Create task links, and delete the ones you created.";
     LinksDelete, "links.delete", "links", Lead, "Delete any task link, whoever created it, and change a task's umbrella.";
     CommentsRead, "comments.read", "comments", Read, "Read comments.";

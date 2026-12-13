@@ -56,8 +56,6 @@ impl fmt::Debug for IssuedInbound {
 pub struct InboundPresets {
     /// The board color, or none for the board default.
     pub color_id: Option<String>,
-    /// The member to assign, or none for the board's default members.
-    pub member_id: Option<String>,
     /// The labels to add.
     pub labels: Vec<String>,
     /// The names of the subtasks to add.
@@ -185,7 +183,6 @@ impl Db {
             token_hash: hash_inbound_address(&address),
             created_at: Utc::now().to_rfc3339(),
             color_id: None,
-            member_id: None,
             labels: Vec::new(),
             subtasks: Vec::new(),
             add_sender: false,
@@ -245,7 +242,6 @@ impl Db {
             }
         }
         row.color_id = presets.color_id;
-        row.member_id = presets.member_id;
         row.labels = presets.labels;
         row.subtasks = presets.subtasks;
         row.add_sender = presets.add_sender;

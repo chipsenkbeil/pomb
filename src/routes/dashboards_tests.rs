@@ -921,10 +921,6 @@ async fn board_widget_should_refuse_a_filter_the_board_does_not_hold() {
     labelled_task(&fx, &other_columns[0], "elsewhere").await;
     let color = first_color_of(&fx, &board).await;
     let other_color = first_color_of(&fx, &other).await;
-    let data = fx
-        .send("GET", &format!("/api/boards/{board}/export-data"), None)
-        .await;
-    let member = data.body["users"][0]["id"].as_str().expect("user id");
     let picked = [columns[0].as_str()];
     let made = fx
         .send(
@@ -936,12 +932,8 @@ async fn board_widget_should_refuse_a_filter_the_board_does_not_hold() {
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let uri = format!("{widgets}/{}", made.body["id"].as_str().expect("id"));
 
-    // Refuse a member, a color and a label the board does not hold, each with its message
+    // Refuse a color and a label the board does not hold, each with its message
     let refused = [
-        (
-            json!({"filter": {"member": "no-such-member"}}),
-            "The member is not on the board",
-        ),
         (
             json!({"filter": {"color_id": other_color}}),
             "The color is not on the board",
@@ -951,7 +943,7 @@ async fn board_widget_should_refuse_a_filter_the_board_does_not_hold() {
             "The label is not on the board",
         ),
         (
-            json!({"filter": {"member": member, "color_id": color, "label": "elsewhere"}}),
+            json!({"filter": {"color_id": color, "label": "elsewhere"}}),
             "The label is not on the board",
         ),
     ];
@@ -998,13 +990,13 @@ async fn board_widget_should_refuse_a_filter_the_board_does_not_hold() {
     assert_eq!(shown.body["widgets"][0], made.body);
     assert_eq!(
         made.body["filter"],
-        json!({"member": null, "color_id": null, "label": null})
+        json!({"color_id": null, "label": null})
     );
 }
 
 #[tokio::test]
 async fn board_widget_should_keep_a_filter_the_board_holds() {
-    // Add a widget on a board with a label, a color and a member
+    // Add a widget on a board with a label and a color
     let fx = Fixture::new();
     let id = made_dashboard(&fx, "Sprint").await;
     let widgets = format!("/api/dashboards/{id}/widgets");
@@ -1012,10 +1004,6 @@ async fn board_widget_should_keep_a_filter_the_board_holds() {
     let lane = fx.lane(&board);
     labelled_task(&fx, &columns[0], "bug").await;
     let color = first_color_of(&fx, &board).await;
-    let data = fx
-        .send("GET", &format!("/api/boards/{board}/export-data"), None)
-        .await;
-    let member = data.body["users"][0]["id"].as_str().expect("user id");
     let picked = [columns[0].as_str()];
     let made = fx
         .send(
@@ -1032,7 +1020,7 @@ async fn board_widget_should_keep_a_filter_the_board_holds() {
         "name": "Mine",
         "description": "Cards of the sprint",
         "column_ids": [columns[1], columns[0]],
-        "filter": {"member": member, "color_id": color, "label": "bug"},
+        "filter": {"color_id": color, "label": "bug"},
     });
     let kept = fx.send("PATCH", &uri, Some(edit)).await;
     assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
@@ -1042,23 +1030,23 @@ async fn board_widget_should_keep_a_filter_the_board_holds() {
     assert_eq!(kept.body["swimlane_id"], lane.as_str());
     assert_eq!(
         kept.body["filter"],
-        json!({"member": member, "color_id": color, "label": "bug"})
+        json!({"color_id": color, "label": "bug"})
     );
 
-    // Keep the word unassigned, which replaces the whole filter
-    let unassigned = fx
+    // Send a member filter of an older client, which is dropped and replaces the whole filter
+    let dropped = fx
         .send(
             "PATCH",
             &uri,
             Some(json!({"filter": {"member": "unassigned"}})),
         )
         .await;
-    assert_eq!(unassigned.status, StatusCode::OK, "{}", unassigned.body);
+    assert_eq!(dropped.status, StatusCode::OK, "{}", dropped.body);
     assert_eq!(
-        unassigned.body["filter"],
-        json!({"member": "unassigned", "color_id": null, "label": null})
+        dropped.body["filter"],
+        json!({"color_id": null, "label": null})
     );
-    assert_eq!(unassigned.body["description"], "Cards of the sprint");
+    assert_eq!(dropped.body["description"], "Cards of the sprint");
 
     // Keep a description of 500 characters and refuse one of 501
     let longest = "é".repeat(BoardWidgetData::MAX_DESCRIPTION_CHARS);

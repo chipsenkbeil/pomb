@@ -23,7 +23,7 @@ pub(crate) struct DueDateQuery {
     bucket: Bucket,
     /// The id of the column whose first arrival meets a due date, or any done column for [`None`].
     target: Option<String>,
-    /// The member, color, label and swimlane filters.
+    /// The color, label and swimlane filters.
     filter: Filter,
 }
 

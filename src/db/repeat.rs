@@ -10,7 +10,7 @@ impl Db {
     /// Makes the copy of each repeating task whose latest instance at or before `now` has none
     /// yet, and returns how many it made.
     ///
-    /// A copy takes the task's name, description, size, color, labels, members, estimates and
+    /// A copy takes the task's name, description, size, color, labels, estimates and
     /// swimlane, sits at the bottom of the schedule's start column (the task's own column when
     /// none is set or it is gone), and is due at the instance. Instances missed while the server
     /// was down give one copy, for the latest. A copy and the stamp on its task are one write, so
@@ -127,7 +127,6 @@ impl Db {
         );
         copy.description.clone_from(&task.description);
         copy.labels.clone_from(&task.labels);
-        copy.member_ids.clone_from(&task.member_ids);
         copy.estimate_hours = task.estimate_hours;
         copy.points = task.points;
         copy.due_at = Some(instance.to_rfc3339_opts(SecondsFormat::AutoSi, true));
@@ -235,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn repeat_copy_should_carry_labels_estimate_members_and_swimlane() {
+    fn repeat_copy_should_carry_labels_estimate_and_swimlane() {
         let fx = fixture();
         let lane = fx.db.create_swimlane(&fx.board, "Home").expect("lane");
         let id = fx
@@ -256,9 +255,6 @@ mod tests {
                 ((), true)
             })
             .expect("fields");
-        fx.db
-            .set_task_members(&id, &[fx.admin.as_str().to_string()])
-            .expect("members");
         assert_eq!(fx.db.create_repeat_copies(JAN_12).expect("copies"), 1);
         let copy = &copies(&fx.db, &id)[0];
         assert_eq!(copy.swimlane_id.as_deref(), Some(lane.as_str()));
@@ -267,7 +263,6 @@ mod tests {
         assert_eq!(copy.points, Some(3.0));
         assert_eq!(copy.color_id.as_deref(), Some(color.as_str()));
         assert_eq!(copy.description, "Both pots");
-        assert_eq!(copy.member_ids, [fx.admin.as_str()]);
     }
 
     #[test]

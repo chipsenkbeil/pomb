@@ -309,7 +309,9 @@ struct TaskInfo {
     timeline_end: Option<String>,
     /// The task's labels.
     labels: Vec<String>,
-    /// The handles of the accounts the task is assigned to.
+    /// The handles of the accounts an older export assigned the task to, which an import maps to
+    /// the owner. An export no longer writes them.
+    #[serde(default, skip_serializing)]
     assignees: Vec<String>,
     /// The responsible actor of an older export, which an import maps to the owner. An export no
     /// longer writes it.
@@ -858,14 +860,6 @@ fn version_path(id: &str, version_id: &str) -> String {
 
 /// Returns the document's description of `row`, with its time entries.
 fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbResult<TaskInfo> {
-    let mut assignees: Vec<String> = Vec::new();
-    for id in &row.member_ids {
-        if let Some(handle) = lookup.handle(snapshot, id)?
-            && !assignees.contains(&handle)
-        {
-            assignees.push(handle);
-        }
-    }
     let owner = match &row.owner {
         Some(owner) => {
             let holder = match &owner.holder {
@@ -994,7 +988,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
         timeline_start: row.timeline_start,
         timeline_end: row.timeline_end,
         labels: row.labels,
-        assignees,
+        assignees: Vec::new(),
         responsible: None,
         owner,
         watching: row.watched,
@@ -1545,9 +1539,7 @@ mod tests {
             .expect("attachment")
             .expect("task")
             .id;
-        let member = db.owner().expect("read").expect("owner").id;
         db.apply_task_change(&task, Actor::SYSTEM, |row| {
-            row.member_ids.push(member);
             row.labels.push("urgent".to_string());
             row.fields.insert("stage".to_string(), json!("draft"));
             ((), true)
@@ -1631,7 +1623,7 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         let task = &tasks[0];
         assert_eq!(task["name"], "Write archive");
-        assert_eq!(task["assignees"], json!(["chip"]));
+        assert!(task.get("assignees").is_none());
         assert_eq!(task["labels"], json!(["urgent"]));
         assert_eq!(task["field_values"], json!({"stage": "draft"}));
         assert_eq!(task["subtasks"][0]["name"], "Design");

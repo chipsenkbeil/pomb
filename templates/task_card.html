@@ -31,8 +31,7 @@
      disc; on icon cards it sits at the icon row's height, on title-only
      cards it stretches the title row). #}
   {% let has_icon_content = !task.description.is_empty() || task.due_card.is_some() || !task.subtasks.is_empty() || task.comment_count > 0 || task.attachment_count > 0 || task.link_count > 0 || (task.children_total > 0 && !task.is_epic()) || task.owner_circle.is_some() || !task.seat_circles.is_empty() || task.time_kf.is_some() %}
-  {% let title_has_avatar = !has_icon_content && !task.member_chips.is_empty() %}
-  <div class="card-title{% if title_has_avatar %} card-title-has-avatar{% endif %}">{% if let Some(number) = task.number %}<span class="card-number">{{ number }}:</span>{% endif %}<span class="card-title-text">{{ task.name }}</span>{% for flag in task.flags %}{% if let Some(color) = flag.color %}{% call f::flag(13, color, flag.label, "card-flag") %}{% endif %}{% endfor %}{% if task.unit.is_points() %}{% if let Some(points) = task.points_label %}<span class="card-points" title="Points estimate">{{ points }}</span>{% endif %}{% endif %}{% if title_has_avatar %}{% for chip in task.member_chips %}<span class="card-avatar" title="{{ chip.username }}" style="{{ chip.avatar.style }}">{% if let Some(url) = chip.avatar.image %}<img src="{{ url }}" alt="">{% else %}{{ chip.avatar.text }}{% endif %}</span>{% endfor %}{% endif %}</div>
+  <div class="card-title">{% if let Some(number) = task.number %}<span class="card-number">{{ number }}:</span>{% endif %}<span class="card-title-text">{{ task.name }}</span>{% for flag in task.flags %}{% if let Some(color) = flag.color %}{% call f::flag(13, color, flag.label, "card-flag") %}{% endif %}{% endfor %}{% if task.unit.is_points() %}{% if let Some(points) = task.points_label %}<span class="card-points" title="Points estimate">{{ points }}</span>{% endif %}{% endif %}</div>
   {% if let Some(umbrella) = task.umbrella %}
   <div class="card-epic-tag" title="In epic {% for part in umbrella.path %}{% if !loop.first %} &rsaquo; {% endif %}{{ part.name }}{% if let Some(board) = part.board_name %} ({{ board }}){% endif %}{% endfor %}" data-epic-id="{{ umbrella.id }}"><svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1l7 3.6L8 8.2 1 4.6z"/><path d="M1 7.3l1.6-.8L8 9.3l5.4-2.8L15 7.3 8 11z"/><path d="M1 10.1l1.6-.8L8 12.1l5.4-2.8 1.6.8L8 13.8z"/></svg><span class="card-epic-tag-name">{{ umbrella.name }}</span></div>
   {% endif %}
@@ -78,7 +77,6 @@
     {% if let Some(t) = task.time_kf %}
     <span class="card-ico-time" title="Time spent / Time estimate"><svg width="16" height="16" viewBox="0 0 16 16" overflow="visible" aria-hidden="true"><circle cx="5" cy="7.9" r="6.6" fill="#fff" stroke="currentColor" stroke-width="1.1"/><path d="M5 4.7v3.9l2.2 2.4" fill="none" stroke="currentColor"/></svg> {{ t }}</span>
     {% endif %}
-    {% for chip in task.member_chips %}<span class="card-avatar" title="{{ chip.username }}" style="{{ chip.avatar.style }}">{% if let Some(url) = chip.avatar.image %}<img src="{{ url }}" alt="">{% else %}{{ chip.avatar.text }}{% endif %}</span>{% endfor %}
   </div>
   {% endif %}
   <span class="card-live" hidden></span>

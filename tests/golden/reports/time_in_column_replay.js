@@ -25,17 +25,17 @@ var columns = [
 function task(id, name, column, createdAt, extra, history) {
   return Object.assign({
     id: id, name: name, column_id: column, created_at: typeof createdAt === 'string' ? createdAt : iso(createdAt),
-    color_id: null, labels: [], member_ids: [], history: history,
+    color_id: null, labels: [], history: history,
   }, extra);
 }
 var tasks = [
-  task('a', 'A', 'done', NOW - 10 * DAY, { color_id: 'red', labels: ['bug'], member_ids: ['u1'] }, [
+  task('a', 'A', 'done', NOW - 10 * DAY, { color_id: 'red', labels: ['bug'] }, [
     ev('created', 'Task created in To-do', 'todo', NOW - 10 * DAY),
     ev('moved', 'Moved from To-do to In Review', null, NOW - 6 * DAY),
     ev('moved', 'Moved from In Review to Done', 'done', NOW - 4 * DAY - 3 * HOUR - 7 * MIN),
   ]),
   task('b', 'B', 'todo', NOW - 2 * DAY, {}, []),
-  task('g', 'G', 'done', NOW - 6 * DAY, { labels: ['x'], member_ids: ['u2'] }, [
+  task('g', 'G', 'done', NOW - 6 * DAY, { labels: ['x'] }, [
     ev('created', 'Task created in To-do', 'todo', NOW - 6 * DAY),
     ev('moved', 'Moved from To-do to Parked', 'parked', NOW - 4 * DAY),
     ev('moved', 'Moved from Parked to Done', 'done', NOW - DAY),
@@ -51,7 +51,7 @@ var tasks = [
     ev('created', 'Task created in To-do', 'todo', NOW - 3 * DAY),
     ev('moved', 'Moved from To-do to Back to work', 'back', NOW - DAY),
   ]),
-  task('d', 'D', 'done', NOW - 9 * DAY, { member_ids: ['u1', 'u2'] }, [
+  task('d', 'D', 'done', NOW - 9 * DAY, {}, [
     ev('moved', 'Moved from Reviewing to Done', 'done', NOW - 2 * DAY),
     ev('created', 'Task created in To-do', 'todo', NOW - 9 * DAY),
     ev('moved', 'Moved from To-do to Reviewing', 'rev', NOW - 5 * DAY),
@@ -67,7 +67,7 @@ var tasks = [
     ev('created', 'Someone made this', 'todo', NOW - 7 * DAY),
   ]),
   task('f', 'F', 'todo', 'not a date', {}, []),
-  task('k', 'K', 'todo', NOW + 3 * DAY, { member_ids: ['u2'], labels: ['x', 'bug'] }, []),
+  task('k', 'K', 'todo', NOW + 3 * DAY, { labels: ['x', 'bug'] }, []),
   task('m', 'M', 'rev', NOW - 12 * HOUR, { color_id: 'red' }, [
     ev('created', 'Task created in Reviewing', 'rev', NOW - 12 * HOUR),
     ev('moved', 'Moved from Reviewing to To-do', 'todo', NOW - 6 * HOUR),
@@ -81,11 +81,9 @@ var specs = [
   [NOW, { columns: ['todo', 'done'], periodDays: null, user: '', color: '', label: '' }],
   [NOW, { columns: null, periodDays: 1, user: '', color: '', label: '' }],
   [NOW, { columns: null, periodDays: 7, user: '', color: '', label: '' }],
-  [NOW, { columns: null, periodDays: null, user: 'u1', color: '', label: '' }],
   [NOW, { columns: null, periodDays: null, user: '', color: 'red', label: '' }],
   [NOW, { columns: null, periodDays: null, user: '', color: 'none', label: '' }],
   [NOW, { columns: null, periodDays: null, user: '', color: '', label: 'bug' }],
-  [NOW, { columns: null, periodDays: null, user: 'u2', color: '', label: 'x' }],
   [NOW, { columns: ['rev'], periodDays: 3, user: '', color: '', label: '' }],
   [NOW - 5 * DAY, { columns: null, periodDays: null, user: '', color: '', label: '' }],
   [NOW, { columns: null, periodDays: 2, user: '', color: '', label: 'bug' }],

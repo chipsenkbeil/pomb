@@ -22,7 +22,7 @@ pub(crate) struct FlowQuery {
     value: ValueType,
     /// The days the report covers.
     period: Period,
-    /// The member, color and label filters.
+    /// The color and label filters.
     filter: Filter,
 }
 

@@ -238,7 +238,7 @@ pub(crate) struct ThroughputQuery {
     window: Window,
     /// The days each value adds up.
     bucket: Bucket,
-    /// The member, color and label filters.
+    /// The color and label filters.
     filter: Filter,
     /// The holder the tasks must have: `u:ID`, `a:NAME` or `unassigned`.
     owner: Option<String>,

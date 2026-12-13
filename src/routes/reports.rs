@@ -249,9 +249,6 @@ pub(crate) struct ReportParams {
     from: Option<String>,
     /// The last day of a `custom` period, as `YYYY-MM-DD`, never before `from`.
     to: Option<String>,
-    /// Keeps the tasks of one member by user id, or the tasks with no member for `none`. The
-    /// `due-date` and `cycle-lead` reports read it too.
-    user: Option<String>,
     /// Keeps the tasks of one color by color id, or the tasks with no color for `none`. The
     /// `due-date` and `cycle-lead` reports read it too.
     color: Option<String>,
@@ -286,9 +283,6 @@ pub(crate) struct ReportParams {
     /// For `monte-carlo`, the id of the column the tasks to count sit in. The open tasks of any
     /// column when absent.
     count_column: Option<String>,
-    /// For `monte-carlo`, keeps the counted tasks of one member by user id, or the tasks with no
-    /// member for `none`.
-    count_user: Option<String>,
     /// For `monte-carlo`, keeps the counted tasks of one color by color id, or the tasks with no
     /// color for `none`.
     count_color: Option<String>,
@@ -327,8 +321,6 @@ impl Pick {
 /// The tasks a report counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Filter {
-    /// The member a task holds.
-    user: Pick,
     /// The color a task has.
     color: Pick,
     /// The label a task carries.
@@ -353,14 +345,8 @@ enum LabelMode {
 impl Filter {
     /// Returns the filter the query values name.
     #[must_use]
-    fn new(
-        user: Option<String>,
-        color: Option<String>,
-        label: Option<String>,
-        swimlane: Option<String>,
-    ) -> Self {
+    fn new(color: Option<String>, label: Option<String>, swimlane: Option<String>) -> Self {
         Self {
-            user: Pick::parse(user),
             color: Pick::parse(color),
             label: label.filter(|label| !label.is_empty()),
             swimlane: swimlane.filter(|lane| !lane.is_empty()),
@@ -391,12 +377,11 @@ impl Filter {
             Some(_) => return Err(QueryError("label_mode must be and or or".to_string())),
         };
 
-        // Add them to the member and color filters
+        // Add them to the color filter
         Ok(Self {
             labels,
             mode,
             ..Self::new(
-                params.user.clone(),
                 params.color.clone(),
                 params.label.clone(),
                 params.swimlane.clone(),
@@ -404,14 +389,9 @@ impl Filter {
         })
     }
 
-    /// Returns whether `task` passes the member, color, label and swimlane filters.
+    /// Returns whether `task` passes the color, label and swimlane filters.
     #[must_use]
     fn keeps(&self, task: &TaskRow) -> bool {
-        let user = match &self.user {
-            Pick::Any => true,
-            Pick::Unset => task.member_ids.is_empty(),
-            Pick::Is(id) => task.member_ids.contains(id),
-        };
         let color = match &self.color {
             Pick::Any => true,
             Pick::Unset => task.color_id.as_deref().is_none_or(str::is_empty),
@@ -431,7 +411,7 @@ impl Filter {
             .swimlane
             .as_ref()
             .is_none_or(|lane| task.swimlane_id.as_ref() == Some(lane));
-        user && color && label && labels && swimlane
+        color && label && labels && swimlane
     }
 }
 
@@ -556,7 +536,7 @@ impl ReportQuery {
             now,
             group,
             period,
-            filter: Filter::new(params.user, params.color, params.label, params.swimlane),
+            filter: Filter::new(params.color, params.label, params.swimlane),
         })
     }
 
@@ -724,7 +704,7 @@ pub(crate) struct BreakdownColumn {
 /// A row of a report, with one sum for each column.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub(crate) struct BreakdownRow {
-    /// What the row stands for: a color, a label, a member, a session or `Total`.
+    /// What the row stands for: a color, a label, a session or `Total`.
     label: String,
     /// The color of the row's dot for the color group: a color name, or the hex of a custom color.
     /// Null for another group and for a task with no color.
@@ -1095,7 +1075,7 @@ impl Plan {
 /// `task-count` and `time-estimate` give each row of the group the sum of the tasks or the hours of
 /// estimate in each column. `tz` names the time zone whose calendar days `period`, `from` and `to`
 /// follow, and the server reads the clock itself for today. A task in an archived column counts
-/// only when it finished inside the period. `user`, `color`, `label` and `swimlane` narrow the
+/// only when it finished inside the period. `color`, `label` and `swimlane` narrow the
 /// tasks.
 ///
 /// `cycle-lead` gives the mean days from one point of a task to another in each week of `period`,
@@ -1105,12 +1085,12 @@ impl Plan {
 /// report keeps the tasks whose span ends in the period. `lines` and `window` add a point for each
 /// day of the period up to today, with the percentiles or the mean of the spans that ended in the
 /// trailing window of the day (a window may reach back before the period), or of the whole period
-/// for static percentiles. `user`, `color`, `label`, `labels`,
+/// for static percentiles. `color`, `label`, `labels`,
 /// `label_mode` and `swimlane` narrow the tasks, and the weeks run from the account's first day of
 /// the week in the zone `tz` names.
 ///
 /// `time-in-column` gives the milliseconds each task spent in each column and the stays behind
-/// them. `period` counts the last days only, `columns` narrows the columns and `user`, `color` and
+/// them. `period` counts the last days only, `columns` narrows the columns and `color` and
 /// `label` narrow the tasks. With `task`, it lists the columns that one task sat in.
 ///
 /// `throughput` adds up what arrives in the column `target` names, for each bucket of `group`
@@ -1122,19 +1102,19 @@ impl Plan {
 /// `cumulative-flow` gives, for each day of `period` in the zone `tz` names, what the tasks held in
 /// each column at the end of that day, rebuilt from their history. A column follows its id through
 /// a rename. A column deleted since keeps a band under its newest recorded name, and a band
-/// appears only for a deleted column that held a task in the period. `value_type`, `user`,
+/// appears only for a deleted column that held a task in the period. `value_type`,
 /// `color`, `labels` and `label_mode` narrow and weigh the tasks.
 ///
 /// `burndown` gives what was left at the end of each day from `start` to today in the zone `tz`
 /// names. A task counts as burned down once it is done, or once its history first puts it in the
 /// column `target` names when that column is not a done column, and `columns` keeps only the tasks
 /// that sat in one of those columns. `projection` then runs the remainder out at the rate of the
-/// last `basis` days, for at most 365 days past today. `value_type`, `user`, `color`, `labels` and
+/// last `basis` days, for at most 365 days past today. `value_type`, `color`, `labels` and
 /// `label_mode` narrow and weigh the tasks.
 ///
 /// `monte-carlo` counts the arrivals into the column `target` names on each day of `period`
 /// (`30`, the default, or another number of days, `6m`, `12m` or `custom` with `from` and `to`),
-/// after `user`, `color` and `label` narrow the tasks, and `board_count` counts the tasks the
+/// after `color` and `label` narrow the tasks, and `board_count` counts the tasks the
 /// `count_*` filters pick. With `tasks` and at least 5 arrivals, it simulates `runs` runs from
 /// `start`, each drawing a day of the arrivals until the tasks are done, and answers the date for
 /// 95, 85, 70 and 50 percent and how many runs ended on each day. The simulation is seeded, so
@@ -1148,7 +1128,7 @@ impl Plan {
 /// met, and `upcoming` otherwise. With no `target` a task is met when it completes. With a `target`
 /// column it is met at its first arrival there. `groups` then gives, for each bucket of `group`
 /// between the first and last day of `period`, the tasks due (`due`) and the percentage of them
-/// that were on time (`on_time`) and late or overdue (`overdue`), null when none is due. `user`,
+/// that were on time (`on_time`) and late or overdue (`overdue`), null when none is due.
 /// `color`, `label`, `labels`, `label_mode` and `swimlane` narrow the tasks, and the weeks run from
 /// the account's first day of the week in the zone `tz` names.
 ///

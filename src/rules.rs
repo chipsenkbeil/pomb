@@ -88,7 +88,7 @@ pub struct EntryRule {
     pub fields: Vec<String>,
     /// Whether the outcomes (subtasks) of a task sitting here are locked: adding, renaming,
     /// reordering and deleting them needs `outcomes.edit_locked`. Ticking and a subtask's due
-    /// date and assignees stay open.
+    /// date stay open.
     #[serde(default)]
     pub outcomes_locked: bool,
 }

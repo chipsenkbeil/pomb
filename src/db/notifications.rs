@@ -75,11 +75,6 @@ fn is_another_party(kind: ActorKind) -> bool {
     kind == ActorKind::ApiToken
 }
 
-/// Returns whether `owner` follows `task`: a member of it, or watching it.
-fn follows(owner: &str, task: &TaskRow) -> bool {
-    task.watched || task.member_ids.iter().any(|member| member == owner)
-}
-
 /// Returns a notification of `kind` made by `actor` at `at`.
 fn notification(
     kind: NotificationKind,
@@ -170,32 +165,20 @@ pub(crate) fn txn_record_task_notifications(
     }
     let at = Utc::now().to_rfc3339();
     let mut rows = Vec::new();
-    if is_another_party(actor.kind) {
-        let assigned = after.member_ids.iter().any(|member| member == owner)
-            && !before.is_some_and(|before| before.member_ids.iter().any(|member| member == owner));
-        if assigned {
-            rows.push(notification(
-                NotificationKind::TaskAssigned,
-                &board,
-                Some(after),
-                None,
-                actor,
-                &at,
-            ));
-        }
-        if follows(owner, after) && before.is_some_and(|before| before.column_id != after.column_id)
-        {
-            rows.push(notification(
-                NotificationKind::TaskMoved,
-                &board,
-                Some(after),
-                Some(&column.name),
-                actor,
-                &at,
-            ));
-        }
+    if is_another_party(actor.kind)
+        && after.watched
+        && before.is_some_and(|before| before.column_id != after.column_id)
+    {
+        rows.push(notification(
+            NotificationKind::TaskMoved,
+            &board,
+            Some(after),
+            Some(&column.name),
+            actor,
+            &at,
+        ));
     }
-    if before.is_some() && follows(owner, after) {
+    if before.is_some() && after.watched {
         for comment in after.comments.iter().filter(|comment| {
             is_another_party(comment.actor_kind)
                 && !before.is_some_and(|before| before.comments.iter().any(|c| c.id == comment.id))
@@ -267,7 +250,7 @@ impl Db {
                 let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
                     return Ok(());
                 };
-                if !follows(&board.owner_id, task) {
+                if !task.watched {
                     return Ok(());
                 }
                 (board, Some(task), NotificationKind::TaskDeleted, None)
@@ -469,9 +452,7 @@ mod tests {
                 .db
                 .create_task(&self.todo, None, "Follow", 1, None)
                 .expect("task");
-            self.db
-                .set_task_members(&task, &[self.owner.as_str().to_string()])
-                .expect("members");
+            self.db.set_task_watched(&task, true).expect("watch");
             task
         }
 

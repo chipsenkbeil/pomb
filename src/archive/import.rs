@@ -530,8 +530,8 @@ fn read_settings(map: Map<String, Value>) -> Result<Settings, ImportError> {
 
 /// Returns the template `info` describes, refusing a name or description past its cap, a color
 /// label or description its snapshot holds past the cap the color API enforces, and a snapshot
-/// that is neither a JSON object nor null, and leaving out the members and the
-/// responsible actors of its tasks, which a template saved from a board never holds.
+/// that is neither a JSON object nor null, and leaving out the responsible actors and the members
+/// of its tasks and their subtasks, which a template saved from a board never holds.
 fn read_template(info: TemplateInfo) -> Result<TemplateImport, ImportError> {
     let name = info.name.trim().to_string();
     if name.is_empty() {
@@ -563,8 +563,8 @@ fn read_template(info: TemplateInfo) -> Result<TemplateImport, ImportError> {
             }
             let tasks = map.get_mut("tasks").and_then(Value::as_array_mut);
             for task in tasks.into_iter().flatten().filter_map(Value::as_object_mut) {
-                task.remove("member_ids");
                 task.remove("responsible");
+                task.remove("member_ids");
                 let subtasks = task.get_mut("subtasks").and_then(Value::as_array_mut);
                 for subtask in subtasks
                     .into_iter()
@@ -1341,7 +1341,6 @@ impl Builder<'_> {
             interruptions: task.interruptions,
             color_id,
             subtasks,
-            member_ids,
             owner,
             grouping_date: task.grouping_date,
             timeline_start: task.timeline_start,
@@ -1408,7 +1407,6 @@ impl Builder<'_> {
                     name: subtask.name,
                     done: subtask.done,
                     due_at: subtask.due_at,
-                    member_ids: Vec::new(),
                 })
             })
             .collect()
@@ -2999,7 +2997,6 @@ mod tests {
         document["tasks"][0]["metadata"] = json!({"keep": 1});
         let (import, counts) = read(&document).expect("a board");
         let row = &import.tasks[0].row;
-        assert_eq!(row.member_ids, ["acc"]);
         assert_eq!(
             row.owner,
             Some(Owner {
@@ -3025,8 +3022,28 @@ mod tests {
         let mut stranger = base();
         stranger["tasks"][0]["assignees"] = json!(["ann"]);
         let (import, _) = read(&stranger).expect("a board");
-        assert!(import.tasks[0].row.member_ids.is_empty());
         assert_eq!(import.tasks[0].row.owner, None);
+    }
+
+    #[test]
+    fn archive_import_still_maps_old_members_to_owner() {
+        let mut document = base();
+        document["tasks"][0]["assignees"] = json!(["chip", "ann"]);
+        let (import, counts) = read(&document).expect("a board");
+        assert_eq!(
+            import.tasks[0].row.owner,
+            Some(Owner {
+                holder: OwnerHolder::Human {
+                    id: "acc".to_string()
+                },
+                lease_expires_at: None,
+                role: None,
+                since: None,
+            })
+        );
+        assert_eq!(counts.assignees_matched, 1);
+        let stored = serde_json::to_value(&import.tasks[0].row).expect("row json");
+        assert!(stored.get("member_ids").is_none());
     }
 
     #[must_use]
@@ -3276,7 +3293,6 @@ mod tests {
         document["tasks"][0]["assignees"] = json!([]);
         let (import, counts) = read(&document).expect("a board");
         assert_eq!(counts.assignees_matched, 1);
-        assert_eq!(import.tasks[0].row.member_ids, ["acc"]);
         assert_eq!(import.tasks[0].row.owner, human);
 
         // A handle that matches no member gives no owner
@@ -3757,9 +3773,7 @@ mod tests {
                 .expect("attachment")
                 .expect("task");
         }
-        let member = db.owner().expect("read").expect("owner").id;
         db.apply_task_change(&task, Actor::SYSTEM, |row| {
-            row.member_ids.push(member);
             row.labels.push("urgent".to_string());
             row.fields.insert("stage".to_string(), json!("draft"));
             ((), true)
@@ -3954,7 +3968,6 @@ mod tests {
                 attachments: 2,
                 links: 3,
                 time_entries: 2,
-                assignees_matched: 1,
                 ..ImportCounts::default()
             }
         );
@@ -4083,7 +4096,7 @@ mod tests {
         let copied = db.board_tasks(&id).expect("tasks");
         assert_eq!(copied.len(), 1);
         assert_eq!(entries[0].task_id, copied[0].id);
-        assert!(copied[0].member_ids.is_empty());
+        assert!(copied[0].owner.is_none());
         assert_eq!(copied[0].attachments.len(), 1);
     }
 

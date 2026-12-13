@@ -26,7 +26,6 @@ const header = [
   'Swimlane',
   'Color',
   'Labels',
-  'Members',
   'Due date',
   'Estimate (h)',
   'Points',
@@ -36,7 +35,7 @@ const header = [
 check('export_headers_map_to_the_import_fields',
   importRowsFromTable([
     header,
-    ['7', 'Write docs', 'Some\ntext', 'To do', 'Main', 'Red', 'a, b', 'sam', '2026-12-01 09:30 AM', '1.5', '3', '2'],
+    ['7', 'Write docs', 'Some\ntext', 'To do', 'Main', 'Red', 'a, b', '2026-12-01 09:30 AM', '1.5', '3', '2'],
   ]),
   {
     rows: [{
@@ -46,7 +45,6 @@ check('export_headers_map_to_the_import_fields',
       swimlane: 'Main',
       color: 'Red',
       labels: ['a', 'b'],
-      members: 'sam',
       due_at: '2026-12-01 09:30',
       estimate_hours: 1.5,
       points: 3,
@@ -97,24 +95,29 @@ check('export_headers_ignore_object_prototype_names',
   importRowsFromTable([['constructor', 'Task'], ['x', 'Real']]),
   { rows: [{ name: 'Real' }], error: '' });
 
-check('pomb_export_carries_members_responsible_and_subtasks',
+check('pomb_export_carries_responsible_and_subtasks',
   importRowsFromTable([
-    ['Task', 'Members', 'Responsible', 'Subtasks'],
-    ['Ship it', 'sam, alex', 'alex', '[X] Write\n[  ] Review\n[  ] Deploy'],
+    ['Task', 'Responsible', 'Subtasks'],
+    ['Ship it', 'alex', '[X] Write\n[  ] Review\n[  ] Deploy'],
   ]),
   {
     rows: [{
       name: 'Ship it',
-      members: 'sam, alex',
       responsible: 'alex',
       subtasks: '[X] Write\n[  ] Review\n[  ] Deploy',
     }],
     error: '',
   });
-check('a_blank_members_cell_sends_no_members',
+check('a_members_column_is_left_out_of_the_rows',
   importRowsFromTable([
-    ['Task', 'Members', 'Responsible', 'Subtasks'],
-    ['Blank', '', '  ', ''],
+    ['Task', 'Members'],
+    ['Ship it', 'sam, alex'],
+  ]),
+  { rows: [{ name: 'Ship it' }], error: '' });
+check('a_blank_responsible_cell_sends_no_responsible',
+  importRowsFromTable([
+    ['Task', 'Responsible', 'Subtasks'],
+    ['Blank', '  ', ''],
     ['Short'],
   ]),
   { rows: [{ name: 'Blank' }, { name: 'Short' }], error: '' });

@@ -866,11 +866,6 @@ fn body_id_cases(b: &Ids) -> Vec<(Method, String, BodyOf)> {
             ),
         ),
         (
-            Method::PATCH,
-            b_task_uri(""),
-            Box::new(|ids: &Ids| json!({"member_ids": [ids.account]})),
-        ),
-        (
             Method::POST,
             format!("/api/boards/{}/colors/copy-from", b.board),
             Box::new(|ids: &Ids| json!({"source_board_id": ids.board})),
@@ -1152,7 +1147,7 @@ async fn body_ids_should_not_cross_accounts() {
             serde_json::to_string(&owned.list_swimlanes(&a.board).expect("lanes")).expect("json"),
             serde_json::to_string(&owned.list_colors(&a.board).expect("colors")).expect("json"),
             owned.list_boards().expect("boards").len(),
-            (b_task.swimlane_id, b_task.member_ids),
+            b_task.swimlane_id,
             db.board_tasks(&b.board).expect("tasks").len(),
             serde_json::to_string(&db.dashboard(&b.account, &b.dashboard).expect("dashboard"))
                 .expect("json"),
@@ -1344,9 +1339,6 @@ async fn body_ids_should_not_reach_a_board_outside_the_token_set() {
     let before = snapshot(&fx.db);
     for (method, uri, body) in &body_id_cases(&assigned.granted) {
         let body = body(&a);
-        if body.get("member_ids").is_some() {
-            continue;
-        }
         let who = Who::Token(&assigned.token);
         let attack = Payload::Json(body.clone());
         let (status, text) = send(&fx.app, who, method, uri, Some(&attack)).await;

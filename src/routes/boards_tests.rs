@@ -8,7 +8,7 @@ use super::test_support::{TEST_DOING_COLUMN, TEST_TODO_COLUMN, held_disk};
 use crate::db::support::{with_disk, with_limits};
 use crate::db::{BOARD_COPY_TASK_CAP, ColumnPatch, ColumnWatch, Db};
 use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS, category_of};
-use crate::models::{AccountId, Actor, BoardRole, TaskRow};
+use crate::models::{AccountId, BoardRole, TaskRow};
 use crate::{AppState, BODY_LIMIT_BYTES};
 
 struct Fixture {
@@ -96,17 +96,6 @@ fn tasks_of(fx: &Fixture, board_id: &str) -> Vec<TaskRow> {
         .iter()
         .map(|id| fx.db.task(id).expect("read").expect("task"))
         .collect()
-}
-
-fn crew_task(fx: &Fixture, name: &str) -> String {
-    let id = fx
-        .db
-        .create_task(&fx.todo, None, name, 1, None)
-        .expect("task");
-    fx.db
-        .set_task_members(&id, &["ann".to_string(), "bob".to_string()])
-        .expect("members");
-    id
 }
 
 #[tokio::test]
@@ -229,68 +218,6 @@ async fn copying_tasks_should_place_each_in_its_column() {
 }
 
 #[tokio::test]
-async fn copying_tasks_should_keep_members_without_clear_members() {
-    let (_dir, fx) = fixture();
-    crew_task(&fx, "Crewed");
-    let id = copy(&fx, json!({"copy_tasks": true})).await;
-
-    let tasks = tasks_of(&fx, &id);
-    assert_eq!(tasks[0].member_ids, ["ann", "bob"]);
-}
-
-#[tokio::test]
-async fn clear_members_should_remove_members_from_the_copied_tasks() {
-    let (_dir, fx) = fixture();
-    let source = crew_task(&fx, "Crewed");
-    let id = copy(&fx, json!({"copy_tasks": true, "clear_members": true})).await;
-
-    let tasks = tasks_of(&fx, &id);
-    assert_eq!(tasks.len(), 1);
-    assert!(tasks[0].member_ids.is_empty());
-    let kept = fx.db.task(&source).expect("read").expect("task");
-    assert_eq!(kept.member_ids, ["ann", "bob"]);
-}
-
-#[tokio::test]
-async fn clear_members_should_remove_members_from_the_copied_subtasks() {
-    let (_dir, fx) = fixture();
-    let source = crew_task(&fx, "Crewed");
-    fx.db.add_subtask(&source, "Step").expect("subtask");
-    fx.db
-        .apply_task_change(&source, Actor::SYSTEM, |task| {
-            task.subtasks[0].member_ids = vec!["ann".to_string()];
-            ((), true)
-        })
-        .expect("assign");
-    let kept = copy(&fx, json!({"copy_tasks": true})).await;
-    let cleared = copy(&fx, json!({"copy_tasks": true, "clear_members": true})).await;
-
-    assert_eq!(tasks_of(&fx, &kept)[0].subtasks[0].member_ids, ["ann"]);
-    assert!(tasks_of(&fx, &cleared)[0].subtasks[0].member_ids.is_empty());
-}
-
-#[tokio::test]
-async fn saving_a_template_should_not_carry_members() {
-    let (_dir, fx) = fixture();
-    crew_task(&fx, "Crewed");
-    let template = fx
-        .db
-        .save_board_as_template(&fx.owner, &fx.board_id, "Starter", "")
-        .expect("save")
-        .expect("board");
-    let (status, made) = create(
-        &fx,
-        json!({"name": "From template", "template_id": template}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{made}");
-
-    let tasks = tasks_of(&fx, made["id"].as_str().expect("id"));
-    assert_eq!(tasks.len(), 1);
-    assert!(tasks[0].member_ids.is_empty());
-}
-
-#[tokio::test]
 async fn copying_should_refuse_bad_requests() {
     let (_dir, fx) = fixture();
     let held = fx.db.owner_boards(&fx.owner).expect("boards").len();
@@ -301,10 +228,6 @@ async fn copying_should_refuse_bad_requests() {
         ),
         (
             json!({"name": "B", "copy_tasks": true}),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            json!({"name": "C", "copy_board_id": fx.board_id, "clear_members": true}),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -336,53 +259,14 @@ async fn add_task(fx: &Fixture, extra: Value) -> TaskRow {
 }
 
 #[tokio::test]
-async fn a_task_without_members_should_get_the_creator_as_default_member() {
+async fn a_board_config_should_offer_no_default_member() {
     let (_dir, fx) = fixture();
     let (status, config) = set_default(&fx, json!({"default_member": "creator"})).await;
     assert_eq!(status, StatusCode::OK, "{config}");
-    assert_eq!(config["default_member"], "creator");
+    assert!(config.get("default_member").is_none(), "{config}");
 
     let task = add_task(&fx, json!({})).await;
-    assert_eq!(task.member_ids, [fx.owner.as_str()]);
-}
-
-#[tokio::test]
-async fn a_task_without_members_should_get_the_chosen_default_member() {
-    let (_dir, fx) = fixture();
-    let chosen = fx.owner.as_str();
-    set_default(&fx, json!({"default_member": chosen})).await;
-
-    let task = add_task(&fx, json!({})).await;
-    assert_eq!(task.member_ids, [chosen]);
-}
-
-#[tokio::test]
-async fn members_given_on_create_should_replace_the_default() {
-    let (_dir, fx) = fixture();
-    set_default(&fx, json!({"default_member": "creator"})).await;
-
-    let task = add_task(&fx, json!({"member_ids": []})).await;
-    assert!(task.member_ids.is_empty());
-}
-
-#[tokio::test]
-async fn no_default_member_should_leave_new_tasks_unassigned() {
-    let (_dir, fx) = fixture();
-    let (_, config) = set_default(&fx, json!({})).await;
-    assert_eq!(config["default_member"], "none");
-    assert!(
-        config.get("default_member_responsible").is_none(),
-        "{config}"
-    );
-
-    assert!(add_task(&fx, json!({})).await.member_ids.is_empty());
-}
-
-#[tokio::test]
-async fn an_unknown_default_member_should_be_refused() {
-    let (_dir, fx) = fixture();
-    let (status, _) = set_default(&fx, json!({"default_member": "nobody"})).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(task.owner.is_none(), "{task:?}");
 }
 
 async fn watch(fx: &Fixture, column: &str, watched: bool) -> StatusCode {
@@ -494,20 +378,19 @@ async fn a_copied_board_should_not_inherit_column_watches() {
 }
 
 #[tokio::test]
-async fn a_foreign_member_given_on_create_should_be_refused() {
+async fn task_create_should_ignore_member_ids() {
     let (_dir, fx) = fixture();
     let body = json!({"column_id": fx.todo, "name": "Fresh", "member_ids": ["stranger"]});
-    let (status, _) = send(&fx, "POST", "/api/tasks", body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(fx.db.board_task_ids(&fx.board_id).expect("ids").is_empty());
-}
-
-#[tokio::test]
-async fn repeated_members_given_on_create_should_be_stored_once() {
-    let (_dir, fx) = fixture();
-    let owner = fx.owner.as_str();
-    let task = add_task(&fx, json!({"member_ids": [owner, owner]})).await;
-    assert_eq!(task.member_ids, [owner]);
+    let (status, made) = send(&fx, "POST", "/api/tasks", body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert!(made.get("member_ids").is_none(), "{made}");
+    let stored = fx
+        .db
+        .task(made["id"].as_str().expect("id"))
+        .expect("read")
+        .expect("task");
+    assert_eq!(stored.name, "Fresh");
+    assert!(stored.owner.is_none(), "{stored:?}");
 }
 
 fn member_fixture(fx: &Fixture, handle: &str) -> Fixture {

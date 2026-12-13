@@ -131,7 +131,7 @@ pub(crate) struct CycleQuery {
     /// The days the tasks must reach the end of their span in. A period of weeks runs to the last
     /// day of the current week.
     window: Window,
-    /// The member, color, label and swimlane filters.
+    /// The color, label and swimlane filters.
     filter: Filter,
     /// What the lines summarize.
     lines: Lines,

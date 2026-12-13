@@ -78,7 +78,7 @@ function moved(from, to) {
   return { kind: 'moved', detail: 'Moved from ' + from + ' to ' + to, created_at: '2026-10-01T00:00:00Z' };
 }
 function task(id, extra) {
-  var t = { id: id, name: id, due_at: '2026-10-07T12:00:00', member_ids: [], labels: [], color_id: '', swimlane_id: '' };
+  var t = { id: id, name: id, due_at: '2026-10-07T12:00:00', labels: [], color_id: '', swimlane_id: '' };
   Object.keys(extra || {}).forEach(function (k) { t[k] = extra[k]; });
   return t;
 }
@@ -334,12 +334,12 @@ const moveChecks = async () => {
 const mergeChecks = async () => {
   const merged = await openBoards({
     b1: {
-      board: { name: 'One' }, tasks: [task('a', { column_id: 'c1', color_id: 'k1', member_ids: ['u1'] })],
+      board: { name: 'One' }, tasks: [task('a', { column_id: 'c1', color_id: 'k1' })],
       columns: [{ id: 'c1', name: 'Todo' }], swimlanes: [], colors: [{ id: 'k1', value: '#111111', label: 'Ink' }],
       users: [{ id: 'u1', username: 'ann' }],
     },
     b2: {
-      board: { name: 'Two' }, tasks: [task('b', { column_id: 'c2', swimlane_id: 's2', member_ids: ['u1', 'u2'] })],
+      board: { name: 'Two' }, tasks: [task('b', { column_id: 'c2', swimlane_id: 's2' })],
       columns: [{ id: 'c2', name: 'Doing' }], swimlanes: [{ id: 's2', name: 'Side', archived: false }], colors: [],
       users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
     },

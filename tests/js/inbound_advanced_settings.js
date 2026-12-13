@@ -34,7 +34,6 @@ const row = {
     inboundId: 'a 1',
     name: 'Support',
     colorId: '',
-    memberId: '',
     labels: '[]',
     subtasks: '[]',
     addSender: 'false',
@@ -90,5 +89,6 @@ check('save_should_send_the_advanced_fields: an empty blacklist sends an empty l
 check('save_should_send_the_advanced_fields: the line breaks switch is sent', body.html_line_breaks, true);
 check('save_should_send_the_advanced_fields: the HTML first switch is sent', body.html_over_text, false);
 check('save_should_send_the_advanced_fields: the task settings still go along', [body.subtasks, body.add_sender], [[], false]);
+check('save_should_send_the_advanced_fields: no member preset goes along', 'member_id' in body, false);
 
 settle().then(finish);

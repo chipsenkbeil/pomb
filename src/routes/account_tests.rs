@@ -13,9 +13,10 @@ use super::test_support::{Reply, call, held_disk};
 use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router};
 use crate::auth::new_api_token_record;
 use crate::db::support::{set_task_due, with_disk, with_limits};
-use crate::db::{Db, NewTimeEntry};
+use crate::db::{Db, GrabRequest, NewTimeEntry};
 use crate::models::{
-    AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, TimeFormat,
+    AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, OwnerHolder,
+    TimeFormat,
 };
 use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -119,15 +120,23 @@ impl Fixture {
         reply.body.as_str().expect("html").to_string()
     }
 
-    /// Returns a task the admin is a member of.
+    /// Returns a task the admin owns.
     fn assigned_task(&self) -> String {
         let task = self
             .db
             .create_task(&self.todo, None, "Write", 1, None)
             .expect("task");
+        let request = GrabRequest {
+            holder: OwnerHolder::Human {
+                id: self.admin.as_str().to_string(),
+            },
+            ttl_seconds: None,
+            take_over: false,
+            role: None,
+        };
         self.db
-            .set_task_members(&task, &[self.admin.as_str().to_string()])
-            .expect("members");
+            .grab_owner(&task, &request, Actor::SYSTEM)
+            .expect("grab");
         task
     }
 }
@@ -181,7 +190,7 @@ async fn members_should_show_the_full_name_or_the_handle() {
 }
 
 #[tokio::test]
-async fn card_should_show_the_full_name_and_its_initials_and_modal_no_member_chip() {
+async fn card_should_show_the_full_name_and_its_initials_and_modal_only_in_the_owner_row() {
     let fx = Fixture::new();
     let task = fx.assigned_task();
     fx.send(
@@ -194,7 +203,12 @@ async fn card_should_show_the_full_name_and_its_initials_and_modal_no_member_chi
     assert!(card.contains(r#"title="Ada Lovelace""#), "{card}");
     assert!(card.contains(">AL<"), "{card}");
     let modal = fx.page(&format!("/api/tasks/{task}/modal")).await;
-    assert!(!modal.contains(r#"title="Ada Lovelace""#), "{modal}");
+    assert_eq!(
+        modal.matches(r#"title="Ada Lovelace""#).count(),
+        1,
+        "{modal}"
+    );
+    assert!(modal.contains(r#"id="modal-owner""#), "{modal}");
     assert!(!modal.contains("(Responsible)"), "{modal}");
 }
 
@@ -379,7 +393,8 @@ async fn an_uploaded_image_should_show_in_the_top_bar_members_and_cards() {
     let card = fx.page(&format!("/api/tasks/{task}/card")).await;
     assert!(card.contains(&src), "{card}");
     let modal = fx.page(&format!("/api/tasks/{task}/modal")).await;
-    assert!(!modal.contains(&src), "{modal}");
+    assert_eq!(modal.matches(&src).count(), 1, "{modal}");
+    assert!(modal.contains(r#"id="modal-owner""#), "{modal}");
     let members = fx.send("GET", "/api/members", None).await;
     assert!(
         members.body[0]["avatar"]["image"]

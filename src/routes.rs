@@ -3055,8 +3055,6 @@ struct TaskView {
     subtasks: Vec<Subtask>,
     /// Done subtask count, for the card footer ("2/5").
     subtasks_done: usize,
-    /// Assigned members resolved to username + initial, for card avatars.
-    member_chips: Vec<MemberChip>,
     /// Labels (KanbanFlow parity), for the card footer.
     labels: Vec<String>,
     /// Labels serialized as a JSON array, rendered as the card's `data-labels` attribute so
@@ -3625,14 +3623,6 @@ impl CardCircle {
             idle,
         }
     }
-}
-
-/// One assigned member as shown on a card: username + avatar.
-#[derive(Clone, Debug)]
-struct MemberChip {
-    username: String,
-    /// How the member's avatar renders.
-    avatar: AvatarView,
 }
 
 /// The leases a timed take offers in the side panel, as seconds and the label shown.
@@ -4686,7 +4676,6 @@ impl TaskView {
             created_day: format_day(&row.created_at),
             subtasks: row.subtasks.clone(),
             subtasks_done: row.subtasks.iter().filter(|s| s.done).count(),
-            member_chips: Vec::new(),
             labels: row.labels.clone(),
             labels_json: serde_json::to_string(&row.labels).unwrap_or_else(|_| "[]".to_string()),
             estimate_minutes: row.estimate_minutes(),
@@ -4890,22 +4879,6 @@ impl TaskView {
             && col.row().board_id == board_id
         {
             view.due_suffix = Some(col.into_row().name);
-        }
-        if !row.member_ids.is_empty()
-            && let Ok(users) = db.list_users()
-            && let Ok(settings) = db.settings()
-        {
-            view.member_chips = users
-                .into_iter()
-                .filter(|u| row.member_ids.iter().any(|m| m == &u.id))
-                .map(|u| {
-                    let name = settings.display_name(&u.username);
-                    MemberChip {
-                        avatar: AvatarView::of(&settings, &name),
-                        username: name,
-                    }
-                })
-                .collect();
         }
         view.fill_circles(db, row)?;
         Ok(view)
@@ -6748,6 +6721,7 @@ fn board_template(
 
             // The warning is a *violation*, so it fires only when the used amount exceeds the
             // limit and not when it merely reaches it
+
             // An hours limit pauses on a points board and keeps its stored value
             let paused = !col.wip_limit_applies(unit.is_points());
             let wip_limit = col.wip_limit.filter(|_| !paused);
@@ -9663,8 +9637,6 @@ struct CreateTaskInput {
     description: Option<String>,
     /// Labels; trimmed, empties and duplicates dropped.
     labels: Option<Vec<String>>,
-    /// User ids of the task's members, from `GET /api/members`. Absent gives the board's default member, and an empty list gives none.
-    member_ids: Option<Vec<String>>,
     /// Custom field values by key, checked as Fields describes. A field with a default that is not
     /// given starts at its default.
     #[serde(default, deserialize_with = "de_opt_opt")]
@@ -10350,13 +10322,6 @@ async fn create_task(
     if let Some(labels) = input.labels.as_deref() {
         row.labels = clean_labels(labels);
     }
-    match &input.member_ids {
-        Some(member_ids) => {
-            check_members(db, member_ids)?;
-            row.member_ids = clean_labels(member_ids);
-        }
-        None => apply_default_members(db, &column.row().board_id, &mut row)?,
-    }
     for (key, value) in field_values {
         if !value.is_null() {
             row.fields.insert(key, value);
@@ -10530,28 +10495,6 @@ fn first_open_swimlane(db: &AccountDb, board_id: &str) -> Result<Option<String>,
     Ok(first_unarchived_lane_id(&lanes))
 }
 
-/// Gives `row` the board's default members when they all belong to the caller.
-fn apply_default_members(
-    db: &AccountDb,
-    board_id: &str,
-    row: &mut TaskRow,
-) -> Result<(), AppError> {
-    let board = found(db.board(board_id), "board not found")?;
-    let defaults = board.row().default_member_ids(db.account_id().as_str());
-    if check_members(db, &defaults).is_ok() {
-        row.member_ids = defaults;
-    }
-    Ok(())
-}
-
-/// Refuses member ids that name an account other than the caller's.
-fn check_members(db: &AccountDb, ids: &[String]) -> Result<(), AppError> {
-    if ids.iter().any(|id| id != db.account_id().as_str()) {
-        return Err(AppError::bad_request("unknown member"));
-    }
-    Ok(())
-}
-
 #[derive(Deserialize, ToSchema)]
 struct UpdateTaskInput {
     name: Option<String>,
@@ -10560,8 +10503,6 @@ struct UpdateTaskInput {
     /// Color slot id; empty string clears the assignment (back to the
     /// legacy size-based coloring). Absent leaves it unchanged.
     color_id: Option<String>,
-    /// Replace the assigned member user ids. Absent leaves them unchanged.
-    member_ids: Option<Vec<String>>,
     /// Grouping-date override ("Edit grouping date") as YYYY-MM-DD that decides the task's
     /// Done-column group. Null or an empty string clears it, and absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
@@ -10655,7 +10596,6 @@ impl UpdateTaskInput {
             description,
             size: _,
             color_id: _,
-            member_ids,
             grouping_date,
             labels: _,
             labels_add: _,
@@ -10675,7 +10615,6 @@ impl UpdateTaskInput {
         } = self;
         name.is_none()
             && description.is_none()
-            && member_ids.is_none()
             && grouping_date.is_none()
             && due_at.is_none()
             && due_repeat.is_none()
@@ -10745,16 +10684,6 @@ fn event_value(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Returns the names of the members `ids` name, joined, or none when there are no such members.
-fn member_names(ids: &[String], users: &[UserRow]) -> Option<String> {
-    let names: Vec<&str> = ids
-        .iter()
-        .filter_map(|id| users.iter().find(|user| &user.id == id))
-        .map(|user| user.username.as_str())
-        .collect();
-    (!names.is_empty()).then(|| names.join(", "))
-}
-
 /// Returns `repeat` with its problems refused as a 400, among them a start column that is not a
 /// column of the board `board_id`.
 fn check_repeat(
@@ -10819,7 +10748,6 @@ fn color_value(id: Option<&str>, colors: &[ColorRow]) -> Option<String> {
 fn update_history(
     before: &TaskRow,
     after: &TaskRow,
-    users: &[UserRow],
     colors: &[ColorRow],
     target_name: Option<&str>,
     size_from_color: bool,
@@ -10933,18 +10861,6 @@ fn update_history(
             detail.to_string(),
             EventChange::default(),
         ));
-    }
-    if after.member_ids != before.member_ids {
-        let names = member_names(&after.member_ids, users);
-        let detail = match &names {
-            Some(names) => format!("Assigned members: {names}"),
-            None => "Removed all members".to_string(),
-        };
-        let change = EventChange {
-            from: member_names(&before.member_ids, users),
-            to: names,
-        };
-        events.push((HistoryKind::MembersUpdated, detail, change));
     }
     if after.grouping_date != before.grouping_date {
         let change = EventChange {
@@ -11134,7 +11050,6 @@ async fn update_task(
         .points
         .map(|raw| normalize_points(raw).map_err(AppError::bad_request))
         .transpose()?;
-    let users = db.list_users().map_err(AppError::from)?;
     if input.labels.is_some() && (input.labels_add.is_some() || input.labels_remove.is_some()) {
         return Err(AppError::bad_request(
             "labels cannot be combined with labels_add or labels_remove",
@@ -11144,10 +11059,6 @@ async fn update_task(
     let labels_add = input.labels_add.as_deref().map(clean_labels);
     let labels_remove = input.labels_remove.as_deref().map(clean_labels);
     let actor = user.actor();
-
-    if let Some(members) = &input.member_ids {
-        check_members(db, members)?;
-    }
 
     // One write transaction runs every check that reads stored state
     // A failed check writes nothing
@@ -11276,9 +11187,6 @@ async fn update_task(
                 if let Some(points) = points {
                     task.points = points.map(round_estimate);
                 }
-                if let Some(member_ids) = &input.member_ids {
-                    task.member_ids = unique_members(member_ids);
-                }
                 if let Some(date) = grouping_date {
                     task.grouping_date = date.map(str::to_string);
                 }
@@ -11368,7 +11276,6 @@ async fn update_task(
                 let events = update_history(
                     &before,
                     task,
-                    &users,
                     &context.colors,
                     target_name.as_deref(),
                     size_from_color,
@@ -11873,10 +11780,6 @@ struct ImportRow {
     /// The points estimate, which `POST /api/tasks` would refuse for a negative number and which
     /// skips the row.
     points: Option<f64>,
-    /// The usernames of the task's members, comma separated and matched ignoring case. A name that
-    /// matches no user is dropped. A row that matches at least one replaces the board's default
-    /// members, and one that matches none keeps them.
-    members: Option<String>,
     /// The task's subtasks, one per line: `[X] name` when done, `[ ] name` when not, or a bare
     /// name which is not done. Blank lines are skipped.
     subtasks: Option<String>,
@@ -11921,8 +11824,6 @@ struct ImportBook {
     due_time: NaiveTime,
     /// The pomodoro length a size derived from an estimate counts in.
     pomodoro_minutes: u32,
-    /// The users a row's member names resolve against.
-    users: Vec<UserRow>,
 }
 
 /// The pomodoro length in minutes an estimate counts in when the settings cannot be read.
@@ -11947,7 +11848,6 @@ fn import_subtasks(text: &str) -> Result<Vec<Subtask>, String> {
                 name: name.to_string(),
                 done,
                 due_at: None,
-                member_ids: Vec::new(),
             })
         })
         .collect();
@@ -12010,29 +11910,8 @@ impl ImportBook {
                 .settings()
                 .map(|s| s.pomodoro_minutes)
                 .unwrap_or(DEFAULT_POMODORO_MINUTES),
-            users: db.list_users().map_err(AppError::from)?,
             board_id,
         })
-    }
-
-    /// Gives `task` the members `row` names, leaving the board's default members when no name
-    /// matches a user.
-    fn apply_row_members(&self, row: &ImportRow, task: &mut TaskRow) {
-        let mut ids: Vec<String> = Vec::new();
-        for name in row.members.as_deref().unwrap_or_default().split(',') {
-            let Some(wanted) = filled(Some(name)) else {
-                continue;
-            };
-            if let Some(user) = self.users.iter().find(|u| same_name(&u.username, wanted))
-                && !ids.contains(&user.id)
-            {
-                ids.push(user.id.clone());
-            }
-        }
-        if ids.is_empty() {
-            return;
-        }
-        task.member_ids = ids;
     }
 
     /// Returns what `row` names on the board, or the reason the row is skipped.
@@ -12151,8 +12030,6 @@ impl ImportBook {
         if let Some(labels) = &row.labels {
             task.labels = clean_labels(labels);
         }
-        apply_default_members(db, &self.board_id, &mut task)?;
-        self.apply_row_members(row, &mut task);
         match import_subtasks(row.subtasks.as_deref().unwrap_or_default()) {
             Ok(subtasks) => task.subtasks = subtasks,
             Err(reason) => return Ok(Err(reason)),
@@ -12183,9 +12060,8 @@ impl ImportBook {
 /// column and swimlane each row names. A row whose name is blank, whose column, swimlane or color
 /// the board lacks, whose due date does not parse, whose estimate or points are refused, or whose
 /// column's rules refuse the task is skipped with its 1-based `row` number and a `reason`, and the
-/// other rows still import. A row's `members` and `subtasks` set the task's members and its
-/// subtasks. A username that matches no user is dropped without
-/// skipping the row, and a subtask name past its cap or too many subtasks skip it. Rows past 500 are skipped with the reason `over the row limit`. The
+/// other rows still import. A row's `subtasks` set the task's subtasks, and a subtask name past
+/// its cap or too many subtasks skip the row. Rows past 500 are skipped with the reason `over the row limit`. The
 /// tasks are made in one write that follows the board's task quota and writes none of them when it
 /// refuses. An import ignores WIP limits and puts every task at the bottom of its cell, so the
 /// order of the file holds.
@@ -12265,10 +12141,6 @@ enum BulkTasksAction {
     Color,
     /// Adds the labels in `add_labels` and removes those in `remove_labels`.
     Labels,
-    /// Adds the members in `add_member_ids` and removes those in `remove_member_ids`.
-    Members,
-    /// Removes every member from the tasks.
-    UnassignMembers,
     /// Appends the subtasks named in `add_subtasks` to each task. A token needs `subtasks.edit`,
     /// and `outcomes.edit_locked` for a task in a column that locks its outcomes.
     Subtasks,
@@ -12347,10 +12219,6 @@ struct BulkTasksInput {
     add_labels: Option<Vec<String>>,
     /// `labels`: labels to remove from each task.
     remove_labels: Option<Vec<String>>,
-    /// `members`: user ids to add to each task.
-    add_member_ids: Option<Vec<String>>,
-    /// `members`: user ids to remove from each task.
-    remove_member_ids: Option<Vec<String>>,
     /// `subtasks`: names of the open subtasks to append to each task, in order. A saved subtask
     /// template adds its names here.
     add_subtasks: Option<Vec<String>>,
@@ -12414,8 +12282,7 @@ struct BulkWipWarning {
 }
 
 /// Changes several tasks of one board in one request. The change is all or nothing: when any task
-/// cannot change, none does. `color`, `labels`, `members`, `unassign_members`, `subtasks` and
-/// `due_dates` write one history event per changed field on every task. `move` keeps the order of
+/// cannot change, none does. `color`, `labels`, `subtasks` and `due_dates` write one history event per changed field on every task. `move` keeps the order of
 /// `task_ids`, logs the same history event a single move does, stamps and clears the Done time
 /// like it, and refuses with 409 `wip_limit_reached` when a task would pass the target column's or
 /// limit group's WIP limit on a board whose limit mode is `refuse`, unless `force` is true. On
@@ -12441,7 +12308,7 @@ struct BulkWipWarning {
     request_body = BulkTasksInput,
     responses(
         (status = 200, description = "Every task changed, or would change under `dry_run`, with `wip_warnings` when a `move` took a task over a limit on a board whose limit mode is `warn`", body = BulkTasksResult),
-        (status = 400, description = "Invalid input: no tasks, too many, a repeated id, a task of another board, an unknown column or swimlane, a `color` without a known `color_id`, a `labels` change with no labels, a `members` change with no ids or an id that is not the account, a `subtasks` change with no names, a `due_dates` change without a mode or a date or with a target column of another board, a `relations` change with no links, an unknown kind, a target among the tasks, a link the tasks cannot hold or a `parent` or `child` link whose umbrella is not an epic (`not_epic`)"),
+        (status = 400, description = "Invalid input: no tasks, too many, a repeated id, a task of another board, an unknown column or swimlane, a `color` without a known `color_id`, a `labels` change with no labels, a `subtasks` change with no names, a `due_dates` change without a mode or a date or with a target column of another board, a `relations` change with no links, an unknown kind, a target among the tasks, a link the tasks cannot hold or a `parent` or `child` link whose umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`permission_denied`: the token lacks the permission the action needs, or lacks `links.delete` and removes a link it did not create. `card_locked`: a task carries a locking label, or a task it links to carries one and the link is not `blocked_by` or `related`, and the token lacks `tasks.edit_locked`. `role_move_forbidden`: a `move` by a token issued as a role that the board's column rules do not let move one of the tasks out of its column into the target. `permission_denied` also covers a `move` of an epic across a Done column boundary without `epics.manage`, which refuses the whole batch"),
         (status = 404, description = "Board or task not found, or a task is in the recycle bin"),
         (status = 409, description = "`lane_archived`: a task, or a task a relation touches, sits in an archived swimlane, or a `move` names one, which refuses the whole batch. `stale_fence`: a named task has a live owner lease holding another fence, which refuses the whole batch before any write, and so does a task whose fence went stale before the write. `epic_has_open_children`: a `move` of an epic with a child that is not Done into a WIP-limited or Done column. `wip_limit_reached`: a `move` would put a task past the target column's or limit group's WIP limit on a board whose limit mode is `refuse` and `force` is not true, and no task moves"),
@@ -12520,8 +12387,6 @@ async fn bulk_tasks(
     let previews = match input.action {
         BulkTasksAction::Color => run_bulk_color(&run)?,
         BulkTasksAction::Labels => run_bulk_labels(&run)?,
-        BulkTasksAction::Members => run_bulk_members(&run)?,
-        BulkTasksAction::UnassignMembers => run_bulk_unassign_members(&run)?,
         BulkTasksAction::Subtasks => run_bulk_subtasks(&run)?,
         BulkTasksAction::DueDates => run_bulk_due_dates(&run)?,
         BulkTasksAction::Relations => run_bulk_relations(&run)?,
@@ -12572,7 +12437,7 @@ fn run_bulk_color(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
         .map_err(AppError::from)?
         .filter(|color| color.row().board_id == run.board.row().id)
         .ok_or_else(|| AppError::bad_request("unknown color"))?;
-    let show: BulkShow = |task, context, _| color_value(task.color_id.as_deref(), &context.colors);
+    let show: BulkShow = |task, context| color_value(task.color_id.as_deref(), &context.colors);
     bulk_change(
         db,
         run.tasks,
@@ -12597,7 +12462,7 @@ fn run_bulk_labels(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
             "labels needs add_labels or remove_labels",
         ));
     }
-    let show: BulkShow = |task, _, _| event_value(&task.labels.join(", "));
+    let show: BulkShow = |task, _| event_value(&task.labels.join(", "));
     bulk_change(
         run.account,
         run.tasks,
@@ -12609,52 +12474,6 @@ fn run_bulk_labels(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
             let before = task.labels.clone();
             task.labels = patched_labels(&task.labels, None, Some(&add), Some(&remove));
             hand_over_on_needs_human(&before, task);
-            Ok(())
-        },
-    )
-}
-
-/// Adds and removes the members the request names on every task.
-fn run_bulk_members(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
-    let add = run.input.add_member_ids.as_deref().unwrap_or_default();
-    let remove = run.input.remove_member_ids.as_deref().unwrap_or_default();
-    if add.is_empty() && remove.is_empty() {
-        return Err(AppError::bad_request(
-            "members needs add_member_ids or remove_member_ids",
-        ));
-    }
-    if add
-        .iter()
-        .chain(remove)
-        .any(|member| member != run.account.account_id().as_str())
-    {
-        return Err(AppError::bad_request("unknown member"));
-    }
-    bulk_change(
-        run.account,
-        run.tasks,
-        run.write,
-        run.actor,
-        show_members,
-        None,
-        |task, _| {
-            task.member_ids = merged_members(&task.member_ids, add, remove);
-            Ok(())
-        },
-    )
-}
-
-/// Clears the members of every task.
-fn run_bulk_unassign_members(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> {
-    bulk_change(
-        run.account,
-        run.tasks,
-        run.write,
-        run.actor,
-        show_members,
-        None,
-        |task, _| {
-            task.member_ids = Vec::new();
             Ok(())
         },
     )
@@ -12702,7 +12521,6 @@ fn run_bulk_subtasks(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError
                     name: name.clone(),
                     done: false,
                     due_at: None,
-                    member_ids: Vec::new(),
                 });
                 let detail = format!("Added subtask \"{name}\"");
                 push_event(task, HistoryKind::SubtaskAdded, detail, actor);
@@ -12740,7 +12558,7 @@ fn run_bulk_due_dates(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppErro
         },
     )?;
     for task in &skipped {
-        let held = show_due(task.row(), &TaskContext::default(), &[]);
+        let held = show_due(task.row(), &TaskContext::default());
         changed.push(BulkTaskPreview {
             id: task.row().id.clone(),
             name: task.row().name.clone(),
@@ -12934,15 +12752,10 @@ fn run_bulk_move(
 }
 
 /// Renders the value a bulk action changes on one task, from the context of the write.
-type BulkShow = fn(&TaskRow, &TaskContext, &[UserRow]) -> Option<String>;
-
-/// Renders the members of `task` by user name.
-fn show_members(task: &TaskRow, _: &TaskContext, users: &[UserRow]) -> Option<String> {
-    member_names(&task.member_ids, users)
-}
+type BulkShow = fn(&TaskRow, &TaskContext) -> Option<String>;
 
 /// Renders how many subtasks `task` holds.
-fn show_subtasks(task: &TaskRow, _: &TaskContext, _: &[UserRow]) -> Option<String> {
+fn show_subtasks(task: &TaskRow, _: &TaskContext) -> Option<String> {
     Some(match task.subtasks.len() {
         1 => "1 subtask".to_string(),
         count => format!("{count} subtasks"),
@@ -12950,7 +12763,7 @@ fn show_subtasks(task: &TaskRow, _: &TaskContext, _: &[UserRow]) -> Option<Strin
 }
 
 /// Renders the due date of `task`.
-fn show_due(task: &TaskRow, _: &TaskContext, _: &[UserRow]) -> Option<String> {
+fn show_due(task: &TaskRow, _: &TaskContext) -> Option<String> {
     due_value(task)
 }
 
@@ -13194,7 +13007,6 @@ fn bulk_change<F>(
 where
     F: FnMut(&mut TaskRow, &TaskContext) -> Result<(), AppError>,
 {
-    let users = db.list_users().map_err(AppError::from)?;
     let mut previews = Vec::with_capacity(tasks.len());
     let outcome = db
         .apply_tasks_change(tasks, write, actor, |task, context| {
@@ -13203,18 +13015,12 @@ where
             previews.push(BulkTaskPreview {
                 id: task.id.clone(),
                 name: task.name.clone(),
-                before: show(&before, context, &users),
-                after: show(task, context, &users),
+                before: show(&before, context),
+                after: show(task, context),
             });
             let size_from_color = before.color_id != task.color_id;
-            let events = update_history(
-                &before,
-                task,
-                &users,
-                &context.colors,
-                target_name,
-                size_from_color,
-            );
+            let events =
+                update_history(&before, task, &context.colors, target_name, size_from_color);
             for (kind, detail, change) in events {
                 push_change_event(task, kind, detail, actor, change);
             }
@@ -13227,33 +13033,6 @@ where
         ChangeOutcome::NotFound => Err(AppError::not_found("task not found")),
         ChangeOutcome::StaleFence => Err(stale_fence()),
     }
-}
-
-/// Returns `members` with each repeated id kept once, in first-seen order.
-#[must_use]
-fn unique_members(members: &[String]) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for member in members {
-        if !unique.contains(member) {
-            unique.push(member.clone());
-        }
-    }
-    unique
-}
-
-/// Returns the members of a task after removing `remove` and then appending each of `add` it lacks.
-fn merged_members(current: &[String], add: &[String], remove: &[String]) -> Vec<String> {
-    let mut members: Vec<String> = current
-        .iter()
-        .filter(|member| !remove.contains(member))
-        .cloned()
-        .collect();
-    for member in add {
-        if !members.contains(member) {
-            members.push(member.clone());
-        }
-    }
-    members
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -13782,7 +13561,6 @@ struct TaskDetail {
     column_entered_at: String,
     /// RFC3339 time of the last change to the task.
     updated_at: String,
-    member_ids: Vec<String>,
     grouping_date: Option<String>,
     /// First day of the task's timeline as `YYYY-MM-DD`, or null when it has none.
     timeline_start: Option<String>,
@@ -14017,7 +13795,6 @@ impl TaskDetail {
             color_id: task.color_id,
             created_at: task.created_at,
             completed_at: task.completed_at,
-            member_ids: task.member_ids,
             grouping_date: task.grouping_date,
             timeline_start: task.timeline_start,
             timeline_end: task.timeline_end,
@@ -14792,8 +14569,6 @@ struct SubtaskDetail {
     /// Due date/time as RFC3339; null when the subtask has none.
     #[schema(required = true)]
     due_at: Option<String>,
-    /// Ids of the accounts the subtask is assigned to.
-    member_ids: Vec<String>,
 }
 
 impl From<&Subtask> for SubtaskDetail {
@@ -14803,7 +14578,6 @@ impl From<&Subtask> for SubtaskDetail {
             name: sub.name.clone(),
             done: sub.done,
             due_at: sub.due_at.clone(),
-            member_ids: sub.member_ids.clone(),
         }
     }
 }
@@ -14832,22 +14606,6 @@ struct UpdateSubtaskInput {
     /// null or a blank string clears it; absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
     due_at: Option<Option<String>>,
-    /// Account ids the subtask is assigned to, replacing the current ones.
-    member_ids: Option<Vec<String>>,
-}
-
-/// Returns the history kind and detail for a subtask's members being replaced.
-#[must_use]
-fn subtask_members_event(
-    name: &str,
-    members: &[String],
-    users: &[UserRow],
-) -> (HistoryKind, String) {
-    let detail = match member_names(members, users) {
-        Some(names) => format!("Assigned subtask \"{name}\" to {names}"),
-        None => format!("Cleared the members of subtask \"{name}\""),
-    };
-    (HistoryKind::SubtaskMembersUpdated, detail)
 }
 
 /// Validates a subtask's requested due date against the task's board (a bare
@@ -14927,7 +14685,6 @@ async fn create_subtask(
         name: input.name.trim().to_string(),
         done: false,
         due_at,
-        member_ids: Vec::new(),
     };
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
 
@@ -15007,7 +14764,7 @@ async fn reorder_subtasks(
     ))
 }
 
-/// Renames a subtask, toggles its done flag, sets its due date or replaces its members. A field left
+/// Renames a subtask, toggles its done flag or sets its due date. A field left
 /// out of the body stays unchanged. A token needs `subtasks.check` to set `done` and
 /// `subtasks.edit` for any other field.
 #[utoipa::path(
@@ -15022,8 +14779,7 @@ async fn reorder_subtasks(
     request_body = UpdateSubtaskInput,
     responses(
         (status = 200, description = "The updated subtask", body = SubtaskDetail),
-        (status = 400, description = "An unknown member id"),
-        (status = 403, description = "`permission_denied`: the token lacks `subtasks.check` for `done` or `subtasks.edit` for another field, or lacks `outcomes.edit_locked` to rename a subtask in a column that locks its outcomes. Only a rename needs `outcomes.edit_locked`: the due date and member edits do not"),
+        (status = 403, description = "`permission_denied`: the token lacks `subtasks.check` for `done` or `subtasks.edit` for another field, or lacks `outcomes.edit_locked` to rename a subtask in a column that locks its outcomes. Only a rename needs `outcomes.edit_locked`: the due date edit does not"),
         (status = 404, description = "Task or subtask not found"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -15036,7 +14792,7 @@ async fn update_subtask(
     body: Bytes,
 ) -> Result<Json<SubtaskDetail>, AppError> {
     let input: UpdateSubtaskInput = parse_body(&headers, body).await?;
-    let edits = input.name.is_some() || input.due_at.is_some() || input.member_ids.is_some();
+    let edits = input.name.is_some() || input.due_at.is_some();
     for (needed, applies) in [
         (Permission::SubtasksEdit, edits),
         (Permission::SubtasksCheck, input.done.is_some()),
@@ -15055,14 +14811,6 @@ async fn update_subtask(
         return Err(AppError::bad_request("subtask name is required"));
     }
     let requested_due = resolve_subtask_due(&account, &id, input.due_at.as_ref())?;
-    if let Some(members) = &input.member_ids {
-        check_members(&account, members)?;
-    }
-    let users = match &input.member_ids {
-        Some(_) => account.list_users().map_err(AppError::from)?,
-        None => Vec::new(),
-    };
-    let members = input.member_ids.as_deref().map(unique_members);
 
     // The edit and its history event are one write, and an unknown subtask writes nothing
     let updated = account
@@ -15083,13 +14831,6 @@ async fn update_subtask(
                 .map(|due| subtask_due_event(&sub.name, sub.due_at.as_deref(), due.as_deref()));
             if let Some(due) = requested_due.clone() {
                 sub.due_at = due;
-            }
-            let members_event = members
-                .as_ref()
-                .filter(|members| **members != sub.member_ids)
-                .map(|members| subtask_members_event(&sub.name, members, &users));
-            if let Some(members) = &members {
-                sub.member_ids.clone_from(members);
             }
             let sub = sub.clone();
             let event = match input.done {
@@ -15124,9 +14865,6 @@ async fn update_subtask(
             if let Some((kind, detail, change)) = due_event {
                 push_change_event(task, kind, detail, user.actor(), change);
             }
-            if let Some((kind, detail)) = members_event {
-                push_event(task, kind, detail, user.actor());
-            }
             (Some(sub), true)
         })
         .map_err(AppError::from)?
@@ -15155,9 +14893,6 @@ enum ConvertRelation {
 struct ConvertSubtaskInput {
     /// Color slot id of the board for the new task. Absent takes the board default.
     color_id: Option<String>,
-    /// Account ids of the new task's members. Absent means none.
-    #[serde(default)]
-    member_ids: Vec<String>,
     /// Labels of the new task. Absent means none.
     #[serde(default)]
     labels: Vec<String>,
@@ -15193,7 +14928,7 @@ struct ConvertSubtaskInput {
     request_body = ConvertSubtaskInput,
     responses(
         (status = 201, description = "The new task, with `wip_warning` when it went over a limit on a board whose limit mode is `warn`", body = TaskDetail),
-        (status = 400, description = "Unknown color or member, or a column on another board"),
+        (status = 400, description = "Unknown color, or a column on another board"),
         (status = 403, description = "`permission_denied`: the token lacks `subtasks.edit`, `subtasks.delete` or, for a relation, `links.write`. `card_locked`: the parent carries a locking label. `permission_denied` also when the parent's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 404, description = "Task, subtask or column not found"),
         (status = 409, description = "`wip_limit_reached`: the target column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true"),
@@ -15229,7 +14964,6 @@ async fn convert_subtask(
     if !user.has(Permission::SubtasksDelete) {
         return Err(AppError::permission_denied(Permission::SubtasksDelete));
     }
-    check_members(db, &input.member_ids)?;
     let column_id = input
         .column_id
         .as_deref()
@@ -15253,7 +14987,6 @@ async fn convert_subtask(
     );
     row.due_at = sub.due_at.clone();
     row.labels = clean_labels(&input.labels);
-    row.member_ids = unique_members(&input.member_ids);
     for def in db.list_fields(&board_id).map_err(AppError::from)? {
         if let Some(default) = def.default.filter(|value| !value.is_null()) {
             row.fields.insert(def.key, default);
@@ -15707,7 +15440,6 @@ async fn add_subtasks_from_template(
             name,
             done: false,
             due_at: None,
-            member_ids: Vec::new(),
         })
         .collect();
 
@@ -22928,7 +22660,6 @@ struct TaskSummary {
     /// True when someone closed the epic or moved it into a Done column. Always false for a task.
     closed: bool,
     labels: Vec<String>,
-    member_ids: Vec<String>,
     /// Id of the task's color, or null when it has none.
     color_id: Option<String>,
     /// The task's subtasks in their stored order, each with its done flag.
@@ -22976,7 +22707,6 @@ impl TaskSummary {
             kind: task.kind,
             closed: task.closed,
             labels: task.labels,
-            member_ids: task.member_ids,
             color_id: task.color_id,
             subtasks: task.subtasks,
             metadata: task.metadata,
@@ -24603,9 +24333,6 @@ struct CreateBoardInput {
     /// and links stay behind.
     #[serde(default)]
     copy_tasks: bool,
-    /// With `copy_tasks`, leaves the copied tasks with no members.
-    #[serde(default)]
-    clear_members: bool,
     /// With `copy_tasks` or a template, true creates the board even when a column ends over its
     /// WIP limit. Absent or false refuses with 409 `wip_limit_reached` and creates no board.
     #[serde(default)]
@@ -24635,7 +24362,7 @@ struct CreatedBoard {
     request_body = CreateBoardInput,
     responses(
         (status = 200, description = "Created board id and the count of copied tasks left out", body = CreatedBoard),
-        (status = 400, description = "Invalid input: name blank or over 100 characters, a template together with a board to copy, or `copy_tasks` or `clear_members` without a board to copy"),
+        (status = 400, description = "Invalid input: name blank or over 100 characters, a template together with a board to copy, or `copy_tasks` without a board to copy"),
         (status = 403, description = "`permission_denied`: `copy_board_id` needs `boards.read` and `copy_tasks` needs `tasks.read`"),
         (status = 404, description = "Template or board to copy not found"),
         (status = 409, description = "`wip_limit_reached`: the copied tasks or the template's tasks would leave a column over its WIP limit and `force` is not true"),
@@ -24663,13 +24390,8 @@ async fn create_board(
             "choose a template or a board to copy, not both",
         ));
     }
-    if copy_board_id.is_none() && (input.copy_tasks || input.clear_members) {
-        return Err(AppError::bad_request(
-            "copy_tasks and clear_members need copy_board_id",
-        ));
-    }
-    if input.clear_members && !input.copy_tasks {
-        return Err(AppError::bad_request("clear_members needs copy_tasks"));
+    if copy_board_id.is_none() && input.copy_tasks {
+        return Err(AppError::bad_request("copy_tasks needs copy_board_id"));
     }
     if input.copy_tasks && !user.has(Permission::TasksRead) {
         return Err(AppError::permission_denied(Permission::TasksRead));
@@ -24682,10 +24404,10 @@ async fn create_board(
     let (id, tasks_left_out) = match (template_id, copy_board_id) {
         (_, Some(source_id)) => {
             let source = found(db.board(&source_id), "board not found")?;
-            let tasks = match (input.copy_tasks, input.clear_members) {
-                (false, _) => CopyTasks::None,
-                (true, false) => CopyTasks::Keep,
-                (true, true) => CopyTasks::ClearMembers,
+            let tasks = if input.copy_tasks {
+                CopyTasks::Keep
+            } else {
+                CopyTasks::None
             };
             let copied = found(
                 db.copy_board(
@@ -24989,9 +24711,6 @@ struct BoardConfigInput {
     /// limit through with a warning, `refuse` refuses it unless it passes force. Any other value
     /// answers 400.
     limit_mode: Option<LimitMode>,
-    /// The member new tasks start with: `none` (the default), `creator` for the account that
-    /// creates the task, or the user id of one member from `GET /api/members`.
-    default_member: Option<String>,
     /// The id of the column a posted question moves its card to, which must be a column of this
     /// board. An empty string clears it.
     blocked_column_id: Option<String>,
@@ -25174,9 +24893,6 @@ struct BoardConfigView {
     show_card_counts: bool,
     /// How the board enforces its column and group limits: `warn` or `refuse`.
     limit_mode: LimitMode,
-    /// The member new tasks start with: `none`, `creator` or a user id.
-    #[schema(value_type = String)]
-    default_member: DefaultMember,
     /// The id of the board's Blocked column, where a posted question moves its card, or null when
     /// it has none.
     blocked_column_id: Option<String>,
@@ -25202,7 +24918,7 @@ struct BoardConfigView {
     request_body = BoardConfigInput,
     responses(
         (status = 200, description = "Current board config", body = BoardConfigView),
-        (status = 400, description = "A blank or over-100-character name, invalid due_time, a limit_mode other than warn or refuse, unknown default_member, a blocked_column_id that is not a column of the board, an invalid commit_url_template, a stacking_field that is not the key of a field of the board, or archiving the last unarchived board"),
+        (status = 400, description = "A blank or over-100-character name, invalid due_time, a limit_mode other than warn or refuse, a blocked_column_id that is not a column of the board, an invalid commit_url_template, a stacking_field that is not the key of a field of the board, or archiving the last unarchived board"),
         (status = 404, description = "Board not found"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -25259,24 +24975,6 @@ async fn update_board_config(
         updates.insert(
             LIMIT_MODE_KEY.to_string(),
             serde_json::Value::String(mode.as_str().to_string()),
-        );
-    }
-    if let Some(wire) = input.default_member.as_deref() {
-        let member = DefaultMember::from_wire(wire);
-        let known = match &member {
-            DefaultMember::None | DefaultMember::Creator => true,
-            DefaultMember::User(id) => db
-                .list_users()
-                .map_err(AppError::from)?
-                .iter()
-                .any(|user| user.id == *id),
-        };
-        if !known {
-            return Err(AppError::bad_request("unknown default_member"));
-        }
-        updates.insert(
-            DEFAULT_MEMBER_KEY.to_string(),
-            serde_json::Value::String(member.as_wire().to_string()),
         );
     }
     if let Some(in_points) = input.estimate_in_points {
@@ -25374,7 +25072,6 @@ async fn update_board_config(
         bin_permanent_delete: board.row().config_bool(BIN_PERMANENT_DELETE_KEY),
         show_card_counts: board.row().config_bool(SHOW_CARD_COUNTS_KEY),
         limit_mode: board.row().limit_mode(),
-        default_member: board.row().default_member(),
         blocked_column_id: board.row().blocked_column_id(),
         commit_url_template: board.row().commit_url_template(),
         stacking_field,
@@ -27200,24 +26897,13 @@ fn submitted_widget_description(description: &str) -> Result<&str, AppError> {
     Ok(description)
 }
 
-/// Reads the filter of a board widget, refusing a member, color or label the board does not
-/// hold. The word `unassigned` stands for the cards with no member.
+/// Reads the filter of a board widget, refusing a color or label the board does not hold.
 fn submitted_widget_filter(
     account: &AccountDb,
     board: &OwnedBoard,
     filter: WidgetFilter,
 ) -> Result<WidgetFilter, AppError> {
     let board_id = board.row().id.as_str();
-    if let Some(member) = filter
-        .member
-        .as_deref()
-        .filter(|member| *member != WidgetFilter::UNASSIGNED)
-    {
-        let members = account.board_members(board).map_err(AppError::from)?;
-        if !members.iter().any(|held| held.user.id == member) {
-            return Err(AppError::bad_request("The member is not on the board"));
-        }
-    }
     if let Some(color_id) = filter.color_id.as_deref() {
         let colors = account.list_colors(board_id).map_err(AppError::from)?;
         if !colors.iter().any(|color| color.id == color_id) {
@@ -27767,10 +27453,6 @@ struct BoardSettingsTemplate {
     inbound: Vec<InboundListItem>,
     /// The labels the Task settings dialog of an inbound address offers.
     inbound_labels: Vec<String>,
-    /// The id of the account, the one member an inbound address may name.
-    own_member_id: String,
-    /// Registered users, one choice each for an inbound address.
-    members: Vec<MemberDetail>,
     /// The locked labels, one per line, for the Column rules tab.
     rules_labels: String,
     /// Each column with its entry rule, for the Column rules tab.
@@ -27854,8 +27536,6 @@ struct InboundListItem {
     column: String,
     /// The id of the preset color, or empty for the board default.
     color_id: String,
-    /// The id of the preset member, or empty for the board's default members.
-    member_id: String,
     /// The preset labels as a JSON array.
     labels: String,
     /// The preset subtask names as a JSON array.
@@ -27891,7 +27571,6 @@ fn inbound_list(
             name: address.name,
             prefix: address.prefix,
             color_id: address.color_id.unwrap_or_default(),
-            member_id: address.member_id.unwrap_or_default(),
             labels: serde_json::to_string(&address.labels).unwrap_or_default(),
             subtasks: serde_json::to_string(&address.subtasks).unwrap_or_default(),
             add_sender: address.add_sender,
@@ -28317,7 +27996,6 @@ fn board_settings_context(
     } else {
         Vec::new()
     };
-    let profile = db.settings().map_err(AppError::from)?;
     let inbound = if tab == "email" {
         inbound_list(db, board_id, &columns)?
     } else {
@@ -28328,8 +28006,6 @@ fn board_settings_context(
     } else {
         Vec::new()
     };
-    let users = db.list_users().map_err(AppError::from)?;
-    let members = member_details(&profile, users);
     let tokens = if tab == "api" {
         token_list_items(&db.list_api_tokens().map_err(AppError::from)?)
     } else {
@@ -28342,8 +28018,6 @@ fn board_settings_context(
         tokens,
         inbound,
         inbound_labels,
-        own_member_id: db.account_id().as_str().to_string(),
-        members,
         due_time: due_time.format("%H:%M").to_string(),
         due_time_label: LocalTime::of(Shape::Clock, &due_time_at),
         server_offset_secs,
@@ -28833,7 +28507,6 @@ impl NotificationGroup {
             (
                 "Task",
                 &[
-                    (NotificationKind::TaskAssigned, "Assigned to me"),
                     (NotificationKind::CommentAdded, "Comment added"),
                     (NotificationKind::TaskMoved, "Task moved"),
                     (NotificationKind::TaskDeleted, "Task deleted"),
@@ -33966,9 +33639,8 @@ struct UnreadView {
 
 /// Lists the signed-in account's notifications, newest first.
 ///
-/// A notification says that someone else changed something the account follows. The account was
-/// made a member of a task. A task it is a member of or watches got a comment, moved or was
-/// deleted. A column was renamed or deleted, or a board was deleted. Only changes made with an API
+/// A notification says that someone else changed something the account follows. A task it
+/// watches got a comment, moved or was deleted. A column was renamed or deleted, or a board was deleted. Only changes made with an API
 /// token notify, and the account's own changes in the browser never do. An account sees only its
 /// own notifications, and keeps its newest 500. Needs `notifications.read`.
 #[utoipa::path(
@@ -34489,8 +34161,8 @@ The events:
   the one it entered. A move to another board is an event on both boards: the one the task left
   gets `from_column_id` and a null `column_id`, and the one it entered gets both. A move within one
   column is not an event.
-- `task_updated`: a task's name, size, labels, description, colour, estimate, points, due date or
-  members changed. `name` and `size` carry the new value of what changed, and `labels_added` and
+- `task_updated`: a task's name, size, labels, description, colour, estimate, points or due date
+  changed. `name` and `size` carry the new value of what changed, and `labels_added` and
   `labels_removed` the labels that came and went, at most 20 each. A change of any other of these,
   a description change or a ticked checklist box included, carries none of them unless one of
   those changed too. A change of anything else, such as a due repeat alone, is not an event, so
@@ -34603,9 +34275,9 @@ An inbound address has:
   randomness (256 bits). The response to `POST /api/boards/{id}/inbound-addresses` and to
   `POST /api/inbound-addresses/{id}/rotate` carries it with its `path`, and no other response
   does. Pomb stores only the SHA-256 of the address, so it cannot show it again.
-- `color_id`, `member_id`, `labels`, `subtasks` and `add_sender`: the presets a task made from
+- `color_id`, `labels`, `subtasks` and `add_sender`: the presets a task made from
   mail gets, empty or false until `PATCH /api/inbound-addresses/{id}` sets them. `color_id` is a
-  color of the same board and `member_id` is the account's id, and null clears either. Deleting
+  color of the same board, and null clears it. Deleting
   the color clears `color_id`, and copying a palette onto the board moves it to the copied color
   of the same value. Labels and subtask names are trimmed and blanks are dropped, and
   repeated labels are kept once. At most 50 labels of 50 characters, and at most 200 subtask
@@ -34645,10 +34317,10 @@ attachment limit once decoded, or the task cannot hold it: its name repeats an e
 task holds its most attachments or the owner's stored-bytes quota is full. The files that are added
 count toward the owner's stored-bytes quota like any upload.
 
-The task also gets the address's presets. Its color, its member (joined to the board's default
-members), its labels in their stored order and its subtasks, not done, are applied before the
-column's entry rules run. A preset color, member or label the board no longer has is ignored and
-the task is still made, with the board's default color when the color is gone. With `add_sender`
+The task also gets the address's presets. Its color, its labels in their stored order and its
+subtasks, not done, are applied before the column's entry rules run. A preset color or label the
+board no longer has is ignored and the task is still made, with the board's default color when the
+color is gone. With `add_sender`
 on, a `from` that is not blank ends the description with a blank line and `From:` and the sender,
 without control characters and cut to 320 bytes. The body is cut first so the whole description
 stays within 64 KiB. With `add_sender` off, `from` is ignored.
@@ -36056,7 +35728,6 @@ mod tests {
             name: String::new(),
             done,
             due_at: None,
-            member_ids: Vec::new(),
         };
         assert!(!folds_done_subtasks(&[sub(true), sub(false), sub(false)]));
         assert!(folds_done_subtasks(&[
@@ -36130,7 +35801,6 @@ mod tests {
             name: name.into(),
             done,
             due_at: None,
-            member_ids: Vec::new(),
         };
         let subtasks = vec![
             sub("a", true),
@@ -36532,7 +36202,6 @@ mod tests {
             number: None,
             labels: Vec::new(),
             subtasks: Vec::new(),
-            member_ids: Vec::new(),
             watched: false,
             grouping_date: None,
             timeline_start: None,
@@ -41978,18 +41647,8 @@ mod tests {
         let (_dir, fx) = kf221_fixture();
         let lane = serde_json::json!({"board_id": fx.board_id, "name": "Lane"});
         send(&fx, "POST", "/api/swimlanes", Some(lane)).await;
-        let (_, members) = send(&fx, "GET", "/api/members", None).await;
-        let members: serde_json::Value = serde_json::from_str(&members).expect("json");
-        let admin = members[0]["id"].as_str().expect("member id").to_string();
         let (_, assigned) = create_task_json(&fx, serde_json::json!({"name": "Assigned"})).await;
         let uri = format!("/api/tasks/{}", assigned["id"].as_str().expect("id"));
-        send(
-            &fx,
-            "PATCH",
-            &uri,
-            Some(serde_json::json!({ "member_ids": [admin] })),
-        )
-        .await;
         create_task_json(&fx, serde_json::json!({"name": "Unassigned"})).await;
 
         let (_, page) = send(&fx, "GET", &format!("/b/{}", fx.board_id), None).await;
@@ -44573,7 +44232,6 @@ mod tests {
                 "bin_permanent_delete",
                 "blocked_column_id",
                 "commit_url_template",
-                "default_member",
                 "due_time",
                 "estimate_in_points",
                 "lane_names_folded",

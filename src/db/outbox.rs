@@ -395,7 +395,6 @@ fn tracked(task: &TaskRow, column_name: &str) -> Vec<(&'static str, Value)> {
         ("size", json!(task.size)),
         ("estimate_hours", json!(task.estimate_hours)),
         ("labels", json!(task.labels)),
-        ("member_ids", json!(task.member_ids)),
         ("due_at", json!(task.due_at)),
         ("due_repeat", json!(task.due_repeat)),
         ("due_done", json!(task.due_done)),
@@ -1023,7 +1022,6 @@ mod tests {
                     name: "Step".to_string(),
                     done: false,
                     due_at: None,
-                    member_ids: Vec::new(),
                 });
                 ((), true)
             })

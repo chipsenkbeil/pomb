@@ -315,7 +315,7 @@ async fn board_task_list_should_return_summaries_in_board_order() {
     assert_eq!(summary["swimlane_id"], fx.lane_a);
     assert_eq!(summary["position"], 1.0);
     assert_eq!(summary["labels"], json!(["x"]));
-    assert_eq!(summary["member_ids"], json!([]));
+    assert!(summary.get("member_ids").is_none(), "{summary}");
     assert!(summary["updated_at"].is_string());
     assert!(summary.get("description").is_none(), "summaries stay small");
 }
@@ -12443,14 +12443,13 @@ async fn time_entries_logged_before_roles_should_list_without_them() {
 async fn a_task_should_show_no_responsible_in_the_api_or_the_modal() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let admin = fx.user_id.as_str();
 
-    // Assign a member and read the patch reply
+    // Patch the task and read the reply
     let (status, task) = call(
         &fx,
         "PATCH",
         &format!("/api/tasks/{id}"),
-        Some(json!({"member_ids": [admin]})),
+        Some(json!({"description": "Owned"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{task}");
@@ -12485,7 +12484,7 @@ async fn task_patch_should_ignore_the_responsible_field() {
     let admin = fx.user_id.as_str();
 
     // Record the task and its history before any responsible patch
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
+    call(&fx, "PATCH", &uri, Some(json!({"description": "Owned"}))).await;
     let (_, mut before) = call(&fx, "GET", &uri, None).await;
     before.as_object_mut().expect("task").remove("updated_at");
     let events = fx.db.task(&id).expect("read").expect("task").history.len();
@@ -12709,136 +12708,45 @@ async fn only_an_admin_token_should_detach_an_attachment_and_free_its_storage() 
 }
 
 #[tokio::test]
-async fn a_member_change_should_log_no_responsible_event() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Own"})).await;
-    let uri = format!("/api/tasks/{id}");
-    let admin = fx.user_id.as_str();
-
-    // Add a member and then clear the members
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": []}))).await;
-
-    // Count the history events each change logged
-    let row = fx.db.task(&id).expect("read").expect("task");
-    let kinds: Vec<HistoryKind> = row.history.iter().map(|event| event.kind).collect();
-    let members = kinds
-        .iter()
-        .filter(|kind| **kind == HistoryKind::MembersUpdated)
-        .count();
-    assert_eq!(members, 2, "{kinds:?}");
-    assert!(
-        !kinds.contains(&HistoryKind::ResponsibleUpdated),
-        "{kinds:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_task_patch_should_store_a_repeated_member_once() {
+async fn a_task_subtask_patch_and_convert_should_ignore_member_ids() {
     let (_dir, fx) = fixture();
     let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Twice"})).await;
-    let admin = fx.user_id.as_str();
+    let sub = subtask_as(&fx, As::Admin, &id, "One").await;
+    let ids = json!([fx.user_id.as_str(), "someone-else"]);
     let (status, task) = call(
         &fx,
         "PATCH",
         &format!("/api/tasks/{id}"),
-        Some(json!({"member_ids": [admin, admin]})),
+        Some(json!({"member_ids": ids})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{task}");
-    assert_eq!(task["member_ids"], json!([admin]));
-}
-
-#[tokio::test]
-async fn a_subtask_patch_should_store_a_repeated_member_once() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Twice"})).await;
-    let sub = subtask_as(&fx, As::Admin, &id, "One").await;
-    let admin = fx.user_id.as_str();
+    assert!(task.get("member_ids").is_none(), "{task}");
     let (status, body) = call(
         &fx,
         "PATCH",
         &format!("/api/tasks/{id}/subtasks/{sub}"),
-        Some(json!({"member_ids": [admin, admin]})),
+        Some(json!({"member_ids": ids})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["member_ids"], json!([admin]));
-}
-
-#[tokio::test]
-async fn subtask_create_should_store_a_repeated_member_once() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Twice"})).await;
-    let sub = subtask_as(&fx, As::Admin, &id, "One").await;
-    let admin = fx.user_id.as_str();
+    assert!(body.get("member_ids").is_none(), "{body}");
     let (status, converted) = call(
         &fx,
         "POST",
         &format!("/api/tasks/{id}/subtasks/{sub}/convert"),
-        Some(json!({"relation": "none", "member_ids": [admin, admin]})),
+        Some(json!({"relation": "none", "member_ids": ids})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{converted}");
-    assert_eq!(converted["member_ids"], json!([admin]));
-
-    let other = subtask_as(&fx, As::Admin, &id, "Two").await;
-    let (status, body) = call(
-        &fx,
-        "POST",
-        &format!("/api/tasks/{id}/subtasks/{other}/convert"),
-        Some(json!({"relation": "none", "member_ids": [admin, "someone-else"]})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-}
-
-#[tokio::test]
-async fn repeating_the_stored_member_on_a_subtask_should_write_no_members_history() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Twice"})).await;
-    let sub = subtask_as(&fx, As::Admin, &id, "One").await;
-    let admin = fx.user_id.as_str();
-    let uri = format!("/api/tasks/{id}/subtasks/{sub}");
-    call(&fx, "PATCH", &uri, Some(json!({"member_ids": [admin]}))).await;
+    assert!(converted.get("member_ids").is_none(), "{converted}");
+    let kinds = event_kinds(&fx, &id);
+    assert_eq!(count(&kinds, HistoryKind::MembersUpdated), 0, "{kinds:?}");
     assert_eq!(
-        count(&event_kinds(&fx, &id), HistoryKind::SubtaskMembersUpdated),
-        1
+        count(&kinds, HistoryKind::SubtaskMembersUpdated),
+        0,
+        "{kinds:?}"
     );
-
-    let body = json!({"member_ids": [admin, admin]});
-    let (status, body) = call(&fx, "PATCH", &uri, Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["member_ids"], json!([admin]));
-    assert_eq!(
-        count(&event_kinds(&fx, &id), HistoryKind::SubtaskMembersUpdated),
-        1
-    );
-}
-
-#[tokio::test]
-async fn a_member_list_naming_two_accounts_should_still_be_refused_as_unknown() {
-    let (_dir, fx) = fixture();
-    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Two"})).await;
-    let sub = subtask_as(&fx, As::Admin, &id, "One").await;
-    let admin = fx.user_id.as_str();
-    let ids = json!([admin, "someone-else"]);
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &format!("/api/tasks/{id}"),
-        Some(json!({"member_ids": ids})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let (status, body) = call(
-        &fx,
-        "PATCH",
-        &format!("/api/tasks/{id}/subtasks/{sub}"),
-        Some(json!({"member_ids": ids})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 /// Posts `body` to the token create route as the browser, and returns the reply.

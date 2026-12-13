@@ -298,84 +298,25 @@ async fn bulk_color_should_change_nothing_for_an_unknown_color() {
 }
 
 #[tokio::test]
-async fn bulk_members_should_add_and_remove_on_every_task_with_an_event_each() {
+async fn bulk_should_refuse_the_removed_member_actions_and_change_nothing() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let a = fx.task(&columns[0], "a").await;
-    let b = fx.task(&columns[0], "b").await;
-    let me = fx.admin.as_str().to_string();
+    let before = fx.db.task(&a).expect("read").expect("task");
 
-    let add = json!({"task_ids": [a, b], "action": "members", "add_member_ids": [me]});
-    assert_eq!(fx.bulk(&board, add).await.status, StatusCode::OK);
-    for id in [&a, &b] {
-        let task = fx.db.task(id).expect("read").expect("task");
-        assert_eq!(task.member_ids, std::slice::from_ref(&me));
-        let events = task
-            .history
-            .iter()
-            .filter(|e| e.kind == HistoryKind::MembersUpdated)
-            .count();
-        assert_eq!(events, 1, "{:?}", task.history);
-    }
-
-    let remove = json!({"task_ids": [a, b], "action": "members", "remove_member_ids": [me]});
-    assert_eq!(fx.bulk(&board, remove).await.status, StatusCode::OK);
-    for id in [&a, &b] {
-        assert!(
-            fx.db
-                .task(id)
-                .expect("read")
-                .expect("task")
-                .member_ids
-                .is_empty()
+    for action in ["members", "unassign_members"] {
+        let body =
+            json!({"task_ids": [a], "action": action, "add_member_ids": [fx.admin.as_str()]});
+        let reply = fx.bulk(&board, body).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{action}: {}",
+            reply.body
         );
     }
-}
-
-#[tokio::test]
-async fn bulk_unassign_should_clear_the_members_of_every_task() {
-    let fx = Fixture::new();
-    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
-    let a = fx.task(&columns[0], "a").await;
-    let b = fx.task(&columns[0], "b").await;
-    let me = fx.admin.as_str().to_string();
-    let add = json!({"task_ids": [a], "action": "members", "add_member_ids": [me]});
-    assert_eq!(fx.bulk(&board, add).await.status, StatusCode::OK);
-
-    let body = json!({"task_ids": [a, b], "action": "unassign_members"});
-    let reply = fx.bulk(&board, body).await;
-
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    for id in [&a, &b] {
-        assert!(
-            fx.db
-                .task(id)
-                .expect("read")
-                .expect("task")
-                .member_ids
-                .is_empty()
-        );
-    }
-}
-
-#[tokio::test]
-async fn bulk_members_should_change_nothing_for_an_unknown_member() {
-    let fx = Fixture::new();
-    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
-    let a = fx.task(&columns[0], "a").await;
-
-    let body = json!({"task_ids": [a], "action": "members", "add_member_ids": ["ghost"]});
-    let reply = fx.bulk(&board, body).await;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-    assert!(
-        fx.db
-            .task(&a)
-            .expect("read")
-            .expect("task")
-            .member_ids
-            .is_empty()
-    );
+    let after = fx.db.task(&a).expect("read").expect("task");
+    assert_eq!(after.history.len(), before.history.len());
 }
 
 #[tokio::test]
@@ -398,24 +339,6 @@ async fn bulk_color_should_set_the_size_of_the_color_without_an_estimate_event()
         "{:?}",
         task.history
     );
-}
-
-#[tokio::test]
-async fn bulk_members_should_add_and_then_unassign_the_members() {
-    let fx = Fixture::new();
-    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
-    let a = fx.task(&columns[0], "a").await;
-    let me = fx.admin.as_str().to_string();
-
-    let add = json!({"task_ids": [a], "action": "members", "add_member_ids": [me]});
-    assert_eq!(fx.bulk(&board, add).await.status, StatusCode::OK);
-    let members = fx.db.task(&a).expect("read").expect("task").member_ids;
-    assert_eq!(members, [fx.admin.as_str()]);
-
-    let unassign = json!({"task_ids": [a], "action": "unassign_members"});
-    assert_eq!(fx.bulk(&board, unassign).await.status, StatusCode::OK);
-    let members = fx.db.task(&a).expect("read").expect("task").member_ids;
-    assert!(members.is_empty(), "{members:?}");
 }
 
 #[tokio::test]
@@ -461,18 +384,13 @@ async fn bulk_change_should_write_nothing_when_a_later_task_is_refused() {
 }
 
 #[tokio::test]
-async fn bulk_should_refuse_a_color_without_an_id_and_an_empty_members_change() {
+async fn bulk_should_refuse_a_color_without_an_id() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
     let a = fx.task(&columns[0], "a").await;
 
     let color = json!({"task_ids": [a], "action": "color"});
     assert_eq!(fx.bulk(&board, color).await.status, StatusCode::BAD_REQUEST);
-    let members = json!({"task_ids": [a], "action": "members"});
-    assert_eq!(
-        fx.bulk(&board, members).await.status,
-        StatusCode::BAD_REQUEST
-    );
 }
 
 #[tokio::test]
@@ -741,33 +659,6 @@ async fn bulk_dry_run_should_list_old_and_new_color_and_change_nothing() {
     assert_eq!(after.color_id, before.color_id);
     assert_eq!(after.size, before.size);
     assert_eq!(after.history.len(), before.history.len());
-}
-
-#[tokio::test]
-async fn bulk_dry_run_should_list_old_and_new_members_and_change_nothing() {
-    let fx = Fixture::new();
-    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
-    let a = fx.task(&columns[0], "a").await;
-
-    let body = json!({
-        "task_ids": [a],
-        "action": "members",
-        "add_member_ids": [fx.admin.as_str()],
-        "dry_run": true,
-    });
-    let reply = fx.bulk(&board, body).await;
-
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["tasks"][0]["before"], json!(null));
-    assert_eq!(reply.body["tasks"][0]["after"], "admin");
-    assert!(
-        fx.db
-            .task(&a)
-            .expect("read")
-            .expect("task")
-            .member_ids
-            .is_empty()
-    );
 }
 
 #[tokio::test]
@@ -1515,7 +1406,6 @@ async fn bulk_dry_run_should_return_null_for_a_missing_value() {
     let requests = [
         json!({"action": "color", "color_id": red.id}),
         json!({"action": "labels", "add_labels": ["new"]}),
-        json!({"action": "members", "add_member_ids": [fx.admin.as_str()]}),
         json!({"action": "due_dates", "due_mode": "add", "due_at": "2031-02-03T10:00:00+00:00"}),
     ];
 

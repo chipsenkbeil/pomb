@@ -195,14 +195,12 @@ fn events_of(before: Option<&TaskRow>, after: &TaskRow, actor: Actor<'_>) -> Vec
     let recoloured = before.color_id != after.color_id;
     let estimated = before.estimate_hours != after.estimate_hours || before.points != after.points;
     let dated = before.due_at != after.due_at;
-    let staffed = before.member_ids != after.member_ids;
     let changed = renamed
         || resized
         || described
         || recoloured
         || estimated
         || dated
-        || staffed
         || !added.is_empty()
         || !removed.is_empty();
     if changed {
@@ -694,22 +692,6 @@ mod tests {
         assert_eq!(event.name, None);
         assert_eq!(event.size, None);
         assert_eq!(event.actor_kind, ActorKind::User);
-    }
-
-    #[test]
-    fn a_member_change_should_write_task_updated() {
-        let fx = fixture();
-        let task = fx.task("Member");
-        fx.db
-            .apply_task_change(&task, TOKEN, |row| {
-                row.member_ids = vec!["user-1".to_string()];
-                ((), true)
-            })
-            .expect("member");
-        let events = fx.events_after(1, &EventKind::ALL);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.kind, EventKind::TaskUpdated);
-        assert_eq!(events[0].1.token_name.as_deref(), Some("ci"));
     }
 
     #[test]
