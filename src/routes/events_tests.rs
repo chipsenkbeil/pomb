@@ -13,6 +13,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk};
 use super::{MAX_EVENTS_PER_REPLY, REQUEST_TIMEOUT_SECS, router};
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{Db, NewTaskPlacement, WipCheck};
 use crate::limit::Limits;
 use crate::models::{
@@ -97,10 +98,14 @@ impl Fixture {
         let done = db
             .create_column(&board, TEST_DONE_COLUMN, None)
             .expect("column");
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_mode(InstanceMode::Multi)
-            .with_limits(limits);
+        let state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            )
+            .with_mode(InstanceMode::Multi),
+            limits,
+        );
         if let Some(rates) = rates {
             state.limits.apply(&rates);
         }

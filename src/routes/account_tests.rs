@@ -12,6 +12,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, held_disk};
 use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router};
 use crate::auth::new_api_token_record;
+use crate::db::support::{set_task_due, with_disk, with_limits};
 use crate::db::{Db, NewTimeEntry};
 use crate::models::{
     AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, TimeFormat,
@@ -41,10 +42,14 @@ impl Fixture {
         db.create_api_token(&record).expect("token");
         let board = db.create_board(&admin, "Work").expect("board");
         let todo = db.create_column(&board, "Todo", None).expect("column");
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_mode(InstanceMode::Multi)
-            .with_limits(unthrottled_limits());
+        let state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            )
+            .with_mode(InstanceMode::Multi),
+            unthrottled_limits(),
+        );
         Self {
             app: router(state),
             _dir: dir,
@@ -582,7 +587,7 @@ async fn the_24_hour_clock_should_show_on_the_card_and_modal() {
     let due = (chrono::Utc::now() + chrono::Duration::days(2))
         .format("%Y-%m-%dT15:30:00Z")
         .to_string();
-    fx.db.set_task_due(&task, Some(&due), None).expect("due");
+    set_task_due(&fx.db, &task, Some(&due), None).expect("due");
     let card = fx.page(&format!("/api/tasks/{task}/card")).await;
     assert!(card.contains("3:30 PM"), "{card}");
     fx.send(
@@ -676,7 +681,7 @@ async fn every_page_clock_time_should_carry_its_instant_for_the_browser() {
     .await;
     let task = fx.assigned_task();
     let due = "2026-10-01T20:30:00Z";
-    fx.db.set_task_due(&task, Some(due), None).expect("due");
+    set_task_due(&fx.db, &task, Some(due), None).expect("due");
     let started = "2026-10-01T20:30:00Z";
     let comment = fx
         .send(

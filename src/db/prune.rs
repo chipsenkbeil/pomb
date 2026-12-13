@@ -228,6 +228,7 @@ mod tests {
 
     use super::*;
     use crate::db::AccountAction;
+    use crate::db::support::{attachment_data_count, rewind_to_schema_13, set_board_last_used};
     use crate::models::{Actor, PruneSettings};
 
     /// Days past the default inactivity limit at which a board is pruned.
@@ -383,8 +384,7 @@ mod tests {
         fx.db
             .apply_account_action(fx.member.as_str(), AccountAction::Suspend)
             .expect("suspend");
-        fx.db
-            .set_board_last_used(&board, fx.start - days(SUSPENDED_DAYS));
+        set_board_last_used(&fx.db, &board, fx.start - days(SUSPENDED_DAYS));
         fx.db
             .apply_account_action(fx.member.as_str(), AccountAction::Unsuspend)
             .expect("unsuspend");
@@ -534,7 +534,7 @@ mod tests {
             .prune_unused_boards(fx.start + days(PRUNED_AFTER_DAYS))
             .expect("prune");
         assert_eq!(fx.db.read_attachment_data(&attachment).expect("read"), None);
-        assert_eq!(fx.db.attachment_data_count(), 0);
+        assert_eq!(attachment_data_count(&fx.db), 0);
     }
 
     #[test]
@@ -548,7 +548,7 @@ mod tests {
             let member = db.create_user("bob").expect("member");
             db.apply_mode(InstanceMode::Multi).expect("mode");
             let board = db.create_board(&member, "Old").expect("board");
-            db.rewind_to_schema_13();
+            rewind_to_schema_13(&db);
             board
         };
         let next_day = Utc::now().timestamp() + days(1);

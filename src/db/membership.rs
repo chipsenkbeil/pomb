@@ -693,6 +693,7 @@ mod tests {
 
     use super::*;
     use crate::auth::{TokenGrant, new_api_token_record};
+    use crate::db::support::attachment_data_count;
     use crate::db::{
         ACCOUNT_GONE, DEVICES_BY_ACCOUNT, DeviceGrant, SESSIONS, SESSIONS_BY_USER,
         TOKENS_BY_ACCOUNT, mmap_insert, read_in,
@@ -782,7 +783,7 @@ mod tests {
             fx.db.delete_account(&fx.member).expect("delete"),
             AccountDeleteOutcome::Deleted { remaining: 1 }
         );
-        assert_eq!(fx.db.attachment_data_count(), 0);
+        assert_eq!(attachment_data_count(&fx.db), 0);
         for id in [early, late] {
             assert_eq!(fx.db.read_attachment_data(&id).expect("read"), None);
         }

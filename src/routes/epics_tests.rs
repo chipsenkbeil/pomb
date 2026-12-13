@@ -9,6 +9,7 @@ use super::test_support::{
 use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_session, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{Db, MAX_ENTRIES_PER_DAY, NewTimeEntry};
 use crate::models::{
     AccountId, ActiveTimer, Actor, AuthScope, BoardRole, EntryKind, HistoryKind, InstanceMode,
@@ -52,12 +53,13 @@ fn fixture_in(mode: InstanceMode) -> (tempfile::TempDir, Fixture) {
         .expect("column");
     let lane_a = db.create_swimlane(&board_id, "A").expect("lane");
     let lane_b = db.create_swimlane(&board_id, "B").expect("lane");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_mode(mode)
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()).with_mode(mode),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     let user_id = user_id.clone();
     let fixture = Fixture {
         db,

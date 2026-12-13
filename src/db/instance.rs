@@ -216,6 +216,7 @@ mod tests {
     use super::*;
     use crate::auth::{AuthChoice, AuthMode, SignIn, user_for_token};
     use crate::db::PublicDb;
+    use crate::db::support::with_disk;
     use crate::disk::{DiskGuard, DiskProbe};
 
     #[tokio::test]
@@ -229,7 +230,7 @@ mod tests {
             SignIn::new(AuthChoice::Chosen(AuthMode::None), "127.0.0.1", None).expect("none mode");
         let born = Instant::now();
         let disk = DiskGuard::with_clock(DiskProbe::of(&db), dir.path(), Arc::new(move || born));
-        let state = AppState::new(db.clone(), None, sign_in).with_disk(disk);
+        let state = with_disk(AppState::new(db.clone(), None, sign_in), disk);
         let user = user_for_token(&PublicDb::new(db.clone()), &session).expect("admin session");
         let (mut parts, _) = Request::new(()).into_parts();
         parts.extensions.insert(user);

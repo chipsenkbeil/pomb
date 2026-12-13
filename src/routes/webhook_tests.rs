@@ -12,6 +12,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, TEST_TODO_COLUMN, call, call_bearer, held_disk, none_mode};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits, with_prober};
 use crate::db::{Db, MAX_WEBHOOKS_PER_BOARD, NewWebhook};
 use crate::models::{AccountId, AuthScope, WebhookEvent, WebhookRow};
 use crate::webhook::{Lookup, Prober, is_public_address};
@@ -41,11 +42,13 @@ impl Fixture {
         let column = db
             .create_column(&board, TEST_TODO_COLUMN, None)
             .expect("column");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,
@@ -797,11 +800,15 @@ impl Browser {
         let column = db
             .create_column(&board, TEST_TODO_COLUMN, None)
             .expect("column");
-        let mut state = AppState::new(db.clone(), None, none_mode(None))
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits());
+        let mut state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, none_mode(None)),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        );
         if let Some(prober) = prober {
-            state = state.with_prober(prober);
+            state = with_prober(state, prober);
         }
         Self {
             _dir: dir,
@@ -1503,14 +1510,16 @@ impl Team {
             thread::sleep(Duration::from_millis(1500));
             Ok(vec![SocketAddr::from(([8, 8, 8, 8], port))])
         });
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits())
-            .with_prober(Prober::with_parts(
-                is_public_address,
-                lookup,
-                Duration::from_secs(5),
-            ));
+        let state = with_prober(
+            with_limits(
+                with_disk(
+                    AppState::new(db.clone(), None, passkey_mode()),
+                    held_disk(&db),
+                ),
+                unthrottled_limits(),
+            ),
+            Prober::with_parts(is_public_address, lookup, Duration::from_secs(5)),
+        );
         Self {
             _dir: dir,
             app: router(state),

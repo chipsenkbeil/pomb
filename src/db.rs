@@ -39,7 +39,7 @@ mod sharing;
 mod snapshot;
 mod store;
 #[cfg(test)]
-mod support;
+pub mod support;
 mod usage;
 mod webhooks;
 
@@ -3372,34 +3372,6 @@ impl AppState {
             InstanceSettings::MIN_SEND_FLOOR_KIB,
             InstanceSettings::MAX_SEND_FLOOR_KIB,
         )
-    }
-
-    /// Replaces the prober, to reach a local server or another resolver.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_prober(mut self, prober: Prober) -> Self {
-        self.prober = prober;
-        self
-    }
-
-    /// Replaces the request limits, to run them on another clock. They follow the same numbers.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        limits.apply(&self.limits.settings());
-        self.limits = limits;
-        self
-    }
-
-    /// Replaces the disk guard, to measure through another probe. It follows the same limits and
-    /// guards the backups too.
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_disk(mut self, disk: DiskGuard) -> Self {
-        disk.apply(&self.disk.limits());
-        self.backups = Backups::new(self.backups.dir().to_path_buf()).with_disk(disk.clone());
-        self.disk = disk;
-        self
     }
 
     /// Writes backups to `dir` instead of the `backups` directory beside the database file.
@@ -11098,31 +11070,6 @@ impl Db {
         })
     }
 
-    /// Sets (Some) or clears (None) a task's due date (RFC3339) and repeat schedule (KanbanFlow
-    /// parity: "Add due date"). Without a due date the repeat is cleared too. Returns false when
-    /// the task does not exist.
-    #[cfg(test)]
-    pub fn set_task_due(
-        &self,
-        task_id: &str,
-        due_at: Option<&str>,
-        repeat: Option<RepeatSchedule>,
-    ) -> DbResult<bool> {
-        let due_at = due_at.map(str::to_string);
-        let repeat = repeat.filter(|_| due_at.is_some());
-        mutate_task(&self.db, task_id, |task| {
-            task.due_at = due_at.clone();
-            task.due_repeat = repeat.clone();
-
-            // Clearing the due date also clears its done flag and target column, since no date is
-            // left to reach
-            if due_at.is_none() {
-                task.due_done = false;
-                task.due_target_column_id = None;
-            }
-        })
-    }
-
     /// Sets (or clears, with None) a task's hour-based time estimate. Hours must already be
     /// validated by the caller (`normalize_estimate_hours`), and values are rounded to two decimals
     /// to avoid float noise.
@@ -16408,7 +16355,7 @@ mod schema_version_tests {
 
     use super::*;
     use crate::auth::new_api_token_record;
-    use crate::db::support::drop_seeded_roles;
+    use crate::db::support::{drop_seeded_roles, list_api_tokens};
     use crate::models::{AgentRoleRow, FieldKind, FieldOwner, RepeatKind};
     use crate::permissions::Preset;
 
@@ -16585,8 +16532,7 @@ mod schema_version_tests {
         stamp(&path, 4);
         {
             let db = Db::connect(&path).expect("open version 4");
-            let mut held: Vec<_> = db
-                .list_api_tokens()
+            let mut held: Vec<_> = list_api_tokens(&db)
                 .expect("list")
                 .into_iter()
                 .map(|record| (record.name, record.scope))
@@ -16642,7 +16588,7 @@ mod schema_version_tests {
         }
         stamp(&path, 5);
         let db = Db::connect(&path).expect("open version 5");
-        let held = db.list_api_tokens().expect("list");
+        let held = list_api_tokens(&db).expect("list");
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].scope, AuthScope::Work);
         drop(db);
@@ -16722,7 +16668,7 @@ mod schema_version_tests {
         });
         stamp(&path, 62);
         let db = Db::connect(&path).expect("open version 62");
-        let held = db.list_api_tokens().expect("list");
+        let held = list_api_tokens(&db).expect("list");
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].child_lifetime_hours, 1);
         assert_eq!(held[0].permissions, record.permissions);
@@ -20660,6 +20606,7 @@ mod first_board_tests {
 mod ownership_tests {
     use super::*;
     use crate::auth::new_api_token_record;
+    use crate::db::support::list_api_tokens;
     use crate::models::TimerMode;
 
     fn temp_path() -> (tempfile::TempDir, String) {
@@ -20781,7 +20728,7 @@ mod ownership_tests {
         let u1 = AccountId::new("u1");
         assert_eq!(db.board("b1").expect("read").expect("board").owner_id, "u1");
         assert_eq!(db.owner_boards(&u1).expect("boards").len(), 1);
-        assert_eq!(db.list_api_tokens().expect("tokens")[0].account_id, "u1");
+        assert_eq!(list_api_tokens(&db).expect("tokens")[0].account_id, "u1");
         let saved = db.template("saved").expect("read").expect("template");
         assert_eq!(saved.owner_id.as_deref(), Some("u1"));
         let snapshot = txn_template_snapshot(&db.read().expect("read"), "saved")
@@ -20869,7 +20816,7 @@ mod ownership_tests {
             40
         );
         assert_eq!(
-            db.list_api_tokens().expect("tokens")[0].account_id,
+            list_api_tokens(&db).expect("tokens")[0].account_id,
             owner.id
         );
         let (clash, _) = new_api_token_record(&owner_id, "bot", AuthScope::Read, None);
@@ -20920,7 +20867,7 @@ mod ownership_tests {
                 .map(drop),
         );
         assert!(db.owner_boards(&ownerless).expect("boards").is_empty());
-        assert!(db.list_api_tokens().expect("tokens").is_empty());
+        assert!(list_api_tokens(&db).expect("tokens").is_empty());
     }
 
     #[test]
@@ -21012,6 +20959,7 @@ mod ownership_tests {
 mod session_tests {
     use super::*;
     use crate::auth::new_api_token_record;
+    use crate::db::support::list_api_tokens;
     use crate::models::AuthScope;
 
     /// An open database with one account and its path's directory.
@@ -21379,7 +21327,7 @@ mod session_tests {
         let db = Db::connect(path).expect("upgrade from version 17");
         assert!(!stored(&db, &session));
         assert!(session_rows(&db).is_empty());
-        assert_eq!(db.list_api_tokens().expect("tokens").len(), 1);
+        assert_eq!(list_api_tokens(&db).expect("tokens").len(), 1);
         assert_eq!(db.passkeys_of(&account).expect("passkeys").len(), 1);
     }
 

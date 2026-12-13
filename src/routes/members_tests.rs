@@ -8,6 +8,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call_bearer, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{AccountAction, Db};
 use crate::models::{AccountId, AuthScope, BoardAccess, BoardRole};
 
@@ -44,11 +45,13 @@ impl Fixture {
             token(&friend, AuthScope::Admin),
             token(&stranger, AuthScope::Admin),
         );
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

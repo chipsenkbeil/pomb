@@ -10,6 +10,7 @@ use super::test_support::{TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN,
 use super::{load_history_page, router};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS, BoardAccess, HistoryKind,
     RoleStamp, SECONDS_PER_DAY, TaskComment, TaskEvent,
@@ -35,11 +36,13 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let column = db
         .create_column(&board_id, TEST_TODO_COLUMN, None)
         .expect("column");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     let fixture = Fixture {
         app,
         db,

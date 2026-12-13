@@ -14,6 +14,7 @@ use super::test_support::{
 };
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{
     BootstrapToken, ColumnKind, ColumnPatch, Db, NewComment, QuestionGuard, QuestionWrite,
 };
@@ -147,15 +148,17 @@ impl Fixture {
             role_tokens.insert(name, raw);
             role_ids.insert(name, role.id);
         }
-        let app = router(
-            AppState::new(
-                db.clone(),
-                BootstrapToken::new(BOOTSTRAP_TOKEN),
-                passkey_mode(),
-            )
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(
+                    db.clone(),
+                    BootstrapToken::new(BOOTSTRAP_TOKEN),
+                    passkey_mode(),
+                ),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             db,

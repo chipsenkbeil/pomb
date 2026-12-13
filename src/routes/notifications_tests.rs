@@ -14,6 +14,7 @@ use super::test_support::{
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{AccountId, AuthScope, InstanceMode, NotificationKind, NotificationRow};
 use crate::permissions::Permission;
 
@@ -49,10 +50,14 @@ impl Fixture {
         let spare = db.create_board(&admin, "Spare").expect("board");
         db.create_column(&spare, TEST_TODO_COLUMN, None)
             .expect("column");
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_mode(InstanceMode::Multi)
-            .with_limits(unthrottled_limits());
+        let state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            )
+            .with_mode(InstanceMode::Multi),
+            unthrottled_limits(),
+        );
         Self {
             app: router(state),
             _dir: dir,

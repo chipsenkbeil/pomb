@@ -19,6 +19,7 @@ use super::{
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
 use crate::client::Client;
+use crate::db::support::with_disk;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits, Owner, OwnerHolder};
@@ -87,7 +88,7 @@ async fn start() -> Server {
     let shipped = db.create_column(&board_id, SHIPPED, None).expect("column");
     db.set_column_done(&shipped, true).expect("done column");
     let sign_in = SignIn::new(AuthChoice::Default, "127.0.0.1", None).expect("sign in");
-    let state = AppState::new(db.clone(), None, sign_in).with_disk(held_disk(&db));
+    let state = with_disk(AppState::new(db.clone(), None, sign_in), held_disk(&db));
     let disk = state.disk.clone();
     let app = routes::router(state);
     let url = serve(app.clone()).await;

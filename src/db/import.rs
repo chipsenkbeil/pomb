@@ -327,6 +327,7 @@ mod tests {
 
     use super::*;
     use crate::db::ACCOUNT_USAGE;
+    use crate::db::support::count;
     use crate::db::usage::txn_recount_usage;
     use crate::models::{RoleStamp, TaskAttachment};
 
@@ -520,7 +521,7 @@ mod tests {
         db.import_board(&owner, import, "", Actor::SYSTEM)
             .expect_err("the second file is missing");
 
-        assert_eq!(db.files.count(), 0);
+        assert_eq!(count(&db.files), 0);
         assert_eq!(db.owner_boards(&owner).expect("boards").len(), boards);
         assert_eq!(db.stored_bytes_by_account().expect("usage"), before);
     }

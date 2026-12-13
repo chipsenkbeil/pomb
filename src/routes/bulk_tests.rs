@@ -5,6 +5,7 @@ use super::IF_OWNER_FENCE;
 use super::test_support::{
     Fixture, Reply, TEST_DOING_COLUMN, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call,
 };
+use crate::db::support::set_task_due;
 use crate::db::{
     BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook, WipCheck,
 };
@@ -998,7 +999,7 @@ async fn bulk_subtasks_should_refuse_a_request_without_names() {
 }
 
 fn set_due(fx: &Fixture, id: &str, due: &str) {
-    assert!(fx.db.set_task_due(id, Some(due), None).expect("due"));
+    assert!(set_task_due(&fx.db, id, Some(due), None).expect("due"));
 }
 
 #[tokio::test]

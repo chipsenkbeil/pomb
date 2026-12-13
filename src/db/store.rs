@@ -78,13 +78,6 @@ impl Store {
         CloseWatch(Arc::clone(&self.closed.0))
     }
 
-    /// Returns the database itself, for a test to read its stamp.
-    #[cfg(test)]
-    #[must_use]
-    pub fn database(&self) -> &Database {
-        &self.database
-    }
-
     /// Begins a read transaction.
     pub fn begin_read(&self) -> Result<ReadTransaction, TransactionError> {
         self.database.begin_read()

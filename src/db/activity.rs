@@ -244,6 +244,7 @@ fn write_touches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::support::{set_board_last_used, stored_board_last_used};
 
     const NOW: i64 = 1_800_000_000;
 
@@ -290,16 +291,16 @@ mod tests {
         let db = Db::connect(dir.path().join("used.redb").to_str().expect("utf8")).expect("db");
         let owner = db.create_user("admin").expect("user");
         let board = db.create_board(&owner, "Board").expect("board");
-        db.set_board_last_used(&board, NOW);
+        set_board_last_used(&db, &board, NOW);
 
         db.touch_board(&board, NOW - Activity::INTERVAL_SECONDS);
         db.flush_activity().expect("flush");
-        assert_eq!(db.stored_board_last_used(&board), Some(NOW));
+        assert_eq!(stored_board_last_used(&db, &board), Some(NOW));
 
         let later = NOW + Activity::INTERVAL_SECONDS;
         db.touch_board(&board, later);
         db.flush_activity().expect("flush");
-        assert_eq!(db.stored_board_last_used(&board), Some(later));
+        assert_eq!(stored_board_last_used(&db, &board), Some(later));
     }
 
     #[test]

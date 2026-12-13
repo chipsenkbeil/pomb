@@ -13,6 +13,7 @@ use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, call_bearer, held_disk, none_mode};
 use crate::auth::{hash_inbound_address, new_api_token_record};
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{
     AccountAction, AccountSlot, AdminActionOutcome, ColorDeleteOutcome, Db, InboundPresets,
     MAX_INBOUND_PER_BOARD, NewInbound, NewTaskPlacement, OwnerChange,
@@ -61,10 +62,10 @@ impl Fixture {
         db.create_api_token(&record).expect("token");
         let board = db.create_board(&admin, "Mail").expect("board");
         let column = db.create_column(&board, "Inbox", None).expect("column");
-        let state = AppState::new(db.clone(), None, passkey_mode()).with_limits(limits);
+        let state = with_limits(AppState::new(db.clone(), None, passkey_mode()), limits);
         let state = match disk {
-            Some(disk) => state.with_disk(disk),
-            None => state.with_disk(held_disk(&db)),
+            Some(disk) => with_disk(state, disk),
+            None => with_disk(state, held_disk(&db)),
         };
         let app = router(state.clone());
         Self {
@@ -876,9 +877,13 @@ impl Browser {
         let owner = db.ensure_owner("owner").expect("owner").account_id();
         let board = db.create_board(&owner, "Mail").expect("board");
         let column = db.create_column(&board, "Inbox", None).expect("column");
-        let state = AppState::new(db.clone(), None, none_mode(None))
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits());
+        let state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, none_mode(None)),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        );
         Self {
             _dir: dir,
             app: router(state),

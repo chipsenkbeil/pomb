@@ -8,6 +8,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::held_disk;
 use super::{is_slow, router};
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{AccountSlot, Db};
 use crate::models::{AccountId, AuthScope, HistoryKind, TaskAttachment};
 use crate::permissions::Permission;
@@ -32,9 +33,13 @@ async fn fixture() -> Fixture {
     let session = db.create_session(&user, "").expect("session");
     let board = db.create_board(&user, "Files").expect("board");
     let column = db.create_column(&board, "Todo", None).expect("column");
-    let state = AppState::new(db.clone(), None, passkey_mode())
-        .with_disk(held_disk(&db))
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    );
     let app = router(state.clone());
     let mut fixture = Fixture {
         _dir: dir,

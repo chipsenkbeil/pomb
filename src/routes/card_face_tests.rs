@@ -7,6 +7,7 @@ use super::test_support::{TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_disk, u
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{AccountId, Actor, AuthScope, SeatSlot};
 
 struct Fixture {
@@ -41,11 +42,13 @@ impl Fixture {
             },
         ];
         db.set_board_seats(&board, slots).expect("seats");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

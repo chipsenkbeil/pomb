@@ -10,6 +10,7 @@ use super::test_support::{
 use super::{history_actor, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{
     ChildTokenRefusal, Db, MAX_AGENT_ROLES_PER_ACCOUNT, RoleTokenRefusal, TokenEdit,
     stamp_schema_version,
@@ -64,11 +65,13 @@ impl Fixture {
             db.create_board(&alice, "Alice").expect("board"),
             db.create_board(&bob, "Bob").expect("board"),
         ];
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,
@@ -103,11 +106,13 @@ impl Fixture {
 
         // Reopen the file and rebuild the app over the upgraded database
         let db = Db::connect(path).expect("reopen");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir,
             app,

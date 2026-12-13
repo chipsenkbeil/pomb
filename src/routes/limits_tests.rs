@@ -33,6 +33,7 @@ use crate::api_error::ErrorCode;
 use crate::archive::MAX_ACCOUNT_JSON_BYTES;
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{PatternCursor, patterned};
+use crate::db::support::{list_api_tokens, with_disk, with_limits};
 use crate::db::{
     AccountDb, AccountSlot, Bound, Db, DeviceCodeLockout, FencedWrite, MAX_API_TOKENS_PER_ACCOUNT,
     MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES, NewComment,
@@ -146,10 +147,13 @@ impl Fixture {
             db.create_api_token(&record).expect("token");
             format!("Bearer {raw}")
         };
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_mode(mode)
-            .with_limits(limits)
-            .with_disk(disk(&db));
+        let state = with_disk(
+            with_limits(
+                AppState::new(db.clone(), None, passkey_mode()).with_mode(mode),
+                limits,
+            ),
+            disk(&db),
+        );
         Self {
             admin_cookie: cookie(&admin),
             member_cookie: cookie(&member),
@@ -1206,11 +1210,14 @@ async fn disk_guard_should_measure_the_backup_directory_on_its_own_disk() {
     let beside = fx.admin("POST", "/api/v1/backups", None).await;
     assert_eq!(beside.body["ok"], false, "{}", beside.body);
 
-    let state = AppState::new(fx.db.clone(), None, passkey_mode())
-        .with_mode(InstanceMode::Multi)
-        .with_limits(unthrottled_limits())
-        .with_disk(cramped_except(elsewhere.path()))
-        .with_backup_dir(elsewhere.path().join("backups"));
+    let state = with_disk(
+        with_limits(
+            AppState::new(fx.db.clone(), None, passkey_mode()).with_mode(InstanceMode::Multi),
+            unthrottled_limits(),
+        ),
+        cramped_except(elsewhere.path()),
+    )
+    .with_backup_dir(elsewhere.path().join("backups"));
     let cookie = [("cookie", fx.admin_cookie.as_str())];
     let written = call(&router(state), "POST", "/api/v1/backups", &cookie, None).await;
     assert_eq!(written.body["ok"], true, "{}", written.body);
@@ -3596,9 +3603,13 @@ async fn upload_should_answer_busy_while_two_uploads_hold_every_slot() {
     let task = db
         .create_task(&column, None, "Task", 1, None)
         .expect("task");
-    let state = AppState::new(db.clone(), None, passkey_mode())
-        .with_disk(held_disk(&db))
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    );
     let slots = state.uploads.clone();
     let app = router(state);
     let bearer = format!("Bearer {raw}");
@@ -3764,10 +3775,14 @@ async fn responses_should_require_https_behind_an_https_public_url() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Db::connect(dir.path().join("hsts.redb").to_str().expect("utf8")).expect("db");
         let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits())
-                .with_public_url(Some(public_url.to_string())),
+            with_limits(
+                with_disk(
+                    AppState::new(db.clone(), None, passkey_mode()),
+                    held_disk(&db),
+                ),
+                unthrottled_limits(),
+            )
+            .with_public_url(Some(public_url.to_string())),
         );
         async move {
             let response = app
@@ -4304,9 +4319,7 @@ async fn timer_stop_should_be_refused_once_a_mib_past_the_stored_limit() {
 #[tokio::test]
 async fn api_tokens_should_stop_at_their_cap() {
     let fx = Fixture::multi();
-    let held = fx
-        .db
-        .list_api_tokens()
+    let held = list_api_tokens(&fx.db)
         .expect("tokens")
         .iter()
         .filter(|token| token.account_id == fx.member.as_str())
@@ -4457,9 +4470,13 @@ async fn unread_downloads_should_hold_their_slots_until_dropped() {
         )
         .expect("attach")
         .expect("task");
-    let state = AppState::new(db.clone(), None, passkey_mode())
-        .with_disk(held_disk(&db))
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    );
     let others = state
         .downloads
         .clone()

@@ -13,6 +13,7 @@ use super::test_support::{TEST_BLOCKED_COLUMN, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::with_disk;
 use crate::models::{AuthScope, EscalationTier, NEEDS_HUMAN_LABEL};
 
 const MAX_BODY_BYTES: usize = 1 << 22;
@@ -65,7 +66,10 @@ impl Fixture {
         let other_column = db
             .create_column(&elsewhere, TEST_BLOCKED_COLUMN, None)
             .expect("column");
-        let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
+        let app = router(with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ));
         let [lead, work, read] = tokens.each_mut().map(std::mem::take);
         Self {
             _dir: dir,

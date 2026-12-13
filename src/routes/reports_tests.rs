@@ -22,6 +22,7 @@ use super::test_support::{TEST_TODO_COLUMN, held_disk};
 use super::{ApiDoc, ROUTE_ACCESS, RouteClass, router};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{
     AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskRow, WeekStart,
 };
@@ -382,11 +383,13 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
         .expect("column");
     let task_id = db.create_task(&column, None, "One", 1, None).expect("task");
     db.create_task(&column, None, "Two", 1, None).expect("task");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     (
         dir,
         Fixture {

@@ -9,6 +9,7 @@ use super::{OwnerKeys, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::AuthScope;
 use crate::permissions::Permission;
 
@@ -47,11 +48,13 @@ impl Fixture {
         db.create_api_token(&record.0).expect("token");
         let (bare, bare_token) = new_api_token_record(&account, "bare", AuthScope::Admin, None);
         db.create_api_token(&bare).expect("token");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         let fx = Self {
             _dir: dir,
             db,

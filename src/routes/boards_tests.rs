@@ -5,6 +5,7 @@ use tower::ServiceExt;
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_DOING_COLUMN, TEST_TODO_COLUMN, held_disk};
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{BOARD_COPY_TASK_CAP, ColumnPatch, ColumnWatch, Db};
 use crate::layouts::{Category, LAYOUTS, YOUR_BOARDS, category_of};
 use crate::models::{AccountId, Actor, BoardRole, TaskRow};
@@ -34,11 +35,13 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
         .create_column(&board_id, TEST_DOING_COLUMN, Some(3))
         .expect("column");
     db.create_swimlane(&board_id, "Team").expect("lane");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     let fixture = Fixture {
         app,
         db,

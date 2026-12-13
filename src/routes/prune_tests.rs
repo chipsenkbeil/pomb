@@ -10,6 +10,7 @@ use super::test_support::{Reply, TEST_TODO_COLUMN, admin_settings, call, held_di
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{set_board_last_used, stored_board_last_used, with_disk, with_limits};
 use crate::models::{
     AccountId, AuthScope, InstanceMode, InstanceSettings, PruneSettings, SECONDS_PER_DAY,
 };
@@ -57,10 +58,14 @@ impl Fixture {
         };
         let (record, raw) = new_api_token_record(&member, "agent", AuthScope::Admin, None);
         db.create_api_token(&record).expect("token");
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_mode(InstanceMode::Multi)
-            .with_limits(unthrottled_limits());
+        let state = with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            )
+            .with_mode(InstanceMode::Multi),
+            unthrottled_limits(),
+        );
         Self {
             admin_cookie: cookie(&admin),
             member_cookie: cookie(&member),
@@ -75,7 +80,7 @@ impl Fixture {
     /// Creates a board for the member last used at `last_used`, and returns its id.
     fn board_used_at(&self, name: &str, last_used: i64) -> String {
         let board = self.db.create_board(&self.member, name).expect("board");
-        self.db.set_board_last_used(&board, last_used);
+        set_board_last_used(&self.db, &board, last_used);
         board
     }
 
@@ -193,13 +198,13 @@ async fn calendar_feed_reads_should_count_as_use() {
     let path = feed.body["path"].as_str().expect("feed path").to_string();
     let start = now();
     let long_ago = start - days(LONG_UNUSED_DAYS);
-    fx.db.set_board_last_used(&board, long_ago);
+    set_board_last_used(&fx.db, &board, long_ago);
 
     let read = call(&fx.app, "GET", &path, &[], None).await;
     assert_eq!(read.status, StatusCode::OK);
     assert!(fx.last_used(&board) >= start);
     assert_eq!(
-        fx.db.stored_board_last_used(&board),
+        stored_board_last_used(&fx.db, &board),
         Some(long_ago),
         "the read itself writes nothing"
     );

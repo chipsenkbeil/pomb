@@ -7,6 +7,7 @@ use super::test_support::{Reply, call, call_bearer, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{AuthScope, LimitMode};
 
 struct Fixture {
@@ -31,11 +32,13 @@ impl Fixture {
         let (record, token) = new_api_token_record(&account, "agent", AuthScope::Admin, None);
         db.create_api_token(&record).expect("token");
         let session = db.create_session(&account, "").expect("session");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

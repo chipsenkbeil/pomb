@@ -14,6 +14,7 @@ use super::test_support::{
 use super::{ROUTE_ACCESS, RouteClass, Writes, router};
 use crate::AppState;
 use crate::auth::{PENDING_ROUTES, new_api_token_record, required_permission, required_role};
+use crate::db::support::{list_api_tokens, set_task_due, with_disk, with_limits};
 use crate::db::{BootstrapToken, Change, Db};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BoardAccess, BoardRole, ExportTemplate,
@@ -1599,9 +1600,7 @@ async fn calendar_feed_should_serve_only_its_board() {
         .db
         .create_task(&other, None, "Other board task", 1, None)
         .expect("task");
-    fx.db
-        .set_task_due(&hidden, Some("2030-01-01T10:00:00Z"), None)
-        .expect("due");
+    set_task_due(&fx.db, &hidden, Some("2030-01-01T10:00:00Z"), None).expect("due");
     let link = format!("/api/boards/{}/calendar-feeds", fx.a_ids.board);
     let label = Payload::Json(json!({"label": "Phone"}));
     let (status, text) = send(
@@ -2098,9 +2097,7 @@ async fn device_approval_should_mint_token_for_approver() {
     .await;
     let whoami: Value = serde_json::from_str(&text).expect("json");
     assert_eq!(whoami["handle"], "bob", "{text}");
-    let held = fx
-        .db
-        .list_api_tokens()
+    let held = list_api_tokens(&fx.db)
         .expect("tokens")
         .into_iter()
         .filter(|record| record.name == "cli")
@@ -2163,9 +2160,13 @@ async fn ownerless_credentials_should_act_as_the_owner_after_setup() {
     let (record, early) =
         new_api_token_record(&AccountId::ownerless(), "early", AuthScope::Admin, None);
     db.create_api_token(&record).expect("token");
-    let state = AppState::new(db.clone(), BootstrapToken::new(BOOTSTRAP), passkey_mode())
-        .with_disk(held_disk(&db))
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), BootstrapToken::new(BOOTSTRAP), passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    );
     let app = router(state);
     let (status, text) = send(&app, Who::Token(&early), &Method::GET, "/api/boards", None).await;
     assert_eq!(status, StatusCode::OK, "before setup: {text}");
@@ -2182,7 +2183,7 @@ async fn ownerless_credentials_should_act_as_the_owner_after_setup() {
     assert_eq!(status, StatusCode::OK, "after setup: {text}");
     let whoami: Value = serde_json::from_str(&text).expect("json");
     assert_eq!(whoami["handle"], "owner", "{text}");
-    let held = db.list_api_tokens().expect("tokens");
+    let held = list_api_tokens(&db).expect("tokens");
     assert_eq!(held[0].account_id, owner.as_str());
 
     let create = Payload::Json(json!({"name": "Bootstrapped"}));

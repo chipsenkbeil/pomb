@@ -12,6 +12,7 @@ use super::test_support::{
 use super::{SEARCH_BUDGET_SECS, router, run_search};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{Db, NewTaskPlacement};
 use crate::models::{AccountId, Actor, AuthScope, BoardAccess};
 use crate::search::{BoardView, Query, TimedOut};
@@ -34,11 +35,13 @@ impl Fixture {
         let admin = db.create_user("admin").expect("admin");
         let (record, token) = new_api_token_record(&admin, "admin", AuthScope::Admin, None);
         db.create_api_token(&record).expect("token");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

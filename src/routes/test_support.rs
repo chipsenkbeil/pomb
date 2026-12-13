@@ -21,10 +21,11 @@ use super::server::{TEST_PUBLIC_URL, passkey_mode, unthrottled_limits};
 use super::{RouteClass, router};
 use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
+use crate::db::support::{copy_attachments_beside, with_disk, with_limits};
 use crate::db::{
-    AccountDb, AttachmentFiles, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd,
-    FencedWrite, FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment,
-    NewInbound, NewWebhook, NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
+    AccountDb, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd, FencedWrite,
+    FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
+    NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
 };
 use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
@@ -414,11 +415,13 @@ impl Fixture {
         let admin = db.create_user("admin").expect("admin");
         let (record, token) = new_api_token_record(&admin, "admin", AuthScope::Admin, None);
         db.create_api_token(&record).expect("token");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,
@@ -620,11 +623,15 @@ fn multi_app(db: &Db, bootstrap: Option<&str>) -> (axum::Router, String) {
         .relying_party()
         .expect("relying party")
         .issue_setup_code();
-    let state = AppState::new(db.clone(), bootstrap.and_then(BootstrapToken::new), sign_in)
-        .with_disk(held_disk(db))
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), bootstrap.and_then(BootstrapToken::new), sign_in),
+            held_disk(db),
+        )
         .with_mode(InstanceMode::Multi)
-        .with_public_url(Some(TEST_PUBLIC_URL.to_string()))
-        .with_limits(unthrottled_limits());
+        .with_public_url(Some(TEST_PUBLIC_URL.to_string())),
+        unthrottled_limits(),
+    );
     (router(state), code)
 }
 
@@ -1414,7 +1421,10 @@ pub(crate) async fn seeded() -> Seeded {
     let (a_cookie, b_cookie) = (cookie(&a), cookie(&b));
     let (a_token_id, a_token) = seed_token(&db, &a, "Alice agent");
     let (b_token_id, b_token) = seed_token(&db, &b, "Bob agent");
-    let app = router(AppState::new(db.clone(), None, passkey_mode()).with_disk(held_disk(&db)));
+    let app = router(with_disk(
+        AppState::new(db.clone(), None, passkey_mode()),
+        held_disk(&db),
+    ));
     let a_passkey = seed_passkey(&app, &db, &a, &a_cookie, 7, "Alice laptop").await;
     let b_passkey = seed_passkey(&app, &db, &b, &b_cookie, 8, "Bob laptop").await;
     drop(app);
@@ -1451,10 +1461,11 @@ pub(crate) async fn registered() -> Seeded {
         .relying_party()
         .expect("relying party")
         .issue_setup_code();
-    let state = AppState::new(db.clone(), None, sign_in)
-        .with_disk(held_disk(&db))
-        .with_mode(InstanceMode::Multi)
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(AppState::new(db.clone(), None, sign_in), held_disk(&db))
+            .with_mode(InstanceMode::Multi),
+        unthrottled_limits(),
+    );
     let app = router(state);
 
     let setup = enroll(
@@ -1547,12 +1558,16 @@ pub(crate) fn open(seeded: &Seeded) -> Accounts {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("access.redb");
     std::fs::copy(&seeded.path, &path).expect("copy the seeded file");
-    AttachmentFiles::copy_beside(&seeded.path, &path);
+    copy_attachments_beside(&seeded.path, &path);
     let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
-    let state = AppState::new(db.clone(), None, passkey_mode())
-        .with_disk(held_disk(&db))
-        .with_mode(seeded.mode)
-        .with_limits(unthrottled_limits());
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        )
+        .with_mode(seeded.mode),
+        unthrottled_limits(),
+    );
     Accounts {
         _dir: dir,
         path,

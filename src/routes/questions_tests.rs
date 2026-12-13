@@ -11,6 +11,7 @@ use super::test_support::{
 use super::{question_age, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{
     ColumnKind, Db, GrabRequest, NewComment, NewTaskPlacement, QuestionGuard, QuestionWrite,
 };
@@ -110,11 +111,13 @@ fn fixture() -> Fixture {
     let done = db
         .create_column(&board_id, TEST_SHIPPED_COLUMN, None)
         .expect("column");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     Fixture {
         _dir: dir,
         db,

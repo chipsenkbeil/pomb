@@ -9,6 +9,7 @@ use super::test_support::{
 use super::{ROUTE_ACCESS, RouteClass, route_class, router};
 use crate::AppState;
 use crate::auth::{ROUTE_PERMISSIONS, new_api_token_record, required_role};
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{Db, LinkAddOutcome, NewTimeEntry};
 use crate::models::{
     AccountId, ActiveTimer, Actor, AuthScope, BoardRole, CommentReaction, EntryKind, HistoryKind,
@@ -60,11 +61,13 @@ impl Fixture {
             raw
         };
         let tokens = [token(&alice), token(&bob), token(&carol), token(&dave)];
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

@@ -12,6 +12,7 @@ use super::test_support::{
 };
 use crate::auth::REAUTH_WINDOW_SECS;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::passkey::MAX_CEREMONIES_PER_NETWORK;
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -370,11 +371,13 @@ fn single_server() -> (tempfile::TempDir, axum::Router, String) {
     let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
     let admin = db.ensure_owner("admin").expect("admin");
     let session = db.create_session(&admin.account_id(), "").expect("session");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     (dir, app, format!("session={session}"))
 }
 

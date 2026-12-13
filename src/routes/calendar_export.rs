@@ -360,6 +360,7 @@ fn zip_stored(files: &[(&str, String)]) -> Vec<u8> {
 mod tests {
     use super::{repeat_dates as schedule_dates, *};
     use crate::db::Db;
+    use crate::db::support::set_task_due;
     use crate::models::{RepeatKind, RepeatWeekday};
 
     /// Unix seconds of 2030-01-15T12:00:00Z, the day after the first Monday the schedule below
@@ -729,8 +730,7 @@ mod tests {
         let id = db
             .create_task(&column, None, "Water", 1, None)
             .expect("task");
-        db.set_task_due(&id, Some(due), Some(schedule.clone()))
-            .expect("due");
+        set_task_due(&db, &id, Some(due), Some(schedule.clone())).expect("due");
 
         assert_eq!(db.create_repeat_copies(JAN_15).expect("copies"), 1);
         let copy = db

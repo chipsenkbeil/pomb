@@ -13,6 +13,7 @@ use crate::AppState;
 use crate::auth::{
     TokenGrant, hash_invite_token, hash_session_token, new_api_token_record, normalize_user_code,
 };
+use crate::db::support::{list_api_tokens, set_board_last_used, with_disk, with_limits};
 use crate::db::{
     AccountAction, AdminActionOutcome, Db, DeviceGrant, MAX_PASSKEYS_PER_ACCOUNT, NewTimeEntry,
 };
@@ -575,9 +576,7 @@ async fn device_poll_should_deny_a_request_approved_before_a_recovery() {
     assert_eq!(poll.status, StatusCode::FORBIDDEN, "{}", poll.body);
     assert_eq!(poll.code.as_deref(), Some("access_denied"));
     assert!(
-        fx.instance
-            .db
-            .list_api_tokens()
+        list_api_tokens(&fx.instance.db)
             .expect("tokens")
             .iter()
             .all(|token| token.account_id != bob.as_str())
@@ -1174,11 +1173,10 @@ async fn single_mode_should_keep_the_multi_user_routes_closed() {
         .relying_party()
         .expect("relying party")
         .issue_setup_code();
-    let app = router(
-        AppState::new(db.clone(), None, sign_in)
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(AppState::new(db.clone(), None, sign_in), held_disk(&db)),
+        unthrottled_limits(),
+    ));
     let setup = enroll(
         &app,
         &mut SoftAuthenticator::new(61),
@@ -1388,7 +1386,7 @@ async fn prune_should_keep_a_pending_account_without_boards() {
     let erin = db.create_user("erin").expect("member");
     let board = db.create_board(&erin, "Idle").expect("board");
     let start = Utc::now().timestamp();
-    db.set_board_last_used(&board, start - PRUNED_LONG_AGO_DAYS * SECONDS_PER_DAY);
+    set_board_last_used(db, &board, start - PRUNED_LONG_AGO_DAYS * SECONDS_PER_DAY);
     db.touch_account(&erin, start - PRUNED_LONG_AGO_DAYS * SECONDS_PER_DAY);
 
     let status = db
@@ -1573,9 +1571,7 @@ async fn suspend_should_revoke_sessions_and_tokens() {
     );
     assert_eq!(old_token.body["code"], "account_suspended");
     assert!(
-        fx.instance
-            .db
-            .list_api_tokens()
+        list_api_tokens(&fx.instance.db)
             .expect("tokens")
             .iter()
             .all(|token| token.account_id != bob.as_str()),
@@ -2149,9 +2145,7 @@ async fn device_poll_should_deny_a_suspended_approver() {
     assert_eq!(poll.status, StatusCode::FORBIDDEN, "{}", poll.body);
     assert_eq!(poll.code.as_deref(), Some("access_denied"));
     assert!(
-        fx.instance
-            .db
-            .list_api_tokens()
+        list_api_tokens(&fx.instance.db)
             .expect("tokens")
             .iter()
             .all(|token| token.account_id != bob.as_str())

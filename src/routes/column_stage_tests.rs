@@ -10,6 +10,7 @@ use super::test_support::held_disk;
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{AuthScope, BoardRole};
 
 const MAX_BODY_BYTES: usize = 1 << 22;
@@ -40,11 +41,13 @@ impl Fixture {
         let column = db.create_column(&board, "Doing", None).expect("column");
         db.set_board_member(&board, "bob", BoardRole::Member)
             .expect("join");
-        let app = router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        );
+        let app = router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        ));
         Self {
             _dir: dir,
             app,

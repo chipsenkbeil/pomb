@@ -140,6 +140,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::db::support::set_task_due;
     use crate::db::{BoardCopy, CopyTasks};
     use crate::models::{AccountId, InstanceMode, RepeatKind, RepeatSchedule};
 
@@ -197,7 +198,7 @@ mod tests {
         let id = db
             .create_task(column, None, "Water", 2, None)
             .expect("task");
-        db.set_task_due(&id, Some(DUE), Some(repeat)).expect("due");
+        set_task_due(db, &id, Some(DUE), Some(repeat)).expect("due");
         id
     }
 
@@ -241,9 +242,7 @@ mod tests {
             .db
             .create_task(&fx.column, Some(&lane), "Water", 2, None)
             .expect("task");
-        fx.db
-            .set_task_due(&id, Some(DUE), Some(daily(None, None)))
-            .expect("due");
+        set_task_due(&fx.db, &id, Some(DUE), Some(daily(None, None))).expect("due");
         fx.db
             .set_task_labels(&id, &["plants".to_string()])
             .expect("labels");

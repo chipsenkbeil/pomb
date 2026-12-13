@@ -17,6 +17,7 @@ use super::{
     device_grant, plan_field_update, router,
 };
 use crate::auth::{ROUTE_PERMISSIONS, hash_device_code, new_api_token_record, normalize_user_code};
+use crate::db::support::{list_api_tokens, with_disk, with_limits};
 use crate::db::{
     BootstrapToken, ChildTokenRefusal, Db, FencedWrite, LinkAddOutcome, MAX_API_TOKENS_PER_ACCOUNT,
     NewComment,
@@ -65,11 +66,13 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let lane_a = db.create_swimlane(&board_id, "A").expect("lane");
     let lane_b = db.create_swimlane(&board_id, "B").expect("lane");
     let fixture = Fixture {
-        app: router(
-            AppState::new(db.clone(), None, passkey_mode())
-                .with_disk(held_disk(&db))
-                .with_limits(unthrottled_limits()),
-        ),
+        app: router(with_limits(
+            with_disk(
+                AppState::new(db.clone(), None, passkey_mode()),
+                held_disk(&db),
+            ),
+            unthrottled_limits(),
+        )),
         db,
         user_id,
         cookie: format!("session={session}"),
@@ -3729,7 +3732,7 @@ async fn device_pairing_should_issue_a_named_revocable_token_once_after_approval
         "the code is spent"
     );
 
-    let tokens = fx.db.list_api_tokens().expect("tokens");
+    let tokens = list_api_tokens(&fx.db).expect("tokens");
     assert!(
         tokens
             .iter()
@@ -3827,9 +3830,7 @@ async fn device_poll_should_return_one_token_per_grant() {
             .expect("permissions")
             .contains(&json!("tasks.create"))
     );
-    let stored = fx
-        .db
-        .list_api_tokens()
+    let stored = list_api_tokens(&fx.db)
         .expect("tokens")
         .into_iter()
         .find(|token| token.name == "Planner")
@@ -3854,7 +3855,7 @@ async fn device_poll_should_refuse_a_grant_request_past_the_token_cap() {
             new_api_token_record(&fx.user_id, &format!("t{n}"), AuthScope::Read, None);
         fx.db.create_api_token(&record).expect("token");
     }
-    let held = fx.db.list_api_tokens().expect("tokens").len();
+    let held = list_api_tokens(&fx.db).expect("tokens").len();
     assert_eq!(held, MAX_API_TOKENS_PER_ACCOUNT - 1);
     let body = grants_body(
         json!([
@@ -3882,7 +3883,7 @@ async fn device_poll_should_refuse_a_grant_request_past_the_token_cap() {
         (status, text.as_str()),
         (StatusCode::CONFLICT, "quota_exceeded")
     );
-    assert_eq!(fx.db.list_api_tokens().expect("tokens").len(), held);
+    assert_eq!(list_api_tokens(&fx.db).expect("tokens").len(), held);
 }
 
 #[tokio::test]
@@ -6536,8 +6537,7 @@ async fn device_approval_should_list_every_grant() {
         (StatusCode::FORBIDDEN, "access_denied")
     );
     assert!(
-        fx.db
-            .list_api_tokens()
+        list_api_tokens(&fx.db)
             .expect("tokens")
             .iter()
             .all(|token| token.name != "agentctl on laptop")
@@ -7311,9 +7311,7 @@ async fn approving_as_a_role_should_issue_a_token_that_carries_the_role_and_its_
     held.sort_unstable();
     assert_eq!(held, ["boards.read", "tasks.read"]);
 
-    let record = fx
-        .db
-        .list_api_tokens()
+    let record = list_api_tokens(&fx.db)
         .expect("tokens")
         .into_iter()
         .find(|token| token.name == "agentctl on laptop")
@@ -7345,9 +7343,7 @@ async fn approving_as_a_role_with_chosen_rows_should_keep_the_role_and_drop_the_
     assert_eq!(status, StatusCode::OK, "{page}");
     let (status, body) = poll_device(&fx, &device_code).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let record = fx
-        .db
-        .list_api_tokens()
+    let record = list_api_tokens(&fx.db)
         .expect("tokens")
         .into_iter()
         .find(|token| token.name == "agentctl on laptop")
@@ -7485,8 +7481,7 @@ async fn polling_should_deny_a_request_approved_as_a_role_deleted_since() {
         (StatusCode::FORBIDDEN, "access_denied")
     );
     assert!(
-        fx.db
-            .list_api_tokens()
+        list_api_tokens(&fx.db)
             .expect("tokens")
             .iter()
             .all(|token| token.name != "agentctl on laptop")
@@ -7675,15 +7670,17 @@ async fn every_history_event_should_name_the_token_and_cookie_and_bootstrap_even
         json!({"body": "browser"}),
     )
     .await;
-    let bootstrap_app = router(
-        AppState::new(
-            fx.db.clone(),
-            BootstrapToken::new(BOOTSTRAP),
-            passkey_mode(),
-        )
-        .with_disk(held_disk(&fx.db))
-        .with_limits(unthrottled_limits()),
-    );
+    let bootstrap_app = router(with_limits(
+        with_disk(
+            AppState::new(
+                fx.db.clone(),
+                BootstrapToken::new(BOOTSTRAP),
+                passkey_mode(),
+            ),
+            held_disk(&fx.db),
+        ),
+        unthrottled_limits(),
+    ));
     let response = bootstrap_app
         .oneshot(
             axum::http::Request::builder()
@@ -9551,12 +9548,14 @@ async fn whoami_should_show_all_for_the_session_and_every_board_tokens() {
     );
     assert_eq!(whoami_as(&fx, &fx.read_token).await["boards"], "all");
 
-    let state = AppState::new(
-        fx.db.clone(),
-        BootstrapToken::new("pomb_whoami_grant_bootstrap"),
-        passkey_mode(),
-    )
-    .with_disk(held_disk(&fx.db));
+    let state = with_disk(
+        AppState::new(
+            fx.db.clone(),
+            BootstrapToken::new("pomb_whoami_grant_bootstrap"),
+            passkey_mode(),
+        ),
+        held_disk(&fx.db),
+    );
     let response = router(state)
         .oneshot(
             axum::http::Request::builder()
@@ -13184,12 +13183,14 @@ async fn inspect_should_refuse_the_bootstrap_token() {
     let (status, unknown) = inspect(&fx, As::Admin, "pomb_no_such_token").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
 
-    let state = AppState::new(
-        fx.db.clone(),
-        BootstrapToken::new(BOOTSTRAP),
-        passkey_mode(),
-    )
-    .with_disk(held_disk(&fx.db));
+    let state = with_disk(
+        AppState::new(
+            fx.db.clone(),
+            BootstrapToken::new(BOOTSTRAP),
+            passkey_mode(),
+        ),
+        held_disk(&fx.db),
+    );
     let response = router(state)
         .oneshot(
             axum::http::Request::builder()
@@ -16502,11 +16503,13 @@ fn frozen_mint_fixture() -> (tempfile::TempDir, Fixture) {
     let (dir, mut fx) = fixture();
     let start = std::time::Instant::now();
     let limits = Limits::with_clock(std::sync::Arc::new(move || start));
-    fx.app = router(
-        AppState::new(fx.db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&fx.db))
-            .with_limits(limits),
-    );
+    fx.app = router(with_limits(
+        with_disk(
+            AppState::new(fx.db.clone(), None, passkey_mode()),
+            held_disk(&fx.db),
+        ),
+        limits,
+    ));
     (dir, fx)
 }
 

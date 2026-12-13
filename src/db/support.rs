@@ -1,7 +1,11 @@
+use std::fs;
+use std::path::Path;
+
 use redb::Database;
 
 use super::{
-    API_TOKENS, AccountId, ApiTokenRecord, BOARD_ACTIVITY, Db, DbResult, META, SCHEMA_VERSION_KEY,
+    API_TOKENS, AccountId, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY, Backups, Db,
+    DbResult, DiskGuard, Limits, META, Prober, RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task,
     rows_in,
 };
 
@@ -22,50 +26,127 @@ pub(crate) fn drop_seeded_roles(db: &Db, account: &AccountId) {
     }
 }
 
-impl Db {
-    /// Returns the live API tokens of every account, oldest first.
-    pub(crate) fn list_api_tokens(&self) -> DbResult<Vec<ApiTokenRecord>> {
-        let txn = self.db.begin_read()?;
-        let mut out: Vec<ApiTokenRecord> = rows_in(&txn.open_table(API_TOKENS)?)?;
-        out.sort_by_key(|t| t.created_at);
-        Ok(out)
-    }
+/// Returns the live API tokens of every account, oldest first.
+pub(crate) fn list_api_tokens(db: &Db) -> DbResult<Vec<ApiTokenRecord>> {
+    let txn = db.db.begin_read()?;
+    let mut out: Vec<ApiTokenRecord> = rows_in(&txn.open_table(API_TOKENS)?)?;
+    out.sort_by_key(|t| t.created_at);
+    Ok(out)
+}
 
-    /// Stores `at` as the time board `board` was last used, even when it is earlier, and drops
-    /// the touches recorded in memory for it.
-    pub(crate) fn set_board_last_used(&self, board: &str, at: i64) {
-        self.forget_board_activity(board);
-        let txn = self.db.begin_write().expect("write");
-        txn.open_table(BOARD_ACTIVITY)
-            .expect("table")
-            .insert(board, at)
-            .expect("insert");
-        txn.commit().expect("commit");
-    }
+/// Stores `at` as the time board `board` was last used, even when it is earlier, and drops the
+/// touches recorded in memory for it.
+pub(crate) fn set_board_last_used(db: &Db, board: &str, at: i64) {
+    db.forget_board_activity(board);
+    let txn = db.db.begin_write().expect("write");
+    txn.open_table(BOARD_ACTIVITY)
+        .expect("table")
+        .insert(board, at)
+        .expect("insert");
+    txn.commit().expect("commit");
+}
 
-    /// Returns the stored time board `board` was last used, without the touches in memory.
-    pub(crate) fn stored_board_last_used(&self, board: &str) -> Option<i64> {
-        let txn = self.db.begin_read().expect("read");
-        txn.open_table(BOARD_ACTIVITY)
-            .expect("table")
-            .get(board)
-            .expect("get")
-            .map(|at| at.value())
-    }
+/// Returns the stored time board `board` was last used, without the touches in memory.
+#[must_use]
+pub(crate) fn stored_board_last_used(db: &Db, board: &str) -> Option<i64> {
+    let txn = db.db.begin_read().expect("read");
+    txn.open_table(BOARD_ACTIVITY)
+        .expect("table")
+        .get(board)
+        .expect("get")
+        .map(|at| at.value())
+}
 
-    /// Returns how many attachment files the database holds.
-    pub(crate) fn attachment_data_count(&self) -> usize {
-        self.files.count()
-    }
+/// Returns how many attachment files the database holds.
+#[must_use]
+pub(crate) fn attachment_data_count(db: &Db) -> usize {
+    count(&db.files)
+}
 
-    /// Turns the file into one a version 13 binary wrote: no table of board uses, stamped 13.
-    pub(crate) fn rewind_to_schema_13(&self) {
-        let txn = self.db.begin_write().expect("write");
-        txn.delete_table(BOARD_ACTIVITY).expect("drop table");
-        txn.open_table(META)
-            .expect("meta")
-            .insert(SCHEMA_VERSION_KEY, 13)
-            .expect("stamp");
-        txn.commit().expect("commit");
+/// Turns the file into one a version 13 binary wrote: no table of board uses, stamped 13.
+pub(crate) fn rewind_to_schema_13(db: &Db) {
+    let txn = db.db.begin_write().expect("write");
+    txn.delete_table(BOARD_ACTIVITY).expect("drop table");
+    txn.open_table(META)
+        .expect("meta")
+        .insert(SCHEMA_VERSION_KEY, 13)
+        .expect("stamp");
+    txn.commit().expect("commit");
+}
+
+/// Returns the schema version stamped in the database, or `None` when it has no stamp.
+#[must_use]
+pub(crate) fn stored_schema_version(db: &Db) -> Option<u64> {
+    let txn = db.db.begin_read().expect("read");
+    txn.open_table(META)
+        .expect("meta")
+        .get(SCHEMA_VERSION_KEY)
+        .expect("get")
+        .map(|stamp| stamp.value())
+}
+
+/// Sets (Some) or clears (None) a task's due date (RFC3339) and repeat schedule. Without a due
+/// date the repeat is cleared too. Returns false when the task does not exist.
+pub(crate) fn set_task_due(
+    db: &Db,
+    task_id: &str,
+    due_at: Option<&str>,
+    repeat: Option<RepeatSchedule>,
+) -> DbResult<bool> {
+    let due_at = due_at.map(str::to_string);
+    let repeat = repeat.filter(|_| due_at.is_some());
+    mutate_task(&db.db, task_id, |task| {
+        task.due_at = due_at.clone();
+        task.due_repeat = repeat.clone();
+
+        // Clearing the due date also clears its done flag and target column, since no date is
+        // left to reach
+        if due_at.is_none() {
+            task.due_done = false;
+            task.due_target_column_id = None;
+        }
+    })
+}
+
+/// Replaces the prober, to reach a local server or another resolver.
+#[must_use]
+pub fn with_prober(mut state: AppState, prober: Prober) -> AppState {
+    state.prober = prober;
+    state
+}
+
+/// Replaces the request limits, to run them on another clock. They follow the same numbers.
+#[must_use]
+pub fn with_limits(mut state: AppState, limits: Limits) -> AppState {
+    limits.apply(&state.limits.settings());
+    state.limits = limits;
+    state
+}
+
+/// Replaces the disk guard, to measure through another probe. It follows the same limits and
+/// guards the backups too.
+#[must_use]
+pub(crate) fn with_disk(mut state: AppState, disk: DiskGuard) -> AppState {
+    disk.apply(&state.disk.limits());
+    state.backups = Backups::new(state.backups.dir().to_path_buf()).with_disk(disk.clone());
+    state.disk = disk;
+    state
+}
+
+/// Copies the attachment files of the database at `from` to the store of the database at `to`.
+pub fn copy_attachments_beside(from: &Path, to: &Path) {
+    let (from, to) = (
+        AttachmentFiles::beside(from),
+        AttachmentFiles::open(to).expect("open"),
+    );
+    for entry in fs::read_dir(from.dir()).expect("dir") {
+        let path = entry.expect("entry").path();
+        fs::copy(&path, to.dir().join(path.file_name().expect("name"))).expect("copy");
     }
+}
+
+/// Returns how many files the directory holds.
+#[must_use]
+pub(crate) fn count(files: &AttachmentFiles) -> usize {
+    fs::read_dir(files.dir()).expect("dir").count()
 }

@@ -8,6 +8,7 @@ use super::test_support::{TEST_BODY_4_MIB_BYTES, call_bearer, held_disk, unique_
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
+use crate::db::support::{with_disk, with_limits};
 use crate::models::{AccountId, AuthScope, Seat, SeatSlot};
 use crate::permissions::{Permission, STANDARD_ROLES, StandardKey};
 
@@ -28,11 +29,13 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let session = db.create_session(&user_id, "").expect("session");
     let board_id = db.create_board(&user_id, "Seats").expect("board");
     let column_id = db.create_column(&board_id, "Todo", None).expect("column");
-    let app = router(
-        AppState::new(db.clone(), None, passkey_mode())
-            .with_disk(held_disk(&db))
-            .with_limits(unthrottled_limits()),
-    );
+    let app = router(with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ),
+        unthrottled_limits(),
+    ));
     let fixture = Fixture {
         db,
         user_id,

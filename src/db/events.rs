@@ -367,10 +367,10 @@ mod tests {
     use redb::ReadableTableMetadata;
 
     use super::*;
+    use crate::db::support::stored_schema_version;
     use crate::db::{
         BOARD_EVENTS, BulkWrite, ChangeOutcome, Commit, EVENT_WAKEUPS, META, MoveGuards,
         NewComment, NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event,
-        read_schema_version,
     };
     use crate::models::{
         API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule,
@@ -1085,10 +1085,7 @@ mod tests {
             (board, todo)
         };
         let db = Db::connect(path).expect("upgrade from version 24");
-        assert_eq!(
-            read_schema_version(db.db.database()).expect("stamp"),
-            Some(SCHEMA_VERSION)
-        );
+        assert_eq!(stored_schema_version(&db), Some(SCHEMA_VERSION));
         assert_eq!(db.board_event_cursor(&board).expect("cursor"), 0);
         db.create_task(&todo, None, "After", 0, None).expect("task");
         let EventRead::Page(page) = db

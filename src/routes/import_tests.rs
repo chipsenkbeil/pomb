@@ -20,6 +20,7 @@ use crate::AppState;
 use crate::archive::{MAX_ARCHIVE_BYTES, SPOOL_PREFIX};
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{holds_pattern, patterned};
+use crate::db::support::{with_disk, with_limits};
 use crate::db::{Db, LinkAddOutcome};
 use crate::disk::{DiskGuard, DiskProbe, MIB};
 use crate::models::{
@@ -99,10 +100,13 @@ impl Fixture {
             let born = Instant::now();
             DiskGuard::with_clock(DiskProbe::of(&db), dir.path(), Arc::new(move || born))
         });
-        let state = AppState::new(db.clone(), None, passkey_mode())
-            .with_mode(InstanceMode::Multi)
-            .with_limits(unthrottled_limits())
-            .with_disk(disk);
+        let state = with_disk(
+            with_limits(
+                AppState::new(db.clone(), None, passkey_mode()).with_mode(InstanceMode::Multi),
+                unthrottled_limits(),
+            ),
+            disk,
+        );
         Self {
             disk: state.disk.clone(),
             admin_read: token(&admin, AuthScope::Read),

@@ -440,22 +440,6 @@ impl AttachmentFiles {
         File::open(dest)?.sync_all()?;
         Ok(copied)
     }
-
-    /// Copies the attachment files of the database at `from` to the store of the database at `to`.
-    #[cfg(test)]
-    pub fn copy_beside(from: &Path, to: &Path) {
-        let (from, to) = (Self::beside(from), Self::open(to).expect("open"));
-        for entry in fs::read_dir(&*from.dir).expect("dir") {
-            let path = entry.expect("entry").path();
-            fs::copy(&path, to.dir.join(path.file_name().expect("name"))).expect("copy");
-        }
-    }
-
-    /// Returns how many files the directory holds.
-    #[cfg(test)]
-    pub(crate) fn count(&self) -> usize {
-        fs::read_dir(&*self.dir).expect("dir").count()
-    }
 }
 
 #[cfg(test)]
@@ -463,6 +447,7 @@ mod tests {
     use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
     use super::*;
+    use crate::db::support::{attachment_data_count, count};
     use crate::db::{Db, DuplicateAttachment, LEGACY_ATTACHMENT_DATA, OfflineDb, TASKS, rows_in};
     use crate::models::{
         API_TOKEN_ACTOR, Actor, ActorKind, ParentToken, RoleStamp, TaskAttachment, TaskRow,
@@ -480,7 +465,7 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         files.write(&id, b"hello").expect("write");
         assert_eq!(files.read(&id).expect("read"), Some(b"hello".to_vec()));
-        assert_eq!(files.count(), 1);
+        assert_eq!(count(&files), 1);
     }
 
     #[test]
@@ -499,7 +484,7 @@ mod tests {
             assert!(files.read(id).is_err(), "{id:?}");
             assert!(files.write(id, b"x").is_err(), "{id:?}");
         }
-        assert_eq!(files.count(), 0);
+        assert_eq!(count(&files), 0);
     }
 
     #[test]
@@ -536,7 +521,7 @@ mod tests {
         files.remove(&[other]);
 
         assert!(!path.exists());
-        assert_eq!(files.count(), 0);
+        assert_eq!(count(&files), 0);
     }
 
     #[test]
@@ -756,7 +741,7 @@ mod tests {
             .add_attachment("missing", "a.txt", "text/plain", b"x", Actor::SYSTEM)
             .expect("attach");
         assert!(unknown.is_none());
-        assert_eq!(fx.db.attachment_data_count(), 0);
+        assert_eq!(attachment_data_count(&fx.db), 0);
     }
 
     #[test]
@@ -804,13 +789,13 @@ mod tests {
             .add_attachment(&task, "a.txt", "text/plain", b"abc", Actor::SYSTEM)
             .expect("attach")
             .expect("task");
-        assert_eq!(fx.db.attachment_data_count(), 1);
+        assert_eq!(attachment_data_count(&fx.db), 1);
         assert!(
             fx.db
                 .delete_attachment(&task, &added.id, Actor::SYSTEM)
                 .expect("detach")
         );
-        assert_eq!(fx.db.attachment_data_count(), 0);
+        assert_eq!(attachment_data_count(&fx.db), 0);
         assert_eq!(fx.db.read_attachment_data(&added.id).expect("read"), None);
     }
 
@@ -831,7 +816,7 @@ mod tests {
         let part = Uuid::new_v4().to_string();
         let dir = fx.path.with_file_name("pomb.redb.attachments");
         fs::write(dir.join(format!("{part}{PART_SUFFIX}")), b"half").expect("part");
-        assert_eq!(fx.db.attachment_data_count(), 3);
+        assert_eq!(attachment_data_count(&fx.db), 3);
 
         let path = fx.path.to_str().expect("utf8").to_string();
         let Fixture { _dir, db, .. } = fx;
@@ -842,7 +827,7 @@ mod tests {
             db.read_attachment_data(&crashed).expect("read"),
             Some(b"renamed, never committed".to_vec())
         );
-        assert_eq!(db.attachment_data_count(), 2);
+        assert_eq!(attachment_data_count(&db), 2);
         assert_eq!(
             db.read_attachment_data(&kept.id).expect("read"),
             Some(b"abc".to_vec())
@@ -1064,7 +1049,7 @@ mod tests {
             db.read_attachment_data(&b).expect("read"),
             Some(b"two".to_vec())
         );
-        assert_eq!(db.files.count(), 2);
+        assert_eq!(count(&db.files), 2);
         drop(db);
         assert_eq!(legacy_row_count(&path), None);
     }
@@ -1136,7 +1121,7 @@ mod tests {
 
         let db = Db::connect(&path).expect("reopen");
 
-        assert_eq!(db.files.count(), 0);
+        assert_eq!(count(&db.files), 0);
         drop(db);
         assert_eq!(legacy_row_count(&path), None);
     }
