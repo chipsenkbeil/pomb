@@ -15,7 +15,7 @@ name="pomb-$target"
 mkdir -p dist
 cp "target/$target/release/pomb" "dist/$name"
 file "dist/$name"
-file "dist/$name" | grep -Eq 'statically linked|static-pie linked' || {
+grep -Eq 'statically linked|static-pie linked' <<<"$(file "dist/$name")" || {
   echo "The file dist/$name is not statically linked." >&2
   exit 1
 }
