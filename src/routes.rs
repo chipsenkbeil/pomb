@@ -11807,6 +11807,7 @@ async fn move_task(
         enforce_wip: !query.force.unwrap_or(false),
         batch: &[],
         skip_epic_guard: false,
+        allow_over_quota: false,
     };
     let wip_warning = match db
         .move_task_logged(
@@ -20562,8 +20563,10 @@ struct UpdateColumnInput {
     /// does. Flipping it flips which dependents show as blocked. Absent leaves it unchanged.
     clears_blockers: Option<bool>,
     /// The step of the pull model the column stands in for, which the standard role moves read in
-    /// place of its name. One of `in_progress`, `review`, `verify`, `release` or `ready`. Explicit
-    /// JSON null clears it and absent leaves it unchanged.
+    /// place of its name. One of `in_progress`, `review`, `verify`, `release`, `ready` or
+    /// `waiting`. A `waiting` column holds tasks that wait for an open blocker: the system moves
+    /// a task out of it when its last blocker clears and into it when a task in a `ready` column
+    /// gains an open blocker. Explicit JSON null clears it and absent leaves it unchanged.
     #[serde(default, deserialize_with = "de_opt_opt")]
     stage: Option<Option<ColumnStage>>,
     /// Whether the column is its board's Blocked column, where a posted question moves its card.
@@ -23002,8 +23005,8 @@ struct BoardTasksQuery {
     /// Percent-encode a `+` offset or use `Z`.
     #[param(value_type = Option<String>)]
     since: Option<DateTime<FixedOffset>>,
-    /// true: only work that is not blocked; false: only blocked work. An epic is neither, so both
-    /// leave it out.
+    /// true: only work that is not blocked and does not sit in a Waiting-stage column; false: only
+    /// blocked work. An epic is neither, so both leave it out.
     ready: Option<bool>,
     /// Page size from 1 to 1000, default 200.
     #[param(value_type = Option<i64>)]
@@ -23068,7 +23071,10 @@ impl BoardTasksQuery {
         )
     }
 
-    fn matches(&self, task: &TaskRow, blocked: bool) -> bool {
+    /// Returns whether `task` passes the filters, where `waiting` holds the ids of the board's
+    /// Waiting-stage columns, whose tasks `ready=true` never lists.
+    #[must_use]
+    fn matches(&self, task: &TaskRow, blocked: bool, waiting: &HashSet<String>) -> bool {
         let updated_after = |since: &DateTime<FixedOffset>| {
             DateTime::parse_from_rfc3339(task.last_updated()).is_ok_and(|at| at > *since)
         };
@@ -23085,9 +23091,9 @@ impl BoardTasksQuery {
                 .is_none_or(|id| task.color_id.as_ref() == Some(id))
             && self.label.iter().all(|label| task.labels.contains(label))
             && self.since.as_ref().is_none_or(updated_after)
-            && self
-                .ready
-                .is_none_or(|ready| task.is_work() && ready != blocked)
+            && self.ready.is_none_or(|ready| {
+                task.is_work() && ready != blocked && !(ready && waiting.contains(&task.column_id))
+            })
     }
 }
 
@@ -23141,10 +23147,14 @@ async fn list_board_tasks(
     let query = BoardTasksQuery::from_pairs(pairs)?;
     validate_color_filter(db, &id, query.color_id.as_deref())?;
     let limit = parse_page_limit(query.limit.as_deref())?;
+    let columns = db.list_columns(&id).map_err(AppError::from)?;
+    let waiting: HashSet<String> = columns
+        .iter()
+        .filter(|column| column.stage == Some(ColumnStage::Waiting))
+        .map(|column| column.id.clone())
+        .collect();
     let order = BoardOrder {
-        columns: db
-            .list_columns(&id)
-            .map_err(AppError::from)?
+        columns: columns
             .into_iter()
             .map(|column| (column.id, column.position))
             .collect(),
@@ -23160,7 +23170,7 @@ async fn list_board_tasks(
     let mut blocked = db.blocked_check().map_err(AppError::from)?;
     let mut keys = Vec::new();
     db.visit_board_tasks(&id, |task: TaskRow| {
-        if query.matches(&task, blocked(&task.links)?) {
+        if query.matches(&task, blocked(&task.links)?, &waiting) {
             keys.push(order.key(&task));
         }
         Ok(())
@@ -24990,6 +25000,12 @@ struct BoardConfigInput {
     /// `{hash}` exactly once and stay within 300 characters, or the request answers 400. An empty
     /// string clears it.
     commit_url_template: Option<String>,
+    /// The key of the board field that marks a task as stacked on a blocker. A task in a `ready`
+    /// column that gains an open blocker moves to the board's `waiting` column, unless this field
+    /// on the task holds the start of that blocker's id. It must be the key of a field of the
+    /// board, or the request answers 400, and an empty string clears it. With none set, no task
+    /// counts as stacked.
+    stacking_field: Option<String>,
     /// "Estimation unit": true estimates in points instead of hours and false (the default) in
     /// hours. It switches at once in either direction, and each task keeps both its hour estimate
     /// and its points.
@@ -25166,6 +25182,9 @@ struct BoardConfigView {
     blocked_column_id: Option<String>,
     /// The board's commit URL template with one `{hash}` placeholder, or null when it has none.
     commit_url_template: Option<String>,
+    /// The key of the board field that marks a task as stacked on a blocker, or null when none is
+    /// set or the board no longer has a field with that key.
+    stacking_field: Option<String>,
     /// Whether the board estimates in points instead of hours.
     estimate_in_points: bool,
     /// The board's task numbering, or null when it has none.
@@ -25183,7 +25202,7 @@ struct BoardConfigView {
     request_body = BoardConfigInput,
     responses(
         (status = 200, description = "Current board config", body = BoardConfigView),
-        (status = 400, description = "A blank or over-100-character name, invalid due_time, a limit_mode other than warn or refuse, unknown default_member, a blocked_column_id that is not a column of the board, an invalid commit_url_template, or archiving the last unarchived board"),
+        (status = 400, description = "A blank or over-100-character name, invalid due_time, a limit_mode other than warn or refuse, unknown default_member, a blocked_column_id that is not a column of the board, an invalid commit_url_template, a stacking_field that is not the key of a field of the board, or archiving the last unarchived board"),
         (status = 404, description = "Board not found"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -25297,6 +25316,23 @@ async fn update_board_config(
             serde_json::Value::String(template.to_string()),
         );
     }
+    if let Some(key) = input.stacking_field.as_deref().map(str::trim) {
+        let defined = key.is_empty()
+            || db
+                .list_fields(&board.row().id)
+                .map_err(AppError::from)?
+                .iter()
+                .any(|field| field.key == key);
+        if !defined {
+            return Err(AppError::bad_request(
+                "stacking_field must be the key of a field of this board",
+            ));
+        }
+        updates.insert(
+            STACKING_FIELD_KEY.to_string(),
+            serde_json::Value::String(key.to_string()),
+        );
+    }
     if let Some(raw) = input.due_time.as_deref() {
         let time = parse_due_time(raw.trim()).ok_or_else(|| {
             AppError::bad_request(format!("invalid due_time \"{raw}\": use 24-hour HH:MM"))
@@ -25327,6 +25363,7 @@ async fn update_board_config(
         return Err(AppError::not_found("board not found"));
     }
     let board = found(db.board(&id), "board not found")?;
+    let stacking_field = defined_stacking_field(db, &board)?;
     Ok(Json(BoardConfigView {
         name: board.row().name.clone(),
         legend_visible: board.row().config_bool("legend_visible"),
@@ -25340,9 +25377,24 @@ async fn update_board_config(
         default_member: board.row().default_member(),
         blocked_column_id: board.row().blocked_column_id(),
         commit_url_template: board.row().commit_url_template(),
+        stacking_field,
         estimate_in_points: board.row().config_bool(ESTIMATE_IN_POINTS_KEY),
         numbering: board.row().numbering().map(NumberingView::from),
     }))
+}
+
+/// Returns the board's stacking field key, or none when it is unset or the board no longer has a
+/// field with that key.
+fn defined_stacking_field(db: &AccountDb, board: &OwnedBoard) -> Result<Option<String>, AppError> {
+    let Some(key) = board.row().stacking_field() else {
+        return Ok(None);
+    };
+    let defined = db
+        .list_fields(&board.row().id)
+        .map_err(AppError::from)?
+        .iter()
+        .any(|field| field.key == key);
+    Ok(defined.then_some(key))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -27703,6 +27755,8 @@ struct BoardSettingsTemplate {
     server_offset_secs: i32,
     /// The board's commit URL template, empty when none is set.
     commit_url_template: String,
+    /// The key of the field that marks a task as stacked on a blocker, empty when none is set.
+    stacking_field: String,
     /// The board's webhooks, for the API & Webhooks tab.
     webhooks: Vec<WebhookListItem>,
     /// The webhook the Add and Edit page shows.
@@ -28251,6 +28305,10 @@ fn board_settings_context(
     let show_card_counts = board.config_bool(SHOW_CARD_COUNTS_KEY);
     let estimate_unit = EstimateUnit::of(&board);
     let numbering = board.numbering().map(NumberingView::from);
+    let stacking_field = board
+        .stacking_field()
+        .filter(|key| board_fields.iter().any(|field| field.key == *key))
+        .unwrap_or_default();
     let due_time = board.due_time();
     let (due_time_at, server_offset_secs) = due_time_today(due_time);
     let chrome = shell_chrome(state, db, &user.username)?;
@@ -28290,6 +28348,7 @@ fn board_settings_context(
         due_time_label: LocalTime::of(Shape::Clock, &due_time_at),
         server_offset_secs,
         commit_url_template: board.commit_url_template().unwrap_or_default(),
+        stacking_field,
         board_id: board.id,
         board_name: board.name,
         tab: tab.to_string(),
@@ -34384,6 +34443,15 @@ enters or leaves a Done column, a column's `is_done` is toggled, an epic is clos
 blocker is deleted, every
 dependent whose `blocked` value flipped gets a new `updated_at`, on any board, so
 `?since=...&ready=true` finds newly ready tasks.
+
+Waiting. A column whose `stage` is `waiting` holds tasks that wait for an open blocker, and
+`ready=true` never lists a task in one. When the last blocker of such a task clears, the system
+moves it to the bottom of the board's first `ready` column and names the blocker in a `moved`
+event. A task with a locking label, a task the `ready` column's entry rule refuses and a board with
+no `ready` column leave it where it is. When a task in a `ready` column gains an open `blocked_by`
+link, the system moves it to the bottom of the board's first `waiting` column the same way, unless
+the board's `stacking_field` holds the start of the blocker's id on the task. A board with no
+`waiting` column moves nothing.
 
 Umbrellas. A `parent` link makes its target the umbrella of the task that holds it, and `child` is
 its inverse: a `child` link is stored as `parent` on its target. A task has at most one umbrella,
@@ -44515,6 +44583,7 @@ mod tests {
                 "new_tasks_at_top",
                 "numbering",
                 "show_card_counts",
+                "stacking_field",
             ]
         );
     }

@@ -601,7 +601,7 @@ impl Db {
         }
         mmap_insert(&txn, TASKS_BY_COLUMN, &column.id, id)?;
         restore_links_in(&txn, &row.links, actor)?;
-        bump_flipped(&txn, &before)?;
+        bump_flipped(&txn, &before, &[id.to_string()])?;
         for entry in &row.entries {
             if read_in::<UserRow>(&txn, USERS, &entry.account_id)?.is_none() {
                 continue;

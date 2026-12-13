@@ -71,6 +71,18 @@
           </div>
         </div>
         <div hidden data-page="board-settings-commit-url"></div>
+        <div id="stacking-field-view">
+          <div class="kf-setting-head"><label class="kf-setting-label" for="stacking-field-select">Stacking field</label></div>
+          <select id="stacking-field-select" aria-describedby="stacking-field-hint">
+            <option value=""{% if stacking_field.is_empty() %} selected{% endif %}>None</option>
+            {% for field in fields %}
+            <option value="{{ field.key }}"{% if field.key == stacking_field %} selected{% endif %}>{{ field.label }}</option>
+            {% endfor %}
+          </select>
+          <p class="settings-hint" id="stacking-field-hint">A task that gains an open blocker moves to Waiting unless this field holds the start of the blocker's id.</p>
+          <p class="form-error" id="stacking-field-error" role="alert" hidden></p>
+        </div>
+        <div hidden data-page="board-settings-stacking"></div>
         <hr class="kf-hr kf-general-rule">
         <h2 class="kf-actions-title">Actions</h2>
         <div class="kf-general-actions">

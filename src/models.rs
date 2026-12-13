@@ -61,6 +61,10 @@ pub const BLOCKED_COLUMN_KEY: &str = "blocked_column_id";
 /// board's repository.
 pub const COMMIT_URL_TEMPLATE_KEY: &str = "commit_url_template";
 
+/// Key in a board's config bag of the board field whose text on a task names the blocker the task
+/// is stacked on.
+pub const STACKING_FIELD_KEY: &str = "stacking_field";
+
 /// Label a posted question puts on its card and an answer removes.
 pub const NEEDS_HUMAN_LABEL: &str = "needs:human";
 
@@ -798,6 +802,14 @@ impl BoardRow {
             .filter(|id| !id.is_empty())
     }
 
+    /// Returns the key of the task field that marks a task as stacked on a blocker, or none when
+    /// unset or empty.
+    #[must_use]
+    pub fn stacking_field(&self) -> Option<String> {
+        self.config_string(STACKING_FIELD_KEY)
+            .filter(|key| !key.is_empty())
+    }
+
     /// Returns the board's commit URL template, or none when unset or empty.
     pub fn commit_url_template(&self) -> Option<String> {
         self.config_string(COMMIT_URL_TEMPLATE_KEY)
@@ -944,6 +956,8 @@ pub enum ColumnStage {
     Release,
     /// Where a task waits to be picked up.
     Ready,
+    /// Where a task waits for an open blocker, until the last one clears.
+    Waiting,
 }
 
 impl ColumnStage {
@@ -956,6 +970,7 @@ impl ColumnStage {
             Self::Verify => "verify",
             Self::Release => "release",
             Self::Ready => "ready",
+            Self::Waiting => "waiting",
         }
     }
 

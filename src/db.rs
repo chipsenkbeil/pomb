@@ -743,6 +743,9 @@ pub struct MoveGuards<'a> {
     /// Whether to skip the refusal of an epic with an open child moving into a WIP-limited or
     /// Done column, and to leave the epic's closed flag alone.
     pub skip_epic_guard: bool,
+    /// Whether the stored task may grow past its owner's quota, as it does when the move is a side
+    /// effect of another write.
+    pub allow_over_quota: bool,
 }
 
 /// Whether a write refuses a task into a column or limit group already at its WIP limit.
@@ -1321,7 +1324,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 133;
+pub const SCHEMA_VERSION: u64 = 134;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1461,6 +1464,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "b0f70f6c4e5e883513b1a772242f23e401696935434d41ad4652f5bf06054eae",
     "37140c9c521b8b10bc28a9d30fb2c21c3c3d26d7a68d38afbc44968b21b37a8d",
     "577b8a7a58d570f25aabec2a1365bac8e56f8dfdf2ac44d3d223334457a105cf",
+    "3fcc2be4a3090d3f615a4b943a59e0b098a373124136247dbad4a3d869e68563",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -4163,9 +4167,10 @@ fn unlink_deleted_tasks(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> 
         .filter(|epic| !deleted.contains(epic))
         .collect();
     let mut before = blocked_before(txn, &epics)?;
+    before.extend(blocked_before(txn, deleted)?);
     before.retain(|id, _| !deleted.contains(id));
     unlink_deleted_rows(txn, deleted)?;
-    bump_flipped(txn, &before)
+    bump_flipped(txn, &before, deleted)
 }
 
 /// Removes every link to a task in `deleted` and drops those tasks' own index entries.
@@ -4319,22 +4324,259 @@ fn links_blocked_in(
     Ok(false)
 }
 
-/// Stamps `updated_at` on each task whose `blocked` value differs from
-/// `before`, inside the same write transaction as the change.
-fn bump_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult<()> {
-    let ids: Vec<String> = before.keys().cloned().collect();
-    let after = blocked_states(txn, &ids)?;
-    let mut tasks = txn.open_table(TASKS)?;
-    for (id, was_blocked) in before {
-        if after.get(id) == Some(was_blocked) {
-            continue;
-        }
-        if let Some(mut task) = task_in(&tasks, id)? {
-            task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)?;
-        }
+/// Stamps `updated_at` on each task whose `blocked` value differs from `before`, inside the same
+/// write transaction as the change, and promotes each task that waits in a Waiting-stage column
+/// and is no longer blocked. `cleared` holds the ids of the tasks whose change freed them.
+fn bump_flipped(
+    txn: &WriteTxn<'_>,
+    before: &HashMap<String, bool>,
+    cleared: &[String],
+) -> DbResult<()> {
+    let freed = stamp_flipped(txn, before).context("Failed to stamp the flipped tasks")?;
+    for id in &freed {
+        promote_waiting(txn, id, cleared).context("Failed to promote a waiting task")?;
     }
     Ok(())
+}
+
+/// Stamps `updated_at` on each task whose `blocked` value differs from `before` and returns the
+/// ids of the ones that were blocked and no longer are, in id order.
+fn stamp_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult<Vec<String>> {
+    // Stamp every task whose blocked value flipped and note the ones that were freed
+    let ids: Vec<String> = before.keys().cloned().collect();
+    let after = blocked_states(txn, &ids).context("Failed to read the blocked states")?;
+    let mut freed = Vec::new();
+    {
+        let mut tasks = txn
+            .open_table(TASKS)
+            .context("Failed to open the task table")?;
+        for (id, was_blocked) in before {
+            if after.get(id) == Some(was_blocked) {
+                continue;
+            }
+            if let Some(mut task) = task_in(&tasks, id).context("Failed to read a flipped task")? {
+                task.updated_at = Some(Utc::now().to_rfc3339());
+                txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)
+                    .context("Failed to stamp a flipped task")?;
+                if *was_blocked {
+                    freed.push(id.clone());
+                }
+            }
+        }
+    }
+
+    // Sort the freed ids so promoting them in order gives the same board on a rerun
+    freed.sort();
+    Ok(freed)
+}
+
+/// Tasks a link edit freed, each with the blockers its removal cleared, whose promotion waits
+/// until the edit has added its links.
+#[derive(Debug, Default)]
+struct Deferred {
+    freed: Vec<(String, Vec<String>)>,
+}
+
+impl Deferred {
+    /// Promotes each freed task that no blocker holds after the whole edit.
+    fn promote(&self, txn: &WriteTxn<'_>) -> DbResult<()> {
+        let ids: Vec<String> = self.freed.iter().map(|(id, _)| id.clone()).collect();
+        let still = blocked_states(txn, &ids).context("Failed to read the blocked states")?;
+        for (id, cleared) in &self.freed {
+            if still.get(id) == Some(&false) {
+                promote_waiting(txn, id, cleared).context("Failed to promote a waiting task")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns the first column of `board_id`, in board order, whose stage is `stage`.
+fn first_stage_column(
+    txn: &WriteTxn<'_>,
+    board_id: &str,
+    stage: ColumnStage,
+) -> DbResult<Option<ColumnRow>> {
+    let mut columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)
+        .context("Failed to read the board's columns")?;
+    columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
+    Ok(columns
+        .into_iter()
+        .find(|column| column.stage == Some(stage)))
+}
+
+/// Returns the names of the blockers a holder with `links` lost: the tasks it still links to as a
+/// blocker that are `cleared` or an epic of a `cleared` task. A link the change removed is gone
+/// from `links`, so a single `cleared` task then names itself and several name nothing.
+fn blocker_names(txn: &WriteTxn<'_>, links: &[TaskLink], cleared: &[String]) -> DbResult<String> {
+    let epics = parent_epics(txn, cleared).context("Failed to read the cleared tasks' epics")?;
+    let mut named: Vec<&String> = links
+        .iter()
+        .filter(|link| link.kind.blocks_holder())
+        .map(|link| &link.target_id)
+        .filter(|id| cleared.contains(*id) || epics.contains(*id))
+        .collect();
+    if named.is_empty() && cleared.len() == 1 {
+        named.extend(cleared);
+    }
+    let mut names = Vec::new();
+    for id in named {
+        if let Some(task) =
+            read_in::<TaskHead>(txn, TASKS, id).context("Failed to read a cleared blocker")?
+        {
+            names.push(task.name);
+        }
+    }
+    Ok(names.join(", "))
+}
+
+/// Moves `task` to the bottom of `target` as the system, with a `moved` event that says why.
+fn move_as_system(
+    txn: &WriteTxn<'_>,
+    task: &TaskRow,
+    from: &ColumnRow,
+    target: &ColumnRow,
+    reason: &str,
+) -> DbResult<()> {
+    let detail = format!("Moved from {} to {}: {reason}", from.name, target.name);
+    let guards = MoveGuards {
+        event: Some(&detail),
+        allow_over_quota: true,
+        ..MoveGuards::default()
+    };
+    Db::move_in(
+        txn,
+        &task.id,
+        &target.id,
+        None,
+        f64::MAX,
+        guards,
+        Actor::SYSTEM,
+    )
+    .context("Failed to move the task as the system")?;
+    Ok(())
+}
+
+/// Moves a task that waits in a Waiting-stage column and is no longer blocked to the bottom of the
+/// board's first Ready-stage column. A task with a locking label, a task Ready's entry rule
+/// refuses and a board with no Ready-stage column leave it where it is, and WIP limits are
+/// ignored.
+fn promote_waiting(txn: &WriteTxn<'_>, task_id: &str, cleared: &[String]) -> DbResult<()> {
+    let Some(task) =
+        txn_read_one::<TaskRow>(txn, TASKS, task_id).context("Failed to read the task")?
+    else {
+        return Ok(());
+    };
+    let Some(column) = txn_read_one::<ColumnRow>(txn, COLUMNS, &task.column_id)
+        .context("Failed to read the task's column")?
+    else {
+        return Ok(());
+    };
+    if column.stage != Some(ColumnStage::Waiting) {
+        return Ok(());
+    }
+    let Some(ready) = first_stage_column(txn, &column.board_id, ColumnStage::Ready)
+        .context("Failed to find the Ready column")?
+    else {
+        return Ok(());
+    };
+    let rules = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)
+        .context("Failed to read the board")?
+        .map(|board| rules::ColumnRules::from_config(&board.config_json))
+        .unwrap_or_default();
+    if rules.locks(&task.labels) {
+        return Ok(());
+    }
+    if let Some(rule) = rules.rule_for(&ready.id)
+        && !rules::violations(rule, &task.description, task.subtasks.len(), &task.fields).is_empty()
+    {
+        return Ok(());
+    }
+    let names =
+        blocker_names(txn, &task.links, cleared).context("Failed to name the cleared blockers")?;
+    let reason = if names.is_empty() {
+        "its last blocker cleared".to_string()
+    } else {
+        format!("blocker {names} cleared")
+    };
+    move_as_system(txn, &task, &column, &ready, &reason)
+}
+
+/// Returns whether `holder` is stacked on `blocker_id` by the board's stacking field: the field's
+/// trimmed text on the holder is a non-empty start of the blocker's id. A key the board no longer
+/// defines marks nothing.
+fn stacked_on(
+    txn: &WriteTxn<'_>,
+    board: &BoardRow,
+    holder: &TaskRow,
+    blocker_id: &str,
+) -> DbResult<bool> {
+    let Some(key) = board.stacking_field() else {
+        return Ok(false);
+    };
+    if !board_fields_in(txn, &board.id)
+        .context("Failed to read the board's fields")?
+        .iter()
+        .any(|field| field.key == key)
+    {
+        return Ok(false);
+    }
+    let text = holder
+        .fields
+        .get(&key)
+        .and_then(serde_json::Value::as_str)
+        .map_or("", str::trim);
+    Ok(!text.is_empty() && blocker_id.starts_with(text))
+}
+
+/// Moves a task that sits in a Ready-stage column and gained the open blocker `blocker_id` to the
+/// bottom of the board's first Waiting-stage column, unless the board's stacking field marks it as
+/// stacked on that blocker. A locked task and a board with no Waiting-stage column leave it where
+/// it is.
+fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, link: &TaskLink) -> DbResult<()> {
+    let Some(holder) =
+        txn_read_one::<TaskRow>(txn, TASKS, holder_id).context("Failed to read the holder")?
+    else {
+        return Ok(());
+    };
+    let Some(column) = txn_read_one::<ColumnRow>(txn, COLUMNS, &holder.column_id)
+        .context("Failed to read the holder's column")?
+    else {
+        return Ok(());
+    };
+    if column.stage != Some(ColumnStage::Ready) {
+        return Ok(());
+    }
+    if !links_blocked_in(txn, std::slice::from_ref(link), &mut HashMap::new())
+        .context("Failed to check whether the new blocker is open")?
+    {
+        return Ok(());
+    }
+    let Some(waiting) = first_stage_column(txn, &column.board_id, ColumnStage::Waiting)
+        .context("Failed to find the Waiting column")?
+    else {
+        return Ok(());
+    };
+    let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)
+        .context("Failed to read the board")?
+    else {
+        return Ok(());
+    };
+    let stacked = stacked_on(txn, &board, &holder, &link.target_id)
+        .context("Failed to check the stacking field")?;
+    if stacked || rules::ColumnRules::from_config(&board.config_json).locks(&holder.labels) {
+        return Ok(());
+    }
+    let name = read_in::<TaskHead>(txn, TASKS, &link.target_id)
+        .context("Failed to read the new blocker")?
+        .map_or_else(|| link.target_id.clone(), |blocker| blocker.name);
+    move_as_system(
+        txn,
+        &holder,
+        &column,
+        &waiting,
+        &format!("blocked by {name}"),
+    )
 }
 
 /// Makes `completed_at` agree with the column's done flag for every task in it: stamp those without
@@ -8896,7 +9138,8 @@ impl Db {
         if let Some(is_done) = restamp {
             restamp_column_tasks(&txn, id, is_done)?;
         }
-        bump_flipped(&txn, &before)?;
+        let cleared = txn_mmap_get(&txn, TASKS_BY_COLUMN, id)?;
+        bump_flipped(&txn, &before, &cleared)?;
         txn.commit()?;
         Ok(true)
     }
@@ -11342,6 +11585,7 @@ impl Db {
             enforce_wip: true,
             batch: &[],
             skip_epic_guard: false,
+            allow_over_quota: false,
         };
         Self::move_in(txn, task_id, column_id, None, position, guards, actor)
     }
@@ -11554,7 +11798,11 @@ impl Db {
             link
         };
         mmap_insert(txn, LINKS_BY_TARGET, stored_target, holder_id)?;
-        bump_flipped(txn, &before)?;
+        bump_flipped(txn, &before, &[stored_target.to_string()])?;
+        if stored_kind == LinkKind::BlockedBy {
+            demote_to_waiting(txn, holder_id, &link)
+                .context("Failed to move the blocked task to Waiting")?;
+        }
         Ok(LinkAddOutcome::Added(as_requested(&link)))
     }
 
@@ -11626,7 +11874,7 @@ impl Db {
             link
         };
         mmap_insert(&txn, LINKS_BY_TARGET, umbrella_id, task_id)?;
-        bump_flipped(&txn, &before)?;
+        bump_flipped(&txn, &before, &epics)?;
         txn.commit()?;
         Ok(UmbrellaChange::Changed(link))
     }
@@ -11680,7 +11928,7 @@ impl Db {
         actor: Actor<'_>,
     ) -> DbResult<LinkDeleteOutcome> {
         let txn = self.db.begin_write()?;
-        let outcome = Self::delete_link_in(&txn, task_id, link_id, owner, actor)?;
+        let outcome = Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)?;
         if outcome == LinkDeleteOutcome::Deleted {
             txn.commit()?;
         }
@@ -11717,7 +11965,7 @@ impl Db {
         }
 
         // Delete the old link
-        match Self::delete_link_in(&txn, task_id, link_id, owner, actor)? {
+        match Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)? {
             LinkDeleteOutcome::Deleted => {}
             LinkDeleteOutcome::NotFound => return Ok(LinkRetypeOutcome::NotFound),
             LinkDeleteOutcome::NotOwner => return Ok(LinkRetypeOutcome::NotOwner),
@@ -11788,11 +12036,21 @@ impl Db {
             if !task.fence_allows(write.fence) {
                 return Ok(ChangeOutcome::StaleFence);
             }
+            let mut deferred = Deferred::default();
             for (kind, target_id) in edit.remove {
                 let Some(link_id) = Self::held_link_in(&txn, id, *kind, target_id)? else {
                     continue;
                 };
-                match Self::delete_link_in(&txn, id, &link_id, edit.owner, actor)? {
+                let removal = Self::delete_link_in(
+                    &txn,
+                    id,
+                    &link_id,
+                    edit.owner,
+                    actor,
+                    Some(&mut deferred),
+                )
+                .context("Failed to delete the link")?;
+                match removal {
                     LinkDeleteOutcome::Deleted => {}
                     LinkDeleteOutcome::NotFound => return Ok(ChangeOutcome::NotFound),
                     LinkDeleteOutcome::NotOwner => {
@@ -11809,6 +12067,9 @@ impl Db {
                     }
                 }
             }
+            deferred
+                .promote(&txn)
+                .context("Failed to promote the deferred tasks")?;
         }
         write.commit.finish(txn)?;
         Ok(ChangeOutcome::Changed)
@@ -11846,17 +12107,21 @@ impl Db {
     }
 
     /// Deletes a link listed on `task_id` inside the caller's write transaction, which the caller
-    /// commits when the outcome is [`LinkDeleteOutcome::Deleted`] and drops otherwise.
+    /// commits when the outcome is [`LinkDeleteOutcome::Deleted`] and drops otherwise. With a
+    /// `defer`, the tasks the removal freed are left for the caller to promote.
     fn delete_link_in(
         txn: &WriteTxn<'_>,
         task_id: &str,
         link_id: &str,
         owner: Option<&str>,
         actor: Actor<'_>,
+        defer: Option<&mut Deferred>,
     ) -> DbResult<LinkDeleteOutcome> {
         let mut holders = vec![task_id.to_string()];
         holders.extend(txn_mmap_get(txn, LINKS_BY_TARGET, task_id)?);
-        let before = blocked_around(txn, &[task_id.to_string()])?;
+        let mut before = blocked_around(txn, &[task_id.to_string()])?;
+        before.extend(blocked_states(txn, &holders)?);
+        let mut cleared = Vec::new();
         let mut found = false;
         {
             let mut tbl = txn.open_table(TASKS)?;
@@ -11874,6 +12139,7 @@ impl Db {
                     return Ok(LinkDeleteOutcome::NotOwner);
                 }
                 let link = holder.links.remove(index);
+                cleared.push(link.target_id.clone());
                 let target_name = task_in(&tbl, &link.target_id)?.map(|target| target.name);
                 let detail = link_event_detail(&link, target_name.as_deref(), |detail| {
                     format!("Removed link {detail}")
@@ -11904,7 +12170,16 @@ impl Db {
         if !found {
             return Ok(LinkDeleteOutcome::NotFound);
         }
-        bump_flipped(txn, &before)?;
+        match defer {
+            Some(deferred) => {
+                let freed =
+                    stamp_flipped(txn, &before).context("Failed to stamp the flipped tasks")?;
+                deferred
+                    .freed
+                    .extend(freed.into_iter().map(|id| (id, cleared.clone())));
+            }
+            None => bump_flipped(txn, &before, &cleared)?,
+        }
         Ok(LinkDeleteOutcome::Deleted)
     }
 
@@ -13078,7 +13353,7 @@ impl Db {
             }
             (result, _) => {
                 if let Some(before) = before {
-                    bump_flipped(&txn, &before)?;
+                    bump_flipped(&txn, &before, &[task_id.to_string()])?;
                 }
                 txn.commit()?;
                 Ok(Some(result))
@@ -13119,7 +13394,7 @@ impl Db {
             txn_store_task(&txn, &mut tasks, &task, OverQuota::Refuse, actor)?;
             EpicCloseOutcome::Changed
         };
-        bump_flipped(&txn, &before)?;
+        bump_flipped(&txn, &before, &[task_id.to_string()])?;
         txn.commit()?;
         Ok(outcome)
     }
@@ -13932,7 +14207,12 @@ impl Db {
         }
         {
             let mut tbl = txn.open_table(TASKS)?;
-            txn_store_task(txn, &mut tbl, &moved, OverQuota::Refuse, actor)?;
+            let quota = if guards.allow_over_quota {
+                OverQuota::Allow
+            } else {
+                OverQuota::Refuse
+            };
+            txn_store_task(txn, &mut tbl, &moved, quota, actor)?;
             for (index, mut sibling) in siblings.into_iter().enumerate() {
                 let dense = (if index >= at { index + 1 } else { index }) as f64;
                 if sibling.position == dense {
@@ -13946,7 +14226,7 @@ impl Db {
         if cell_changed {
             txn_renumber_cell(txn, &old_column_id, old_swimlane_id.as_deref())?;
         }
-        bump_flipped(txn, &before)?;
+        bump_flipped(txn, &before, &[id.to_string()])?;
         Ok(over.map_or(MoveOutcome::Moved, MoveOutcome::MovedOver))
     }
 

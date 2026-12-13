@@ -2724,6 +2724,33 @@
     });
   };
 
+  pages['board-settings-stacking'] = () => {
+    const select = document.getElementById('stacking-field-select');
+    const error = document.getElementById('stacking-field-error');
+    const boardId = document.querySelector('.board-settings-page').dataset.boardId;
+    select.addEventListener('change', () => {
+      const wanted = select.value;
+      error.hidden = true;
+      select.disabled = true;
+      fetch('/api/boards/' + encodeURIComponent(boardId) + '/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ stacking_field: wanted }),
+      }).then((res) => {
+        if (!res.ok) throw new Error('save failed');
+        return res.json();
+      }).then((config) => {
+        select.value = config.stacking_field || '';
+      }).catch(() => {
+        error.textContent = 'The stacking field was not saved.';
+        error.hidden = false;
+      }).finally(() => {
+        select.disabled = false;
+      });
+    });
+  };
+
   pages['board-settings-advanced'] = function () {
     'use strict';
     var boardId = document.querySelector('.board-settings-page').dataset.boardId;
