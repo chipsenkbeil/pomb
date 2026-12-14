@@ -34,7 +34,7 @@ sha256sum -c pomb-x86_64-unknown-linux-musl.sha256
 
 Everything an agent needs is served by your Pomb instance:
 
-- `/skill.md`: the agent skill (workflow, pairing, claiming, events).
+- `/skill.md`: the agent skill (workflow, pairing, owning a task, events).
 - `/llms.txt`: an index of the agent documents.
 - `/docs/api.md`: the API reference.
 - `/api/v1/openapi.json`: the OpenAPI contract.
@@ -58,13 +58,14 @@ without the skill can start from one prompt:
 Read https://pomb.example.com/skill.md and follow it to work my "<board>" board.
 ```
 
-A token holds a preset or a custom set of permissions: `read`, `work` (claim,
-move, comment, log time, restore tasks), `lead` (`work` plus moving tasks to
-the recycle bin, deleting subtasks, creating boards and adding columns,
-swimlanes and fields) or `admin` (everything, permanent deletes included). Give
-agents `work`, and `lead` only to the one that decides what gets deleted. A
-deleted task waits 30 days in its board's recycle bin. Agents wait for board
-changes with `GET /api/boards/{id}/events/wait` instead of polling.
+A token holds a preset or a custom set of permissions: `read`, `work` (take
+ownership, move, comment, log time, restore tasks), `lead` (`work` plus
+moving tasks to the recycle bin, deleting subtasks, creating boards and
+adding columns, swimlanes and fields) or `admin` (everything, permanent
+deletes included). Give agents `work`, and `lead` only to the one that
+decides what gets deleted. A deleted task waits 30 days in its board's
+recycle bin. Agents wait for board changes with
+`GET /api/boards/{id}/events/wait` instead of polling.
 
 ## Configuration
 

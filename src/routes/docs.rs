@@ -19,11 +19,11 @@ const COMPOSITIONS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 pub const SKILL: &str = include_str!("docs/skill.md");
 
 /// Version of [`SKILL`], carried in its frontmatter and reported as `skill_version`.
-pub const SKILL_VERSION: &str = "52";
+pub const SKILL_VERSION: &str = "53";
 
 /// SHA-256 of [`SKILL`] per version, oldest first.
 #[cfg(test)]
-const SKILL_FINGERPRINTS: [(&str, &str); 52] = [
+const SKILL_FINGERPRINTS: [(&str, &str); 53] = [
     (
         "1",
         "c935bab15837c98040da423a9e4479bee899b60c4a8eb39a8cad0338d4c2e57e",
@@ -231,6 +231,10 @@ const SKILL_FINGERPRINTS: [(&str, &str); 52] = [
     (
         "52",
         "57e357b6246d02c85de932d37e1fb5dc1d0b32a77f68e46d6f203a772c845130",
+    ),
+    (
+        "53",
+        "1cc4ac55c056dd63bed86ec300bcbfe53335a80ed73dcd796b1164d4d5a3bd98",
     ),
 ];
 
@@ -771,6 +775,17 @@ mod tests {
             SKILL.contains("a step goes on a child card"),
             "the skill sends a step to a child card"
         );
+    }
+
+    #[test]
+    fn skill_should_not_describe_removed_claims_members_or_responsible() {
+        let lowered = SKILL.to_lowercase();
+        for removed in ["/claim", "claimed=", "member_ids", "responsible"] {
+            assert!(
+                !lowered.contains(removed),
+                "the skill still names {removed}"
+            );
+        }
     }
 
     #[test]

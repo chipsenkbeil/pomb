@@ -1,8 +1,8 @@
 ---
 name: pomb
-description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, claim, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
+description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, grab, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "52"
+  version: "53"
 ---
 
 # Pomb
@@ -123,7 +123,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
   and a write into or out of it is a 409 `lane_archived`. The last unarchived lane, or one with a
   running timer, cannot be archived.
 
-## Find, claim, work, release
+## Find, grab, work, release
 
 1. Find the board with `GET /api/boards`: the one the user names, else ask which when there are
    several. Read its columns and swimlanes with `GET /api/boards/{id}` (see Swimlanes). The Done
