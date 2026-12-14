@@ -574,9 +574,11 @@ async fn panel_should_fold_the_seats_on_a_done_card() {
 }
 
 #[tokio::test]
-async fn panel_should_omit_reviewers_without_seats() {
+async fn seatless_card_should_offer_the_add_seat_control() {
     let fx = Fixture::new();
     let task = fx.task().await;
+
+    // Drop both seats so the card has none
     for seat in ["code", "verify"] {
         fx.browse(
             "DELETE",
@@ -585,11 +587,25 @@ async fn panel_should_omit_reviewers_without_seats() {
         )
         .await;
     }
+
+    // A writing member sees the add-seat control
     let html = fx.modal(&task).await;
-    assert!(html.contains(r#"id="tm-group-seats" hidden"#), "{html}");
+    assert!(html.contains(r#"id="tm-group-seats">"#), "{html}");
+    assert!(!html.contains(r#"id="tm-group-seats" hidden"#), "{html}");
     assert_eq!(html.matches("data-seat-row=").count(), 0, "{html}");
     assert!(!html.contains("data-seats-fold"), "{html}");
     assert!(html.contains(r#"data-owner-act="seat-add""#), "{html}");
+
+    // A read-only member sees no add-seat control
+    let viewer = fx.db.create_user("viewer").expect("viewer");
+    let (record, raw) = new_api_token_record(&viewer, "viewer", AuthScope::Work, None);
+    fx.db.create_api_token(&record).expect("token");
+    let members = format!("/api/boards/{}/members", fx.board);
+    let body = json!({"username": "viewer", "role": "viewer"});
+    fx.browse("PUT", &members, Some(body)).await;
+    let html = fx.modal_as(&raw, &task).await;
+    assert!(html.contains(r#"id="tm-group-seats" hidden"#), "{html}");
+    assert!(!html.contains(r#"data-owner-act="seat-add""#), "{html}");
 }
 
 #[tokio::test]

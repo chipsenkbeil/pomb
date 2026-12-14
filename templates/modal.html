@@ -338,7 +338,7 @@
           </div>
         </section>
 
-        <section class="tm-side-group" id="tm-group-seats"{% if panel.seats.is_empty() %} hidden{% endif %}>
+        <section class="tm-side-group" id="tm-group-seats"{% if panel.seats.is_empty() && !role.writes() %} hidden{% endif %}>
           <h3 class="tm-side-title"><button type="button" class="tm-fold" data-fold-group="seats" aria-expanded="true" aria-controls="tm-body-seats">Reviewers</button></h3>
           <div class="tm-side-body" id="tm-body-seats">
             {% if is_done && !panel.seats.is_empty() %}<button type="button" class="tm-seats-fold" data-seats-fold aria-expanded="false" aria-controls="tm-seat-rows"><span class="tm-seats-circles">{% for seat in panel.seats %}{% if let Some(circle) = seat.circle %}{% call c::circle(circle, "seat") %}{% endif %}{% endfor %}</span><span class="tm-seats-summary">{{ panel.approved }} of {{ panel.seats.len() }} approved{% if let Some(revision) = panel.last_revision %} <code class="tm-seat-revision">at {{ revision }}</code>{% endif %}</span></button>{% endif %}

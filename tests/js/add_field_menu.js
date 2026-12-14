@@ -39,7 +39,7 @@ const document = {
 function sideEl(tag, className, text) { return { tag, className, textContent: text, dataset: {} }; }
 function fieldGroupModel() { return [{ name: 'a', editable: true, shown: [] }, { name: 'b', editable: true, shown: [1] }]; }
 function openFieldEditor(name) { opened.push(name); }
-const ADD_FIELD = Object.freeze({ ROW: 'addRow', GROUP: 'addGroup', METADATA: 'addMetadata', SEATS: 'addSeats' });
+const ADD_FIELD = Object.freeze({ ROW: 'addRow', GROUP: 'addGroup', METADATA: 'addMetadata' });
 eval(fn('  function addFieldEntries(groups) {'));
 eval(fn('  function renderAddFieldMenu(groups) {'));
 eval(fn('  function pickAddField(item) {'));
@@ -60,12 +60,7 @@ check('menu_should_open_the_group_editor_and_the_metadata_dialog', [opened, clic
 
 seatsGroup = { hidden: true };
 renderAddFieldMenu(fieldGroupModel());
-const reviewers = items.children.find((n) => n.textContent === 'Reviewers');
-check('menu_should_offer_reviewers_when_the_card_has_no_seats', reviewers ? Object.keys(reviewers.dataset)[0] : null, 'addSeats');
-pickAddField(reviewers);
-items.children.length = 0;
-renderAddFieldMenu(fieldGroupModel());
-check('menu_should_unhide_the_reviewers_group_when_picked', [seatsGroup.hidden, items.children.some((n) => n.textContent === 'Reviewers')], [false, false]);
+check('menu_should_not_offer_reviewers', items.children.some((n) => n.textContent === 'Reviewers'), false);
 
 const listsMetadata = () => items.children.some((n) => n.textContent === 'Metadata');
 let confirmed = null;

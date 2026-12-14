@@ -4997,7 +4997,7 @@
     applySidebarFolds();
   }
 
-  const ADD_FIELD = Object.freeze({ ROW: 'addRow', GROUP: 'addGroup', METADATA: 'addMetadata', SEATS: 'addSeats' });
+  const ADD_FIELD = Object.freeze({ ROW: 'addRow', GROUP: 'addGroup', METADATA: 'addMetadata' });
 
   function addFieldEntries(groups) {
     const entries = [];
@@ -5012,8 +5012,6 @@
     });
     const metadata = document.getElementById('modal-metadata-wrap');
     if (metadata && metadata.hidden) entries.push({ label: 'Metadata', attr: ADD_FIELD.METADATA, value: '' });
-    const seats = document.getElementById('tm-group-seats');
-    if (seats && seats.hidden) entries.push({ label: 'Reviewers', attr: ADD_FIELD.SEATS, value: '' });
     return entries;
   }
 
@@ -5039,12 +5037,6 @@
     if (item.dataset[ADD_FIELD.METADATA] !== undefined) {
       const edit = document.querySelector('#modal-metadata-wrap [data-metadata-edit]');
       if (edit) edit.click();
-      return;
-    }
-    if (item.dataset[ADD_FIELD.SEATS] !== undefined) {
-      const seats = document.getElementById('tm-group-seats');
-      if (seats) seats.hidden = false;
-      renderAddFieldMenu(fieldGroupModel({}));
       return;
     }
     if (item.dataset[ADD_FIELD.GROUP] !== undefined) {
@@ -5215,7 +5207,7 @@
     if (!side) return;
     renderFieldGroups();
     side.addEventListener('click', function (e) {
-      const add = e.target.closest('[data-add-row], [data-add-group], [data-add-metadata], [data-add-seats]');
+      const add = e.target.closest('[data-add-row], [data-add-group], [data-add-metadata]');
       if (add) { pickAddField(add); return; }
       var edit = e.target.closest('[data-edit-fields]');
       if (edit) { openFieldEditor(edit.dataset.editFields); return; }
