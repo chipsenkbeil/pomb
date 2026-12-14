@@ -3553,20 +3553,29 @@ struct CardCircle {
     idle: bool,
 }
 
-/// The members and settings that card circles are drawn from, loaded once per view.
+/// The members, settings and token roles that card circles are drawn from, loaded once per view.
 struct CircleContext {
     /// The account's members.
     users: Vec<UserRow>,
     /// The account's settings.
     settings: Settings,
+    /// The name of the role each role token was issued as, by token id.
+    token_roles: HashMap<String, String>,
 }
 
 impl CircleContext {
-    /// Loads the members and the settings of the account.
+    /// Loads the members, the settings and the token roles of the account.
     fn load(db: &AccountDb) -> Result<Self, AppError> {
+        let token_roles = db
+            .list_api_tokens()
+            .map_err(AppError::from)?
+            .into_iter()
+            .filter_map(|record| record.stamp.role_name.map(|name| (record.id, name)))
+            .collect();
         Ok(Self {
             users: db.list_users().map_err(AppError::from)?,
             settings: db.settings().map_err(AppError::from)?,
+            token_roles,
         })
     }
 }
@@ -3588,26 +3597,26 @@ impl CardCircle {
     /// Returns the circle of `holder`: a member's avatar, or an agent's role initials, where the
     /// role is `role` or else the role of the agent's token. A member no longer listed has none.
     fn of_holder(
-        db: &AccountDb,
         context: &CircleContext,
         holder: &OwnerHolder,
         role: Option<String>,
         idle: bool,
-    ) -> Result<Option<Self>, AppError> {
-        Ok(match holder {
+    ) -> Option<Self> {
+        match holder {
             OwnerHolder::Human { id } => Self::member(&context.users, &context.settings, id, idle),
             OwnerHolder::Agent { token_id, name } => {
                 let role = match (role, token_id) {
                     (Some(role), _) => role,
-                    (None, Some(id)) => db
-                        .token_role_name(id)
-                        .map_err(AppError::from)?
+                    (None, Some(id)) => context
+                        .token_roles
+                        .get(id)
+                        .cloned()
                         .unwrap_or_else(|| name.clone()),
                     (None, None) => name.clone(),
                 };
                 Some(Self::agent(&role, name, idle))
             }
-        })
+        }
     }
 
     /// Returns the circle of the agent `name` sitting as `role`, with the role's initials.
@@ -3828,11 +3837,12 @@ impl SidePanel {
     ) -> Result<Self, AppError> {
         let now = Utc::now();
         let context = CircleContext::load(db)?;
-        let owner = PanelOwner::of(db, &context, row, viewer, access, now)?;
-        let mut seats = Vec::with_capacity(row.seats.len());
-        for seat in &row.seats {
-            seats.push(PanelSeat::of(db, &context, seat, viewer, access.role, now)?);
-        }
+        let owner = PanelOwner::of(&context, row, viewer, access, now);
+        let seats: Vec<PanelSeat> = row
+            .seats
+            .iter()
+            .map(|seat| PanelSeat::of(&context, seat, viewer, access.role, now))
+            .collect();
         let approved = seats
             .iter()
             .filter(|seat| seat.state == PanelSeatState::Approved)
@@ -3870,13 +3880,12 @@ impl PanelOwner {
 
     /// Builds the owner group of `row` as `viewer` sees it at `now`.
     fn of(
-        db: &AccountDb,
         context: &CircleContext,
         row: &TaskCard,
         viewer: &OwnerHolder,
         access: PanelAccess,
         now: DateTime<Utc>,
-    ) -> Result<Self, AppError> {
+    ) -> Self {
         let PanelAccess {
             role,
             claim_fence,
@@ -3886,12 +3895,9 @@ impl PanelOwner {
         let owner = row.owner.clone();
         let live = row.live_owner(now).is_some();
         let mine = Self::held_by(row, viewer, now);
-        let circle = match &owner {
-            Some(owner) => {
-                CardCircle::of_holder(db, context, &owner.holder, owner.role.clone(), !live)?
-            }
-            None => None,
-        };
+        let circle = owner.as_ref().and_then(|owner| {
+            CardCircle::of_holder(context, &owner.holder, owner.role.clone(), !live)
+        });
         let take = (role.writes() && takes_owner && !mine).then(|| match &owner {
             Some(owner) if live => PanelTake::take_over(holds_live_agent(&owner.holder, true)),
             _ => PanelTake::take(),
@@ -3913,33 +3919,29 @@ impl PanelOwner {
             .or_else(|| owner.as_ref().map(|owner| owner.holder.label()))
             .unwrap_or_else(|| "No owner".to_string());
         let release_fence = (mine && claim_fence > 0).then_some(claim_fence);
-        Ok(Self {
+        Self {
             circle,
             name,
             lease,
             owner_since,
             release_fence,
             take,
-        })
+        }
     }
 }
 
 impl PanelSeat {
     /// Builds the row of `seat` as `viewer` sees it at `now`.
     fn of(
-        db: &AccountDb,
         context: &CircleContext,
         seat: &Seat,
         viewer: &OwnerHolder,
         role: BoardRole,
         now: DateTime<Utc>,
-    ) -> Result<Self, AppError> {
-        let circle = match &seat.holder {
-            Some(holder) => {
-                CardCircle::of_holder(db, context, holder, Some(seat.role.clone()), false)?
-            }
-            None => None,
-        };
+    ) -> Self {
+        let circle = seat.holder.as_ref().and_then(|holder| {
+            CardCircle::of_holder(context, holder, Some(seat.role.clone()), false)
+        });
         let busy = seat.is_busy(now);
         let state = match (&seat.holder, seat.verdict) {
             (None, _) => PanelSeatState::Open,
@@ -3956,7 +3958,7 @@ impl PanelSeat {
             }
             _ => PanelTake::take(),
         });
-        Ok(Self {
+        Self {
             name: seat.name.clone(),
             role: seat.role.clone(),
             circle,
@@ -3965,7 +3967,7 @@ impl PanelSeat {
             lease: (seat.holder.is_some() && seat.lease_expires_at.is_none())
                 .then(|| PANEL_NO_LEASE.to_string()),
             take,
-        })
+        }
     }
 }
 
@@ -4782,11 +4784,16 @@ impl TaskView {
         let incomplete = fields_incomplete(&required, &row.fields);
         let mut reads = db.link_reads().map_err(AppError::from)?;
         let board = db.board(board_id).map_err(AppError::from)?;
-        let owners = match &board {
+        let keys = match &board {
             Some(board) => OwnerKeys::load(db, board)?,
             None => OwnerKeys {
                 token_roles: HashMap::new(),
             },
+        };
+        let circles = CircleContext::load(db)?;
+        let owners = CardOwners {
+            keys: &keys,
+            circles: &circles,
         };
         let mut card = TaskCard::from(row);
         let select_keys = select_field_keys(db, board_id)?;
@@ -4795,7 +4802,7 @@ impl TaskView {
             .as_ref()
             .map_or(EstimateUnit::Hours, |board| EstimateUnit::of(board.row()));
         let mut view =
-            Self::from_card_in_board(db, &mut reads, &owners, board_id, &card, incomplete, unit)?
+            Self::from_card_in_board(db, &mut reads, owners, board_id, &card, incomplete, unit)?
                 .with_full(row, handle);
         if let Some(board) = &board {
             view.mark_labels(&LabelSettings::from_config(&board.row().config_json));
@@ -4813,7 +4820,7 @@ impl TaskView {
     fn from_card_in_board(
         db: &AccountDb,
         reads: &mut LinkReads,
-        owners: &OwnerKeys,
+        owners: CardOwners<'_>,
         board_id: &str,
         row: &TaskCard,
         incomplete: bool,
@@ -4822,7 +4829,7 @@ impl TaskView {
         let mut view = Self::from_card(row);
         view.owner_key = row
             .live_owner(Utc::now())
-            .map(|owner| owners.key(&owner.holder))
+            .map(|owner| owners.keys.key(&owner.holder))
             .unwrap_or_default();
         if unit.is_points() {
             view.unit = unit;
@@ -4880,12 +4887,12 @@ impl TaskView {
         {
             view.due_suffix = Some(col.into_row().name);
         }
-        view.fill_circles(db, row)?;
+        view.fill_circles(owners.circles, row);
         Ok(view)
     }
 
     /// Fills in the owner's circle, and the circles of the busy seats while the work is not done.
-    fn fill_circles(&mut self, db: &AccountDb, row: &TaskCard) -> Result<(), AppError> {
+    fn fill_circles(&mut self, context: &CircleContext, row: &TaskCard) {
         let now = Utc::now();
         let owner = row.owner.as_ref();
         let seats: Vec<&Seat> = row
@@ -4893,24 +4900,22 @@ impl TaskView {
             .iter()
             .filter(|seat| row.completed_at.is_none() && seat.is_busy(now))
             .collect();
-        if owner.is_none() && seats.is_empty() {
-            return Ok(());
-        }
-        let context = CircleContext::load(db)?;
-        let circle = |holder: &OwnerHolder, role: Option<String>, idle: bool| {
-            CardCircle::of_holder(db, &context, holder, role, idle)
-        };
         if let Some(owner) = owner {
-            self.owner_circle = circle(&owner.holder, owner.role.clone(), !owner.is_live(now))?;
+            self.owner_circle = CardCircle::of_holder(
+                context,
+                &owner.holder,
+                owner.role.clone(),
+                !owner.is_live(now),
+            );
         }
         for seat in seats {
             if let Some(holder) = &seat.holder
-                && let Some(seat_circle) = circle(holder, Some(seat.role.clone()), false)?
+                && let Some(seat_circle) =
+                    CardCircle::of_holder(context, holder, Some(seat.role.clone()), false)
             {
                 self.seat_circles.push(seat_circle);
             }
         }
-        Ok(())
     }
 }
 
@@ -5828,6 +5833,15 @@ impl OwnerKeys {
                 .map_or_else(|| format!("{}{name}", Self::AGENT), |role| Self::role(role)),
         }
     }
+}
+
+/// What a card's owner is drawn and keyed from, both loaded once per page.
+#[derive(Copy, Clone)]
+struct CardOwners<'a> {
+    /// The keys the Owner filter matches.
+    keys: &'a OwnerKeys,
+    /// The members, settings and token roles the circles are drawn from.
+    circles: &'a CircleContext,
 }
 
 /// One choice of the board's Owner filter.
@@ -6813,7 +6827,12 @@ fn board_template(
         .collect();
 
     let mut reads = db.link_reads().map_err(AppError::from)?;
-    let owners = OwnerKeys::load(db, &board)?;
+    let keys = OwnerKeys::load(db, &board)?;
+    let circles = CircleContext::load(db)?;
+    let owners = CardOwners {
+        keys: &keys,
+        circles: &circles,
+    };
     let mut bands = Vec::new();
     for lane in swimlanes.iter().filter(|lane| !lane.archived) {
         let mut cells = Vec::new();
@@ -6834,7 +6853,7 @@ fn board_template(
                     TaskView::from_card_in_board(
                         db,
                         &mut reads,
-                        &owners,
+                        owners,
                         &board_id,
                         task,
                         is_incomplete,

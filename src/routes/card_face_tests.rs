@@ -648,3 +648,100 @@ async fn panel_should_say_a_hold_with_no_lease_stays_until_released() {
         "{html}"
     );
 }
+
+struct OwnedCard {
+    task: String,
+    owner: String,
+    seat: Option<String>,
+}
+
+impl OwnedCard {
+    async fn new(fx: &Fixture, index: usize) -> Self {
+        let task = fx.task().await;
+        let grab = format!("/api/tasks/{task}/owner");
+        let member = "card-circle-owner\" title=\"admin\" style=\"\">AD</span>".to_string();
+        let mut seat = None;
+        let owner = match index % 4 {
+            0 => {
+                fx.browse("POST", &grab, Some(json!({}))).await;
+                member
+            }
+            1 => {
+                let token = fx.token(Some("implementer"));
+                let body = json!({"name": format!("impl-{index}"), "ttl_seconds": 600});
+                fx.agent(&token, &grab, body).await;
+                format!(
+                    "card-circle-owner card-circle-agent\" title=\"impl-{index}\" style=\"\">IM<svg"
+                )
+            }
+            2 => {
+                let token = fx.token(Some("reviewer"));
+                let body = json!({"name": format!("rev-{index}"), "ttl_seconds": 600});
+                fx.agent(&token, &grab, body).await;
+                format!(
+                    "card-circle-owner card-circle-agent\" title=\"rev-{index}\" style=\"\">RE<svg"
+                )
+            }
+            _ => {
+                fx.browse("POST", &grab, Some(json!({}))).await;
+                let token = fx.token(None);
+                let take = format!("/api/tasks/{task}/seats/take");
+                let body =
+                    json!({"seat": "code", "name": format!("bot-{index}"), "ttl_seconds": 600});
+                fx.agent(&token, &take, body).await;
+                seat = Some(format!(
+                    "card-circle-seat card-circle-agent\" title=\"bot-{index}\" style=\"\">RE<svg"
+                ));
+                member
+            }
+        };
+        Self { task, owner, seat }
+    }
+
+    fn assert_drawn(&self, page: &str) {
+        let chunk = page
+            .split("data-task-id=\"")
+            .find(|chunk| chunk.starts_with(self.task.as_str()))
+            .expect("card on the page");
+        assert!(chunk.contains(&self.owner), "{}: {chunk}", self.owner);
+        assert_eq!(circles(chunk, "card-circle-owner"), 1, "{chunk}");
+        assert_eq!(
+            circles(chunk, "card-circle-seat"),
+            usize::from(self.seat.is_some()),
+            "{chunk}"
+        );
+        if let Some(seat) = &self.seat {
+            assert!(chunk.contains(seat), "{seat}: {chunk}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn board_page_should_draw_every_circle_with_one_context() {
+    // Give the board a lane, so its cards are drawn
+    let fx = Fixture::new();
+    fx.db.create_swimlane(&fx.board, "Lane").expect("lane");
+    let uri = format!("/b/{}", fx.board);
+    let mut cards = Vec::new();
+
+    // Draw a board of 2 owned cards
+    for index in [1, 3] {
+        cards.push(OwnedCard::new(&fx, index).await);
+    }
+    let page = fx.browse("GET", &uri, None).await;
+    let page = page.as_str().expect("html");
+    for card in &cards {
+        card.assert_drawn(page);
+    }
+
+    // Grow the board to 8 owned cards and draw it again
+    for index in [0, 2, 4, 5, 6, 7] {
+        cards.push(OwnedCard::new(&fx, index).await);
+    }
+    let page = fx.browse("GET", &uri, None).await;
+    let page = page.as_str().expect("html");
+    assert_eq!(cards.len(), 8);
+    for card in &cards {
+        card.assert_drawn(page);
+    }
+}
