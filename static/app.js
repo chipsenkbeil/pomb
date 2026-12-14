@@ -3202,7 +3202,7 @@
 
   function refreshModal() {
     var id = modalTaskId();
-    if (id) openModal(id, modalDirty);
+    return id ? openModal(id, modalDirty) : Promise.resolve();
   }
 
   var modalSubviewOpen = false;
@@ -3690,16 +3690,28 @@
       });
   }
 
+  function localizeTimestamps(message) {
+    return message.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, (stamp) => {
+      const when = new Date(stamp);
+      if (Number.isNaN(when.getTime())) return stamp;
+      return when.toLocaleString(undefined, { hour12: accountPrefs.hour12 });
+    });
+  }
+
   function showOwnerPanelError(boxId, message) {
     const box = document.getElementById(boxId);
     if (!box) return;
-    box.textContent = message || '';
-    box.hidden = !message;
+    const shown = localizeTimestamps(message || '');
+    box.textContent = shown;
+    box.hidden = !shown;
   }
+
+  let ownerPanelRefusal = null;
 
   function ownerPanelSend(spec) {
     const id = modalTaskId();
     if (!id) return Promise.resolve();
+    ownerPanelRefusal = null;
     const extra = spec.fence ? { 'If-Owner-Fence': spec.fence } : undefined;
     return api('/api/tasks/' + encodeURIComponent(id) + spec.path, spec.method, spec.data, extra)
       .then((res) => {
@@ -3709,7 +3721,15 @@
           return undefined;
         }
         return res.text().then((text) => {
-          showOwnerPanelError(spec.boxId, errorMessage(text) || spec.failure);
+          const message = errorMessage(text) || spec.failure;
+          if (res.status === 409) {
+            ownerPanelRefusal = { id: id, boxId: spec.boxId, message: message };
+            modalDirty = true;
+            showOwnerPanelError(spec.boxId, message);
+            return Promise.resolve(refreshModal()).then(() => { ownerPanelRefusal = null; });
+          }
+          showOwnerPanelError(spec.boxId, message);
+          return undefined;
         });
       })
       .catch(() => { showOwnerPanelError(spec.boxId, spec.failure); });
@@ -3783,6 +3803,10 @@
   }
 
   function wireOwnerPanel(overlay) {
+    if (ownerPanelRefusal && ownerPanelRefusal.id === modalTaskId()) {
+      showOwnerPanelError(ownerPanelRefusal.boxId, ownerPanelRefusal.message);
+    }
+    ownerPanelRefusal = null;
     overlay.querySelectorAll('[data-seats-fold]').forEach((button) => {
       button.addEventListener('click', () => { toggleSeatsFold(button); });
     });

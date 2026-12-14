@@ -11,13 +11,17 @@ function flush() {
   return new Promise((resolve) => { setImmediate(resolve); });
 }
 
-function response(ok, body) {
-  return { ok: ok, text: () => Promise.resolve(body) };
+function response(ok, body, status) {
+  return { ok: ok, status: status, text: () => Promise.resolve(body) };
 }
 
-let calls, confirms, refreshes, replies, boxes, modalDirty, fields;
+let calls, confirms, refreshes, replies, boxes, modalDirty, fields, taskId, onRefresh;
+const accountPrefs = { hour12: true };
+let ownerPanelRefusal = null;
 
 function reset() {
+  taskId = 't 1';
+  onRefresh = null;
   calls = [];
   confirms = [];
   refreshes = 0;
@@ -34,18 +38,24 @@ const document = {
     return boxes[id];
   },
 };
-function modalTaskId() { return 't 1'; }
-function refreshModal() { refreshes++; }
+function modalTaskId() { return taskId; }
+function refreshModal() {
+  refreshes++;
+  if (onRefresh) onRefresh();
+  return Promise.resolve();
+}
 function errorMessage(text) {
   try { return JSON.parse(text).message || text; } catch (e) { return text; }
 }
 function fetch(path, init) {
   calls.push({ path: path, method: init.method, headers: init.headers, body: init.body });
-  return Promise.resolve(replies.length ? replies.shift() : response(true, ''));
+  const reply = replies.length ? replies.shift() : response(true, '');
+  return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
 }
 function showConfirmDialog(title, message, okLabel, onConfirm) {
   confirms.push({ title: title, okLabel: okLabel, ok: onConfirm });
 }
+eval(fn('  function localizeTimestamps(message) {'));
 eval(fn('  function showOwnerPanelError(boxId, message) {'));
 eval(fn('  function api(path, method, data, extra, signal) {'));
 eval(fn('  function ownerPanelSend(spec) {'));
@@ -56,6 +66,7 @@ const OWNER_ACT = eval(src.slice(actFrom, actEnd).replace('const OWNER_ACT = ', 
 eval(fn('  function ownerPanelSpec(button) {'));
 eval(fn('  function runOwnerPanelAction(button) {'));
 eval(fn('  function toggleSeatsFold(button) {'));
+eval(fn('  function wireOwnerPanel(overlay) {'));
 
 function button(attrs) {
   return { getAttribute: (name) => name in attrs ? attrs[name] : null };
@@ -114,6 +125,69 @@ async function main() {
   await runOwnerPanelAction(button({ 'data-owner-act': 'seat-take', 'data-seat': 'code' }));
   check('panel_should_show_the_refusal_of_a_seat_take', [boxes['tm-seat-error'].textContent, boxes['tm-seat-error'].hidden, refreshes],
     ['seat held', false, 0]);
+
+  reset();
+  onRefresh = () => {
+    boxes = {};
+    wireOwnerPanel({ querySelectorAll: () => [] });
+  };
+  replies.push(response(false, '{"message":"held by agents until later"}', 409));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'owner-take' }));
+  check('panel_should_reload_after_a_conflict',
+    [refreshes, modalDirty, boxes['tm-owner-error'].textContent, boxes['tm-owner-error'].hidden, ownerPanelRefusal],
+    [1, true, 'held by agents until later', false, null]);
+  boxes = {};
+  wireOwnerPanel({ querySelectorAll: () => [] });
+  check('panel_should_show_a_conflict_only_once', document.getElementById('tm-owner-error').hidden, true);
+
+  reset();
+  replies.push(response(false, '', 409));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'owner-take' }));
+  check('panel_should_name_a_conflict_with_no_body', [boxes['tm-owner-error'].textContent, refreshes],
+    ['Could not take the card.', 1]);
+
+  reset();
+  replies.push(response(false, '{"message":"held"}', 409));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'owner-take' }));
+  boxes = {};
+  wireOwnerPanel({ querySelectorAll: () => [] });
+  check('panel_should_drop_a_conflict_when_the_reload_fails', document.getElementById('tm-owner-error').hidden, true);
+
+  reset();
+  ownerPanelRefusal = { id: 'other task', boxId: 'tm-owner-error', message: 'held' };
+  wireOwnerPanel({ querySelectorAll: () => [] });
+  check('panel_should_not_show_a_conflict_of_another_task', [document.getElementById('tm-owner-error').hidden, ownerPanelRefusal],
+    [true, null]);
+
+  reset();
+  const lease = '2026-12-14T10:30:00Z';
+  const refusal = '{"message":"held until ' + lease + ' by agent"}';
+  const shown = [true, false].map((hour12) => {
+    accountPrefs.hour12 = hour12;
+    showOwnerPanelError('tm-owner-error', 'held until ' + lease + ' by agent');
+    return boxes['tm-owner-error'].textContent;
+  });
+  check('panel_should_format_the_lease_end_by_the_clock', [shown[0] !== shown[1], /[AP]M/i.test(shown[1]), shown[1].includes(lease)],
+    [true, false, false]);
+  accountPrefs.hour12 = false;
+  replies.push(response(false, refusal, 400));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'owner-take' }));
+  const day = new Date(lease).toLocaleString(undefined, { hour12: false });
+  check('panel_should_format_the_lease_end', [boxes['tm-owner-error'].textContent, boxes['tm-owner-error'].textContent.includes(lease)],
+    ['held until ' + day + ' by agent', false]);
+  accountPrefs.hour12 = true;
+  showOwnerPanelError('tm-owner-error', 'held until 2026-13-45T99:99:99Z');
+  check('panel_should_keep_a_timestamp_it_cannot_read', boxes['tm-owner-error'].textContent, 'held until 2026-13-45T99:99:99Z');
+
+  reset();
+  replies.push(response(false, '{"message":"server broke"}', 500));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'owner-take' }));
+  const afterStatus = [boxes['tm-owner-error'].textContent, refreshes, modalDirty];
+  replies.push(new Error('offline'));
+  await runOwnerPanelAction(button({ 'data-owner-act': 'release', 'data-fence': '2' }));
+  check('panel_should_not_reload_after_other_failures',
+    [afterStatus, boxes['tm-owner-error'].textContent, refreshes, modalDirty, ownerPanelRefusal],
+    [['server broke', 0, false], 'Could not release the card.', 0, false, null]);
 
   boxes['tm-seat-rows'] = { hidden: true };
   const attrs = { 'aria-controls': 'tm-seat-rows', 'aria-expanded': 'false' };
