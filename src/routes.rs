@@ -1,3 +1,8 @@
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the review job calls it once that card lands")
+)]
+mod ai_review;
 mod board_history;
 mod calendar_export;
 mod docs;
@@ -35450,6 +35455,9 @@ mod limit_groups_tests;
 
 #[cfg(test)]
 mod reports_tests;
+
+#[cfg(test)]
+mod ai_review_tests;
 
 #[cfg(test)]
 mod members_tests;
