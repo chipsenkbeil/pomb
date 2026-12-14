@@ -26778,7 +26778,8 @@ struct WidgetPatchInput {
     /// The swimlane of its board a board widget shows, on the board.
     swimlane_id: Option<String>,
     /// The conditions a board widget's cards meet, which replace the stored ones. A color and a
-    /// label are the board's. The `member` condition is checked but no widget applies it.
+    /// label are the board's. A filter holds only `color_id` and `label`, and a `member` key from
+    /// an older client is ignored.
     filter: Option<WidgetFilter>,
     /// What the cards of a board widget show, which replaces the stored choice. `custom` mode
     /// names only columns the widget shows, each with the choices its settings dialog offers.
@@ -27145,7 +27146,7 @@ async fn add_dashboard_widget(
 }
 
 /// Changes the name, size or text of a widget, and the description, columns, swimlane and filter
-/// of a board widget, which must name columns, a swimlane, a member, a color and a label of the
+/// of a board widget, which must name columns, a swimlane, a color and a label of the
 /// widget's board. Needs `boards.create`.
 #[utoipa::path(
     patch,
@@ -27159,7 +27160,7 @@ async fn add_dashboard_widget(
     request_body = WidgetPatchInput,
     responses(
         (status = 200, description = "The widget as stored", body = WidgetView),
-        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, text sent for a board widget, a description over 500 characters, no column or a blank swimlane, a column, swimlane, member, color or label that is not on the widget's board, a display that gives the board's mode a column or names a column the widget does not show or a choice the column settings do not offer, or a description, columns, swimlane, filter or display sent for a markdown widget"),
+        (status = 400, description = "A blank or long name, a size outside 1 to 4, text over 20000 characters, text sent for a board widget, a description over 500 characters, no column or a blank swimlane, a column, swimlane, color or label that is not on the widget's board, a display that gives the board's mode a column or names a column the widget does not show or a choice the column settings do not offer, or a description, columns, swimlane, filter or display sent for a markdown widget"),
         (status = 409, description = "`quota_exceeded`: the change grows the widget and the account has used its stored bytes"),
         (status = 404, description = "The account has no such dashboard, the dashboard no such widget, or the account no longer reaches the board a change names"),
         (status = 401, description = "Missing or invalid credentials"),
