@@ -39,6 +39,8 @@ const load = (sessionStorage, account) => {
     'f-user': { tagName: 'SELECT', value: 'all', options: [], dataset: {} },
     'f-color': { tagName: 'SELECT', value: 'all', options: [], dataset: {} },
     'f-date': { tagName: 'SELECT', value: 'all', options: [], dataset: {} },
+    'f-hide-epics': { checked: false },
+    'f-label-mode': { value: 'and' },
     'filter-remember': remember,
     'filter-panel': { dataset: { remembered: account.held.b1 || '' } },
     'filter-labels-list': {
@@ -107,6 +109,21 @@ const options = [{ value: 'all', textContent: 'all' }, { value: 'timer', textCon
   page.els['f-user'].options = options;
   page.chrome.restoreFilter();
   check('select filter restored', page.els['f-user'].value, 'timer');
+
+  const kept = store();
+  page = load(kept, account);
+  page.els['f-hide-epics'].checked = true;
+  page.chrome.maybeSaveFilter();
+  page = load(kept, account);
+  page.chrome.restoreFilter();
+  check('a_restored_filter_keeps_hide_epics: a restored filter brings Hide epics back on', page.els['f-hide-epics'].checked, true);
+
+  page = load(kept, account);
+  page.els['f-label-mode'].value = 'or';
+  page.chrome.maybeSaveFilter();
+  page = load(kept, account);
+  page.chrome.restoreFilter();
+  check('a_restored_filter_keeps_the_label_mode: a restored filter brings the or mode back', page.els['f-label-mode'].value, 'or');
 
   page = load(store(), account);
   page.chrome.restoreFilter();
