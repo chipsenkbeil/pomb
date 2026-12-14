@@ -23,23 +23,6 @@ var data = {
     { id: 'd', labels: ['y'] },
   ],
 };
-function ids(values) {
-  return ReportFilter.filterTasks(data.tasks, values).map(function (t) { return t.id; });
-}
-var all = { user: '', color: '', labels: [], labelMode: 'and' };
-function with_(patch) {
-  var out = JSON.parse(JSON.stringify(all));
-  Object.keys(patch).forEach(function (k) { out[k] = patch[k]; });
-  return out;
-}
-
-check('no filter keeps every task', ids(all), ['a', 'b', 'c', 'd']);
-check('the user value leaves the client filter alone', ids(with_({ user: 'u1' })), ['a', 'b', 'c', 'd']);
-check('color filter keeps that color', ids(with_({ color: 'c1' })), ['a']);
-check('labels in all mode need every chosen label', ids(with_({ labels: ['x', 'y'] })), ['a']);
-check('labels in any mode need one chosen label', ids(with_({ labels: ['x', 'y'], labelMode: ReportFilter.MODE_ANY })), ['a', 'b', 'd']);
-check('filters combine', ids(with_({ color: 'c1', labels: ['y'] })), ['a']);
-
 var controls = ReportFilter.taskControls(data);
 check('control ids', controls.map(function (c) { return c.id; }), ['user', 'color', 'labels', 'labelMode']);
 check('color without a label shows its value', controls[1].options[2].text, '#0f0');

@@ -14745,19 +14745,6 @@
       return [userControl(data), colorControl(data)].concat(labelControls(data)).concat(swimlaneControl(data));
     }
 
-    function matches(task, values) {
-      if (values.color && task.color_id !== values.color) return false;
-      var chosen = values.labels || [];
-      if (!chosen.length) return true;
-      var have = task.labels || [];
-      function held(label) { return have.indexOf(label) !== -1; }
-      return values.labelMode === MODE_ANY ? chosen.some(held) : chosen.every(held);
-    }
-
-    function filterTasks(tasks, values) {
-      return tasks.filter(function (t) { return matches(t, values); });
-    }
-
     function whenAttrs(c, values) {
       if (!c.when) return '';
       return ' data-when="' + escapeHtml(c.when.id) + '" data-when-value="' + escapeHtml(c.when.value) + '"' +
@@ -14863,7 +14850,7 @@
     }
 
     return {
-      create: create, mount: mount, open: open, matches: matches, filterTasks: filterTasks,
+      create: create, mount: mount, open: open,
       taskControls: taskControls, colorControl: colorControl, labelControls: labelControls, swimlaneControl: swimlaneControl,
       MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED,
     };
