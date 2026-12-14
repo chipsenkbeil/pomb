@@ -142,6 +142,14 @@ Promise.resolve().then(function () { return Promise.resolve(); }).then(function 
     return typeAndSettle('y @a');
   }).then(() => {
     check('with no open board the account roster is used', routes().slice(-1), ['/api/members']);
+    return typeAndSettle('z @');
+  }).then(() => {
+    const selected = () => pop.children.findIndex((b) => b.attrs['aria-selected'] === 'true');
+    const arrow = (key) => fire('keydown', { key: key, preventDefault: () => {} });
+    arrow('ArrowUp');
+    const afterUp = selected();
+    arrow('ArrowDown');
+    check('mention_picker_arrow_up_wraps_to_the_last', [afterUp, selected()], [2, 0]);
   });
 }).then(function () {
   finish();

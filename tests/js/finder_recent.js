@@ -39,4 +39,17 @@ Finder.forget('c');
 failWrites = false;
 check('a failed write leaves the stored list as it was', ids(), ['c']);
 
+const { slice } = require('./support/slice.js');
+eval(slice('  const cycleIndex', '\n\n') + 'var Keys = ({\n' + slice('    onKey: function (e) {', '\n    query: function () {').replace(/,\s*$/, '') + '\n});');
+const pressArrow = (key, index) => {
+  const picked = [];
+  const finder = {
+    help: { hidden: true }, hits: ['a', 'b', 'c'], index: index,
+    select: (i) => { picked.push(i); },
+  };
+  Keys.onKey.call(finder, { key: key, preventDefault: () => {} });
+  return picked;
+};
+check('finder_arrow_keys_wrap_both_ways', [pressArrow('ArrowUp', 0), pressArrow('ArrowDown', 2)], [[2], [0]]);
+
 finish();
