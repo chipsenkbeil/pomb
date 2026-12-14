@@ -369,6 +369,7 @@ fn txn_clear_timer_on_board(txn: &WriteTxn<'_>, account: &str, board_id: &str) -
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::slice;
 
     use redb::ReadableTableMetadata;
 
@@ -627,6 +628,69 @@ mod tests {
             .set_board_member(&fx.board, "bob", BoardRole::Member)
             .expect("rejoin");
         assert_eq!(boards_held(&fx, &ids), [kept.clone(), kept.clone(), kept]);
+    }
+
+    #[test]
+    fn leaving_a_board_should_drop_the_members_role_grants() {
+        let fx = fixture();
+
+        // Grant a role on two boards and store a token of the role that holds both
+        let kept_board = fx.db.create_board(&fx.owner, "Kept").expect("board");
+        let permissions = AuthScope::Read.permissions();
+        let role = fx
+            .db
+            .create_agent_role(fx.owner.as_str(), "night-shift", permissions)
+            .expect("role");
+        for board in [&fx.board, &kept_board] {
+            assert!(
+                fx.db
+                    .grant_agent_role(fx.owner.as_str(), &role.id, board)
+                    .expect("grant")
+            );
+        }
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let (mut record, _) = new_api_token_record(&fx.owner, "agent", AuthScope::Read, None);
+        record.boards = boards_of(&[&fx.board, &kept_board]);
+        let token = fx
+            .db
+            .create_owner_token_as_role(&role.id, record)
+            .expect("token")
+            .expect("role");
+
+        // Hand the board to the member, then leave it as a member
+        let outcome = fx
+            .db
+            .change_board_owner(&fx.board, &fx.owner, "bob")
+            .expect("change");
+        assert!(matches!(outcome, OwnerChange::Changed(_)));
+        fx.db
+            .remove_board_member(&fx.board, &fx.owner)
+            .expect("leave");
+
+        // Rejoin and check that no grant or token reach comes back
+        fx.db
+            .set_board_member(&fx.board, "alice", BoardRole::Member)
+            .expect("rejoin");
+        assert_eq!(
+            fx.db.agent_role_boards(&role.id).expect("boards"),
+            slice::from_ref(&kept_board)
+        );
+        assert!(
+            !fx.db
+                .grant_agent_role(fx.owner.as_str(), &role.id, &fx.board)
+                .expect("grant")
+        );
+        let held = {
+            let txn = fx.db.db.begin_read().expect("read");
+            read_in::<ApiTokenRecord>(&txn, API_TOKENS, &token.id)
+                .expect("read")
+                .expect("token")
+                .boards
+        };
+        assert!(!held.allows(&fx.board));
+        assert!(held.allows(&kept_board));
     }
 
     #[test]
