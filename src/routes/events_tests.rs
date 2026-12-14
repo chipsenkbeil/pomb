@@ -18,7 +18,7 @@ use crate::db::{Db, NewTaskPlacement, WipCheck};
 use crate::limit::Limits;
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, BoardAccess, InstanceMode,
-    ParentToken, RateLimits,
+    ParentToken, RateLimits, RoleStamp,
 };
 use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -373,6 +373,82 @@ async fn board_events_should_name_the_parent_token() {
             .contains_key("parent_token"),
         "{}",
         events[1]
+    );
+}
+
+#[tokio::test]
+async fn board_event_should_flatten_the_role_stamp() {
+    let fx = Fixture::new();
+    let stamp = RoleStamp {
+        role_id: Some("role-1".to_string()),
+        role_name: Some("Builder".to_string()),
+        label: Some("agent-3".to_string()),
+    };
+    let actor = Actor {
+        name: API_TOKEN_ACTOR,
+        token_name: Some("kid"),
+        kind: ActorKind::ApiToken,
+        parent_token: None,
+        stamp: Some(&stamp),
+    };
+    let row = Db::new_task_row(&fx.todo, None, "By a role", 0, None);
+    let task = fx
+        .db
+        .insert_task_checked(row, NewTaskPlacement::Bottom, actor, WipCheck::Force)
+        .expect("task")
+        .expect("fields");
+
+    let got = fx.get(&fx.work, "after=0").await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let event = &got.body["events"][0];
+    assert_eq!(
+        event,
+        &json!({
+            "cursor": "1",
+            "kind": "task_added",
+            "task_id": task.id,
+            "column_id": fx.todo,
+            "actor_kind": "api_token",
+            "token_name": "kid",
+            "role_id": "role-1",
+            "role_name": "Builder",
+            "label": "agent-3",
+            "at": event["at"],
+        })
+    );
+}
+
+#[tokio::test]
+async fn board_event_should_omit_an_absent_role_stamp() {
+    let fx = Fixture::new();
+    let actor = Actor {
+        name: API_TOKEN_ACTOR,
+        token_name: Some("plain"),
+        kind: ActorKind::ApiToken,
+        parent_token: None,
+        stamp: None,
+    };
+    let row = Db::new_task_row(&fx.todo, None, "By a plain token", 0, None);
+    let task = fx
+        .db
+        .insert_task_checked(row, NewTaskPlacement::Bottom, actor, WipCheck::Force)
+        .expect("task")
+        .expect("fields");
+
+    let got = fx.get(&fx.work, "after=0").await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let event = &got.body["events"][0];
+    assert_eq!(
+        event,
+        &json!({
+            "cursor": "1",
+            "kind": "task_added",
+            "task_id": task.id,
+            "column_id": fx.todo,
+            "actor_kind": "api_token",
+            "token_name": "plain",
+            "at": event["at"],
+        })
     );
 }
 

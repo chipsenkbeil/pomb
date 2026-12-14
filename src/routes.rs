@@ -15622,15 +15622,9 @@ struct BoardEvent {
     /// change.
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_token: Option<ParentToken>,
-    /// Id of the agent role the token was issued as. Absent for any other actor.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    role_id: Option<String>,
-    /// The role's name when the token was issued. Absent for any other actor.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    role_name: Option<String>,
-    /// The `agent-N` label of the token's issue. Absent for any other actor.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
+    /// The role the token was issued as. Each field is absent for any other actor.
+    #[serde(flatten)]
+    stamp: RoleStamp,
     /// RFC3339.
     at: String,
 }
@@ -15661,9 +15655,7 @@ fn board_event(seq: u64, row: BoardEventRow) -> BoardEvent {
         actor_kind: row.actor_kind,
         token_name: row.token_name,
         parent_token: row.parent_token,
-        role_id: row.stamp.role_id,
-        role_name: row.stamp.role_name,
-        label: row.stamp.label,
+        stamp: row.stamp,
         at: row.at,
     }
 }

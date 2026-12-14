@@ -10,8 +10,8 @@ use super::{
     mmap_remove, read_in, read_one, txn_indexed_rows, txn_mmap_get, write_one,
 };
 use crate::models::{
-    Actor, ActorKind, ColumnRow, HistoryKind, OutboxRow, TaskComment, TaskRow, WebhookEvent,
-    WebhookRow,
+    Actor, ActorKind, ColumnRow, HistoryKind, OutboxRow, RoleStamp, TaskComment, TaskRow,
+    WebhookEvent, WebhookRow,
 };
 
 /// Most queued events one webhook keeps. Past it each new event drops the webhook's oldest.
@@ -72,12 +72,8 @@ struct Who {
     id: String,
     /// The API token's name when a token made the change, else the actor's name.
     full_name: String,
-    /// Id of the agent role the token was issued as, absent for any other actor.
-    role_id: Option<String>,
-    /// The role's name when the token was issued, absent for any other actor.
-    role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, absent for any other actor.
-    label: Option<String>,
+    /// The role the token was issued as.
+    stamp: RoleStamp,
 }
 
 /// Returns what the write of task `before` into `after` did, where a task with no `before` is new.
@@ -235,13 +231,10 @@ fn txn_who(txn: &WriteTxn<'_>, actor: Actor<'_>) -> DbResult<Who> {
     } else {
         None
     };
-    let stamp = actor.role_stamp();
     Ok(Who {
         id: account.unwrap_or_else(|| actor.name.to_string()),
         full_name: actor.token_name.unwrap_or(actor.name).to_string(),
-        role_id: stamp.role_id,
-        role_name: stamp.role_name,
-        label: stamp.label,
+        stamp: actor.role_stamp(),
     })
 }
 
@@ -357,9 +350,9 @@ fn payload(
     body.insert("userId".to_string(), json!(who.id));
     body.insert("userFullName".to_string(), json!(who.full_name));
     for (key, value) in [
-        ("roleId", &who.role_id),
-        ("roleName", &who.role_name),
-        ("label", &who.label),
+        ("roleId", &who.stamp.role_id),
+        ("roleName", &who.stamp.role_name),
+        ("label", &who.stamp.label),
     ] {
         if let Some(value) = value {
             body.insert(key.to_string(), json!(value));
@@ -709,6 +702,45 @@ mod tests {
         assert_eq!(bodies[1]["userFullName"], "bob");
         assert_eq!(bodies[2]["userId"], "api-token");
         assert_eq!(bodies[2]["userFullName"], "ci");
+    }
+
+    #[test]
+    fn should_name_the_role_of_a_token_write_and_omit_it_for_any_other_actor() {
+        let fx = fixture();
+        let hook = fx.hook();
+        let task = fx.task("Write");
+        let stamp = RoleStamp {
+            role_id: Some("role-1".to_string()),
+            role_name: Some("Builder".to_string()),
+            label: Some("agent-3".to_string()),
+        };
+        let stamped = Actor {
+            stamp: Some(&stamp),
+            ..TOKEN
+        };
+        fx.db
+            .apply_task_change(&task, stamped, |row| {
+                row.name = "By role".to_string();
+                push_event(row, HistoryKind::Renamed, "Renamed".to_string(), stamped);
+                ((), true)
+            })
+            .expect("rename");
+        fx.db
+            .apply_task_change(&task, TOKEN, |row| {
+                row.name = "By token".to_string();
+                push_event(row, HistoryKind::Renamed, "Renamed".to_string(), TOKEN);
+                ((), true)
+            })
+            .expect("rename");
+
+        let bodies = fx.bodies(&hook);
+        assert_eq!(bodies[1]["roleId"], "role-1");
+        assert_eq!(bodies[1]["roleName"], "Builder");
+        assert_eq!(bodies[1]["label"], "agent-3");
+        for key in ["roleId", "roleName", "label"] {
+            assert!(bodies[0].get(key).is_none(), "{key} on a person");
+            assert!(bodies[2].get(key).is_none(), "{key} on a plain token");
+        }
     }
 
     #[test]

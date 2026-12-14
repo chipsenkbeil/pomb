@@ -3307,13 +3307,13 @@ pub enum ActorKind {
 /// The agent role a token was issued as, recorded with what the token wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RoleStamp {
-    /// Id of the agent role the token was issued as, or null.
+    /// Id of the agent role the token was issued as, absent for any other actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
-    /// The role's name when the token was issued, or null.
+    /// The role's name when the token was issued, absent for any other actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, or null.
+    /// The `agent-N` label of the token's issue, absent for any other actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
