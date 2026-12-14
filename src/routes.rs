@@ -22591,6 +22591,10 @@ struct BoardDetail {
     /// The limit groups, each one card limit shared by adjacent columns, with the cards its columns
     /// hold now.
     limit_groups: Vec<limit_groups::LimitGroupView>,
+    /// The key of the task field that marks a card stacked on its blocker, so the card stays in
+    /// Ready when it gains that blocker. Null when the board sets none or the board no longer has a
+    /// field with that key.
+    stacking_field: Option<String>,
 }
 
 /// Returns a board's id, name, ordered columns and ordered swimlanes, the ids an agent needs to
@@ -22629,6 +22633,7 @@ async fn get_board_detail(
             height: lane.height,
         })
         .collect();
+    let stacking_field = defined_stacking_field(db, &board)?;
     let board = board.into_row();
     let limit_mode = board.limit_mode();
     let limit_groups = limit_groups::LimitGroupView::all(db, &board.limit_groups)?;
@@ -22639,6 +22644,7 @@ async fn get_board_detail(
         swimlanes,
         limit_mode,
         limit_groups,
+        stacking_field,
     }))
 }
 
@@ -44620,6 +44626,63 @@ mod tests {
         assert_eq!(get_json(&fx, &uri).await, board);
         let (status, _) = send(&fx, "GET", "/api/boards/no-such-board", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    async fn define_stacking_field(fx: &Kf221Fixture, key: &str) -> String {
+        let field = serde_json::json!({"key": key, "label": "Stacked on", "kind": "text"});
+        let uri = format!("/api/boards/{}/fields", fx.board_id);
+        let (status, text) = send(fx, "POST", &uri, Some(field)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let field: serde_json::Value = serde_json::from_str(&text).expect("json");
+        field["id"].as_str().expect("id").to_string()
+    }
+
+    async fn put_stacking_field(fx: &Kf221Fixture, key: &str) {
+        let uri = format!("/api/boards/{}/config", fx.board_id);
+        let body = serde_json::json!({"stacking_field": key});
+        let (status, text) = send(fx, "PUT", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+
+    #[tokio::test]
+    async fn get_board_should_return_the_stacking_field() {
+        let (_dir, fx) = kf221_fixture();
+        define_stacking_field(&fx, "stack_on").await;
+        put_stacking_field(&fx, "stack_on").await;
+        let (_, reader) = store_token(&fx, "reader", AuthScope::Read, None);
+
+        let uri = format!("/api/boards/{}", fx.board_id);
+        let (status, text) = send_bearer(&fx.app, "GET", &uri, &reader).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let board: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(board["stacking_field"], "stack_on");
+    }
+
+    #[tokio::test]
+    async fn get_board_should_return_null_stacking_field_when_unset_or_gone() {
+        let (_dir, fx) = kf221_fixture();
+        let uri = format!("/api/boards/{}", fx.board_id);
+
+        // The key reads null while the board sets none
+        let unset = get_json(&fx, &uri).await;
+        assert!(
+            unset
+                .as_object()
+                .expect("object")
+                .contains_key("stacking_field"),
+            "{unset}"
+        );
+        assert!(unset["stacking_field"].is_null(), "{unset}");
+
+        // The key reads back once its field exists and is set
+        let field = define_stacking_field(&fx, "stack_on").await;
+        put_stacking_field(&fx, "stack_on").await;
+        assert_eq!(get_json(&fx, &uri).await["stacking_field"], "stack_on");
+
+        // The key reads null again after its field is deleted
+        let (status, text) = send(&fx, "DELETE", &format!("/api/fields/{field}"), None).await;
+        assert!(status.is_success(), "{text}");
+        assert!(get_json(&fx, &uri).await["stacking_field"].is_null());
     }
 
     async fn raw_request(
