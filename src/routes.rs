@@ -11146,7 +11146,7 @@ async fn update_task(
     let applied = db
         .apply_task_change_in_board(&owned, children, actor, |task, context| {
             // A failed check returns before the row is stored
-            let mut apply = || -> Result<(), AppError> {
+            let mut apply = || -> Result<bool, AppError> {
                 if !task.fence_allows(fence) {
                     return Err(stale_fence());
                 }
@@ -11344,10 +11344,10 @@ async fn update_task(
                 for (kind, detail, change) in events {
                     push_change_event(task, kind, detail, actor, change);
                 }
-                Ok(())
+                Ok(*task != before)
             };
             match apply() {
-                Ok(()) => (Ok(()), true),
+                Ok(changed) => (Ok(()), changed),
                 Err(error) => (Err(error), false),
             }
         })
@@ -40334,6 +40334,61 @@ mod tests {
         let (status, text) = send(fx, "GET", uri, None).await;
         assert_eq!(status, StatusCode::OK, "GET {uri}: {text}");
         serde_json::from_str(&text).expect("json")
+    }
+
+    /// A PATCH that changes nothing, empty or holding only a field Pomb no longer reads, answers
+    /// 200 with the task and leaves `updated_at` as it was.
+    #[tokio::test]
+    async fn empty_patch_should_keep_updated_at() {
+        // Create a task and note its updated_at
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+        let stamped = get_json(&fx, &uri).await["updated_at"].clone();
+
+        // Send each patch that changes nothing
+        for patch in [
+            serde_json::json!({}),
+            serde_json::json!({"responsible": {"kind": "session", "name": "runner"}}),
+            serde_json::json!({"name": task["name"]}),
+        ] {
+            let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let answer: serde_json::Value = serde_json::from_str(&text).expect("json");
+            assert_eq!(answer["id"], task["id"], "{text}");
+            assert_eq!(answer["updated_at"], stamped, "{text}");
+        }
+
+        // Read the task back
+        assert_eq!(get_json(&fx, &uri).await["updated_at"], stamped);
+    }
+
+    /// A PATCH that changes a field stamps an `updated_at` later than the one before it.
+    #[tokio::test]
+    async fn patch_that_changes_a_field_should_stamp_updated_at() {
+        // Create a task and read its updated_at
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+        let parse = |value: &serde_json::Value| {
+            DateTime::parse_from_rfc3339(value.as_str().expect("updated_at")).expect("rfc3339")
+        };
+        let before = parse(&get_json(&fx, &uri).await["updated_at"]);
+
+        // Rename the task
+        let (status, text) = send(
+            &fx,
+            "PATCH",
+            &uri,
+            Some(serde_json::json!({"name": "Renamed"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // The name and a later updated_at are stored
+        let after = get_json(&fx, &uri).await;
+        assert_eq!(after["name"], "Renamed");
+        assert!(parse(&after["updated_at"]) > before, "{after}");
     }
 
     /// POST /api/boards applies the 1-100 character board-name rule.

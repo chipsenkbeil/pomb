@@ -1044,7 +1044,7 @@ impl SwimlaneRow {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is stored on its own for older rows, and none is a mode of the others"
@@ -3294,7 +3294,7 @@ impl LinkKind {
 }
 
 /// One link between two tasks, as seen from the task it is listed on.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskLink {
     pub id: String,
     pub kind: LinkKind,
@@ -3356,7 +3356,7 @@ pub struct RoleStamp {
 }
 
 /// One comment on a task (KanbanFlow parity).
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskComment {
     pub id: String,
     pub author: String,
@@ -3466,7 +3466,7 @@ pub enum ProposalStatus {
 }
 
 /// A question an agent posts on a card it cannot move on alone, and the answer it gets.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CommentQuestion {
     /// The question.
     pub text: String,
@@ -3503,7 +3503,7 @@ impl CommentQuestion {
 }
 
 /// One choice of a question.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct QuestionChoice {
     /// What picking the choice means.
     pub label: String,
@@ -3516,7 +3516,7 @@ pub struct QuestionChoice {
 /// How a question was answered. A token's answer for the owner is relayed: it names the token and
 /// quotes the owner's own words. A token issued as the addressed role answers for itself and
 /// needs no quote, and the addressed member answers in the browser.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct QuestionAnswer {
     /// The number of the choice picked, or null when the answer is an Other text.
     #[serde(default)]
@@ -3557,7 +3557,7 @@ impl CommentReaction {
 
 /// One file attachment on a task (KanbanFlow parity). The bytes are stored
 /// in a file beside the database named by `id`.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskAttachment {
     pub id: String,
     pub name: String,
@@ -3600,7 +3600,7 @@ pub enum CoverChange {
 }
 
 /// An earlier content of a text document, kept in a file beside the database like the document.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AttachmentVersion {
     /// The id of the version, which names its file.
     pub id: String,
@@ -3991,7 +3991,7 @@ impl HistoryKind {
 }
 
 /// One activity-trail event on a task (KanbanFlow parity: History).
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskEvent {
     pub id: String,
     /// What the event records.
@@ -4235,7 +4235,7 @@ pub struct NotificationRow {
 }
 
 /// One checklist item on a task (KanbanFlow parity: Subtasks section).
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Subtask {
     pub id: String,
     pub name: String,
