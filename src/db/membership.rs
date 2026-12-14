@@ -9,9 +9,9 @@ use super::notifications::txn_remove_notifications;
 use super::usage::OverQuota;
 use super::{
     ACCOUNT_SETTINGS, ACCOUNT_USAGE, ACTIVE_TIMER, ACTIVITY, API_TOKENS, AVATARS, BOARDS_BY_OWNER,
-    BUILT_IN_TEMPLATES, DEVICE_AUTHS, DEVICES_BY_ACCOUNT, DEVICES_BY_USER_CODE, Db, DbResult,
-    ENTRIES_BY_ACCOUNT, INSTANCE_SETTINGS_KEY, INVITES, PASSKEYS_BY_USER, RECOVERY_CODES, Rows,
-    SETTINGS, STARTER_BOARD_NAME, SUSPENDED_TOKENS, TEMPLATES_BY_OWNER, TIME_ENTRIES,
+    BUILT_IN_TEMPLATES, DEVICE_AUTHS, DEVICES_BY_ACCOUNT, DEVICES_BY_USER_CODE, Db, DbContext,
+    DbResult, ENTRIES_BY_ACCOUNT, INSTANCE_SETTINGS_KEY, INVITES, PASSKEYS_BY_USER, RECOVERY_CODES,
+    Rows, SETTINGS, STARTER_BOARD_NAME, SUSPENDED_TOKENS, TEMPLATES_BY_OWNER, TIME_ENTRIES,
     TOKENS_BY_ACCOUNT, USERNAMES, USERS, WriteTxn, index_in, mmap_remove, move_row_to, read_one,
     row_in, rows_in, txn_credential_registered, txn_end_sessions_of, txn_insert_passkey,
     txn_insert_user, txn_instance_settings, txn_mmap_get, txn_owner_boards, txn_read_one,
@@ -170,8 +170,11 @@ where
     R: ReadableTable<&'static str, &'static str>,
 {
     let handle = handle.trim();
-    for item in tbl.iter()? {
-        let (name, id) = item?;
+    for item in tbl
+        .iter()
+        .context("Failed to iterate the usernames table")?
+    {
+        let (name, id) = item.context("Failed to read the username")?;
         if name.value().eq_ignore_ascii_case(handle) {
             return Ok(Some(id.value().to_owned()));
         }
@@ -186,13 +189,16 @@ where
     T: DeserializeOwned,
 {
     let mut removed = 0;
-    txn.open_table(table)?.retain(|_, raw| {
-        let keep = serde_json::from_slice::<T>(raw)
-            .map(|row| !owned(&row))
-            .unwrap_or(true);
-        removed += u64::from(!keep);
-        keep
-    })?;
+    txn.open_table(table)
+        .context("Failed to open the table")?
+        .retain(|_, raw| {
+            let keep = serde_json::from_slice::<T>(raw)
+                .map(|row| !owned(&row))
+                .unwrap_or(true);
+            removed += u64::from(!keep);
+            keep
+        })
+        .context("Failed to remove the rows")?;
     Ok(removed)
 }
 
@@ -203,38 +209,55 @@ where
 pub(crate) fn txn_delete_account(txn: &WriteTxn<'_>, user: &UserRow) -> DbResult<Vec<String>> {
     let id = user.id.as_str();
     let mut attachment_ids = Vec::new();
-    for board in txn_owner_boards(txn, id)? {
-        attachment_ids.extend(txn_remove_board(txn, &board)?);
+    for board in txn_owner_boards(txn, id).context("Failed to list the owner's boards")? {
+        attachment_ids.extend(txn_remove_board(txn, &board).context("Failed to remove the board")?);
     }
-    txn_remove_memberships_of(txn, id)?;
+    txn_remove_memberships_of(txn, id).context("Failed to remove the memberships")?;
     {
-        let mut entries = txn.open_table(TIME_ENTRIES)?;
-        for entry_id in index_in(txn, ENTRIES_BY_ACCOUNT, id)? {
-            txn_remove_entry(txn, &mut entries, &entry_id)?;
+        let mut entries = txn
+            .open_table(TIME_ENTRIES)
+            .context("Failed to open the time entries table")?;
+        for entry_id in index_in(txn, ENTRIES_BY_ACCOUNT, id)
+            .context("Failed to read the time entries index")?
+        {
+            txn_remove_entry(txn, &mut entries, &entry_id)
+                .context("Failed to remove the time entry")?;
         }
     }
-    for template_id in index_in(txn, TEMPLATES_BY_OWNER, id)? {
-        txn_remove_template(txn, &template_id)?;
+    for template_id in
+        index_in(txn, TEMPLATES_BY_OWNER, id).context("Failed to read the templates index")?
+    {
+        txn_remove_template(txn, &template_id).context("Failed to remove the template")?;
     }
-    txn_remove_tokens_of(txn, id)?;
-    txn_remove_agent_roles_of(txn, id)?;
-    txn_remove_dashboards_of(txn, id)?;
-    for key in txn_mmap_get(txn, DEVICES_BY_ACCOUNT, id)? {
+    txn_remove_tokens_of(txn, id).context("Failed to remove the tokens")?;
+    txn_remove_agent_roles_of(txn, id).context("Failed to remove the agent roles")?;
+    txn_remove_dashboards_of(txn, id).context("Failed to remove the dashboards")?;
+    for key in
+        txn_mmap_get(txn, DEVICES_BY_ACCOUNT, id).context("Failed to read the device requests")?
+    {
         let removed = txn
-            .open_table(DEVICE_AUTHS)?
-            .remove(key.as_str())?
+            .open_table(DEVICE_AUTHS)
+            .context("Failed to open the device requests table")?
+            .remove(key.as_str())
+            .context("Failed to remove the device request")?
             .map(|guard| serde_json::from_slice::<DeviceAuthRow>(guard.value()))
-            .transpose()?;
+            .transpose()
+            .context("Failed to parse the device request")?;
         if let Some(request) = removed {
-            mmap_remove(txn, DEVICES_BY_USER_CODE, &request.user_code, &key)?;
-            txn_unindex_device_expiry(txn, request.expires_at, &key)?;
+            mmap_remove(txn, DEVICES_BY_USER_CODE, &request.user_code, &key)
+                .context("Failed to remove the device user code")?;
+            txn_unindex_device_expiry(txn, request.expires_at, &key)
+                .context("Failed to remove the device expiry")?;
         }
     }
-    txn.open_multimap_table(DEVICES_BY_ACCOUNT)?
-        .remove_all(id)?;
-    txn_end_sessions_of(txn, id, None)?;
-    txn_remove_passkeys_of(txn, id)?;
-    remove_rows(txn, INVITES, |invite: &InviteRow| invite.created_by == id)?;
+    txn.open_multimap_table(DEVICES_BY_ACCOUNT)
+        .context("Failed to open the account devices table")?
+        .remove_all(id)
+        .context("Failed to remove the account devices")?;
+    txn_end_sessions_of(txn, id, None).context("Failed to end the sessions")?;
+    txn_remove_passkeys_of(txn, id).context("Failed to remove the passkeys")?;
+    remove_rows(txn, INVITES, |invite: &InviteRow| invite.created_by == id)
+        .context("Failed to remove the invites")?;
     for table in [
         RECOVERY_CODES,
         ACCOUNT_SETTINGS,
@@ -242,23 +265,39 @@ pub(crate) fn txn_delete_account(txn: &WriteTxn<'_>, user: &UserRow) -> DbResult
         ACTIVE_TIMER,
         USERS,
     ] {
-        txn.open_table(table)?.remove(id)?;
+        txn.open_table(table)
+            .context("Failed to open the account table")?
+            .remove(id)
+            .context("Failed to remove the account row")?;
     }
-    txn.open_table(ACTIVITY)?.remove(id)?;
-    txn.open_table(ACCOUNT_USAGE)?.remove(id)?;
-    txn_remove_notifications(txn, id)?;
-    txn.open_table(USERNAMES)?.remove(user.username.as_str())?;
+    txn.open_table(ACTIVITY)
+        .context("Failed to open the activity table")?
+        .remove(id)
+        .context("Failed to remove the activity")?;
+    txn.open_table(ACCOUNT_USAGE)
+        .context("Failed to open the account usage table")?
+        .remove(id)
+        .context("Failed to remove the account usage")?;
+    txn_remove_notifications(txn, id).context("Failed to remove the notifications")?;
+    txn.open_table(USERNAMES)
+        .context("Failed to open the usernames table")?
+        .remove(user.username.as_str())
+        .context("Failed to remove the handle")?;
     Ok(attachment_ids)
 }
 
 /// Builds `account`'s first board from the built-in template, inside an open write transaction.
 fn txn_build_starter_board(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
-    let starter = txn_templates_of(txn, BUILT_IN_TEMPLATES)?
+    let starter = txn_templates_of(txn, BUILT_IN_TEMPLATES)
+        .context("Failed to read the built-in templates")?
         .into_iter()
         .find(|template| template.name == Db::BUILTIN_TEMPLATE_NAME)
-        .ok_or("the built-in board template is missing")?;
-    let snapshot = txn_template_snapshot(txn, &starter.id)?
-        .ok_or("the built-in board template has no snapshot")?;
+        .ok_or("the built-in board template is missing")
+        .context("Failed to find the built-in board template")?;
+    let snapshot = txn_template_snapshot(txn, &starter.id)
+        .context("Failed to read the built-in template snapshot")?
+        .ok_or("the built-in board template has no snapshot")
+        .context("Failed to find the built-in template snapshot")?;
     Db::build_from_template(
         txn,
         account,
@@ -267,21 +306,34 @@ fn txn_build_starter_board(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<
         "",
         OverQuota::Allow,
         Actor::SYSTEM,
-    )?;
+    )
+    .context("Failed to build the starter board")?;
     Ok(())
 }
 
 /// Marks every device request `account` approved but whose token is not minted yet as denied,
 /// inside an open write transaction, so lifting a suspension never revives it.
 fn txn_deny_approved_devices(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    let mut tbl = txn.open_table(DEVICE_AUTHS)?;
-    for key in txn_mmap_get(txn, DEVICES_BY_ACCOUNT, account)? {
-        let Some(mut row) = row_in::<DeviceAuthRow, _>(&tbl, &key)? else {
+    let mut tbl = txn
+        .open_table(DEVICE_AUTHS)
+        .context("Failed to open the device requests table")?;
+    for key in txn_mmap_get(txn, DEVICES_BY_ACCOUNT, account)
+        .context("Failed to read the device requests")?
+    {
+        let Some(mut row) =
+            row_in::<DeviceAuthRow, _>(&tbl, &key).context("Failed to read the device request")?
+        else {
             continue;
         };
         if row.status == DeviceAuthStatus::Approved {
             row.status = DeviceAuthStatus::Denied;
-            tbl.insert(key.as_str(), serde_json::to_vec(&row)?.as_slice())?;
+            tbl.insert(
+                key.as_str(),
+                serde_json::to_vec(&row)
+                    .context("Failed to serialize the device request")?
+                    .as_slice(),
+            )
+            .context("Failed to store the device request")?;
         }
     }
     Ok(())
@@ -289,7 +341,11 @@ fn txn_deny_approved_devices(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> 
 
 /// Returns how many accounts wait for approval, read inside an open write transaction.
 fn txn_pending_count(txn: &WriteTxn<'_>) -> DbResult<u64> {
-    let users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
+    let users: Vec<UserRow> = rows_in(
+        &txn.open_table(USERS)
+            .context("Failed to open the users table")?,
+    )
+    .context("Failed to read the users")?;
     Ok(users
         .iter()
         .filter(|user| user.status == AccountStatus::Pending)
@@ -311,21 +367,30 @@ fn txn_apply_action(txn: &WriteTxn<'_>, user: &UserRow, action: AccountAction) -
             status: to,
             ..user.clone()
         },
-    )?;
+    )
+    .context("Failed to store the user")?;
     match action {
-        AccountAction::Approve => txn_build_starter_board(txn, &user.account_id())?,
+        AccountAction::Approve => txn_build_starter_board(txn, &user.account_id())
+            .context("Failed to build the starter board")?,
         AccountAction::Suspend => {
-            txn_end_sessions_of(txn, id, None)?;
-            txn_deny_approved_devices(txn, id)?;
-            for token in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, id)? {
-                move_row_to(txn, API_TOKENS, &token, SUSPENDED_TOKENS, &token)?;
+            txn_end_sessions_of(txn, id, None).context("Failed to end the sessions")?;
+            txn_deny_approved_devices(txn, id).context("Failed to deny the device requests")?;
+            for token in
+                txn_mmap_get(txn, TOKENS_BY_ACCOUNT, id).context("Failed to read the tokens")?
+            {
+                move_row_to(txn, API_TOKENS, &token, SUSPENDED_TOKENS, &token)
+                    .context("Failed to suspend the token")?;
             }
         }
         AccountAction::Unsuspend => {
-            for token in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, id)? {
-                move_row_to(txn, SUSPENDED_TOKENS, &token, API_TOKENS, &token)?;
+            for token in
+                txn_mmap_get(txn, TOKENS_BY_ACCOUNT, id).context("Failed to read the tokens")?
+            {
+                move_row_to(txn, SUSPENDED_TOKENS, &token, API_TOKENS, &token)
+                    .context("Failed to restore the token")?;
             }
-            txn_mark_boards_used(txn, id, Utc::now().timestamp())?;
+            txn_mark_boards_used(txn, id, Utc::now().timestamp())
+                .context("Failed to mark the boards used")?;
         }
     }
     Ok(())
@@ -341,26 +406,36 @@ impl Db {
     /// Stores `mode` as the instance's mode, refusing single mode while more than one account
     /// exists.
     pub fn apply_mode(&self, mode: InstanceMode) -> DbResult<ModeSwitch> {
-        let txn = self.db.begin_write()?;
-        let mut settings = txn_instance_settings(&txn)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let mut settings =
+            txn_instance_settings(&txn).context("Failed to read the instance settings")?;
         let from = settings.mode;
         if from == mode {
             return Ok(ModeSwitch::Kept);
         }
-        let accounts = txn.open_table(USERS)?.len()?;
+        let accounts = txn
+            .open_table(USERS)
+            .context("Failed to open the users table")?
+            .len()
+            .context("Failed to count the users")?;
         if mode == InstanceMode::Single && accounts > 1 {
             return Ok(ModeSwitch::Refused { accounts });
         }
         settings.mode = mode;
-        write_one(&txn, SETTINGS, INSTANCE_SETTINGS_KEY, &settings)?;
-        txn.commit()?;
+        write_one(&txn, SETTINGS, INSTANCE_SETTINGS_KEY, &settings)
+            .context("Failed to store the instance settings")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(ModeSwitch::Switched { from })
     }
 
     /// Returns the stored instance settings, or those of a single-mode instance nobody has edited
     /// when none are stored.
     pub fn instance_settings(&self) -> DbResult<InstanceSettings> {
-        let stored: Option<InstanceSettings> = read_one(&self.db, SETTINGS, INSTANCE_SETTINGS_KEY)?;
+        let stored: Option<InstanceSettings> = read_one(&self.db, SETTINGS, INSTANCE_SETTINGS_KEY)
+            .context("Failed to read the instance settings")?;
         Ok(stored.unwrap_or_default())
     }
 
@@ -369,77 +444,126 @@ impl Db {
         &self,
         edit: impl FnOnce(&mut InstanceSettings),
     ) -> DbResult<InstanceSettings> {
-        let txn = self.db.begin_write()?;
-        let mut settings = txn_instance_settings(&txn)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let mut settings =
+            txn_instance_settings(&txn).context("Failed to read the instance settings")?;
         edit(&mut settings);
-        write_one(&txn, SETTINGS, INSTANCE_SETTINGS_KEY, &settings)?;
-        txn.commit()?;
+        write_one(&txn, SETTINGS, INSTANCE_SETTINGS_KEY, &settings)
+            .context("Failed to store the instance settings")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(settings)
     }
 
     /// Returns how a person without an invite link gets an account.
     pub fn registration(&self) -> DbResult<RegistrationMode> {
-        Ok(self.instance_settings()?.registration)
+        Ok(self
+            .instance_settings()
+            .context("Failed to read the instance settings")?
+            .registration)
     }
 
     /// Returns whether as many accounts as the admin's `pending_cap` already wait for approval.
     pub fn pending_queue_full(&self) -> DbResult<bool> {
-        let cap = u64::from(self.instance_settings()?.pending_cap);
-        let txn = self.db.begin_read()?;
-        let waiting = rows_in::<UserRow, _>(&txn.open_table(USERS)?)?
-            .iter()
-            .filter(|user| user.status == AccountStatus::Pending)
-            .count() as u64;
+        let cap = u64::from(
+            self.instance_settings()
+                .context("Failed to read the instance settings")?
+                .pending_cap,
+        );
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let waiting = rows_in::<UserRow, _>(
+            &txn.open_table(USERS)
+                .context("Failed to open the users table")?,
+        )
+        .context("Failed to read the users")?
+        .iter()
+        .filter(|user| user.status == AccountStatus::Pending)
+        .count() as u64;
         Ok(waiting >= cap)
     }
 
     /// Returns the account whose handle is `handle`, in any case.
     pub fn account_by_handle(&self, handle: &str) -> DbResult<Option<UserRow>> {
-        let txn = self.db.begin_read()?;
-        let Some(id) = handle_owner_in(&txn.open_table(USERNAMES)?, handle)? else {
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let Some(id) = handle_owner_in(
+            &txn.open_table(USERNAMES)
+                .context("Failed to open the usernames table")?,
+            handle,
+        )
+        .context("Failed to look up the handle")?
+        else {
             return Ok(None);
         };
-        let tbl = txn.open_table(USERS)?;
-        Ok(tbl
-            .get(id.as_str())?
+        let tbl = txn
+            .open_table(USERS)
+            .context("Failed to open the users table")?;
+        tbl.get(id.as_str())
+            .context("Failed to read the user")?
             .map(|guard| serde_json::from_slice(guard.value()))
-            .transpose()?)
+            .transpose()
+            .context("Failed to parse the user")
     }
 
     /// Returns the live invite whose token hashes to `hash`, absent once it is used, revoked or
     /// past its expiry at `now`.
     pub fn invite(&self, hash: &str, now: i64) -> DbResult<Option<InviteRow>> {
-        let invite: Option<InviteRow> = read_one(&self.db, INVITES, hash)?;
+        let invite: Option<InviteRow> =
+            read_one(&self.db, INVITES, hash).context("Failed to read the invite")?;
         Ok(invite.filter(|invite| !invite.is_expired(now)))
     }
 
     /// Stores an invite under the hash of its token, first deleting invites past their expiry at
     /// `now`.
     pub fn create_invite(&self, hash: &str, invite: &InviteRow, now: i64) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        remove_rows(&txn, INVITES, |row: &InviteRow| row.is_expired(now))?;
-        write_one(&txn, INVITES, hash, invite)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        remove_rows(&txn, INVITES, |row: &InviteRow| row.is_expired(now))
+            .context("Failed to remove the expired invites")?;
+        write_one(&txn, INVITES, hash, invite).context("Failed to store the invite")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 
     /// Returns the unused invites, oldest first.
     pub fn list_invites(&self) -> DbResult<Vec<InviteRow>> {
-        let txn = self.db.begin_read()?;
-        let mut invites: Vec<InviteRow> = rows_in(&txn.open_table(INVITES)?)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let mut invites: Vec<InviteRow> = rows_in(
+            &txn.open_table(INVITES)
+                .context("Failed to open the invites table")?,
+        )
+        .context("Failed to read the invites")?;
         invites.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(invites)
     }
 
     /// Revokes the unused invite `id`. Returns `false` when no unused invite has that id.
     pub fn delete_invite(&self, id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let held = {
-            let tbl = txn.open_table(INVITES)?;
+            let tbl = txn
+                .open_table(INVITES)
+                .context("Failed to open the invites table")?;
             let mut held = None;
-            for item in tbl.iter()? {
-                let (hash, raw) = item?;
-                let invite: InviteRow = serde_json::from_slice(raw.value())?;
+            for item in tbl.iter().context("Failed to iterate the invites table")? {
+                let (hash, raw) = item.context("Failed to read the invite")?;
+                let invite: InviteRow =
+                    serde_json::from_slice(raw.value()).context("Failed to parse the invite")?;
                 if invite.id == id {
                     held = Some(hash.value().to_owned());
                     break;
@@ -450,38 +574,55 @@ impl Db {
         let Some(hash) = held else {
             return Ok(false);
         };
-        txn.open_table(INVITES)?.remove(hash.as_str())?;
-        txn.commit()?;
+        txn.open_table(INVITES)
+            .context("Failed to open the invites table")?
+            .remove(hash.as_str())
+            .context("Failed to remove the invite")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 
     /// Stores a member account registered through an invite, with its starter board, using the
     /// invite up in the same transaction, so an invite registers one account.
     pub fn register_account(&self, new: &NewAccount<'_>, now: i64) -> DbResult<RegisterOutcome> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let status = match new.invite_hash {
             Some(hash) => {
-                let invite: Option<InviteRow> = txn_read_one(&txn, INVITES, hash)?;
+                let invite: Option<InviteRow> =
+                    txn_read_one(&txn, INVITES, hash).context("Failed to read the invite")?;
                 if invite.is_none_or(|invite| invite.is_expired(now)) {
                     return Ok(RegisterOutcome::InviteGone);
                 }
                 AccountStatus::Active
             }
             None => {
-                let settings = txn_instance_settings(&txn)?;
+                let settings =
+                    txn_instance_settings(&txn).context("Failed to read the instance settings")?;
                 if settings.registration != RegistrationMode::Request {
                     return Ok(RegisterOutcome::RegistrationClosed);
                 }
-                if txn_pending_count(&txn)? >= u64::from(settings.pending_cap) {
+                if txn_pending_count(&txn).context("Failed to count the pending accounts")?
+                    >= u64::from(settings.pending_cap)
+                {
                     return Ok(RegisterOutcome::PendingFull);
                 }
                 AccountStatus::Pending
             }
         };
-        if handle_owner_in(&txn.open_table(USERNAMES)?, &new.user.username)?.is_some() {
+        if handle_owner_in(
+            &txn.open_table(USERNAMES)
+                .context("Failed to open the usernames table")?,
+            &new.user.username,
+        )
+        .context("Failed to look up the handle")?
+        .is_some()
+        {
             return Ok(RegisterOutcome::HandleTaken);
         }
-        if txn_credential_registered(&txn, new.passkey)? {
+        if txn_credential_registered(&txn, new.passkey).context("Failed to look up the passkey")? {
             return Ok(RegisterOutcome::DuplicatePasskey);
         }
         txn_insert_user(
@@ -490,23 +631,38 @@ impl Db {
                 status,
                 ..new.user.clone()
             },
-        )?;
-        txn_store_passkey(&txn, new.passkey)?;
-        write_one(&txn, RECOVERY_CODES, &new.user.id, new.recovery)?;
+        )
+        .context("Failed to store the user")?;
+        txn_store_passkey(&txn, new.passkey).context("Failed to store the passkey")?;
+        write_one(&txn, RECOVERY_CODES, &new.user.id, new.recovery)
+            .context("Failed to store the recovery code")?;
         if let Some(hash) = new.invite_hash {
-            txn.open_table(INVITES)?.remove(hash)?;
+            txn.open_table(INVITES)
+                .context("Failed to open the invites table")?
+                .remove(hash)
+                .context("Failed to remove the invite")?;
         }
         if status == AccountStatus::Active {
-            txn_build_starter_board(&txn, &new.user.account_id())?;
+            txn_build_starter_board(&txn, &new.user.account_id())
+                .context("Failed to build the starter board")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(RegisterOutcome::Registered(status))
     }
 
     /// Returns whether an account has the handle `handle`, in any case.
     pub fn handle_taken(&self, handle: &str) -> DbResult<bool> {
-        let txn = self.db.begin_read()?;
-        Ok(handle_owner_in(&txn.open_table(USERNAMES)?, handle)?.is_some())
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        Ok(handle_owner_in(
+            &txn.open_table(USERNAMES)
+                .context("Failed to open the usernames table")?,
+            handle,
+        )
+        .context("Failed to look up the handle")?
+        .is_some())
     }
 
     /// Returns `account`'s recovery code row, absent until it gets one.
@@ -516,10 +672,15 @@ impl Db {
 
     /// Replaces `account`'s recovery code.
     pub fn set_recovery_code(&self, account: &AccountId, row: &RecoveryCodeRow) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        txn_refuse_stranded(&txn, account)?;
-        write_one(&txn, RECOVERY_CODES, account.as_str(), row)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        txn_refuse_stranded(&txn, account)
+            .context("Failed to check that the account is not stranded")?;
+        write_one(&txn, RECOVERY_CODES, account.as_str(), row)
+            .context("Failed to store the recovery code")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 
@@ -534,26 +695,37 @@ impl Db {
         passkey: &PasskeyRow,
         recovery: &RecoveryCodeRow,
     ) -> DbResult<RecoverOutcome> {
-        let txn = self.db.begin_write()?;
-        let stored: Option<RecoveryCodeRow> = txn_read_one(&txn, RECOVERY_CODES, account.as_str())?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let stored: Option<RecoveryCodeRow> = txn_read_one(&txn, RECOVERY_CODES, account.as_str())
+            .context("Failed to read the recovery code")?;
         if stored.is_none_or(|stored| stored.hash != expected_hash) {
             return Ok(RecoverOutcome::StaleCode);
         }
-        let user: Option<UserRow> = txn_read_one(&txn, USERS, account.as_str())?;
+        let user: Option<UserRow> =
+            txn_read_one(&txn, USERS, account.as_str()).context("Failed to read the user")?;
         if user.is_some_and(|user| user.status == AccountStatus::Suspended) {
             return Ok(RecoverOutcome::Suspended);
         }
-        if txn_credential_registered(&txn, passkey)? {
+        if txn_credential_registered(&txn, passkey).context("Failed to look up the passkey")? {
             return Ok(RecoverOutcome::DuplicatePasskey);
         }
-        let tokens = txn_remove_tokens_of(&txn, account.as_str())?;
-        let passkeys = txn_mmap_get(&txn, PASSKEYS_BY_USER, account.as_str())?.len() as u64;
-        txn_remove_passkeys_of(&txn, account.as_str())?;
-        txn_insert_passkey(&txn, passkey)?;
-        txn_deny_approved_devices(&txn, account.as_str())?;
-        write_one(&txn, RECOVERY_CODES, account.as_str(), recovery)?;
-        let sessions = txn_end_sessions_of(&txn, account.as_str(), None)?;
-        txn.commit()?;
+        let tokens =
+            txn_remove_tokens_of(&txn, account.as_str()).context("Failed to remove the tokens")?;
+        let passkeys = txn_mmap_get(&txn, PASSKEYS_BY_USER, account.as_str())
+            .context("Failed to read the passkeys")?
+            .len() as u64;
+        txn_remove_passkeys_of(&txn, account.as_str()).context("Failed to remove the passkeys")?;
+        txn_insert_passkey(&txn, passkey).context("Failed to store the passkey")?;
+        txn_deny_approved_devices(&txn, account.as_str())
+            .context("Failed to deny the device requests")?;
+        write_one(&txn, RECOVERY_CODES, account.as_str(), recovery)
+            .context("Failed to store the recovery code")?;
+        let sessions = txn_end_sessions_of(&txn, account.as_str(), None)
+            .context("Failed to end the sessions")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(RecoverOutcome::Recovered(Revoked {
             tokens,
             passkeys,
@@ -566,16 +738,26 @@ impl Db {
     /// passkeys, recovery code, invites, settings, timer, last-seen time and handle. The admin's account is
     /// refused while other accounts exist.
     pub fn delete_account(&self, account: &AccountId) -> DbResult<AccountDeleteOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(user) = txn_read_one::<UserRow>(&txn, USERS, account.as_str())? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(user) = txn_read_one::<UserRow>(&txn, USERS, account.as_str())
+            .context("Failed to read the user")?
+        else {
             return Ok(AccountDeleteOutcome::NotFound);
         };
-        let accounts = txn.open_table(USERS)?.len()?;
+        let accounts = txn
+            .open_table(USERS)
+            .context("Failed to open the users table")?
+            .len()
+            .context("Failed to count the users")?;
         if user.role == AccountRole::Admin && accounts > 1 {
             return Ok(AccountDeleteOutcome::AdminHasAccounts);
         }
-        let attachment_ids = txn_delete_account(&txn, &user)?;
-        txn.commit()?;
+        let attachment_ids =
+            txn_delete_account(&txn, &user).context("Failed to delete the account")?;
+        txn.commit().context("Failed to commit the transaction")?;
         self.files.remove(&attachment_ids);
         self.forget_activity(account);
         Ok(AccountDeleteOutcome::Deleted {
@@ -586,18 +768,34 @@ impl Db {
     /// Returns every account with when it was last seen and how many boards it owns, oldest
     /// first.
     pub fn account_summaries(&self) -> DbResult<Vec<AccountSummary>> {
-        let seen = self.last_seen()?;
-        let stored = self.stored_bytes_by_account()?;
-        let txn = self.db.begin_read()?;
-        let mut users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
+        let seen = self
+            .last_seen()
+            .context("Failed to read the last-seen times")?;
+        let stored = self
+            .stored_bytes_by_account()
+            .context("Failed to read the stored sizes")?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let mut users: Vec<UserRow> = rows_in(
+            &txn.open_table(USERS)
+                .context("Failed to open the users table")?,
+        )
+        .context("Failed to read the users")?;
         users.sort_by(|a, b| (a.created_at, &a.username).cmp(&(b.created_at, &b.username)));
-        let boards = txn.open_multimap_table(BOARDS_BY_OWNER)?;
+        let boards = txn
+            .open_multimap_table(BOARDS_BY_OWNER)
+            .context("Failed to open the boards by owner table")?;
         users
             .into_iter()
             .map(|user| {
                 Ok(AccountSummary {
                     last_seen_at: seen.get(&user.id).copied(),
-                    board_count: boards.get(user.id.as_str())?.len(),
+                    board_count: boards
+                        .get(user.id.as_str())
+                        .context("Failed to read the boards by owner")?
+                        .len(),
                     stored_bytes: stored.get(&user.id).copied().unwrap_or_default(),
                     user,
                 })
@@ -612,8 +810,13 @@ impl Db {
         id: &str,
         action: AccountAction,
     ) -> DbResult<AdminActionOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(user) = txn_read_one::<UserRow>(&txn, USERS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(user) =
+            txn_read_one::<UserRow>(&txn, USERS, id).context("Failed to read the user")?
+        else {
             return Ok(AdminActionOutcome::NotFound);
         };
         if user.role == AccountRole::Admin {
@@ -623,23 +826,29 @@ impl Db {
         if user.status != from {
             return Ok(AdminActionOutcome::WrongStatus(user.status));
         }
-        txn_apply_action(&txn, &user, action)?;
-        txn.commit()?;
+        txn_apply_action(&txn, &user, action).context("Failed to apply the account action")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(AdminActionOutcome::Done(UserRow { status: to, ..user }))
     }
 
     /// Deletes the member account `id` and every row it owns in one transaction, whatever its
     /// status. The admin's account is refused.
     pub fn delete_member(&self, id: &str) -> DbResult<AdminActionOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(user) = txn_read_one::<UserRow>(&txn, USERS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(user) =
+            txn_read_one::<UserRow>(&txn, USERS, id).context("Failed to read the user")?
+        else {
             return Ok(AdminActionOutcome::NotFound);
         };
         if user.role == AccountRole::Admin {
             return Ok(AdminActionOutcome::RefusedAdmin);
         }
-        let attachment_ids = txn_delete_account(&txn, &user)?;
-        txn.commit()?;
+        let attachment_ids =
+            txn_delete_account(&txn, &user).context("Failed to delete the account")?;
+        txn.commit().context("Failed to commit the transaction")?;
         self.files.remove(&attachment_ids);
         self.forget_activity(&user.account_id());
         Ok(AdminActionOutcome::Done(user))
@@ -654,25 +863,41 @@ impl Db {
             |user: &UserRow| user.status == AccountStatus::Pending && user.created_at <= cutoff;
         loop {
             let any = {
-                let txn = self.db.begin_read()?;
-                rows_in::<UserRow, _>(&txn.open_table(USERS)?)?
-                    .iter()
-                    .any(stale)
+                let txn = self
+                    .db
+                    .begin_read()
+                    .context("Failed to begin a read transaction")?;
+                rows_in::<UserRow, _>(
+                    &txn.open_table(USERS)
+                        .context("Failed to open the users table")?,
+                )
+                .context("Failed to read the users")?
+                .iter()
+                .any(stale)
             };
             if !any {
                 return Ok(());
             }
-            let txn = self.db.begin_write()?;
-            let batch: Vec<UserRow> = rows_in::<UserRow, _>(&txn.open_table(USERS)?)?
-                .into_iter()
-                .filter(stale)
-                .take(Self::EXPIRY_BATCH_ACCOUNTS)
-                .collect();
+            let txn = self
+                .db
+                .begin_write()
+                .context("Failed to begin a write transaction")?;
+            let batch: Vec<UserRow> = rows_in::<UserRow, _>(
+                &txn.open_table(USERS)
+                    .context("Failed to open the users table")?,
+            )
+            .context("Failed to read the users")?
+            .into_iter()
+            .filter(stale)
+            .take(Self::EXPIRY_BATCH_ACCOUNTS)
+            .collect();
             let mut attachment_ids = Vec::new();
             for user in &batch {
-                attachment_ids.extend(txn_delete_account(&txn, user)?);
+                attachment_ids.extend(
+                    txn_delete_account(&txn, user).context("Failed to delete the account")?,
+                );
             }
-            txn.commit()?;
+            txn.commit().context("Failed to commit the transaction")?;
             self.files.remove(&attachment_ids);
             for user in &batch {
                 self.forget_activity(&user.account_id());
@@ -683,7 +908,10 @@ impl Db {
 
     /// Returns whether `raw` is a token a suspension took from its account.
     pub fn is_suspended_token(&self, raw: &str) -> DbResult<bool> {
-        Ok(self.find_token_in(SUSPENDED_TOKENS, raw)?.is_some())
+        Ok(self
+            .find_token_in(SUSPENDED_TOKENS, raw)
+            .context("Failed to look up the token")?
+            .is_some())
     }
 }
 

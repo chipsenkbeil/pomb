@@ -327,8 +327,17 @@ impl LinkReads {
     /// Returns what links read of task `id`, when the account owns its board.
     pub fn head(&mut self, id: &str) -> DbResult<Option<&TaskHead>> {
         if !self.heads.contains_key(id) {
-            let head = match read_in::<TaskHead>(&self.txn, TASKS, id)? {
-                Some(head) if self.column_board(&head.column_id)?.is_some() => Some(head),
+            let head = match read_in::<TaskHead>(&self.txn, TASKS, id)
+                .context("Failed to read the task")?
+            {
+                Some(head)
+                    if self
+                        .column_board(&head.column_id)
+                        .context("Failed to find the board of the column")?
+                        .is_some() =>
+                {
+                    Some(head)
+                }
                 _ => None,
             };
             self.heads.insert(id.to_string(), head);
@@ -339,13 +348,23 @@ impl LinkReads {
     /// Returns every task on board `board_id` read as `T` from this snapshot, in no set order.
     /// Returns none when the account holds no role on the board or the token does not reach it.
     pub fn board_tasks<T: DeserializeOwned>(&self, board_id: &str) -> DbResult<Vec<T>> {
-        if !self.access.allows(board_id) || role_in(&self.txn, &self.account, board_id)?.is_none() {
+        if !self.access.allows(board_id)
+            || role_in(&self.txn, &self.account, board_id)
+                .context("Failed to check the board role")?
+                .is_none()
+        {
             return Ok(Vec::new());
         }
         let mut tasks = Vec::new();
-        for column_id in index_in(&self.txn, COLUMNS_BY_BOARD, board_id)? {
-            for task_id in index_in(&self.txn, TASKS_BY_COLUMN, &column_id)? {
-                if let Some(task) = read_in::<T>(&self.txn, TASKS, &task_id)? {
+        for column_id in index_in(&self.txn, COLUMNS_BY_BOARD, board_id)
+            .context("Failed to list the board columns")?
+        {
+            for task_id in index_in(&self.txn, TASKS_BY_COLUMN, &column_id)
+                .context("Failed to list the column tasks")?
+            {
+                if let Some(task) =
+                    read_in::<T>(&self.txn, TASKS, &task_id).context("Failed to read the task")?
+                {
                     tasks.push(task);
                 }
             }
@@ -359,10 +378,14 @@ impl LinkReads {
         if let Some(board) = self.boards.get(id) {
             return Ok(board.clone());
         }
-        let board = match read_in::<ColumnRow>(&self.txn, COLUMNS, id)? {
+        let board = match read_in::<ColumnRow>(&self.txn, COLUMNS, id)
+            .context("Failed to read the column")?
+        {
             Some(column)
                 if self.access.allows(&column.board_id)
-                    && role_in(&self.txn, &self.account, &column.board_id)?.is_some() =>
+                    && role_in(&self.txn, &self.account, &column.board_id)
+                        .context("Failed to check the board role")?
+                        .is_some() =>
             {
                 if self.record_use {
                     self.db
@@ -378,7 +401,11 @@ impl LinkReads {
 
     /// Returns the board task `id` sits on, when the account owns it.
     pub fn task_board(&mut self, id: &str) -> DbResult<Option<String>> {
-        let Some(column) = self.head(id)?.map(|head| head.column_id.clone()) else {
+        let Some(column) = self
+            .head(id)
+            .context("Failed to read the task")?
+            .map(|head| head.column_id.clone())
+        else {
             return Ok(None);
         };
         self.column_board(&column)
@@ -389,8 +416,14 @@ impl LinkReads {
         if let Some(name) = self.board_names.get(id) {
             return Ok(name.clone());
         }
-        let name = if self.access.allows(id) && role_in(&self.txn, &self.account, id)?.is_some() {
-            read_in::<BoardRow>(&self.txn, BOARDS, id)?.map(|board| board.name)
+        let name = if self.access.allows(id)
+            && role_in(&self.txn, &self.account, id)
+                .context("Failed to check the board role")?
+                .is_some()
+        {
+            read_in::<BoardRow>(&self.txn, BOARDS, id)
+                .context("Failed to read the board")?
+                .map(|board| board.name)
         } else {
             None
         };
@@ -409,11 +442,20 @@ impl LinkReads {
     /// Returns task `id`'s links as seen from it, as [`Db::list_task_links`] lists them, without
     /// a link to a task outside the token's set. A task the account does not own has none.
     pub fn task_links(&mut self, id: &str) -> DbResult<Vec<TaskLink>> {
-        let Some(mut links) = self.head(id)?.map(|head| head.links.clone()) else {
+        let Some(mut links) = self
+            .head(id)
+            .context("Failed to read the task")?
+            .map(|head| head.links.clone())
+        else {
             return Ok(Vec::new());
         };
-        for holder_id in index_in(&self.txn, LINKS_BY_TARGET, id)? {
-            let Some(holder) = self.head(&holder_id)? else {
+        for holder_id in
+            index_in(&self.txn, LINKS_BY_TARGET, id).context("Failed to list the task links")?
+        {
+            let Some(holder) = self
+                .head(&holder_id)
+                .context("Failed to read the linked task")?
+            else {
                 continue;
             };
             for link in holder.links.iter().filter(|link| link.target_id == id) {
@@ -430,7 +472,9 @@ impl LinkReads {
                 .then_with(|| a.id.cmp(&b.id))
         });
         for link in &mut links {
-            link.board_id = self.task_board(&link.target_id)?;
+            link.board_id = self
+                .task_board(&link.target_id)
+                .context("Failed to find the board of the task")?;
         }
         links.retain(|link| link.board_id.is_some());
         Ok(links)
@@ -443,20 +487,33 @@ impl LinkReads {
             return Ok(true);
         };
         if matches!(self.access, BoardAccess::Only(_)) {
-            return Ok(self.head(target)?.is_some());
+            return Ok(self
+                .head(target)
+                .context("Failed to read the task")?
+                .is_some());
         }
-        let exists = read_in::<TaskHead>(&self.txn, TASKS, target)?.is_some();
-        Ok(!exists || self.head(target)?.is_some())
+        let exists = read_in::<TaskHead>(&self.txn, TASKS, target)
+            .context("Failed to read the task")?
+            .is_some();
+        Ok(!exists
+            || self
+                .head(target)
+                .context("Failed to read the task")?
+                .is_some())
     }
 
     /// Returns whether column `id` sits on a board of the account that lies outside the token's
     /// set. A column that no longer exists counts as outside it.
     fn column_outside_set(&mut self, id: &str) -> DbResult<bool> {
-        let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, id)? else {
+        let Some(column) =
+            read_in::<ColumnRow>(&self.txn, COLUMNS, id).context("Failed to read the column")?
+        else {
             return Ok(true);
         };
         Ok(!self.access.allows(&column.board_id)
-            && role_in(&self.txn, &self.account, &column.board_id)?.is_some())
+            && role_in(&self.txn, &self.account, &column.board_id)
+                .context("Failed to check the board role")?
+                .is_some())
     }
 
     /// Returns how many children of task `id` sit on boards of the account that lie outside the
@@ -496,13 +553,21 @@ impl LinkReads {
     pub fn children(&mut self, links: &[TaskLink]) -> DbResult<Vec<ChildRef>> {
         let mut children = Vec::new();
         for link in links.iter().filter(|link| link.kind == LinkKind::Child) {
-            let Some(head) = self.head(&link.target_id)?.cloned() else {
+            let Some(head) = self
+                .head(&link.target_id)
+                .context("Failed to read the linked task")?
+                .cloned()
+            else {
                 continue;
             };
-            let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)? else {
+            let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)
+                .context("Failed to read the column")?
+            else {
                 continue;
             };
-            let board_name = self.named_board(link.board_id.as_deref())?;
+            let board_name = self
+                .named_board(link.board_id.as_deref())
+                .context("Failed to read the board name")?;
             children.push(ChildRef {
                 id: head.id,
                 name: head.name,
@@ -526,10 +591,16 @@ impl LinkReads {
                 LinkKind::BlockedBy | LinkKind::Blocks | LinkKind::Related
             )
         }) {
-            let Some(head) = self.head(&link.target_id)?.cloned() else {
+            let Some(head) = self
+                .head(&link.target_id)
+                .context("Failed to read the linked task")?
+                .cloned()
+            else {
                 continue;
             };
-            let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)? else {
+            let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)
+                .context("Failed to read the column")?
+            else {
                 continue;
             };
             relations.push(RelationRef {
@@ -553,10 +624,16 @@ impl LinkReads {
         let Some(link) = links.iter().find(|link| link.kind == LinkKind::Parent) else {
             return Ok(None);
         };
-        let Some(head) = self.head(&link.target_id)?.cloned() else {
+        let Some(head) = self
+            .head(&link.target_id)
+            .context("Failed to read the linked task")?
+            .cloned()
+        else {
             return Ok(None);
         };
-        let board_name = self.named_board(link.board_id.as_deref())?;
+        let board_name = self
+            .named_board(link.board_id.as_deref())
+            .context("Failed to read the board name")?;
         let mut path = vec![UmbrellaPart {
             id: head.id.clone(),
             name: head.name.clone(),
@@ -569,11 +646,15 @@ impl LinkReads {
             if !seen.insert(id.clone()) {
                 break;
             }
-            let Some(ancestor) = self.head(&id)?.cloned() else {
+            let Some(ancestor) = self.head(&id).context("Failed to read the task")?.cloned() else {
                 break;
             };
-            let board_id = self.task_board(&id)?;
-            let board_name = self.named_board(board_id.as_deref())?;
+            let board_id = self
+                .task_board(&id)
+                .context("Failed to find the board of the task")?;
+            let board_name = self
+                .named_board(board_id.as_deref())
+                .context("Failed to read the board name")?;
             path.push(UmbrellaPart {
                 board_id,
                 board_name,
@@ -599,7 +680,11 @@ impl LinkReads {
         }
         let mut visible = Vec::new();
         for link in links {
-            if self.head(&link.target_id)?.is_some() {
+            if self
+                .head(&link.target_id)
+                .context("Failed to read the linked task")?
+                .is_some()
+            {
                 visible.push(link.clone());
             }
         }
@@ -691,12 +776,21 @@ impl AccountDb {
 
     /// Returns the most bytes the admin lets one attachment file hold.
     pub fn max_attachment_bytes(&self) -> DbResult<u64> {
-        Ok(self.db.instance_settings()?.disk.max_attachment_bytes())
+        Ok(self
+            .db
+            .instance_settings()
+            .context("Failed to read the instance settings")?
+            .disk
+            .max_attachment_bytes())
     }
 
     /// Returns whether the admin turned the first-visit tips off for every account.
     pub fn tips_disabled(&self) -> DbResult<bool> {
-        Ok(self.db.instance_settings()?.disable_tips)
+        Ok(self
+            .db
+            .instance_settings()
+            .context("Failed to read the instance settings")?
+            .disable_tips)
     }
 
     /// Returns the id of the account the handle is bound to.
@@ -732,19 +826,25 @@ impl AccountDb {
     /// token's set with [`BoardDenied`] and one where the account's role falls short of the
     /// route's with [`RoleDenied`].
     fn reaches(&self, txn: &ReadTransaction, board_id: &str) -> DbResult<bool> {
-        let Some(role) = self.role_on(txn, board_id)? else {
+        let Some(role) = self
+            .role_on(txn, board_id)
+            .context("Failed to check the board role")?
+        else {
             return Ok(false);
         };
-        self.check_role(board_id, role)?;
+        self.check_role(board_id, role)
+            .context("Failed to check the board role")?;
         Ok(true)
     }
 
     /// Returns the role the account holds on board `board_id` whatever the route needs, refusing
     /// a board outside the token's set with [`BoardDenied`].
     fn role_on(&self, txn: &ReadTransaction, board_id: &str) -> DbResult<Option<BoardRole>> {
-        let role = role_in(txn, &self.account, board_id)?;
+        let role =
+            role_in(txn, &self.account, board_id).context("Failed to check the board role")?;
         if role.is_some() {
-            self.check_granted(board_id)?;
+            self.check_granted(board_id)
+                .context("Failed to check the board grant")?;
         }
         Ok(role)
     }
@@ -762,10 +862,13 @@ impl AccountDb {
 
     /// Returns whether task `id` sits on a board in the token's set.
     fn task_granted_in(&self, txn: &ReadTransaction, id: &str) -> DbResult<bool> {
-        let Some(head) = read_in::<TaskHead>(txn, TASKS, id)? else {
+        let Some(head) = read_in::<TaskHead>(txn, TASKS, id).context("Failed to read the task")?
+        else {
             return Ok(false);
         };
-        let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)? else {
+        let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)
+            .context("Failed to read the column")?
+        else {
             return Ok(false);
         };
         Ok(self.boards.allows(&column.board_id))
@@ -774,7 +877,7 @@ impl AccountDb {
     /// Refuses with [`BoardDenied`] when task `id` of the account sits outside the token's set.
     fn check_task_granted(&self, id: &str) -> DbResult<()> {
         if self.restricted() {
-            self.owned_head(id)?;
+            self.owned_head(id).context("Failed to read the task")?;
         }
         Ok(())
     }
@@ -783,14 +886,22 @@ impl AccountDb {
     /// of the route's, as a write that rewrites the task would otherwise reach a board the
     /// account may only read. A task that is gone or sits on no board is left to the write.
     fn check_linked_role(&self, id: &str) -> DbResult<()> {
-        let txn = self.db.read()?;
-        let Some(head) = read_in::<TaskHead>(&txn, TASKS, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(head) = read_in::<TaskHead>(&txn, TASKS, id).context("Failed to read the task")?
+        else {
             return Ok(());
         };
-        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)? else {
+        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)
+            .context("Failed to read the column")?
+        else {
             return Ok(());
         };
-        match role_in(&txn, &self.account, &column.board_id)? {
+        match role_in(&txn, &self.account, &column.board_id)
+            .context("Failed to check the board role")?
+        {
             Some(role) => self.check_role(&column.board_id, role),
             None => Err(Box::new(RoleDenied {
                 board_id: column.board_id,
@@ -804,7 +915,8 @@ impl AccountDb {
     /// task would rewrite them.
     pub fn check_tasks_granted(&self, ids: &[String]) -> DbResult<()> {
         ids.iter().try_for_each(|id| {
-            self.check_task_granted(id)?;
+            self.check_task_granted(id)
+                .context("Failed to check the task grant")?;
             self.check_linked_role(id)
         })
     }
@@ -813,8 +925,14 @@ impl AccountDb {
     /// which deleting task `id` would rewrite.
     fn check_links_granted(&self, id: &str) -> DbResult<()> {
         if self.restricted() {
-            for link in self.db.list_task_links(id)?.unwrap_or_default() {
-                self.check_task_granted(&link.target_id)?;
+            for link in self
+                .db
+                .list_task_links(id)
+                .context("Failed to list the task links")?
+                .unwrap_or_default()
+            {
+                self.check_task_granted(&link.target_id)
+                    .context("Failed to check the task grant")?;
             }
         }
         Ok(())
@@ -826,8 +944,14 @@ impl AccountDb {
         board_id: &str,
         read: impl FnOnce() -> DbResult<T>,
     ) -> DbResult<T> {
-        let txn = self.db.read()?;
-        if self.reaches(&txn, board_id)? {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        if self
+            .reaches(&txn, board_id)
+            .context("Failed to check the board role")?
+        {
             read()
         } else {
             Ok(T::default())
@@ -844,11 +968,17 @@ impl AccountDb {
     where
         T: DeserializeOwned,
     {
-        let txn = self.db.read()?;
-        let Some(row) = read_in::<T>(&txn, table, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(row) = read_in::<T>(&txn, table, id).context("Failed to read the row")? else {
             return Ok(None);
         };
-        if !self.reaches(&txn, board_of(&row))? {
+        if !self
+            .reaches(&txn, board_of(&row))
+            .context("Failed to check the board role")?
+        {
             return Ok(None);
         }
         self.mark_used(board_of(&row));
@@ -863,7 +993,15 @@ impl AccountDb {
     /// Returns the warning each of the account's boards shows before it is pruned, keyed by board
     /// id. Boards outside the warning window, the admin's boards and single mode have none.
     pub fn prune_notices(&self) -> DbResult<HashMap<String, PruneNotice>> {
-        let mut boards = index_in(&self.db.read()?, BOARDS_BY_OWNER, self.account.as_str())?;
+        let mut boards = index_in(
+            &self
+                .db
+                .read()
+                .context("Failed to begin a read transaction")?,
+            BOARDS_BY_OWNER,
+            self.account.as_str(),
+        )
+        .context("Failed to list the boards the account owns")?;
         boards.retain(|id| self.boards.allows(id));
         self.db
             .prune_notices(&self.account, &boards, Utc::now().timestamp())
@@ -872,8 +1010,14 @@ impl AccountDb {
     /// Returns board `id` when the account owns it, with the warning it showed before this visit,
     /// which counts as a use.
     pub fn visit_board(&self, id: &str) -> DbResult<Option<(OwnedBoard, Option<PruneNotice>)>> {
-        let notice = self.prune_notices()?.remove(id);
-        Ok(self.board(id)?.map(|board| (board, notice)))
+        let notice = self
+            .prune_notices()
+            .context("Failed to read the prune notices")?
+            .remove(id);
+        Ok(self
+            .board(id)
+            .context("Failed to read the board")?
+            .map(|board| (board, notice)))
     }
 
     /// Returns the account's own user row.
@@ -883,7 +1027,11 @@ impl AccountDb {
 
     /// Returns the users the account can assign to its tasks: itself.
     pub fn list_users(&self) -> DbResult<Vec<UserRow>> {
-        Ok(self.user()?.into_iter().collect())
+        Ok(self
+            .user()
+            .context("Failed to read the account's user")?
+            .into_iter()
+            .collect())
     }
 
     /// Returns the account's settings; defaults when never saved.
@@ -939,11 +1087,19 @@ impl AccountDb {
 
     /// Returns board `id` when the account owns or joined it.
     pub fn board(&self, id: &str) -> DbResult<Option<OwnedBoard>> {
-        let txn = self.db.read()?;
-        let Some(board) = read_in::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(board) =
+            read_in::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(None);
         };
-        if !self.reaches(&txn, id)? {
+        if !self
+            .reaches(&txn, id)
+            .context("Failed to check the board role")?
+        {
             return Ok(None);
         }
         self.mark_used(id);
@@ -953,7 +1109,9 @@ impl AccountDb {
     /// Returns a snapshot of board `id` that reads through one transaction, when the account owns
     /// it.
     pub fn board_snapshot(&self, id: &str) -> DbResult<Option<BoardSnapshot>> {
-        let snapshot = self.search_snapshot(id)?;
+        let snapshot = self
+            .search_snapshot(id)
+            .context("Failed to read the board snapshot")?;
         if snapshot.is_some() {
             self.mark_used(id);
         }
@@ -963,8 +1121,14 @@ impl AccountDb {
     /// Returns a snapshot of board `id` for a search, when the account owns it. Unlike
     /// [`AccountDb::board_snapshot`], reading it does not count as a use of the board.
     pub fn search_snapshot(&self, id: &str) -> DbResult<Option<BoardSnapshot>> {
-        let txn = self.db.read()?;
-        if !self.reaches(&txn, id)? {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        if !self
+            .reaches(&txn, id)
+            .context("Failed to check the board role")?
+        {
             return Ok(None);
         }
         BoardSnapshot::open(
@@ -978,7 +1142,10 @@ impl AccountDb {
 
     /// Returns whether the account owns board `id`.
     pub fn board_exists(&self, id: &str) -> DbResult<bool> {
-        Ok(self.board(id)?.is_some())
+        Ok(self
+            .board(id)
+            .context("Failed to read the board")?
+            .is_some())
     }
 
     /// Returns whether the account owns or joined board `id` at any role, whatever the route
@@ -987,7 +1154,7 @@ impl AccountDb {
         let txn = self
             .db
             .read()
-            .context("Failed to open a read transaction")?;
+            .context("Failed to begin a read transaction")?;
         let role = self
             .role_on(&txn, id)
             .context("Failed to read the account's role on the board")?;
@@ -1002,7 +1169,8 @@ impl AccountDb {
         }
         let owned: HashSet<String> = self
             .db
-            .owner_boards(&self.account)?
+            .owner_boards(&self.account)
+            .context("Failed to list the boards the account owns")?
             .into_iter()
             .map(|board| board.id)
             .collect();
@@ -1016,7 +1184,10 @@ impl AccountDb {
     /// Returns the account's boards in the token's set, ordered by position (then id for
     /// stability).
     pub fn list_boards(&self) -> DbResult<Vec<BoardRow>> {
-        let mut boards = self.db.owner_boards(&self.account)?;
+        let mut boards = self
+            .db
+            .owner_boards(&self.account)
+            .context("Failed to list the boards the account owns")?;
         boards.retain(|board| self.boards.allows(&board.id));
         Ok(boards)
     }
@@ -1025,12 +1196,14 @@ impl AccountDb {
     /// owned boards by position first, then the joined ones by name.
     pub fn list_reachable_boards(&self) -> DbResult<Vec<(BoardRow, BoardRole)>> {
         let owned = self
-            .list_boards()?
+            .list_boards()
+            .context("Failed to list the boards the token reaches")?
             .into_iter()
             .map(|board| (board, BoardRole::Owner));
         let joined = self
             .db
-            .joined_boards(&self.account)?
+            .joined_boards(&self.account)
+            .context("Failed to list the boards the account joined")?
             .into_iter()
             .filter(|(board, _)| self.boards.allows(&board.id));
         Ok(owned.chain(joined).collect())
@@ -1039,7 +1212,8 @@ impl AccountDb {
     /// Returns every board in the token's set that the account owns or joined, without the roles.
     pub fn list_accessible_boards(&self) -> DbResult<Vec<BoardRow>> {
         Ok(self
-            .list_reachable_boards()?
+            .list_reachable_boards()
+            .context("Failed to list the boards the token reaches")?
             .into_iter()
             .map(|(board, _)| board)
             .collect())
@@ -1065,7 +1239,9 @@ impl AccountDb {
             if role.is_owner() {
                 matched.push((board, None));
             } else if !owned_names.contains(&board.name) {
-                let owner = self.owner_username(&board.id)?;
+                let owner = self
+                    .owner_username(&board.id)
+                    .context("Failed to read the board owner")?;
                 matched.push((board, owner));
             }
         }
@@ -1083,7 +1259,10 @@ impl AccountDb {
             if role.is_owner() {
                 continue;
             }
-            if let Some(owner) = self.owner_username(&board.id)? {
+            if let Some(owner) = self
+                .owner_username(&board.id)
+                .context("Failed to read the board owner")?
+            {
                 owners.push((board.id, owner));
             }
         }
@@ -1136,13 +1315,29 @@ impl AccountDb {
 
     /// Returns the role the account holds on the board, [`BoardRole::Viewer`] when it holds none.
     pub fn board_role(&self, board: &OwnedBoard) -> DbResult<BoardRole> {
-        let held = role_in(&self.db.read()?, &self.account, &board.row().id)?;
+        let held = role_in(
+            &self
+                .db
+                .read()
+                .context("Failed to begin a read transaction")?,
+            &self.account,
+            &board.row().id,
+        )
+        .context("Failed to check the board role")?;
         Ok(held.unwrap_or(BoardRole::Viewer))
     }
 
     /// Refuses with [`RoleDenied`] unless the account holds at least `role` on the board.
     pub fn require_role(&self, board: &OwnedBoard, role: BoardRole) -> DbResult<()> {
-        let held = role_in(&self.db.read()?, &self.account, &board.row().id)?;
+        let held = role_in(
+            &self
+                .db
+                .read()
+                .context("Failed to begin a read transaction")?,
+            &self.account,
+            &board.row().id,
+        )
+        .context("Failed to check the board role")?;
         if held.is_some_and(|held| held >= role) {
             return Ok(());
         }
@@ -1161,7 +1356,11 @@ impl AccountDb {
     /// [`AccountDb::list_accessible_boards`], or of the lowest-position archived one when every
     /// board is archived.
     pub fn first_board_id(&self) -> DbResult<Option<String>> {
-        Ok(first_board(&self.list_accessible_boards()?))
+        Ok(first_board(
+            &self
+                .list_accessible_boards()
+                .context("Failed to list the accessible boards")?,
+        ))
     }
 
     /// Trims a board name and checks it is 1-100 characters long.
@@ -1379,8 +1578,13 @@ impl AccountDb {
     /// Deletes a board and everything in it, refusing the account's only or last unarchived board.
     pub fn delete_board(&self, board: &OwnedBoard) -> DbResult<()> {
         if self.restricted() {
-            for id in self.db.board_task_ids(&board.row().id)? {
-                self.check_links_granted(&id)?;
+            for id in self
+                .db
+                .board_task_ids(&board.row().id)
+                .context("Failed to list the board tasks")?
+            {
+                self.check_links_granted(&id)
+                    .context("Failed to check the task link grants")?;
             }
         }
         self.db.delete_board(&board.row().id)
@@ -1399,9 +1603,13 @@ impl AccountDb {
     /// Returns every task on board `board_id` with the account's own minutes filled in, in board
     /// order, and empty for a board the account holds no role on.
     pub fn board_tasks(&self, board_id: &str) -> DbResult<Vec<TaskRow>> {
-        let mut tasks = self.on_own_board(board_id, || self.db.board_tasks(board_id))?;
+        let mut tasks = self
+            .on_own_board(board_id, || self.db.board_tasks(board_id))
+            .context("Failed to list the board tasks")?;
         for task in &mut tasks {
-            task.total_minutes = self.minutes_on(board_id, &task.id)?;
+            task.total_minutes = self
+                .minutes_on(board_id, &task.id)
+                .context("Failed to read the task minutes")?;
         }
         Ok(tasks)
     }
@@ -1409,7 +1617,10 @@ impl AccountDb {
     /// Returns the minutes logged on task `task_id` of board `board_id`: every entry for the
     /// board's owner and only the account's own for anyone else.
     fn minutes_on(&self, board_id: &str, task_id: &str) -> DbResult<i64> {
-        if self.holds_owner_on(board_id)? {
+        if self
+            .holds_owner_on(board_id)
+            .context("Failed to check the board role")?
+        {
             self.db.task_total_minutes(task_id)
         } else {
             self.db.task_minutes_of(&self.account, task_id)
@@ -1418,7 +1629,15 @@ impl AccountDb {
 
     /// Returns whether the account holds [`BoardRole::Owner`] on board `board_id`.
     fn holds_owner_on(&self, board_id: &str) -> DbResult<bool> {
-        let held = role_in(&self.db.read()?, &self.account, board_id)?;
+        let held = role_in(
+            &self
+                .db
+                .read()
+                .context("Failed to begin a read transaction")?,
+            &self.account,
+            board_id,
+        )
+        .context("Failed to check the board role")?;
         Ok(held == Some(BoardRole::Owner))
     }
 
@@ -1447,7 +1666,9 @@ impl AccountDb {
         mut visit: impl FnMut(TaskCard) -> DbResult<()>,
     ) -> DbResult<()> {
         self.visit_board_tasks(board_id, |mut card: TaskCard| {
-            card.total_minutes = self.minutes_on(board_id, &card.id)?;
+            card.total_minutes = self
+                .minutes_on(board_id, &card.id)
+                .context("Failed to read the task minutes")?;
             visit(card)
         })
     }
@@ -1455,22 +1676,30 @@ impl AccountDb {
     /// Returns task `id` with its minutes filled in, as [`AccountDb::board_tasks`] lists it, or
     /// [`None`] when the account does not own it.
     pub fn board_task(&self, id: &str) -> DbResult<Option<TaskRow>> {
-        let Some(task) = self.task(id)? else {
+        let Some(task) = self.task(id).context("Failed to read the task")? else {
             return Ok(None);
         };
         let board_id = task.board_id.clone();
         let mut row = task.into_row();
-        row.total_minutes = self.minutes_on(&board_id, id)?;
+        row.total_minutes = self
+            .minutes_on(&board_id, id)
+            .context("Failed to read the task minutes")?;
         if self.restricted() {
-            let mut reads = self.link_reads()?;
+            let mut reads = self.link_reads().context("Failed to open the link reads")?;
             let mut links = Vec::new();
             for link in row.links {
-                if reads.head(&link.target_id)?.is_some() {
+                if reads
+                    .head(&link.target_id)
+                    .context("Failed to read the linked task")?
+                    .is_some()
+                {
                     links.push(link);
                 }
             }
             row.links = links;
-            row.history = self.visible_history(&row.history)?;
+            row.history = self
+                .visible_history(&row.history)
+                .context("Failed to read the task history")?;
         }
         Ok(Some(row))
     }
@@ -1537,7 +1766,10 @@ impl AccountDb {
         kinds: &[EventKind],
         limit: usize,
     ) -> DbResult<EventRead> {
-        let read = self.db.board_events(&board.row().id, after, kinds, limit)?;
+        let read = self
+            .db
+            .board_events(&board.row().id, after, kinds, limit)
+            .context("Failed to list the board events")?;
         self.hide_outside_columns(read)
     }
 
@@ -1553,7 +1785,8 @@ impl AccountDb {
     ) -> DbResult<EventRead> {
         let read = self
             .db
-            .task_events(task.board_id(), &task.row().id, after, kinds, limit)?;
+            .task_events(task.board_id(), &task.row().id, after, kinds, limit)
+            .context("Failed to list the task events")?;
         self.hide_outside_columns(read)
     }
 
@@ -1561,10 +1794,12 @@ impl AccountDb {
     /// token's set.
     fn hide_outside_columns(&self, mut read: EventRead) -> DbResult<EventRead> {
         if let (EventRead::Page(page), true) = (&mut read, self.restricted()) {
-            let mut reads = self.link_reads()?;
+            let mut reads = self.link_reads().context("Failed to open the link reads")?;
             for (_, event) in &mut page.events {
                 let outside = match event.from_column_id.as_deref() {
-                    Some(column) => reads.column_outside_set(column)?,
+                    Some(column) => reads
+                        .column_outside_set(column)
+                        .context("Failed to check the column")?,
                     None => false,
                 };
                 if outside {
@@ -1693,7 +1928,9 @@ impl AccountDb {
 
     /// Returns color `id` when the account owns its board, with the palette's current hexes.
     pub fn color(&self, id: &str) -> DbResult<Option<OwnedColor>> {
-        let color = self.on_owned_board(TASK_COLORS, id, |color: &ColorRow| &color.board_id)?;
+        let color = self
+            .on_owned_board(TASK_COLORS, id, |color: &ColorRow| &color.board_id)
+            .context("Failed to read the color")?;
         Ok(color.map(|color| Owned(color.into_row().with_palette_hexes())))
     }
 
@@ -1772,7 +2009,10 @@ impl AccountDb {
     /// Returns template `id` when it is built in or the account saved it. A saved template may
     /// hold the structure of any board, so a token with a set sees only built-in ones.
     pub fn template(&self, id: &str) -> DbResult<Option<OwnedTemplate>> {
-        let template = self.db.template(id)?;
+        let template = self
+            .db
+            .template(id)
+            .context("Failed to read the template")?;
         Ok(template.filter(|t| self.sees_template(t)).map(Owned))
     }
 
@@ -1792,7 +2032,10 @@ impl AccountDb {
 
     /// Returns the templates the handle sees, built-ins first, then by name.
     pub fn list_templates(&self) -> DbResult<Vec<BoardTemplateRow>> {
-        let mut templates = self.db.list_templates(&self.account)?;
+        let mut templates = self
+            .db
+            .list_templates(&self.account)
+            .context("Failed to list the templates")?;
         templates.retain(|template| self.sees_template(template));
         Ok(templates)
     }
@@ -1854,14 +2097,23 @@ impl AccountDb {
 
     /// Returns task `id` when the account owns its board.
     pub fn task(&self, id: &str) -> DbResult<Option<OwnedTask>> {
-        let txn = self.db.read()?;
-        let Some(row) = read_in::<TaskRow>(&txn, TASKS, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(row) = read_in::<TaskRow>(&txn, TASKS, id).context("Failed to read the task")?
+        else {
             return Ok(None);
         };
-        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &row.column_id)? else {
+        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &row.column_id)
+            .context("Failed to read the column")?
+        else {
             return Ok(None);
         };
-        if !self.reaches(&txn, &column.board_id)? {
+        if !self
+            .reaches(&txn, &column.board_id)
+            .context("Failed to check the board role")?
+        {
             return Ok(None);
         }
         self.mark_used(&column.board_id);
@@ -1876,20 +2128,29 @@ impl AccountDb {
     /// [`None`] when none or several do. A task on a board outside the token's set is refused with
     /// [`BoardDenied`].
     pub fn task_by_prefix(&self, prefix: &str) -> DbResult<Option<(String, String)>> {
-        let txn = self.db.read()?;
-        let tasks = txn.rows(TASKS)?;
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let tasks = txn.rows(TASKS).context("Failed to open the task table")?;
         let mut found = None;
-        for entry in tasks.range(prefix..)? {
-            let (key, value) = entry?;
+        for entry in tasks.range(prefix..).context("Failed to scan the tasks")? {
+            let (key, value) = entry.context("Failed to read a task row")?;
             if !key.value().starts_with(prefix) {
                 break;
             }
-            let head: TaskHead = serde_json::from_slice(value.value())?;
-            let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)? else {
+            let head: TaskHead =
+                serde_json::from_slice(value.value()).context("Failed to parse the task")?;
+            let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)
+                .context("Failed to read the column")?
+            else {
                 continue;
             };
             let board_id = column.board_id;
-            if role_in(&txn, &self.account, &board_id)?.is_none() {
+            if role_in(&txn, &self.account, &board_id)
+                .context("Failed to check the board role")?
+                .is_none()
+            {
                 continue;
             }
             if found.replace((board_id, key.value().to_owned())).is_some() {
@@ -1897,7 +2158,8 @@ impl AccountDb {
             }
         }
         if let Some((board_id, _)) = &found {
-            self.check_granted(board_id)?;
+            self.check_granted(board_id)
+                .context("Failed to check the board grant")?;
             self.mark_used(board_id);
         }
         Ok(found)
@@ -1908,12 +2170,16 @@ impl AccountDb {
     /// does not reach is not counted, and one on a board outside the token's set is refused with
     /// [`BoardDenied`].
     pub fn comment_by_prefix(&self, prefix: &str) -> DbResult<Option<(String, String, String)>> {
-        let txn = self.db.read()?;
-        let tasks = txn.rows(TASKS)?;
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let tasks = txn.rows(TASKS).context("Failed to open the task table")?;
         let mut found = None;
-        for entry in tasks.iter()? {
-            let (key, value) = entry?;
-            let row: CommentIds = serde_json::from_slice(value.value())?;
+        for entry in tasks.iter().context("Failed to scan the tasks")? {
+            let (key, value) = entry.context("Failed to read a task row")?;
+            let row: CommentIds =
+                serde_json::from_slice(value.value()).context("Failed to parse the task")?;
             let mut starts = row
                 .comments
                 .iter()
@@ -1922,11 +2188,16 @@ impl AccountDb {
                 continue;
             };
             let twice = starts.next().is_some();
-            let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &row.column_id)? else {
+            let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &row.column_id)
+                .context("Failed to read the column")?
+            else {
                 continue;
             };
             let board_id = column.board_id;
-            if role_in(&txn, &self.account, &board_id)?.is_none() {
+            if role_in(&txn, &self.account, &board_id)
+                .context("Failed to check the board role")?
+                .is_none()
+            {
                 continue;
             }
             let hit = (board_id, key.value().to_owned(), comment.id.clone());
@@ -1935,7 +2206,8 @@ impl AccountDb {
             }
         }
         if let Some((board_id, _, _)) = &found {
-            self.check_granted(board_id)?;
+            self.check_granted(board_id)
+                .context("Failed to check the board grant")?;
             self.mark_used(board_id);
         }
         Ok(found)
@@ -1944,14 +2216,24 @@ impl AccountDb {
     /// Returns what links read of task `id`, with the board it sits on, when the account owns
     /// that board.
     fn owned_head(&self, id: &str) -> DbResult<Option<(TaskHead, String)>> {
-        let txn = self.db.read()?;
-        let Some(head) = read_in::<TaskHead>(&txn, TASKS, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(head) = read_in::<TaskHead>(&txn, TASKS, id).context("Failed to read the task")?
+        else {
             return Ok(None);
         };
-        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)? else {
+        let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &head.column_id)
+            .context("Failed to read the column")?
+        else {
             return Ok(None);
         };
-        if self.role_on(&txn, &column.board_id)?.is_none() {
+        if self
+            .role_on(&txn, &column.board_id)
+            .context("Failed to check the board role")?
+            .is_none()
+        {
             return Ok(None);
         }
         self.mark_used(&column.board_id);
@@ -1960,15 +2242,20 @@ impl AccountDb {
 
     /// Returns what links read of task `id`, when the account owns its board.
     pub fn task_head(&self, id: &str) -> DbResult<Option<TaskHead>> {
-        Ok(self.owned_head(id)?.map(|(head, _)| head))
+        Ok(self
+            .owned_head(id)
+            .context("Failed to read the task")?
+            .map(|(head, _)| head))
     }
 
     /// Returns task `id` with its total logged minutes, when the account owns its board.
     pub fn task_with_minutes(&self, id: &str) -> DbResult<Option<OwnedTask>> {
-        let Some(mut task) = self.task(id)? else {
+        let Some(mut task) = self.task(id).context("Failed to read the task")? else {
             return Ok(None);
         };
-        task.row.total_minutes = self.minutes_on(&task.board_id, id)?;
+        task.row.total_minutes = self
+            .minutes_on(&task.board_id, id)
+            .context("Failed to read the task minutes")?;
         Ok(Some(task))
     }
 
@@ -2105,9 +2392,16 @@ impl AccountDb {
     /// Moves a task, its time entries and its attachments into the recycle bin and drops its
     /// links.
     pub fn delete_task(&self, task: &OwnedTask, actor: Actor<'_>) -> DbResult<bool> {
-        self.check_links_granted(&task.row().id)?;
-        for link in self.db.list_task_links(&task.row().id)?.unwrap_or_default() {
-            self.check_linked_role(&link.target_id)?;
+        self.check_links_granted(&task.row().id)
+            .context("Failed to check the task link grants")?;
+        for link in self
+            .db
+            .list_task_links(&task.row().id)
+            .context("Failed to list the task links")?
+            .unwrap_or_default()
+        {
+            self.check_linked_role(&link.target_id)
+                .context("Failed to check the linked task role")?;
         }
         self.db.delete_task(&task.row().id, actor)
     }
@@ -2123,9 +2417,16 @@ impl AccountDb {
     ) -> DbResult<BulkDeleted> {
         let mut ids = Vec::with_capacity(tasks.len());
         for task in tasks {
-            self.check_links_granted(&task.row().id)?;
-            for link in self.db.list_task_links(&task.row().id)?.unwrap_or_default() {
-                self.check_linked_role(&link.target_id)?;
+            self.check_links_granted(&task.row().id)
+                .context("Failed to check the task link grants")?;
+            for link in self
+                .db
+                .list_task_links(&task.row().id)
+                .context("Failed to list the task links")?
+                .unwrap_or_default()
+            {
+                self.check_linked_role(&link.target_id)
+                    .context("Failed to check the linked task role")?;
             }
             ids.push(task.row().id.clone());
         }
@@ -2150,9 +2451,15 @@ impl AccountDb {
                         .context("Failed to check the task grant")?;
                 }
             }
-            for link in self.db.list_task_links(&task.row().id)?.unwrap_or_default() {
+            for link in self
+                .db
+                .list_task_links(&task.row().id)
+                .context("Failed to list the task links")?
+                .unwrap_or_default()
+            {
                 if edit.remove.contains(&(link.kind, link.target_id.clone())) {
-                    self.check_linked_role(&link.target_id)?;
+                    self.check_linked_role(&link.target_id)
+                        .context("Failed to check the linked task role")?;
                 }
             }
             ids.push(task.row().id.clone());
@@ -2172,11 +2479,19 @@ impl AccountDb {
 
     /// Returns the deleted task `id` when the account owns the board it was deleted from.
     pub fn binned_task_board(&self, id: &str) -> DbResult<Option<OwnedBinned>> {
-        let txn = self.db.read()?;
-        let Some(row) = read_in::<BinRow>(&txn, BIN, id)? else {
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let Some(row) =
+            read_in::<BinRow>(&txn, BIN, id).context("Failed to read the binned task")?
+        else {
             return Ok(None);
         };
-        if !self.reaches(&txn, &row.board_id)? {
+        if !self
+            .reaches(&txn, &row.board_id)
+            .context("Failed to check the board role")?
+        {
             return Ok(None);
         }
         self.mark_used(&row.board_id);
@@ -2292,16 +2607,27 @@ impl AccountDb {
             return Ok(Some(Addressee::Owner));
         }
         let board_id = &board.row().id;
-        let members = self.db.board_members(board_id)?;
+        let members = self
+            .db
+            .board_members(board_id)
+            .context("Failed to list the board members")?;
         let named = members
             .into_iter()
             .find(|member| member.user.username.eq_ignore_ascii_case(name));
         if named.as_ref().is_some_and(|member| member.role.is_owner()) {
             return Ok(Some(Addressee::Owner));
         }
-        for role in self.db.list_agent_roles(&board.row().owner_id)? {
+        for role in self
+            .db
+            .list_agent_roles(&board.row().owner_id)
+            .context("Failed to list the owner's agent roles")?
+        {
             if role.name.eq_ignore_ascii_case(name)
-                && self.db.agent_role_boards(&role.id)?.contains(board_id)
+                && self
+                    .db
+                    .agent_role_boards(&role.id)
+                    .context("Failed to list the boards of an agent role")?
+                    .contains(board_id)
             {
                 return Ok(Some(Addressee::Role {
                     id: role.id,
@@ -2368,16 +2694,27 @@ impl AccountDb {
     /// Returns an error when a board or its snapshot cannot be read.
     pub fn open_questions(&self, reader: &QuestionReader) -> DbResult<Vec<OpenQuestion>> {
         let mut found = Vec::new();
-        for board in self.list_accessible_boards()? {
-            let Some(snapshot) = self.search_snapshot(&board.id)? else {
+        for board in self
+            .list_accessible_boards()
+            .context("Failed to list the accessible boards")?
+        {
+            let Some(snapshot) = self
+                .search_snapshot(&board.id)
+                .context("Failed to read the board snapshot")?
+            else {
                 continue;
             };
-            let columns = snapshot.columns()?;
+            let columns = snapshot
+                .columns()
+                .context("Failed to list the board columns")?;
             let owner = board.owner_id == self.account.as_str() && reader.role_id.is_none();
             let owned = Owned(board);
             let mut resolved: HashMap<String, Option<Addressee>> = HashMap::new();
-            for id in snapshot.task_ids()? {
-                let Some(task) = snapshot.task(&id)? else {
+            for id in snapshot
+                .task_ids()
+                .context("Failed to list the board tasks")?
+            {
+                let Some(task) = snapshot.task(&id).context("Failed to read the task")? else {
                     continue;
                 };
                 let column = columns.iter().find(|column| column.id == task.column_id);
@@ -2402,7 +2739,9 @@ impl AccountDb {
                             let addressee = match resolved.get(name) {
                                 Some(addressee) => addressee.clone(),
                                 None => {
-                                    let addressee = self.resolve_addressee(&owned, name)?;
+                                    let addressee = self
+                                        .resolve_addressee(&owned, name)
+                                        .context("Failed to resolve the addressee")?;
                                     resolved.insert(name.to_string(), addressee.clone());
                                     addressee
                                 }
@@ -2598,8 +2937,10 @@ impl AccountDb {
     ) -> DbResult<FencedWrite<UmbrellaChange>> {
         let held = task.row().links.iter();
         if let Some(link) = held.clone().find(|link| link.kind == LinkKind::Parent) {
-            self.check_task_granted(&link.target_id)?;
-            self.check_linked_role(&link.target_id)?;
+            self.check_task_granted(&link.target_id)
+                .context("Failed to check the task grant")?;
+            self.check_linked_role(&link.target_id)
+                .context("Failed to check the linked task role")?;
         }
         self.db
             .change_umbrella(&task.row().id, &umbrella.row().id, actor, fence)
@@ -2607,11 +2948,14 @@ impl AccountDb {
 
     /// Returns the events of `history` the token may read.
     pub fn visible_history(&self, history: &[TaskEvent]) -> DbResult<Vec<TaskEvent>> {
-        let mut reads = self.link_reads()?;
+        let mut reads = self.link_reads().context("Failed to open the link reads")?;
         let restricted = self.restricted();
         let mut shown = Vec::new();
         for event in history {
-            if reads.shows_event(event)? {
+            if reads
+                .shows_event(event)
+                .context("Failed to check the event")?
+            {
                 shown.push(event.clone());
             }
         }
@@ -2631,15 +2975,27 @@ impl AccountDb {
     /// Returns a task's links as seen from it, without a link to a task the account holds no role
     /// on or the token's set leaves out. Returns [`None`] when the account does not own the task.
     pub fn list_task_links(&self, task_id: &str) -> DbResult<Option<Vec<TaskLink>>> {
-        if self.owned_head(task_id)?.is_none() {
+        if self
+            .owned_head(task_id)
+            .context("Failed to read the task")?
+            .is_none()
+        {
             return Ok(None);
         }
-        Ok(Some(self.link_reads()?.task_links(task_id)?))
+        Ok(Some(
+            self.link_reads()
+                .context("Failed to open the link reads")?
+                .task_links(task_id)
+                .context("Failed to list the task links")?,
+        ))
     }
 
     /// Returns the board a task sits on; [`None`] when the account does not own the task.
     pub fn task_board_id(&self, task_id: &str) -> DbResult<Option<String>> {
-        Ok(self.owned_head(task_id)?.map(|(_, board_id)| board_id))
+        Ok(self
+            .owned_head(task_id)
+            .context("Failed to read the task")?
+            .map(|(_, board_id)| board_id))
     }
 
     /// Deletes a link listed on a task, whichever task holds it. With an `owner`, only a link that
@@ -2653,12 +3009,18 @@ impl AccountDb {
         actor: Actor<'_>,
         fence: Option<u64>,
     ) -> DbResult<FencedWrite<LinkDeleteOutcome>> {
-        let links = self.db.list_task_links(&task.row().id)?.unwrap_or_default();
+        let links = self
+            .db
+            .list_task_links(&task.row().id)
+            .context("Failed to list the task links")?
+            .unwrap_or_default();
         if let Some(link) = links.iter().find(|link| link.id == link_id) {
             if self.restricted() {
-                self.check_task_granted(&link.target_id)?;
+                self.check_task_granted(&link.target_id)
+                    .context("Failed to check the task grant")?;
             }
-            self.check_linked_role(&link.target_id)?;
+            self.check_linked_role(&link.target_id)
+                .context("Failed to check the linked task role")?;
         }
         self.db
             .delete_task_link(&task.row().id, link_id, owner, actor, fence)
@@ -2675,12 +3037,18 @@ impl AccountDb {
         retype: LinkRetype<'_>,
         actor: Actor<'_>,
     ) -> DbResult<FencedWrite<LinkRetypeOutcome>> {
-        let links = self.db.list_task_links(&task.row().id)?.unwrap_or_default();
+        let links = self
+            .db
+            .list_task_links(&task.row().id)
+            .context("Failed to list the task links")?
+            .unwrap_or_default();
         if let Some(link) = links.iter().find(|link| link.id == link_id) {
             if self.restricted() {
-                self.check_task_granted(&link.target_id)?;
+                self.check_task_granted(&link.target_id)
+                    .context("Failed to check the task grant")?;
             }
-            self.check_linked_role(&link.target_id)?;
+            self.check_linked_role(&link.target_id)
+                .context("Failed to check the linked task role")?;
         }
         self.db
             .retype_task_link(&task.row().id, link_id, retype, actor)
@@ -2688,14 +3056,16 @@ impl AccountDb {
 
     /// Returns true when a `blocked_by` target of `task` sits in a column that is not done.
     pub fn task_blocked(&self, task: &TaskRow) -> DbResult<bool> {
-        self.link_reads()?.blocked(&task.links)
+        self.link_reads()
+            .context("Failed to open the link reads")?
+            .blocked(&task.links)
     }
 
     /// Returns a check of whether a `blocked_by` link among the links it is handed names a task in
     /// a column that is not done. The check reads each named task once, however many lists name
     /// it.
     pub fn blocked_check(&self) -> DbResult<impl FnMut(&[TaskLink]) -> DbResult<bool> + use<>> {
-        let mut reads = self.link_reads()?;
+        let mut reads = self.link_reads().context("Failed to open the link reads")?;
         Ok(move |links: &[TaskLink]| reads.blocked(links))
     }
 
@@ -2703,14 +3073,17 @@ impl AccountDb {
     pub fn unrecorded_link_reads(&self) -> DbResult<LinkReads> {
         Ok(LinkReads {
             record_use: false,
-            ..self.link_reads()?
+            ..self.link_reads().context("Failed to open the link reads")?
         })
     }
 
     /// Returns the reads of linked tasks for one request, see [`LinkReads`].
     pub fn link_reads(&self) -> DbResult<LinkReads> {
         Ok(LinkReads {
-            txn: self.db.read()?,
+            txn: self
+                .db
+                .read()
+                .context("Failed to begin a read transaction")?,
             db: self.db.clone(),
             account: self.account.clone(),
             access: self.boards.clone(),
@@ -3015,7 +3388,11 @@ impl AccountDb {
         if self.restricted() {
             return Ok(None);
         }
-        Ok(self.db.dashboard(self.account.as_str(), id)?.map(Owned))
+        Ok(self
+            .db
+            .dashboard(self.account.as_str(), id)
+            .context("Failed to read the dashboard")?
+            .map(Owned))
     }
 
     /// Returns the account's dashboards, oldest first, and none to a token with a set of boards.
@@ -3087,7 +3464,10 @@ impl AccountDb {
 
     /// Returns the ids of the boards `role` is granted on that lie within the token's set.
     pub fn agent_role_boards(&self, role: &AgentRoleRow) -> DbResult<Vec<String>> {
-        let mut boards = self.db.agent_role_boards(&role.id)?;
+        let mut boards = self
+            .db
+            .agent_role_boards(&role.id)
+            .context("Failed to list the boards of an agent role")?;
         boards.retain(|board_id| self.boards.allows(board_id));
         Ok(boards)
     }
@@ -3235,19 +3615,30 @@ impl AccountDb {
     /// Returns time entry `id` when the account logged it and still holds a role on the board of
     /// its task, hiding one on a task outside the token's set.
     pub fn entry(&self, id: &str) -> DbResult<Option<OwnedEntry>> {
-        let txn = self.db.read()?;
-        let entry = read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, id)?
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let entry = read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, id)
+            .context("Failed to read the time entry")?
             .filter(|entry| entry.account_id == self.account.as_str());
         if let Some(entry) = &entry
-            && read_in::<TaskHead>(&txn, TASKS, &entry.task_id)?.is_some()
-            && task_role_in(&txn, &self.account, &entry.task_id)?.is_none()
+            && read_in::<TaskHead>(&txn, TASKS, &entry.task_id)
+                .context("Failed to read the task")?
+                .is_some()
+            && task_role_in(&txn, &self.account, &entry.task_id)
+                .context("Failed to check the task role")?
+                .is_none()
         {
             return Ok(None);
         }
         if let Some(entry) = &entry
             && self.restricted()
             && !entry.task_id.is_empty()
-            && self.owned_head(&entry.task_id)?.is_none()
+            && self
+                .owned_head(&entry.task_id)
+                .context("Failed to read the task")?
+                .is_none()
         {
             return Ok(None);
         }
@@ -3260,10 +3651,17 @@ impl AccountDb {
         if !self.restricted() {
             return Ok(entries);
         }
-        let txn = self.db.read()?;
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
         let mut reachable = Vec::with_capacity(entries.len());
         for entry in entries {
-            if entry.task_id.is_empty() || self.task_granted_in(&txn, &entry.task_id)? {
+            if entry.task_id.is_empty()
+                || self
+                    .task_granted_in(&txn, &entry.task_id)
+                    .context("Failed to check the task grant")?
+            {
                 reachable.push(entry);
             }
         }
@@ -3273,11 +3671,17 @@ impl AccountDb {
     /// Returns the time entries on a task, newest first: every entry for the board's owner and the
     /// account's own for anyone else; empty for a task on a board the account holds no role on.
     pub fn list_entries(&self, task_id: &str) -> DbResult<Vec<TimeEntryRow>> {
-        let Some(task) = self.task(task_id)? else {
+        let Some(task) = self.task(task_id).context("Failed to read the task")? else {
             return Ok(Vec::new());
         };
-        let mut entries = self.db.list_entries(task_id)?;
-        if !self.holds_owner_on(&task.board_id)? {
+        let mut entries = self
+            .db
+            .list_entries(task_id)
+            .context("Failed to list the time entries")?;
+        if !self
+            .holds_owner_on(&task.board_id)
+            .context("Failed to check the board role")?
+        {
             entries.retain(|entry| entry.account_id == self.account.as_str());
         }
         Ok(entries)
@@ -3285,12 +3689,20 @@ impl AccountDb {
 
     /// Returns every time entry the account logged that the token reaches, in no set order.
     pub fn all_entries(&self) -> DbResult<Vec<TimeEntryRow>> {
-        self.reachable_entries(self.db.account_entries(&self.account)?)
+        self.reachable_entries(
+            self.db
+                .account_entries(&self.account)
+                .context("Failed to read the account's time entries")?,
+        )
     }
 
     /// Returns the account's time entries of today that the token reaches, newest first.
     pub fn entries_today(&self) -> DbResult<Vec<TimeEntryRow>> {
-        self.reachable_entries(self.db.entries_today(&self.account, &Local)?)
+        self.reachable_entries(
+            self.db
+                .entries_today(&self.account, &Local)
+                .context("Failed to read the account's time entries of today")?,
+        )
     }
 
     /// Returns what the timer views show of each task among `ids` that sits on one of the
@@ -3300,7 +3712,10 @@ impl AccountDb {
         &self,
         ids: impl IntoIterator<Item = &'a str>,
     ) -> DbResult<HashMap<String, TaskBrief>> {
-        let txn = self.db.read()?;
+        let txn = self
+            .db
+            .read()
+            .context("Failed to begin a read transaction")?;
         let mut boards: HashMap<String, Option<String>> = HashMap::new();
         let mut seen = HashSet::new();
         let mut out = HashMap::new();
@@ -3308,17 +3723,22 @@ impl AccountDb {
             if id.is_empty() || !seen.insert(id) {
                 continue;
             }
-            let Some(mut brief) = read_in::<TaskBrief>(&txn, TASKS, id)? else {
+            let Some(mut brief) =
+                read_in::<TaskBrief>(&txn, TASKS, id).context("Failed to read the task")?
+            else {
                 continue;
             };
             let board = match boards.get(&brief.column_id) {
                 Some(board) => board.clone(),
                 None => {
-                    let column = read_in::<ColumnRow>(&txn, COLUMNS, &brief.column_id)?;
+                    let column = read_in::<ColumnRow>(&txn, COLUMNS, &brief.column_id)
+                        .context("Failed to read the column")?;
                     let board = match column {
                         Some(column)
                             if self.boards.allows(&column.board_id)
-                                && role_in(&txn, &self.account, &column.board_id)?.is_some() =>
+                                && role_in(&txn, &self.account, &column.board_id)
+                                    .context("Failed to check the board role")?
+                                    .is_some() =>
                         {
                             Some(column.board_id)
                         }
@@ -3370,8 +3790,13 @@ impl AccountDb {
     /// Creates a time entry for the account; [`None`] when its task is gone or another account's.
     pub fn create_entry_full(&self, entry: NewTimeEntry<'_>) -> DbResult<Option<String>> {
         if let Some(task_id) = entry.task_id {
-            self.check_task_granted(task_id)?;
-            if self.task(task_id)?.is_none() {
+            self.check_task_granted(task_id)
+                .context("Failed to check the task grant")?;
+            if self
+                .task(task_id)
+                .context("Failed to read the task")?
+                .is_none()
+            {
                 return Ok(None);
             }
         }
@@ -3410,9 +3835,13 @@ impl AccountDb {
     /// Returns the account's running timer, if one runs, refusing a timer on a task outside the
     /// token's set with [`BoardDenied`], as stopping or replacing it writes to that task.
     pub fn active_timer(&self) -> DbResult<Option<ActiveTimer>> {
-        let timer = self.db.active_timer(&self.account)?;
+        let timer = self
+            .db
+            .active_timer(&self.account)
+            .context("Failed to read the active timer")?;
         if let Some(task_id) = timer.as_ref().and_then(|timer| timer.task_id.as_deref()) {
-            self.check_task_granted(task_id)?;
+            self.check_task_granted(task_id)
+                .context("Failed to check the task grant")?;
         }
         Ok(timer)
     }
@@ -3420,10 +3849,21 @@ impl AccountDb {
     /// Returns the account's running timer unless it runs on a task outside the token's set, which
     /// reads as no timer.
     pub fn visible_timer(&self) -> DbResult<Option<ActiveTimer>> {
-        let timer = self.db.active_timer(&self.account)?;
+        let timer = self
+            .db
+            .active_timer(&self.account)
+            .context("Failed to read the active timer")?;
         if self.restricted()
             && let Some(task_id) = timer.as_ref().and_then(|timer| timer.task_id.as_deref())
-            && !self.task_granted_in(&self.db.read()?, task_id)?
+            && !self
+                .task_granted_in(
+                    &self
+                        .db
+                        .read()
+                        .context("Failed to begin a read transaction")?,
+                    task_id,
+                )
+                .context("Failed to check the task grant")?
         {
             return Ok(None);
         }
@@ -3472,7 +3912,9 @@ impl AccountDb {
     ) -> DbResult<(ApiTokenRecord, String)> {
         let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
         grant.apply_to(&mut record);
-        self.db.create_api_token(&record)?;
+        self.db
+            .create_api_token(&record)
+            .context_with_cause("Failed to store the API token")?;
         Ok((record, raw))
     }
 
@@ -3487,7 +3929,10 @@ impl AccountDb {
     ) -> DbResult<Option<(ApiTokenRecord, String)>> {
         let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
         grant.apply_to(&mut record);
-        let stored = self.db.create_owner_token_as_role(role_id, record)?;
+        let stored = self
+            .db
+            .create_owner_token_as_role(role_id, record)
+            .context_with_cause("Failed to store the API token")?;
         Ok(stored.map(|record| (record, raw)))
     }
 
@@ -3513,7 +3958,10 @@ impl AccountDb {
         grant.apply_to(&mut record);
         record.issued_by = Some(maker.to_string());
         let now = Utc::now().timestamp();
-        let stored = self.db.create_issued_root_token(record, now)?;
+        let stored = self
+            .db
+            .create_issued_root_token(record, now)
+            .context_with_cause("Failed to store the issued root token")?;
         Ok(stored.map(|record| (record, raw)))
     }
 
@@ -3539,7 +3987,8 @@ impl AccountDb {
         let now = Utc::now().timestamp();
         let stored = self
             .db
-            .create_issued_root_token_as_role(role_id, record, now)?;
+            .create_issued_root_token_as_role(role_id, record, now)
+            .context_with_cause("Failed to store the issued root token")?;
         Ok(stored.map(|record| (record, raw)))
     }
 
@@ -3582,7 +4031,10 @@ impl AccountDb {
     ) -> DbResult<Result<(ApiTokenRecord, String), ChildTokenRefusal>> {
         let (record, raw) = self.child_record(parent, name, grant);
         let now = Utc::now().timestamp();
-        let stored = self.db.create_child_api_token(record, hours, now)?;
+        let stored = self
+            .db
+            .create_child_api_token(record, hours, now)
+            .context_with_cause("Failed to store the child API token")?;
         Ok(stored.map(|record| (record, raw)))
     }
 
@@ -3615,14 +4067,18 @@ impl AccountDb {
         let now = Utc::now().timestamp();
         let stored = self
             .db
-            .create_api_token_as_role(role_id, record, hours, now)?;
+            .create_api_token_as_role(role_id, record, hours, now)
+            .context_with_cause("Failed to store the child API token")?;
         Ok(stored.map(|record| (record, raw)))
     }
 
     /// Returns the live token `raw` when the account holds it. The bootstrap token has no record,
     /// so it is never found.
     pub fn find_own_token(&self, raw: &str) -> DbResult<Option<ApiTokenRecord>> {
-        let token = self.db.find_api_token(raw)?;
+        let token = self
+            .db
+            .find_api_token(raw)
+            .context("Failed to read the API token")?;
         Ok(token.filter(|token| token.account_id == self.account.as_str()))
     }
 
@@ -3633,7 +4089,10 @@ impl AccountDb {
 
     /// Lists the live tokens that token `parent` issued, oldest first.
     pub fn list_child_api_tokens(&self, parent: &str) -> DbResult<Vec<ApiTokenRecord>> {
-        let tokens = self.db.list_account_api_tokens(&self.account)?;
+        let tokens = self
+            .db
+            .list_account_api_tokens(&self.account)
+            .context("Failed to list the API tokens")?;
         let now = Utc::now().timestamp();
         Ok(tokens
             .into_iter()

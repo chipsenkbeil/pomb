@@ -6,7 +6,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{
-    AGENT_ROLE_GRANTS, AGENT_ROLES, AGENT_ROLES_BY_ACCOUNT, BOARDS, Bound, Db, DbResult,
+    AGENT_ROLE_GRANTS, AGENT_ROLES, AGENT_ROLES_BY_ACCOUNT, BOARDS, Bound, Db, DbContext, DbResult,
     GRANTS_BY_BOARD, GRANTS_BY_ROLE, IssuedRootRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, OwnedBoard,
     QuotaExceeded, RoleTokenRefusal, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one,
     txn_account_tokens, txn_check_child_token, txn_check_issued_root_token, txn_create_token,
@@ -49,11 +49,14 @@ fn txn_refuse_taken_name(
     name: &str,
     except: Option<&str>,
 ) -> DbResult<()> {
-    for id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)? {
+    for id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)
+        .context("Failed to list the roles of the account")?
+    {
         if except == Some(id.as_str()) {
             continue;
         }
-        let taken = txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, &id)?
+        let taken = txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, &id)
+            .context("Failed to read the agent role")?
             .is_some_and(|role| role.name == name);
         if taken {
             return Err(Box::new(AgentRoleNameTaken));
@@ -66,15 +69,21 @@ fn txn_refuse_taken_name(
 /// transaction.
 fn txn_grant(txn: &WriteTxn<'_>, account: &str, role_id: &str, board_id: &str) -> DbResult<()> {
     let key = grant_key(role_id, board_id);
-    if txn_read_one::<AgentRoleGrantRow>(txn, AGENT_ROLE_GRANTS, &key)?.is_none() {
+    if txn_read_one::<AgentRoleGrantRow>(txn, AGENT_ROLE_GRANTS, &key)
+        .context("Failed to read the role grant")?
+        .is_none()
+    {
         let grant = AgentRoleGrantRow {
             account_id: account.to_string(),
             role_id: role_id.to_string(),
             board_id: board_id.to_string(),
         };
-        write_one(txn, AGENT_ROLE_GRANTS, &key, &grant)?;
-        mmap_insert(txn, GRANTS_BY_BOARD, board_id, role_id)?;
-        mmap_insert(txn, GRANTS_BY_ROLE, role_id, board_id)?;
+        write_one(txn, AGENT_ROLE_GRANTS, &key, &grant)
+            .context("Failed to store the role grant")?;
+        mmap_insert(txn, GRANTS_BY_BOARD, board_id, role_id)
+            .context("Failed to index the grant by board")?;
+        mmap_insert(txn, GRANTS_BY_ROLE, role_id, board_id)
+            .context("Failed to index the grant by role")?;
     }
     Ok(())
 }
@@ -83,11 +92,15 @@ fn txn_grant(txn: &WriteTxn<'_>, account: &str, role_id: &str, board_id: &str) -
 /// transaction, and returns whether it existed.
 fn txn_remove_grant(txn: &WriteTxn<'_>, role_id: &str, board_id: &str) -> DbResult<bool> {
     let removed = txn
-        .open_table(AGENT_ROLE_GRANTS)?
-        .remove(grant_key(role_id, board_id).as_str())?
+        .open_table(AGENT_ROLE_GRANTS)
+        .context("Failed to open the role grants table")?
+        .remove(grant_key(role_id, board_id).as_str())
+        .context("Failed to remove the role grant")?
         .is_some();
-    mmap_remove(txn, GRANTS_BY_BOARD, board_id, role_id)?;
-    mmap_remove(txn, GRANTS_BY_ROLE, role_id, board_id)?;
+    mmap_remove(txn, GRANTS_BY_BOARD, board_id, role_id)
+        .context("Failed to unindex the grant by board")?;
+    mmap_remove(txn, GRANTS_BY_ROLE, role_id, board_id)
+        .context("Failed to unindex the grant by role")?;
     Ok(removed)
 }
 
@@ -100,22 +113,27 @@ fn txn_revoke_role_tokens(
     role_id: &str,
     board_id: Option<&str>,
 ) -> DbResult<u64> {
-    let ids = txn_role_token_ids(txn, role_id, board_id)?;
+    let ids = txn_role_token_ids(txn, role_id, board_id)
+        .context("Failed to list the tokens of the role")?;
     if ids.is_empty() {
         return Ok(0);
     }
-    let tokens = txn_account_tokens(txn, account)?;
+    let tokens =
+        txn_account_tokens(txn, account).context("Failed to list the tokens of the account")?;
     let mut removed = 0;
     for id in ids {
-        removed += txn_remove_token_from(txn, account, &tokens, &id)?;
+        removed += txn_remove_token_from(txn, account, &tokens, &id)
+            .context("Failed to remove the token")?;
     }
     Ok(removed)
 }
 
 /// Removes every agent role's grant on board `board_id`, inside an open write transaction.
 pub(crate) fn txn_remove_grants_of_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
-    for role_id in txn_mmap_get(txn, GRANTS_BY_BOARD, board_id)? {
-        txn_remove_grant(txn, &role_id, board_id)?;
+    for role_id in txn_mmap_get(txn, GRANTS_BY_BOARD, board_id)
+        .context("Failed to list the grants of the board")?
+    {
+        txn_remove_grant(txn, &role_id, board_id).context("Failed to remove the role grant")?;
     }
     Ok(())
 }
@@ -123,7 +141,10 @@ pub(crate) fn txn_remove_grants_of_board(txn: &WriteTxn<'_>, board_id: &str) -> 
 /// Creates every role of [`STANDARD_ROLES`] for `account` when it holds no role, with no board
 /// granted, inside an open write transaction.
 pub(crate) fn txn_seed_standard_roles(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    if !txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)?.is_empty() {
+    if !txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)
+        .context("Failed to list the roles of the account")?
+        .is_empty()
+    {
         return Ok(());
     }
     let now = Utc::now().timestamp();
@@ -135,21 +156,31 @@ pub(crate) fn txn_seed_standard_roles(txn: &WriteTxn<'_>, account: &str) -> DbRe
             Some(standard.key),
             now,
         );
-        txn_insert_role(txn, &role)?;
+        txn_insert_role(txn, &role).context("Failed to store the agent role")?;
     }
     Ok(())
 }
 
 /// Removes every agent role of `account` with its grants, inside an open write transaction.
 pub(crate) fn txn_remove_agent_roles_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    for role_id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)? {
-        for board_id in txn_mmap_get(txn, GRANTS_BY_ROLE, &role_id)? {
-            txn_remove_grant(txn, &role_id, &board_id)?;
+    for role_id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)
+        .context("Failed to list the roles of the account")?
+    {
+        for board_id in txn_mmap_get(txn, GRANTS_BY_ROLE, &role_id)
+            .context("Failed to list the boards of the role")?
+        {
+            txn_remove_grant(txn, &role_id, &board_id)
+                .context("Failed to remove the role grant")?;
         }
-        txn.open_table(AGENT_ROLES)?.remove(role_id.as_str())?;
+        txn.open_table(AGENT_ROLES)
+            .context("Failed to open the agent roles table")?
+            .remove(role_id.as_str())
+            .context("Failed to remove the agent role")?;
     }
-    txn.open_multimap_table(AGENT_ROLES_BY_ACCOUNT)?
-        .remove_all(account)?;
+    txn.open_multimap_table(AGENT_ROLES_BY_ACCOUNT)
+        .context("Failed to open the roles by account table")?
+        .remove_all(account)
+        .context("Failed to remove the roles of the account")?;
     Ok(())
 }
 
@@ -163,7 +194,8 @@ fn owned_role(account: &str, role: Option<AgentRoleRow>) -> Option<AgentRoleRow>
 fn txn_owned_role(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<Option<AgentRoleRow>> {
     Ok(owned_role(
         account,
-        txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, id)?,
+        txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, id)
+            .context("Failed to read the agent role")?,
     ))
 }
 
@@ -204,15 +236,20 @@ fn new_agent_role(
 
 /// Stores `role` and indexes it under its account, inside an open write transaction.
 fn txn_insert_role(txn: &WriteTxn<'_>, role: &AgentRoleRow) -> DbResult<()> {
-    write_one(txn, AGENT_ROLES, &role.id, role)?;
+    write_one(txn, AGENT_ROLES, &role.id, role).context("Failed to store the agent role")?;
     mmap_insert(txn, AGENT_ROLES_BY_ACCOUNT, &role.account_id, &role.id)
 }
 
 /// Returns the agent roles `account` holds, read inside an open write transaction.
 fn txn_held_roles(txn: &WriteTxn<'_>, account: &str) -> DbResult<Vec<AgentRoleRow>> {
     let mut held = Vec::new();
-    for id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)? {
-        held.extend(txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, &id)?);
+    for id in txn_mmap_get(txn, AGENT_ROLES_BY_ACCOUNT, account)
+        .context("Failed to list the roles of the account")?
+    {
+        held.extend(
+            txn_read_one::<AgentRoleRow>(txn, AGENT_ROLES, &id)
+                .context("Failed to read the agent role")?,
+        );
     }
     Ok(held)
 }
@@ -233,14 +270,15 @@ fn txn_missing_standard_roles(
         if held.iter().any(|role| role.standard == Some(standard.key)) {
             continue;
         }
-        refuse_role_count(count)?;
+        refuse_role_count(count).context_with_cause("Failed to check the role count")?;
         count += 1;
         let name = if held.iter().any(|role| role.name == standard.name) {
             format!("{} (standard)", standard.name)
         } else {
             standard.name.to_string()
         };
-        txn_refuse_taken_name(txn, account, &name, None)?;
+        txn_refuse_taken_name(txn, account, &name, None)
+            .context("Failed to check the role name")?;
         missing.push((standard, name));
     }
     Ok(missing)
@@ -249,15 +287,21 @@ fn txn_missing_standard_roles(
 impl Db {
     /// Returns agent role `id` of `account`, or [`None`] when the account holds no such role.
     pub fn agent_role(&self, account: &str, id: &str) -> DbResult<Option<AgentRoleRow>> {
-        let role = read_one::<AgentRoleRow>(&self.db, AGENT_ROLES, id)?;
+        let role = read_one::<AgentRoleRow>(&self.db, AGENT_ROLES, id)
+            .context("Failed to read the agent role")?;
         Ok(owned_role(account, role))
     }
 
     /// Returns the agent roles of `account`, by name.
     pub fn list_agent_roles(&self, account: &str) -> DbResult<Vec<AgentRoleRow>> {
         let mut roles = Vec::new();
-        for id in mmap_get(&self.db, AGENT_ROLES_BY_ACCOUNT, account)? {
-            roles.extend(self.agent_role(account, &id)?);
+        for id in mmap_get(&self.db, AGENT_ROLES_BY_ACCOUNT, account)
+            .context("Failed to list the roles of the account")?
+        {
+            roles.extend(
+                self.agent_role(account, &id)
+                    .context("Failed to read the agent role")?,
+            );
         }
         roles.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(roles)
@@ -276,11 +320,18 @@ impl Db {
         hours: Hours,
         now: i64,
     ) -> DbResult<Result<ApiTokenRecord, RoleTokenRefusal>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)
+            .context("Failed to read the agent role")?
+        else {
             return Ok(Err(RoleTokenRefusal::UnknownRole));
         };
-        if let Err(refusal) = txn_check_child_token(&txn, &mut record, hours, now)? {
+        if let Err(refusal) = txn_check_child_token(&txn, &mut record, hours, now)
+            .context("Failed to check the child token")?
+        {
             return Ok(Err(RoleTokenRefusal::Child(refusal)));
         }
         role.issued += 1;
@@ -289,9 +340,9 @@ impl Db {
             role_name: Some(role.name.clone()),
             label: Some(format!("agent-{}", role.issued)),
         };
-        write_one(&txn, AGENT_ROLES, role_id, &role)?;
-        txn_create_token(&txn, &record)?;
-        txn.commit()?;
+        write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
+        txn_create_token(&txn, &record).context_with_cause("Failed to create the token")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Ok(record))
     }
 
@@ -304,8 +355,13 @@ impl Db {
         role_id: &str,
         mut record: ApiTokenRecord,
     ) -> DbResult<Option<ApiTokenRecord>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)
+            .context("Failed to read the agent role")?
+        else {
             return Ok(None);
         };
         role.issued += 1;
@@ -314,9 +370,9 @@ impl Db {
             role_name: Some(role.name.clone()),
             label: Some(format!("agent-{}", role.issued)),
         };
-        write_one(&txn, AGENT_ROLES, role_id, &role)?;
-        txn_create_token(&txn, &record)?;
-        txn.commit()?;
+        write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
+        txn_create_token(&txn, &record).context_with_cause("Failed to create the token")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(record))
     }
 
@@ -337,11 +393,18 @@ impl Db {
         mut record: ApiTokenRecord,
         now: i64,
     ) -> DbResult<Result<ApiTokenRecord, IssuedRootRefusal>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)
+            .context("Failed to read the agent role")?
+        else {
             return Ok(Err(IssuedRootRefusal::UnknownRole));
         };
-        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)? {
+        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)
+            .context("Failed to check the issued root token")?
+        {
             return Ok(Err(refusal));
         }
         role.issued += 1;
@@ -350,15 +413,16 @@ impl Db {
             role_name: Some(role.name.clone()),
             label: Some(format!("agent-{}", role.issued)),
         };
-        write_one(&txn, AGENT_ROLES, role_id, &role)?;
-        txn_create_token(&txn, &record)?;
-        txn.commit()?;
+        write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
+        txn_create_token(&txn, &record).context_with_cause("Failed to store the token")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Ok(record))
     }
 
     /// Returns the ids of the boards agent role `id` is granted on, sorted.
     pub fn agent_role_boards(&self, id: &str) -> DbResult<Vec<String>> {
-        let mut boards = mmap_get(&self.db, GRANTS_BY_ROLE, id)?;
+        let mut boards = mmap_get(&self.db, GRANTS_BY_ROLE, id)
+            .context("Failed to list the boards of the role")?;
         boards.sort();
         Ok(boards)
     }
@@ -374,13 +438,22 @@ impl Db {
         permissions: BTreeSet<Permission>,
         all: bool,
     ) -> DbResult<AgentRoleRow> {
-        let txn = self.db.begin_write()?;
-        refuse_role_count(txn_mmap_get(&txn, AGENT_ROLES_BY_ACCOUNT, account)?.len())?;
-        txn_refuse_taken_name(&txn, account, name, None)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        refuse_role_count(
+            txn_mmap_get(&txn, AGENT_ROLES_BY_ACCOUNT, account)
+                .context("Failed to list the roles of the account")?
+                .len(),
+        )
+        .context_with_cause("Failed to check the role count")?;
+        txn_refuse_taken_name(&txn, account, name, None)
+            .context("Failed to check the role name")?;
         let mut role = new_agent_role(account, name, permissions, None, Utc::now().timestamp());
         role.all = all;
-        txn_insert_role(&txn, &role)?;
-        txn.commit()?;
+        txn_insert_role(&txn, &role).context("Failed to store the agent role")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(role)
     }
 
@@ -396,12 +469,18 @@ impl Db {
         permissions: Option<BTreeSet<Permission>>,
         all: Option<bool>,
     ) -> DbResult<Option<AgentRoleRow>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut role) = txn_owned_role(&txn, account, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut role) =
+            txn_owned_role(&txn, account, id).context("Failed to read the agent role")?
+        else {
             return Ok(None);
         };
         if let Some(name) = name {
-            txn_refuse_taken_name(&txn, account, name, Some(id))?;
+            txn_refuse_taken_name(&txn, account, name, Some(id))
+                .context("Failed to check the role name")?;
             role.name = name.to_string();
         }
         if let Some(permissions) = permissions {
@@ -411,8 +490,8 @@ impl Db {
             role.all = all;
         }
         role.updated_at = Utc::now().timestamp();
-        write_one(&txn, AGENT_ROLES, id, &role)?;
-        txn.commit()?;
+        write_one(&txn, AGENT_ROLES, id, &role).context("Failed to store the agent role")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(role))
     }
 
@@ -420,14 +499,20 @@ impl Db {
     /// nothing when it holds the grant already. Returns `false` when the account holds no such role
     /// or board.
     pub fn grant_agent_role(&self, account: &str, role_id: &str, board_id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let role = txn_owned_role(&txn, account, role_id)?;
-        let board = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let role =
+            txn_owned_role(&txn, account, role_id).context("Failed to read the agent role")?;
+        let board =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?;
         if role.is_none() || !board.is_some_and(|board| board.owner_id == account) {
             return Ok(false);
         }
-        txn_grant(&txn, account, role_id, board_id)?;
-        txn.commit()?;
+        txn_grant(&txn, account, role_id, board_id)
+            .context("Failed to grant the role on the board")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 
@@ -442,16 +527,22 @@ impl Db {
         account: &str,
         boards: &[OwnedBoard],
     ) -> DbResult<Option<StandardRoles>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         for board in boards {
-            let owned = txn_read_one::<BoardRow>(&txn, BOARDS, &board.row().id)?
+            let owned = txn_read_one::<BoardRow>(&txn, BOARDS, &board.row().id)
+                .context("Failed to read the board")?
                 .is_some_and(|row| row.owner_id == account);
             if !owned {
                 return Ok(None);
             }
         }
-        let mut stored = txn_held_roles(&txn, account)?;
-        let missing = txn_missing_standard_roles(&txn, account, &stored)?;
+        let mut stored =
+            txn_held_roles(&txn, account).context("Failed to list the roles of the account")?;
+        let missing = txn_missing_standard_roles(&txn, account, &stored)
+            .context_with_cause("Failed to find the missing standard roles")?;
         let now = Utc::now().timestamp();
         let mut created = Vec::new();
         for (standard, name) in missing {
@@ -462,7 +553,7 @@ impl Db {
                 Some(standard.key),
                 now,
             );
-            txn_insert_role(&txn, &role)?;
+            txn_insert_role(&txn, &role).context("Failed to store the agent role")?;
             created.push(role.name.clone());
             stored.push(role);
         }
@@ -477,10 +568,11 @@ impl Db {
             .collect();
         for role in &roles {
             for board in boards {
-                txn_grant(&txn, account, &role.id, &board.row().id)?;
+                txn_grant(&txn, account, &role.id, &board.row().id)
+                    .context("Failed to grant the role on the board")?;
             }
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(StandardRoles { roles, created }))
     }
 
@@ -494,13 +586,22 @@ impl Db {
         role_id: &str,
         board_id: &str,
     ) -> DbResult<Option<u64>> {
-        let txn = self.db.begin_write()?;
-        let held = txn_owned_role(&txn, account, role_id)?.is_some();
-        if !held || !txn_remove_grant(&txn, role_id, board_id)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_owned_role(&txn, account, role_id)
+            .context("Failed to read the agent role")?
+            .is_some();
+        if !held
+            || !txn_remove_grant(&txn, role_id, board_id)
+                .context("Failed to revoke the role on the board")?
+        {
             return Ok(None);
         }
-        let removed = txn_revoke_role_tokens(&txn, account, role_id, Some(board_id))?;
-        txn.commit()?;
+        let removed = txn_revoke_role_tokens(&txn, account, role_id, Some(board_id))
+            .context("Failed to revoke the tokens of the role")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(removed))
     }
 
@@ -514,13 +615,19 @@ impl Db {
         role_id: &str,
         board_id: Option<&str>,
     ) -> DbResult<Option<u64>> {
-        let txn = self.db.begin_write()?;
-        let held = txn_owned_role(&txn, account, role_id)?.is_some();
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_owned_role(&txn, account, role_id)
+            .context("Failed to read the agent role")?
+            .is_some();
         if !held {
             return Ok(None);
         }
-        let removed = txn_revoke_role_tokens(&txn, account, role_id, board_id)?;
-        txn.commit()?;
+        let removed = txn_revoke_role_tokens(&txn, account, role_id, board_id)
+            .context("Failed to revoke the tokens of the role")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(removed))
     }
 
@@ -528,18 +635,31 @@ impl Db {
     /// write every token issued as it and the tokens they issued. Returns how many live tokens it
     /// deleted, or [`None`] when the account holds no such role.
     pub fn delete_agent_role(&self, account: &str, role_id: &str) -> DbResult<Option<u64>> {
-        let txn = self.db.begin_write()?;
-        let held = txn_owned_role(&txn, account, role_id)?.is_some();
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_owned_role(&txn, account, role_id)
+            .context("Failed to read the agent role")?
+            .is_some();
         if !held {
             return Ok(None);
         }
-        let removed = txn_revoke_role_tokens(&txn, account, role_id, None)?;
-        for board_id in txn_mmap_get(&txn, GRANTS_BY_ROLE, role_id)? {
-            txn_remove_grant(&txn, role_id, &board_id)?;
+        let removed = txn_revoke_role_tokens(&txn, account, role_id, None)
+            .context("Failed to revoke the tokens of the role")?;
+        for board_id in txn_mmap_get(&txn, GRANTS_BY_ROLE, role_id)
+            .context("Failed to list the boards of the role")?
+        {
+            txn_remove_grant(&txn, role_id, &board_id)
+                .context("Failed to remove the role grant")?;
         }
-        txn.open_table(AGENT_ROLES)?.remove(role_id)?;
-        mmap_remove(&txn, AGENT_ROLES_BY_ACCOUNT, account, role_id)?;
-        txn.commit()?;
+        txn.open_table(AGENT_ROLES)
+            .context("Failed to open the agent roles table")?
+            .remove(role_id)
+            .context("Failed to remove the agent role")?;
+        mmap_remove(&txn, AGENT_ROLES_BY_ACCOUNT, account, role_id)
+            .context("Failed to unindex the agent role")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(removed))
     }
 }

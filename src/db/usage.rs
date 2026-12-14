@@ -60,7 +60,9 @@ const CLOSED_TASK_ROW_RESERVE_BYTES: usize = 16_384;
 /// Returns the account that owns the board column `column_id` sits on, read inside an open write
 /// transaction.
 pub(crate) fn txn_column_owner(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<Option<String>> {
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, column_id)? else {
+    let Some(column) =
+        read_in::<ColumnRow>(txn, COLUMNS, column_id).context("Failed to read the column")?
+    else {
         return Ok(None);
     };
     txn_board_owner(txn, &column.board_id)
@@ -68,7 +70,9 @@ pub(crate) fn txn_column_owner(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<
 
 /// Returns the account that owns the board `board_id`, read inside an open write transaction.
 fn txn_board_owner(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<String>> {
-    Ok(read_in::<BoardRow>(txn, BOARDS, board_id)?.map(|board| board.owner_id))
+    Ok(read_in::<BoardRow>(txn, BOARDS, board_id)
+        .context("Failed to read the board")?
+        .map(|board| board.owner_id))
 }
 
 /// A stored row that counts against the account owning its board.
@@ -143,23 +147,32 @@ pub(crate) fn txn_store_owned<T: Counted>(
     row: &T,
     over: OverQuota,
 ) -> DbResult<()> {
-    let raw = serde_json::to_vec(row)?;
+    let raw = serde_json::to_vec(row).context("Failed to serialize the row")?;
     let bytes = raw.len() as u64;
     let held = txn
-        .open_table(table)?
-        .get(key)?
+        .open_table(table)
+        .context("Failed to open the table")?
+        .get(key)
+        .context("Failed to read the row")?
         .map_or(0, |guard| guard.value().len() as u64);
     let allowance = over.allowance();
     if let (Some((bound, max)), Some(_)) = (T::MAX_ROW, allowance) {
         refuse_row_past(bound, max, bytes, held)?;
     }
-    if let Some(owner) = row.owner(txn)? {
+    if let Some(owner) = row
+        .owner(txn)
+        .context("Failed to find the owner of the row")?
+    {
         if let Some(allowance) = allowance {
             txn_refuse_past_bytes(txn, &owner, bytes.saturating_sub(held), allowance)?;
         }
-        txn_count_usage(txn, &owner, bytes, held)?;
+        txn_count_usage(txn, &owner, bytes, held)
+            .context("Failed to count the usage of the account")?;
     }
-    txn.open_table(table)?.insert(key, raw.as_slice())?;
+    txn.open_table(table)
+        .context("Failed to open the table")?
+        .insert(key, raw.as_slice())
+        .context("Failed to store the row")?;
     Ok(())
 }
 
@@ -171,15 +184,21 @@ pub(crate) fn txn_remove_owned<T: Counted>(
     key: &str,
 ) -> DbResult<Option<T>> {
     let Some(raw) = txn
-        .open_table(table)?
-        .remove(key)?
+        .open_table(table)
+        .context("Failed to open the table")?
+        .remove(key)
+        .context("Failed to remove the row")?
         .map(|guard| guard.value().to_vec())
     else {
         return Ok(None);
     };
-    let row: T = serde_json::from_slice(&raw)?;
-    if let Some(owner) = row.owner(txn)? {
-        txn_count_usage(txn, &owner, 0, raw.len() as u64)?;
+    let row: T = serde_json::from_slice(&raw).context("Failed to parse the row")?;
+    if let Some(owner) = row
+        .owner(txn)
+        .context("Failed to find the owner of the row")?
+    {
+        txn_count_usage(txn, &owner, 0, raw.len() as u64)
+            .context("Failed to count the usage of the account")?;
     }
     Ok(Some(row))
 }
@@ -192,23 +211,25 @@ pub(crate) fn mutate_owned<T: Counted>(
     key: &str,
     f: impl FnOnce(&mut T),
 ) -> DbResult<bool> {
-    let txn = db.begin_write()?;
-    let Some(mut row) = read_in::<T>(&txn, table, key)? else {
+    let txn = db
+        .begin_write()
+        .context("Failed to begin a write transaction")?;
+    let Some(mut row) = read_in::<T>(&txn, table, key).context("Failed to read the row")? else {
         return Ok(false);
     };
     f(&mut row);
     txn_store_owned(&txn, table, key, &row, OverQuota::Refuse)?;
-    txn.commit()?;
+    txn.commit().context("Failed to commit the transaction")?;
     Ok(true)
 }
 
 /// Returns the bytes the stored rows `keys` of `table` take, read inside an open write
 /// transaction.
 pub(crate) fn txn_rows_bytes(txn: &WriteTxn<'_>, table: Rows, keys: &[String]) -> DbResult<u64> {
-    let tbl = txn.open_table(table)?;
+    let tbl = txn.open_table(table).context("Failed to open the table")?;
     let mut bytes = 0;
     for key in keys {
-        if let Some(guard) = tbl.get(key.as_str())? {
+        if let Some(guard) = tbl.get(key.as_str()).context("Failed to read the row")? {
             bytes += guard.value().len() as u64;
         }
     }
@@ -218,8 +239,10 @@ pub(crate) fn txn_rows_bytes(txn: &WriteTxn<'_>, table: Rows, keys: &[String]) -
 /// Returns the bytes `owner` stores, read inside an open write transaction.
 fn txn_usage(txn: &WriteTxn<'_>, owner: &str) -> DbResult<u64> {
     Ok(txn
-        .open_table(ACCOUNT_USAGE)?
-        .get(owner)?
+        .open_table(ACCOUNT_USAGE)
+        .context("Failed to open the account usage table")?
+        .get(owner)
+        .context("Failed to read the account usage")?
         .map_or(0, |bytes| bytes.value()))
 }
 
@@ -234,9 +257,12 @@ pub(crate) fn txn_count_usage(
     if added == removed {
         return Ok(());
     }
-    let held = txn_usage(txn, owner)?;
+    let held = txn_usage(txn, owner).context("Failed to read the account usage")?;
     let bytes = held.saturating_add(added).saturating_sub(removed);
-    txn.open_table(ACCOUNT_USAGE)?.insert(owner, bytes)?;
+    txn.open_table(ACCOUNT_USAGE)
+        .context("Failed to open the account usage table")?
+        .insert(owner, bytes)
+        .context("Failed to store the account usage")?;
     Ok(())
 }
 
@@ -251,10 +277,17 @@ pub(crate) fn txn_count_board_usage(
     if added == removed {
         return Ok(());
     }
-    let mut table = txn.open_table(BOARD_USAGE)?;
-    let held = table.get(board_id)?.map_or(0, |bytes| bytes.value());
+    let mut table = txn
+        .open_table(BOARD_USAGE)
+        .context("Failed to open the board usage table")?;
+    let held = table
+        .get(board_id)
+        .context("Failed to read the board usage")?
+        .map_or(0, |bytes| bytes.value());
     let bytes = held.saturating_add(added).saturating_sub(removed);
-    table.insert(board_id, bytes)?;
+    table
+        .insert(board_id, bytes)
+        .context("Failed to store the board usage")?;
     Ok(())
 }
 
@@ -282,12 +315,16 @@ fn txn_refuse_past_bytes(
     if grown == 0 {
         return Ok(());
     }
-    let Some(quotas) = txn_member_quotas(txn, owner)? else {
+    let Some(quotas) =
+        txn_member_quotas(txn, owner).context("Failed to read the quotas of the account")?
+    else {
         return Ok(());
     };
     refuse_past_quota(
         &quotas,
-        txn_usage(txn, owner)?.saturating_add(grown),
+        txn_usage(txn, owner)
+            .context("Failed to read the account usage")?
+            .saturating_add(grown),
         allowance,
     )
 }
@@ -302,12 +339,16 @@ pub(crate) fn read_refuse_over_bytes(
     if added == 0 {
         return Ok(());
     }
-    let Some(quotas) = txn_member_quotas(txn, owner)? else {
+    let Some(quotas) =
+        txn_member_quotas(txn, owner).context("Failed to read the quotas of the account")?
+    else {
         return Ok(());
     };
     let held = txn
-        .open_table(ACCOUNT_USAGE)?
-        .get(owner)?
+        .open_table(ACCOUNT_USAGE)
+        .context("Failed to open the account usage table")?
+        .get(owner)
+        .context("Failed to read the account usage")?
         .map_or(0, |bytes| bytes.value());
     refuse_past_quota(&quotas, held.saturating_add(added), 0)
 }
@@ -355,14 +396,17 @@ pub(crate) fn txn_write_task(
     over: OverQuota,
     actor: Actor<'_>,
 ) -> DbResult<Option<TaskRow>> {
-    let raw = serde_json::to_vec(task)?;
+    let raw = serde_json::to_vec(task).context("Failed to serialize the task")?;
     let bytes = raw.len() as u64;
-    let (held_bytes, before) = match tasks.get(task.id.as_str())? {
+    let (held_bytes, before) = match tasks
+        .get(task.id.as_str())
+        .context("Failed to read the task")?
+    {
         Some(guard) => {
             let held = guard.value();
             (
                 held.len() as u64,
-                Some(serde_json::from_slice::<TaskRow>(held)?),
+                Some(serde_json::from_slice::<TaskRow>(held).context("Failed to parse the task")?),
             )
         }
         None => (0, None),
@@ -372,19 +416,23 @@ pub(crate) fn txn_write_task(
             txn_check_task(txn, task, before.as_ref(), bytes, held_bytes, allowance)?;
         }
         None => {
-            let owner = txn_column_owner(txn, &task.column_id)?;
+            let owner = txn_column_owner(txn, &task.column_id)
+                .context("Failed to find the owner of the column")?;
             let held = match before.as_ref() {
-                Some(before) => row_shares(before, held_bytes)?,
+                Some(before) => {
+                    row_shares(before, held_bytes).context("Failed to split the task bytes")?
+                }
                 None => Shares::default(),
             };
             txn_charge_task(
                 txn,
                 owner.as_deref(),
-                &row_shares(task, bytes)?,
+                &row_shares(task, bytes).context("Failed to split the task bytes")?,
                 owner.as_deref(),
                 &held,
                 None,
-            )?;
+            )
+            .context("Failed to count the usage of the task")?;
         }
     }
     let added = row_board_bytes(bytes, &task.attachments);
@@ -392,10 +440,15 @@ pub(crate) fn txn_write_task(
         .as_ref()
         .map_or(0, |row| row_board_bytes(held_bytes, &row.attachments));
     let old_column = before.as_ref().map(|row| row.column_id.as_str());
-    txn_count_task_boards(txn, &task.column_id, old_column, added, removed)?;
-    tasks.insert(task.id.as_str(), raw.as_slice())?;
-    txn_record_events(txn, before.as_ref(), task, actor)?;
-    txn_record_task_notifications(txn, before.as_ref(), task, actor)?;
+    txn_count_task_boards(txn, &task.column_id, old_column, added, removed)
+        .context("Failed to count the usage of the boards")?;
+    tasks
+        .insert(task.id.as_str(), raw.as_slice())
+        .context("Failed to store the task")?;
+    txn_record_events(txn, before.as_ref(), task, actor)
+        .context("Failed to record the events of the task")?;
+    txn_record_task_notifications(txn, before.as_ref(), task, actor)
+        .context("Failed to record the notifications of the task")?;
     Ok(before)
 }
 
@@ -410,26 +463,32 @@ fn txn_count_task_boards(
     removed: u64,
 ) -> DbResult<()> {
     // Resolve the board each side counts against
-    let new_board = column_board_in(txn, new_column)?;
+    let new_board =
+        column_board_in(txn, new_column).context("Failed to find the board of the column")?;
     let old_board = match old_column {
-        Some(column) => column_board_in(txn, column)?,
+        Some(column) => {
+            column_board_in(txn, column).context("Failed to find the board of the column")?
+        }
         None => None,
     };
 
     // Count both amounts at once when the task stays on its board
     if new_board == old_board {
         if let Some(board) = new_board {
-            txn_count_board_usage(txn, &board, added, removed)?;
+            txn_count_board_usage(txn, &board, added, removed)
+                .context("Failed to count the usage of the board")?;
         }
         return Ok(());
     }
 
     // Shift the bytes from the old board to the new one
     if let Some(board) = old_board {
-        txn_count_board_usage(txn, &board, 0, removed)?;
+        txn_count_board_usage(txn, &board, 0, removed)
+            .context("Failed to count the usage of the board")?;
     }
     if let Some(board) = new_board {
-        txn_count_board_usage(txn, &board, added, 0)?;
+        txn_count_board_usage(txn, &board, added, 0)
+            .context("Failed to count the usage of the board")?;
     }
     Ok(())
 }
@@ -455,10 +514,12 @@ fn txn_check_task(
         MAX_TASK_ROW_BYTES
     };
     refuse_row_past(Bound::TaskRowBytes, max_row, bytes, held_bytes)?;
-    let owner = txn_column_owner(txn, &task.column_id)?;
+    let owner =
+        txn_column_owner(txn, &task.column_id).context("Failed to find the owner of the column")?;
     let held_owner = match before {
         Some(before) if before.column_id != task.column_id => {
-            txn_column_owner(txn, &before.column_id)?
+            txn_column_owner(txn, &before.column_id)
+                .context("Failed to find the owner of the column")?
         }
         Some(_) => owner.clone(),
         None => None,
@@ -470,13 +531,13 @@ fn txn_check_task(
         }
     }
     let held = match before {
-        Some(before) => row_shares(before, held_bytes)?,
+        Some(before) => row_shares(before, held_bytes).context("Failed to split the task bytes")?,
         None => Shares::default(),
     };
     txn_charge_task(
         txn,
         owner.as_deref(),
-        &row_shares(task, bytes)?,
+        &row_shares(task, bytes).context("Failed to split the task bytes")?,
         held_owner.as_deref(),
         &held,
         Some(allowance),
@@ -497,7 +558,8 @@ impl Shares {
     /// Takes every payer's share off its account, inside an open write transaction.
     pub(crate) fn release_payers(&self, txn: &WriteTxn<'_>) -> DbResult<()> {
         for (payer, bytes) in &self.payers {
-            txn_count_usage(txn, payer, 0, *bytes)?;
+            txn_count_usage(txn, payer, 0, *bytes)
+                .context("Failed to count the usage of the account")?;
         }
         Ok(())
     }
@@ -517,7 +579,10 @@ fn row_shares(task: &TaskRow, len: u64) -> DbResult<Shares> {
     let mut payers: BTreeMap<String, u64> = BTreeMap::new();
     for event in &task.history {
         if let Some(payer) = &event.paid_by {
-            let bytes = serde_json::to_vec(event)?.len() as u64 + 1;
+            let bytes = serde_json::to_vec(event)
+                .context("Failed to serialize the event")?
+                .len() as u64
+                + 1;
             *payers.entry(payer.clone()).or_default() += bytes;
         }
     }
@@ -563,7 +628,8 @@ fn txn_charge_task(
 
     // Count the change on every account
     for (account, (added, removed)) in changes {
-        txn_count_usage(txn, account, added, removed)?;
+        txn_count_usage(txn, account, added, removed)
+            .context("Failed to count the usage of the account")?;
     }
     Ok(())
 }
@@ -571,13 +637,14 @@ fn txn_charge_task(
 /// Returns the shares a stored task row `raw` and its attachment files take, the files by the
 /// sizes the row records, and counts the files against the board owner.
 fn task_shares(raw: &[u8]) -> DbResult<Shares> {
-    let task: TaskRow = serde_json::from_slice(raw)?;
+    let task: TaskRow = serde_json::from_slice(raw).context("Failed to parse the task")?;
     let files: u64 = task
         .attachments
         .iter()
         .map(TaskAttachment::stored_bytes)
         .sum();
-    let mut shares = row_shares(&task, raw.len() as u64)?;
+    let mut shares =
+        row_shares(&task, raw.len() as u64).context("Failed to split the task bytes")?;
     shares.owner += files;
     Ok(shares)
 }
@@ -586,30 +653,46 @@ fn task_shares(raw: &[u8]) -> DbResult<Shares> {
 /// read inside an open write transaction. Recycle bin rows count against the account that
 /// deleted them.
 pub(crate) fn txn_board_bytes(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<u64> {
-    let column_ids = txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)?;
-    let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)?;
-    let color_ids = txn_mmap_get(txn, COLORS_BY_BOARD, board_id)?;
-    let field_ids = txn_mmap_get(txn, FIELDS_BY_BOARD, board_id)?;
+    let column_ids = txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)
+        .context("Failed to read the columns of the board")?;
+    let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)
+        .context("Failed to read the swimlanes of the board")?;
+    let color_ids = txn_mmap_get(txn, COLORS_BY_BOARD, board_id)
+        .context("Failed to read the colors of the board")?;
+    let field_ids = txn_mmap_get(txn, FIELDS_BY_BOARD, board_id)
+        .context("Failed to read the fields of the board")?;
     let mut task_ids = Vec::new();
     for column_id in &column_ids {
-        task_ids.extend(txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)?);
+        task_ids.extend(
+            txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)
+                .context("Failed to read the tasks of the column")?,
+        );
     }
-    Ok(txn_task_bytes(txn, &task_ids)?.owner
-        + txn_rows_bytes(txn, BOARDS, &[board_id.to_string()])?
-        + txn_rows_bytes(txn, COLUMNS, &column_ids)?
-        + txn_rows_bytes(txn, SWIMLANES, &swimlane_ids)?
-        + txn_rows_bytes(txn, TASK_COLORS, &color_ids)?
-        + txn_rows_bytes(txn, FIELD_DEFS, &field_ids)?)
+    Ok(txn_task_bytes(txn, &task_ids)
+        .context("Failed to count the bytes of the tasks")?
+        .owner
+        + txn_rows_bytes(txn, BOARDS, &[board_id.to_string()])
+            .context("Failed to count the bytes of the board")?
+        + txn_rows_bytes(txn, COLUMNS, &column_ids)
+            .context("Failed to count the bytes of the columns")?
+        + txn_rows_bytes(txn, SWIMLANES, &swimlane_ids)
+            .context("Failed to count the bytes of the swimlanes")?
+        + txn_rows_bytes(txn, TASK_COLORS, &color_ids)
+            .context("Failed to count the bytes of the colors")?
+        + txn_rows_bytes(txn, FIELD_DEFS, &field_ids)
+            .context("Failed to count the bytes of the fields")?)
 }
 
 /// Returns the shares the stored rows of `task_ids` and their attachment files take, read inside
 /// an open write transaction, for a delete that removes them all.
 pub(crate) fn txn_task_bytes(txn: &WriteTxn<'_>, task_ids: &[String]) -> DbResult<Shares> {
-    let tasks = txn.open_table(TASKS)?;
+    let tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
     let mut shares = Shares::default();
     for id in task_ids {
-        if let Some(guard) = tasks.get(id.as_str())? {
-            shares.add(task_shares(guard.value())?);
+        if let Some(guard) = tasks.get(id.as_str()).context("Failed to read the task")? {
+            shares.add(task_shares(guard.value()).context("Failed to split the task bytes")?);
         }
     }
     Ok(shares)
@@ -625,24 +708,35 @@ pub(crate) fn txn_store_entry(
     entry: &TimeEntryRow,
     over: OverQuota,
 ) -> DbResult<()> {
-    let mut entries = txn.open_table(TIME_ENTRIES)?;
-    let (held, before) = match entries.get(entry.id.as_str())? {
+    let mut entries = txn
+        .open_table(TIME_ENTRIES)
+        .context("Failed to open the time entries table")?;
+    let (held, before) = match entries
+        .get(entry.id.as_str())
+        .context("Failed to read the time entry")?
+    {
         Some(guard) => (
             guard.value().len() as u64,
-            Some(serde_json::from_slice::<TimeEntryRow>(guard.value())?),
+            Some(
+                serde_json::from_slice::<TimeEntryRow>(guard.value())
+                    .context("Failed to parse the time entry")?,
+            ),
         ),
         None => (0, None),
     };
     entry.check_caps(before.as_ref())?;
     txn_refuse_entry(txn, entry, before.as_ref(), over)?;
-    let raw = serde_json::to_vec(entry)?;
+    let raw = serde_json::to_vec(entry).context("Failed to serialize the time entry")?;
     let bytes = raw.len() as u64;
     let grown = bytes.saturating_sub(held);
     if let Some(allowance) = over.allowance() {
         txn_refuse_past_bytes(txn, &entry.account_id, grown, allowance)?;
     }
-    txn_count_usage(txn, &entry.account_id, bytes, held)?;
-    entries.insert(entry.id.as_str(), raw.as_slice())?;
+    txn_count_usage(txn, &entry.account_id, bytes, held)
+        .context("Failed to count the usage of the account")?;
+    entries
+        .insert(entry.id.as_str(), raw.as_slice())
+        .context("Failed to store the time entry")?;
     txn_index_entry(txn, entry, before.as_ref())
 }
 
@@ -654,12 +748,17 @@ pub(crate) fn txn_remove_entry(
     entries: &mut Table<'_, &'static str, &'static [u8]>,
     id: &str,
 ) -> DbResult<Option<TimeEntryRow>> {
-    let Some(guard) = entries.remove(id)? else {
+    let Some(guard) = entries
+        .remove(id)
+        .context("Failed to remove the time entry")?
+    else {
         return Ok(None);
     };
-    let entry: TimeEntryRow = serde_json::from_slice(guard.value())?;
-    txn_count_usage(txn, &entry.account_id, 0, guard.value().len() as u64)?;
-    txn_unindex_entry(txn, &entry)?;
+    let entry: TimeEntryRow =
+        serde_json::from_slice(guard.value()).context("Failed to parse the time entry")?;
+    txn_count_usage(txn, &entry.account_id, 0, guard.value().len() as u64)
+        .context("Failed to count the usage of the account")?;
+    txn_unindex_entry(txn, &entry).context("Failed to unindex the time entry")?;
     Ok(Some(entry))
 }
 
@@ -667,19 +766,23 @@ pub(crate) fn txn_remove_entry(
 /// read inside an open write transaction.
 fn count_tasks(txn: &WriteTxn<'_>, usage: &mut HashMap<String, u64>) -> DbResult<()> {
     let mut owners: HashMap<String, Option<String>> = HashMap::new();
-    let tasks = txn.open_table(TASKS)?;
-    for item in tasks.iter()? {
-        let (_, raw) = item?;
-        let task: TaskRow = serde_json::from_slice(raw.value())?;
+    let tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
+    for item in tasks.iter().context("Failed to iterate the tasks")? {
+        let (_, raw) = item.context("Failed to read the task")?;
+        let task: TaskRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse the task")?;
         let owner = match owners.get(&task.column_id) {
             Some(owner) => owner.clone(),
             None => {
-                let owner = txn_column_owner(txn, &task.column_id)?;
+                let owner = txn_column_owner(txn, &task.column_id)
+                    .context("Failed to find the owner of the column")?;
                 owners.insert(task.column_id.clone(), owner.clone());
                 owner
             }
         };
-        let shares = task_shares(raw.value())?;
+        let shares = task_shares(raw.value()).context("Failed to split the task bytes")?;
         if let Some(owner) = owner {
             *usage.entry(owner).or_default() += shares.owner;
         }
@@ -697,10 +800,18 @@ fn count_owned<T: Counted>(
     table: Rows,
     usage: &mut HashMap<String, u64>,
 ) -> DbResult<()> {
-    for item in txn.open_table(table)?.iter()? {
-        let (_, raw) = item?;
-        let row: T = serde_json::from_slice(raw.value())?;
-        if let Some(owner) = row.owner(txn)? {
+    for item in txn
+        .open_table(table)
+        .context("Failed to open the table")?
+        .iter()
+        .context("Failed to iterate the rows")?
+    {
+        let (_, raw) = item.context("Failed to read the row")?;
+        let row: T = serde_json::from_slice(raw.value()).context("Failed to parse the row")?;
+        if let Some(owner) = row
+            .owner(txn)
+            .context("Failed to find the owner of the row")?
+        {
             *usage.entry(owner).or_default() += raw.value().len() as u64;
         }
     }
@@ -712,36 +823,67 @@ fn count_owned<T: Counted>(
 /// attachment files, inside an open write transaction.
 pub(crate) fn txn_recount_usage(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut usage: HashMap<String, u64> = HashMap::new();
-    count_tasks(txn, &mut usage)?;
-    txn_bin_usage(txn, &mut usage)?;
-    for item in txn.open_table(TIME_ENTRIES)?.iter()? {
-        let (_, raw) = item?;
-        let entry: TimeEntryRow = serde_json::from_slice(raw.value())?;
+    count_tasks(txn, &mut usage).context("Failed to count the usage of the tasks")?;
+    txn_bin_usage(txn, &mut usage).context("Failed to count the usage of the recycle bin")?;
+    for item in txn
+        .open_table(TIME_ENTRIES)
+        .context("Failed to open the time entries table")?
+        .iter()
+        .context("Failed to iterate the time entries")?
+    {
+        let (_, raw) = item.context("Failed to read the time entry")?;
+        let entry: TimeEntryRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse the time entry")?;
         *usage.entry(entry.account_id).or_default() += raw.value().len() as u64;
     }
-    for item in txn.open_table(TEMPLATES)?.iter()? {
-        let (_, raw) = item?;
-        let template: BoardTemplateRow = serde_json::from_slice(raw.value())?;
+    for item in txn
+        .open_table(TEMPLATES)
+        .context("Failed to open the templates table")?
+        .iter()
+        .context("Failed to iterate the templates")?
+    {
+        let (_, raw) = item.context("Failed to read the template")?;
+        let template: BoardTemplateRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse the template")?;
         if let Some(owner) = template.owner_id {
             *usage.entry(owner).or_default() += raw.value().len() as u64 + template.snapshot_bytes;
         }
     }
-    count_owned::<BoardRow>(txn, BOARDS, &mut usage)?;
-    count_owned::<ColumnRow>(txn, COLUMNS, &mut usage)?;
-    count_owned::<SwimlaneRow>(txn, SWIMLANES, &mut usage)?;
-    count_owned::<ColorRow>(txn, TASK_COLORS, &mut usage)?;
-    count_owned::<FieldDefRow>(txn, FIELD_DEFS, &mut usage)?;
-    count_owned::<WebhookRow>(txn, WEBHOOKS, &mut usage)?;
-    for item in txn.open_table(AVATARS)?.iter()? {
-        let (owner, image) = item?;
+    count_owned::<BoardRow>(txn, BOARDS, &mut usage)
+        .context("Failed to count the usage of the boards")?;
+    count_owned::<ColumnRow>(txn, COLUMNS, &mut usage)
+        .context("Failed to count the usage of the columns")?;
+    count_owned::<SwimlaneRow>(txn, SWIMLANES, &mut usage)
+        .context("Failed to count the usage of the swimlanes")?;
+    count_owned::<ColorRow>(txn, TASK_COLORS, &mut usage)
+        .context("Failed to count the usage of the colors")?;
+    count_owned::<FieldDefRow>(txn, FIELD_DEFS, &mut usage)
+        .context("Failed to count the usage of the fields")?;
+    count_owned::<WebhookRow>(txn, WEBHOOKS, &mut usage)
+        .context("Failed to count the usage of the webhooks")?;
+    for item in txn
+        .open_table(AVATARS)
+        .context("Failed to open the avatars table")?
+        .iter()
+        .context("Failed to iterate the avatars")?
+    {
+        let (owner, image) = item.context("Failed to read the avatar")?;
         *usage.entry(owner.value().to_string()).or_default() += image.value().len() as u64;
     }
-    count_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, &mut usage)?;
-    count_owned::<DashboardRow>(txn, DASHBOARDS, &mut usage)?;
-    let mut table = txn.open_table(ACCOUNT_USAGE)?;
-    table.retain(|_, _| false)?;
+    count_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, &mut usage)
+        .context("Failed to count the usage of the inbound addresses")?;
+    count_owned::<DashboardRow>(txn, DASHBOARDS, &mut usage)
+        .context("Failed to count the usage of the dashboards")?;
+    let mut table = txn
+        .open_table(ACCOUNT_USAGE)
+        .context("Failed to open the account usage table")?;
+    table
+        .retain(|_, _| false)
+        .context("Failed to clear the account usage")?;
     for (owner, bytes) in usage {
-        table.insert(owner.as_str(), bytes)?;
+        table
+            .insert(owner.as_str(), bytes)
+            .context("Failed to store the account usage")?;
     }
     txn_recount_board_usage(txn)
 }
@@ -749,11 +891,19 @@ pub(crate) fn txn_recount_usage(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds what every board holds in task rows, attachment files and its recycle bin, inside an
 /// open write transaction.
 pub(crate) fn txn_recount_board_usage(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.open_table(BOARD_USAGE)?.retain(|_, _| false)?;
-    let boards: Vec<BoardRow> = rows_in(&txn.open_table(BOARDS)?)?;
+    txn.open_table(BOARD_USAGE)
+        .context("Failed to open the board usage table")?
+        .retain(|_, _| false)
+        .context("Failed to clear the board usage")?;
+    let boards: Vec<BoardRow> = rows_in(
+        &txn.open_table(BOARDS)
+            .context("Failed to open the boards table")?,
+    )
+    .context("Failed to read the boards")?;
     for board in boards {
-        let held = board_use_in(txn, &board.id)?;
-        txn_count_board_usage(txn, &board.id, held.bytes, 0)?;
+        let held = board_use_in(txn, &board.id).context("Failed to read the usage of the board")?;
+        txn_count_board_usage(txn, &board.id, held.bytes, 0)
+            .context("Failed to count the usage of the board")?;
     }
     Ok(())
 }
@@ -773,14 +923,31 @@ impl Db {
     /// Returns the most that one account, one board and one attachment file hold, which reads
     /// every board.
     pub fn largest_use(&self) -> DbResult<LargestUse> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         let mut largest = LargestUse::default();
-        for item in txn.open_table(ACCOUNT_USAGE)?.iter()? {
-            largest.account_bytes = largest.account_bytes.max(item?.1.value());
+        for item in txn
+            .open_table(ACCOUNT_USAGE)
+            .context("Failed to open the account usage table")?
+            .iter()
+            .context("Failed to iterate the account usage")?
+        {
+            largest.account_bytes = largest.account_bytes.max(
+                item.context("Failed to read the account usage row")?
+                    .1
+                    .value(),
+            );
         }
-        let boards: Vec<BoardRow> = rows_in(&txn.open_table(BOARDS)?)?;
+        let boards: Vec<BoardRow> = rows_in(
+            &txn.open_table(BOARDS)
+                .context("Failed to open the boards table")?,
+        )
+        .context("Failed to read the boards")?;
         for board in boards {
-            let held = board_use_in(&txn, &board.id)?;
+            let held =
+                board_use_in(&txn, &board.id).context("Failed to read the usage of the board")?;
             largest.board_bytes = largest.board_bytes.max(held.bytes);
             largest.file_bytes = largest.file_bytes.max(held.largest_file);
         }
@@ -790,10 +957,15 @@ impl Db {
     /// Returns the bytes board `board_id` holds in task rows, attachment files and its recycle
     /// bin, as kept. A board with no row holds nothing.
     pub fn stored_board_usage(&self, board_id: &str) -> DbResult<u64> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         Ok(txn
-            .open_table(BOARD_USAGE)?
-            .get(board_id)?
+            .open_table(BOARD_USAGE)
+            .context("Failed to open the board usage table")?
+            .get(board_id)
+            .context("Failed to read the board usage")?
             .map_or(0, |bytes| bytes.value()))
     }
 
@@ -801,10 +973,18 @@ impl Db {
     /// saved templates and attachment files, keyed by account id. An account missing from the
     /// map stores nothing.
     pub fn stored_bytes_by_account(&self) -> DbResult<HashMap<String, u64>> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         let mut usage = HashMap::new();
-        for item in txn.open_table(ACCOUNT_USAGE)?.iter()? {
-            let (account, bytes) = item?;
+        for item in txn
+            .open_table(ACCOUNT_USAGE)
+            .context("Failed to open the account usage table")?
+            .iter()
+            .context("Failed to iterate the account usage")?
+        {
+            let (account, bytes) = item.context("Failed to read the account usage row")?;
             usage.insert(account.value().to_string(), bytes.value());
         }
         Ok(usage)
