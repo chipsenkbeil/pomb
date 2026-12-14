@@ -46,6 +46,7 @@ use chrono::{
 use http_body::Body as _;
 use rand::RngCore;
 use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -30182,15 +30183,24 @@ struct ApiTokenView {
     parent_id: Option<String>,
     /// The name of the token that issued this one, as it was named when it did.
     parent_name: Option<String>,
-    /// The id of the agent role the token was issued as, absent for a token issued as none.
-    role_id: Option<String>,
-    /// The name of the agent role the token was issued as, as the role was named then, absent for
-    /// a token issued as none.
-    role_name: Option<String>,
-    /// The `agent-N` label of the token's issue, absent for a token issued as no role.
-    label: Option<String>,
+    /// The role the token was issued as, as `role_id`, `role_name` and `label`, each null for a
+    /// token issued as none.
+    #[serde(flatten, serialize_with = "serialize_stamp_keys")]
+    stamp: RoleStamp,
     /// The most hours a child of this token may live, from 1 to 8. A token edit cannot change it.
     child_lifetime_hours: i64,
+}
+
+/// Writes the three keys of `stamp`, null for each one it lacks.
+fn serialize_stamp_keys<S: serde::Serializer>(
+    stamp: &RoleStamp,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut keys = serializer.serialize_struct("RoleStamp", 3)?;
+    keys.serialize_field("role_id", &stamp.role_id)?;
+    keys.serialize_field("role_name", &stamp.role_name)?;
+    keys.serialize_field("label", &stamp.label)?;
+    keys.end()
 }
 
 impl From<&ApiTokenRecord> for ApiTokenView {
@@ -30208,9 +30218,7 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             expires_at: record.expires_at,
             parent_id: record.parent_id.clone(),
             parent_name: record.parent_name.clone(),
-            role_id: record.stamp.role_id.clone(),
-            role_name: record.stamp.role_name.clone(),
-            label: record.stamp.label.clone(),
+            stamp: record.stamp.clone(),
             child_lifetime_hours: record.child_lifetime_hours,
         }
     }
@@ -35716,9 +35724,9 @@ mod tests {
         TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES, held_disk,
     };
     use super::{
-        ApiDoc, AvatarView, BandView, BoardDeleteTemplate, BoardLayout, BoardTemplate, Build,
-        COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead, CommentReaction,
-        CreatedWebhookView, EstimateUnit, HistoryEventView, HistoryText,
+        ApiDoc, ApiTokenView, AvatarView, BandView, BoardDeleteTemplate, BoardLayout,
+        BoardTemplate, Build, COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead,
+        CommentReaction, CreatedWebhookView, EstimateUnit, HistoryEventView, HistoryText,
         MAX_COMMIT_URL_TEMPLATE_CHARS, MIN_SESSION_SECS, ShellChrome, SubtaskDisplay,
         TaskCardDisplay, TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView,
         build_board_export_data, build_ical_feed, csv_field, done_drop_position, done_group_label,
@@ -35748,6 +35756,75 @@ mod tests {
     use crate::{AppState, BODY_LIMIT_BYTES, auth, markdown};
 
     const SECONDS_PER_MINUTE: i64 = 60;
+
+    #[test]
+    fn api_token_view_should_keep_the_role_fields_flat() {
+        // Build a record with fixed values for a token issued as none
+        let (mut record, _) = auth::new_api_token_record(
+            &AccountId::ownerless(),
+            "agent",
+            AuthScope::Admin,
+            Some(2_000_000_000),
+        );
+        record.id = "token-id".to_string();
+        record.prefix = "pomb_".to_string();
+        record.last4 = "wxyz".to_string();
+        record.created_at = 1_700_000_000;
+        record.child_lifetime_hours = 4;
+
+        // The role keys are null for a token issued as none
+        let none = serde_json::to_value(ApiTokenView::from(&record)).expect("json");
+        assert_eq!(
+            none,
+            serde_json::json!({
+                "id": "token-id",
+                "name": "agent",
+                "prefix": "pomb_",
+                "last4": "wxyz",
+                "scopes": ["admin"],
+                "created_at": 1_700_000_000,
+                "last_used_at": null,
+                "last_used_network": null,
+                "last_used_agent": null,
+                "expires_at": 2_000_000_000,
+                "parent_id": null,
+                "parent_name": null,
+                "role_id": null,
+                "role_name": null,
+                "label": null,
+                "child_lifetime_hours": 4,
+            })
+        );
+
+        // The role keys carry the stamp for a token issued as a role
+        record.stamp = RoleStamp {
+            role_id: Some("role-1".to_string()),
+            role_name: Some("Builder".to_string()),
+            label: Some("agent-3".to_string()),
+        };
+        let role = serde_json::to_value(ApiTokenView::from(&record)).expect("json");
+        assert_eq!(
+            role,
+            serde_json::json!({
+                "id": "token-id",
+                "name": "agent",
+                "prefix": "pomb_",
+                "last4": "wxyz",
+                "scopes": ["admin"],
+                "created_at": 1_700_000_000,
+                "last_used_at": null,
+                "last_used_network": null,
+                "last_used_agent": null,
+                "expires_at": 2_000_000_000,
+                "parent_id": null,
+                "parent_name": null,
+                "role_id": "role-1",
+                "role_name": "Builder",
+                "label": "agent-3",
+                "child_lifetime_hours": 4,
+            })
+        );
+    }
 
     #[test]
     fn created_webhook_view_should_redact_its_secret_in_debug_output() {
