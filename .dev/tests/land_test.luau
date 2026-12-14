@@ -316,7 +316,8 @@ local function record_reviews(fix, commit, records, change)
     change = change or "-"
     local text = fs.read(fix.dir .. "/reviews") or ""
     for _, record in ipairs(records) do
-        text ..= ("2d2adabc  agents  review  -  2026-11-09 18:58  dev-review: kind=%s by=pomb/reviewer/abc123/%s commit=%s change=%s%s verdict=clean\n"):format(
+        text ..= ("2d2adabc  %s  review  -  2026-11-09 18:58  dev-review: kind=%s by=pomb/reviewer/abc123/%s commit=%s change=%s%s verdict=clean\n"):format(
+            record.who or "agents",
             record.kind,
             record.kind,
             commit,
@@ -1912,6 +1913,76 @@ t.test("land should land when a recheck covers the changed patch", function()
     t.eq(show(fix, "refs/heads/main:feature.txt"), "changed")
     eq_list(lines(fix, "calls"), { "lint", "test" })
     t.ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+local function record_claim(fix, who)
+    local text = fs.read(fix.dir .. "/reviews") or ""
+    text ..= ("0a33f8b8  %s  status  -  2026-11-09 18:50  dev-claim: by=pomb/runner/abc123\n"):format(
+        who
+    )
+    assert(fs.write(fix.dir .. "/reviews", text))
+end
+
+local function set_reviewer_token(fix)
+    assert(fs.mkdir(fix.dir .. "/.config/dev", { parents = true }))
+    assert(
+        fs.write(
+            fix.dir .. "/.config/dev/config.toml",
+            '[board.pomb]\nreviewer_token = "reviewer-token"\n'
+        )
+    )
+end
+
+t.test("land_should_refuse_a_review_recorded_on_the_claiming_credential", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true)
+    record_claim(fix, "agents")
+    set_reviewer_token(fix)
+    record_reviews(fix, cand, { { kind = "code" }, { kind = "style" } })
+    local before = remote_main(fix)
+    local _, code, err = land(fix, cand)
+    t.ok(code ~= 0)
+    t.ok(
+        err:find(
+            "The code review by pomb/reviewer/abc123/code was recorded on the credential of pomb/runner/abc123",
+            1,
+            true
+        ),
+        err
+    )
+    t.ok(err:find("The style review by", 1, true), err)
+    t.ok(err:find("nothing was pushed", 1, true), err)
+    t.eq(#lines(fix, "calls"), 0)
+    t.eq(#lines(fix, "pushes"), 0)
+    t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
+t.test("land_should_pass_reviews_from_the_named_reviewer_credentials", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true)
+    record_claim(fix, "agents")
+    set_reviewer_token(fix)
+    record_reviews(fix, cand, {
+        { kind = "code", who = "pomb/code-reviewer/abc123" },
+        { kind = "style", who = "pomb/style-reviewer/abc123" },
+    })
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    eq_list(lines(fix, "calls"), { "lint", "test" })
+    done(fix)
+end)
+
+t.test("land should not check credentials when no reviewer token is set", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true)
+    record_claim(fix, "agents")
+    record_reviews(fix, cand, { { kind = "code" }, { kind = "style" } })
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    t.eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     done(fix)
 end)
 

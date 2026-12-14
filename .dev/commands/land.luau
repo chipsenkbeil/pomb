@@ -3,6 +3,7 @@
 local dev_board = require("@dev/board")
 local board_land = require("@dev/board/land")
 local check = require("@dev/board/check")
+local config = require("@dev/config")
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local scm = require("@dev/scm")
@@ -506,6 +507,7 @@ local function latest_check(text)
 end
 
 local function review_problem(repo, wt, card, sha)
+    local reviewer_token_setting = "board.pomb.reviewer_token"
     local out, code = devos.capture(
         { "dev", "board", "show", card },
         { cwd = repo, stderr = "null" }
@@ -515,15 +517,27 @@ local function review_problem(repo, wt, card, sha)
     end
     local comments = {}
     for _, line in ipairs(lines(out)) do
-        local body = line:match("(dev%-review:.*)$")
-        if body then
-            comments[#comments + 1] = { body = trim(body) }
+        local who, body =
+            line:match("^%x+%s%s+(.-)%s%s+%S+%s%s+%S+%s%s+%d%d%d%d%-%d%d%-%d%d %d%d:%d%d%s%s+(.*)$")
+        if who and (body:find("dev%-review:") or body:find("dev%-claim:")) then
+            comments[#comments + 1] = { who = who, body = trim(body) }
         end
     end
     local state = board_land.resolved(comments, { commit = sha, change = "-" }, wt)
     local found = board_land.missing_reviews(comments, state, wt)
     for _, refused in ipairs(board_land.refused_reviews(comments, state, wt)) do
         found[#found + 1] = refused
+    end
+    if config.user(reviewer_token_setting) ~= nil then
+        for _, shared in ipairs(board_land.shared_credentials(comments, state)) do
+            found[#found + 1] = ("The %s review by %s was recorded on the credential of %s, which claimed the card. Record a new %s review from a reviewer credential, which a reviewer holds only when its agent name has the form PROJECT/%s-reviewer/CARD."):format(
+                shared.kind,
+                shared.by,
+                shared.claimant,
+                shared.kind,
+                shared.kind
+            )
+        end
     end
     if #found == 0 then
         return nil
@@ -669,7 +683,7 @@ Two calls land a card. A bare dev land, run from a card's workspace, lands that 
 Steps, any failure aborts before the push:
 1. Fetch the remote of record. Refuse a commit that is not exactly one commit past its merge-base with <remote>/main, or that changes the package version in Cargo.toml or the pomb entry of Cargo.lock: only dev release bumps the version. Refuse a commit that adds a file under .dev/standalone unless the card has the standalone-ok label.
 2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Wait for it while a live land holds it, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it and which gate it runs, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass without a change in the holder's gate, and take over a lock whose pid is gone. Drop it after the push, after a push refused because main moved, after a refusal and on every other exit, so a TERM or INT during a wait or later drops it and ends the land. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none.
-3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed.
+3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed. When board.pomb.reviewer_token is set in the user config, also refuse a commit whose newest code or style review was recorded on the credential that claimed the card, read from the comment's author column and the dev-claim note.
 4. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev lint --remote, then dev test --remote, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev nixcheck --remote through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, carry the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
 5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why.
 6. A push refused because main moved on (exit 3), or a carry refused because main moved on while the gates ran, removes the worktree, drops the land lock, fetches, and repeats steps 2 to 5 on the new main, 3 attempts in all. It never forces the push.
