@@ -1369,6 +1369,7 @@ impl Builder<'_> {
             closed: task.closed,
             fields,
             repeat_last_at,
+            by_mail: task.by_mail,
         };
         row.check_caps(None)
             .map_err(|refusal| ImportError::invalid(format!("{label}: {refusal}")))?;

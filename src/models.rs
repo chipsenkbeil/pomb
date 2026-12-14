@@ -1045,6 +1045,10 @@ impl SwimlaneRow {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is stored on its own for older rows, and none is a mode of the others"
+)]
 pub struct TaskRow {
     pub id: String,
     pub column_id: String,
@@ -1178,6 +1182,10 @@ pub struct TaskRow {
     /// the first copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_last_at: Option<String>,
+    /// Whether the card was made from forwarded mail, which makes its description an untrusted
+    /// input. Set once when the mail makes the card, and false for every other card.
+    #[serde(default)]
+    pub by_mail: bool,
 }
 
 /// The actor an older task named as responsible: a member account, or a named agent session. A
@@ -3399,6 +3407,11 @@ pub struct ReviewProposal {
     /// How the proposal was settled, or null while it is open.
     #[serde(default)]
     pub resolution: Option<ProposalResolution>,
+    /// How many untrusted inputs the card held when the proposal was written, counted by the
+    /// server then and never changed. A request cannot set it, and it is null for a proposal
+    /// written before the server stored it.
+    #[serde(default)]
+    pub untrusted: Option<u32>,
 }
 
 /// One change a proposal asks for, with the reason for it of at most 200 characters.
@@ -3698,6 +3711,9 @@ impl Actor<'_> {
         self.stamp.cloned().unwrap_or_default()
     }
 }
+
+/// The name of the actor that records a forwarded mail's changes.
+pub const EMAIL_ACTOR: &str = "email";
 
 impl Actor<'static> {
     /// Pomb AI, which writes the review comments and applies an accepted proposal.

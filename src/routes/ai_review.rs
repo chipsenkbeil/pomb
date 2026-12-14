@@ -56,7 +56,7 @@ pub(crate) struct ReviewSnapshot {
     pub(crate) columns: Vec<ReviewColumn>,
     /// The card's outcomes, in order.
     pub(crate) outcomes: Vec<ReviewOutcome>,
-    /// Whether the card came by mail, which its Created history event's actor tells.
+    /// Whether the card came by mail, which the `by_mail` flag of its row tells.
     pub(crate) by_mail: bool,
     /// Whether the instance runs single mode, where a browser session comment is the owner's.
     pub(crate) single_mode: bool,

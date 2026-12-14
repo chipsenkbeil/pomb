@@ -22,8 +22,8 @@ use crate::db::{
 };
 use crate::limit::{ClientIp, IpScope, rate_limited_response};
 use crate::models::{
-    Actor, ActorKind, Cap, HistoryKind, InboundAddressRow, Quotas, Subtask, TaskAttachment,
-    TaskRow, TextCap,
+    Actor, ActorKind, Cap, EMAIL_ACTOR, HistoryKind, InboundAddressRow, Quotas, Subtask,
+    TaskAttachment, TaskRow, TextCap,
 };
 use crate::text::cut_to_bytes;
 use crate::{AppState, api_error};
@@ -909,6 +909,7 @@ fn mail_task(
         size,
         color_id.as_deref(),
     );
+    row.by_mail = true;
     let sender = address.add_sender.then(|| sender_of(mail)).flatten();
     row.description = description_of(mail, address, sender.as_deref());
     for def in account.list_fields(&board_id).map_err(AppError::from)? {
@@ -946,9 +947,6 @@ fn mail_task(
     );
     Ok((row, placement))
 }
-
-/// The name of the actor that records a forwarded mail's changes.
-pub(crate) const EMAIL_ACTOR: &str = "email";
 
 /// Returns the actor that records a forwarded mail's changes, the server's `email` actor.
 #[must_use]

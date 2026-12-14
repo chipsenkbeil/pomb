@@ -3417,8 +3417,8 @@ struct ProposalView {
     brief: String,
     /// The actions, in the order they apply.
     actions: Vec<ProposalActionView>,
-    /// How many untrusted inputs came before the proposal.
-    untrusted: usize,
+    /// The line that says how many untrusted inputs the card held when the proposal was written.
+    untrusted: String,
 }
 
 /// One action of a proposal shaped for the modal.
@@ -15989,11 +15989,13 @@ fn proposal_part(text: &str, part: &str, max: usize) -> Result<String, AppError>
 }
 
 /// Returns the proposal `input` describes, or the 400 that names its first invalid part. A move's
-/// column is on the board `board_id`.
+/// column is on the board `board_id`, and `untrusted` is the count the server made of the card's
+/// inputs, which the input never carries.
 fn proposal_from_input(
     db: &AccountDb,
     board_id: &str,
     input: &ProposalInput,
+    untrusted: u32,
 ) -> Result<ReviewProposal, AppError> {
     let brief = proposal_part(&input.brief, "brief", MAX_PROPOSAL_BRIEF_CHARS)?;
     if !(MIN_PROPOSAL_ACTIONS..=MAX_PROPOSAL_ACTIONS).contains(&input.actions.len()) {
@@ -16039,6 +16041,7 @@ fn proposal_from_input(
         brief,
         actions,
         resolution: None,
+        untrusted: Some(untrusted),
     })
 }
 
@@ -16290,6 +16293,7 @@ async fn list_comments(
     ),
 )]
 async fn create_comment(
+    State(state): State<AppState>,
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path(id): Path<String>,
@@ -16342,7 +16346,12 @@ async fn create_comment(
         None => None,
     };
     let proposal = match &input.proposal {
-        Some(proposal) => Some(proposal_from_input(&account, task.board_id(), proposal)?),
+        Some(proposal) => Some(proposal_from_input(
+            &account,
+            task.board_id(),
+            proposal,
+            untrusted_inputs(task.row(), state.mode == InstanceMode::Single),
+        )?),
         None => None,
     };
     if question.as_ref().is_some_and(CommentQuestion::for_owner) && !newest_by_owner {
@@ -16930,15 +16939,14 @@ fn fill_questions(
     Ok(())
 }
 
-/// Returns the view of `proposal` for a card in column `from` of board `board_id`, after
-/// `untrusted` inputs the review read. A move names the column it goes to, or a deleted column when
-/// the board no longer holds it.
+/// Returns the view of `proposal` for a card in column `from` of board `board_id`, with the count
+/// of untrusted inputs it was written with. A move names the column it goes to, or a deleted
+/// column when the board no longer holds it.
 fn proposal_view(
     db: &AccountDb,
     board_id: &str,
     from: &str,
     proposal: &ReviewProposal,
-    untrusted: usize,
 ) -> Result<ProposalView, AppError> {
     let mut actions = Vec::with_capacity(proposal.actions.len());
     for action in &proposal.actions {
@@ -16967,20 +16975,35 @@ fn proposal_view(
     Ok(ProposalView {
         brief: proposal.brief.clone(),
         actions,
-        untrusted,
+        untrusted: match proposal.untrusted {
+            Some(1) => "Read 1 untrusted input".to_string(),
+            Some(count) => format!("Read {count} untrusted inputs"),
+            None => "The number of untrusted inputs it read was not recorded".to_string(),
+        },
     })
 }
 
+/// Counts the inputs of `row` that an AI review reads and the owner did not write: each comment
+/// whose provenance is not the owner's, and the description of a card that came by mail.
+fn untrusted_inputs(row: &TaskRow, single_mode: bool) -> u32 {
+    let comments = row
+        .comments
+        .iter()
+        .filter(|comment| {
+            ai_review::provenance(comment, single_mode) != ai_review::Provenance::Owner
+        })
+        .count();
+    u32::try_from(comments)
+        .unwrap_or(u32::MAX)
+        .saturating_add(u32::from(row.by_mail))
+}
+
 /// Fills the proposal of the comment view in `views` that each proposal comment of `comments`
-/// names by id. A proposal shows how many comments before it have a provenance other than the
-/// owner's, on top of `untrusted`, which counts the inputs outside the comments, such as a mailed
-/// description.
+/// names by id.
 fn fill_proposals(
     db: &AccountDb,
     board_id: &str,
     from: &str,
-    single_mode: bool,
-    mut untrusted: usize,
     comments: &[TaskComment],
     views: &mut [CommentView],
 ) -> Result<(), AppError> {
@@ -16988,10 +17011,7 @@ fn fill_proposals(
         if let Some(proposal) = &comment.proposal
             && let Some(view) = views.iter_mut().find(|view| view.id == comment.id)
         {
-            view.proposal = Some(proposal_view(db, board_id, from, proposal, untrusted)?);
-        }
-        if ai_review::provenance(comment, single_mode) != ai_review::Provenance::Owner {
-            untrusted += 1;
+            view.proposal = Some(proposal_view(db, board_id, from, proposal)?);
         }
     }
     Ok(())
@@ -18822,17 +18842,10 @@ async fn task_modal(
         &row.row().comments,
         &mut task.comments,
     )?;
-    let by_mail = row
-        .row()
-        .history
-        .iter()
-        .any(|event| event.kind == HistoryKind::Created && event.actor == inbound::EMAIL_ACTOR);
     fill_proposals(
         db,
         &board_id,
         &column_name,
-        state.mode == InstanceMode::Single,
-        usize::from(by_mail),
         &row.row().comments,
         &mut task.comments,
     )?;
@@ -36651,6 +36664,7 @@ mod tests {
             seats: Vec::new(),
             fields: serde_json::Map::new(),
             repeat_last_at: None,
+            by_mail: false,
         };
         assert_eq!(
             format_added(row.column_entered_at.as_deref(), &row.created_at),

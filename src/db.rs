@@ -139,19 +139,19 @@ use crate::models::{
     ApiTokenRecord, AttachmentVersion, AuthScope, BLOCKED_COLUMN_KEY, BLOCKED_KIND, BackupSettings,
     BackupStatus, BinRow, BoardAccess, BoardFeed, BoardRole, BoardRow, BoardTemplateRow, ColorRow,
     ColumnRow, ColumnStage, ColumnTask, CommentQuestion, CommentReaction, CoverChange,
-    DeviceAuthRow, DeviceAuthStatus, ESTIMATE_IN_POINTS_KEY, EntryKind, EscalationTier,
-    EventChange, ExportTemplate, FieldDefRow, HistoryKind, Hours, InboundAddressRow, InstanceMode,
-    InstanceSettings, LaneLimit, LimitMode, LinkKind, MAIN_SWIMLANE_KEY, MAX_BOARD_FEEDS,
-    MAX_CUSTOM_COLORS, MAX_EXPORT_TEMPLATES, MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER,
-    MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
-    NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
-    QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
-    Responsible, ReviewProposal, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot,
-    SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent,
-    TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
-    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
-    is_custom_color, lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color,
-    text_contrast,
+    DeviceAuthRow, DeviceAuthStatus, EMAIL_ACTOR, ESTIMATE_IN_POINTS_KEY, EntryKind,
+    EscalationTier, EventChange, ExportTemplate, FieldDefRow, HistoryKind, Hours,
+    InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LimitMode, LinkKind,
+    MAIN_SWIMLANE_KEY, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_EXPORT_TEMPLATES,
+    MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER, MAX_NUMBERING_PREFIX_CHARS,
+    MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL, NUMBERING_KEY, Numbering, Owner,
+    OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota, Quotas, RateLimits,
+    RecoveryCodeRow, RepeatSchedule, ReportBookmark, Responsible, ReviewProposal, RoleStamp,
+    SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow,
+    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow,
+    TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
+    custom_color_hexes, custom_color_value, format_minutes, is_custom_color, lighter_hex,
+    normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -1326,7 +1326,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 137;
+pub const SCHEMA_VERSION: u64 = 138;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1470,6 +1470,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
     "187369e8cb865a68bb92bedb067b7aeaa38e157c2776809efb984340909499ec",
+    "7543af5ea54d99f8dda819b8eeb65061e8a488608324bbec9adf43f136c49138",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -1768,7 +1769,42 @@ fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 136) {
         txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
+    if from.is_none_or(|version| version < 138) {
+        mark_mailed_tasks(txn).context("Failed to mark the mailed tasks")?;
+    }
     Ok(())
+}
+
+/// Marks each stored task, binned ones included, whose history still holds a `created` event by
+/// the mail actor as made by mail. A task whose history lost that event stays unmarked.
+fn mark_mailed_tasks(txn: &WriteTxn<'_>) -> DbResult<()> {
+    rewrite_rows(txn, TASKS, mark_if_mailed).context("Failed to rewrite the tasks")?;
+    rewrite_rows(txn, BIN, |_, bin| {
+        bin.get_mut("task")
+            .and_then(serde_json::Value::as_object_mut)
+            .is_some_and(|task| mark_if_mailed("", task))
+    })
+    .context("Failed to rewrite the binned tasks")
+}
+
+/// Sets `by_mail` on `task` when its history holds a `created` event by the mail actor, and
+/// reports whether it changed the row.
+fn mark_if_mailed(_: &str, task: &mut JsonObject) -> bool {
+    let mailed = task
+        .get("history")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|events| {
+            events.iter().any(|event| {
+                event.get("kind").and_then(serde_json::Value::as_str)
+                    == Some(HistoryKind::Created.as_str())
+                    && event.get("actor").and_then(serde_json::Value::as_str) == Some(EMAIL_ACTOR)
+            })
+        });
+    if !mailed || task.get("by_mail").and_then(serde_json::Value::as_bool) == Some(true) {
+        return false;
+    }
+    task.insert("by_mail".to_string(), serde_json::Value::from(true));
+    true
 }
 
 /// Replaces each stored rate limit that still holds its old default with the raised default, and
@@ -11556,6 +11592,7 @@ impl Db {
                 seats: seats.clone(),
                 fields: serde_json::Map::new(),
                 repeat_last_at,
+                by_mail: false,
             };
             txn_store_task(txn, &mut txn.open_table(TASKS)?, &row, over, actor)?;
             mmap_insert(txn, TASKS_BY_COLUMN, &column_id, &id)?;
@@ -11713,6 +11750,7 @@ impl Db {
             seats: Vec::new(),
             fields: serde_json::Map::new(),
             repeat_last_at: None,
+            by_mail: false,
         }
     }
 
@@ -24559,6 +24597,83 @@ mod owner_migration_tests {
         };
         let in_bin: Vec<bool> = ids[3..].iter().map(watched_in_bin).collect();
         assert_eq!(in_bin, [true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod mail_origin_upgrade_tests {
+    use super::*;
+
+    fn mail() -> Actor<'static> {
+        Actor {
+            name: EMAIL_ACTOR,
+            token_name: None,
+            kind: ActorKind::System,
+            parent_token: None,
+            stamp: None,
+        }
+    }
+
+    #[test]
+    fn upgrade_should_mark_tasks_the_mail_actor_created() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let path = path.to_str().expect("utf8 path");
+
+        // Store five tasks with the histories they had before the flag existed
+        let (board, ids) = {
+            let db = Db::connect(path).expect("connect");
+            let board = db
+                .create_board(&AccountId::ownerless(), "Plans")
+                .expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            let mut ids = Vec::new();
+            for name in [
+                "mailed",
+                "by hand",
+                "mail moved it",
+                "binned mailed",
+                "history lost",
+            ] {
+                ids.push(db.create_task(&column, None, name, 1, None).expect("task"));
+            }
+            let histories = [
+                Some((HistoryKind::Created, mail())),
+                Some((HistoryKind::Created, Actor::SYSTEM)),
+                Some((HistoryKind::Moved, mail())),
+                Some((HistoryKind::Created, mail())),
+                None,
+            ];
+            for (id, event) in ids.iter().zip(histories) {
+                db.apply_task_change(id, Actor::SYSTEM, |row| {
+                    row.history.clear();
+                    if let Some((kind, actor)) = event {
+                        push_event(row, kind, "An event".to_string(), actor);
+                    }
+                    ((), true)
+                })
+                .expect("store the history");
+            }
+            assert!(db.delete_task(&ids[3], Actor::SYSTEM).expect("bin"));
+            (board, ids)
+        };
+        stamp_schema_version(path, 137);
+
+        // Upgrade by reconnecting
+        let db = Db::connect(path).expect("reconnect");
+
+        // Only a created event by the mail actor marks a task, in the board and in the bin
+        let live: Vec<bool> = [&ids[0], &ids[1], &ids[2], &ids[4]]
+            .into_iter()
+            .map(|id| db.task(id).expect("read").expect("task").by_mail)
+            .collect();
+        assert_eq!(live, [true, false, false, false]);
+        let binned = db.binned_tasks(&board).expect("bin");
+        let in_bin = binned
+            .iter()
+            .find(|row| row.task.id == ids[3])
+            .expect("binned row");
+        assert!(in_bin.task.by_mail);
     }
 }
 

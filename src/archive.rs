@@ -276,6 +276,10 @@ struct FieldInfo {
 /// A task as `board.json` describes it, with its time entries.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag mirrors one flag of the stored task row"
+)]
 struct TaskInfo {
     /// The task's id.
     id: String,
@@ -340,6 +344,9 @@ struct TaskInfo {
     /// Whether someone closed the epic.
     #[serde(default)]
     closed: bool,
+    /// Whether forwarded mail made the task.
+    #[serde(default)]
+    by_mail: bool,
     /// The time estimate in hours, or null.
     estimate_hours: Option<f64>,
     /// The points estimate, or null.
@@ -1001,6 +1008,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
         due_done: row.due_done,
         kind: row.kind,
         closed: row.closed,
+        by_mail: row.by_mail,
         due_target_column_id: lookup.column(row.due_target_column_id),
         estimate_hours: row.estimate_hours,
         points: row.points,
@@ -1870,6 +1878,38 @@ mod tests {
             .row;
         assert_eq!(row.kind, TaskKind::Epic);
         assert!(row.closed);
+    }
+
+    #[test]
+    fn by_mail_should_survive_an_export_and_import_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        seeded
+            .db
+            .apply_task_change(&seeded.task, Actor::SYSTEM, |row| {
+                row.by_mail = true;
+                ((), true)
+            })
+            .expect("mailed");
+        let exported = document(&archive_of(&seeded));
+        assert_eq!(exported["tasks"][0]["by_mail"], true);
+
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            activities: &[],
+        };
+        let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
+            .expect("import")
+            .0
+            .tasks
+            .remove(0)
+            .row;
+        assert!(row.by_mail);
     }
 
     #[test]
