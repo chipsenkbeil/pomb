@@ -4,9 +4,9 @@ use std::path::Path;
 use redb::Database;
 
 use super::{
-    API_TOKENS, AccountId, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY, Backups, Db,
-    DbResult, DiskGuard, Limits, META, Prober, RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task,
-    rows_in,
+    API_TOKENS, AccountId, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY, BOARD_USAGE,
+    Backups, Db, DbResult, DiskGuard, Limits, META, Prober, RepeatSchedule, SCHEMA_VERSION_KEY,
+    mutate_task, rows_in,
 };
 
 pub(crate) fn stamp_schema_version(path: &str, version: u64) {
@@ -55,6 +55,16 @@ pub(crate) fn stored_board_last_used(db: &Db, board: &str) -> Option<i64> {
         .get(board)
         .expect("get")
         .map(|at| at.value())
+}
+
+/// Stores `bytes` as the kept count of board `board`, whatever its rows hold.
+pub fn set_board_usage(db: &Db, board: &str, bytes: u64) {
+    let txn = db.db.begin_write().expect("write");
+    txn.open_table(BOARD_USAGE)
+        .expect("table")
+        .insert(board, bytes)
+        .expect("insert");
+    txn.commit().expect("commit");
 }
 
 /// Returns how many attachment files the database holds.

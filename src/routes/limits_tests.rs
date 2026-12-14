@@ -33,7 +33,9 @@ use crate::api_error::ErrorCode;
 use crate::archive::MAX_ACCOUNT_JSON_BYTES;
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{PatternCursor, patterned};
-use crate::db::support::{list_api_tokens, with_disk, with_limits};
+use crate::db::support::{
+    list_api_tokens, set_board_usage, stamp_schema_version, with_disk, with_limits,
+};
 use crate::db::{
     AccountDb, AccountSlot, Bound, Db, DeviceCodeLockout, FencedWrite, MAX_API_TOKENS_PER_ACCOUNT,
     MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES, NewComment,
@@ -4861,6 +4863,96 @@ async fn quota_refusal_should_name_the_bin_when_it_holds_bytes() {
     let message = full.body["message"].as_str().expect("message");
     assert!(message.contains("recycle bin"), "{message}");
     assert!(message.contains("until it is emptied"), "{message}");
+}
+
+#[tokio::test]
+async fn board_limit_should_read_the_kept_count() {
+    const LIMIT_MIB: u32 = 1;
+    let fx = Fixture::multi();
+    fx.set_quotas(Quotas {
+        stored_mib_per_board: LIMIT_MIB,
+        ..Quotas::default()
+    })
+    .await;
+    let (_, task) = fx.member_task();
+    let board = fx.db.task_board_id(&task).expect("read").expect("board");
+    let fits = fx.upload(&task, "a.bin", vec![1; 1024]).await;
+    assert_eq!(fits.status, StatusCode::OK, "{}", fits.body);
+
+    set_board_usage(&fx.db, &board, u64::from(LIMIT_MIB) * MIB);
+    let full = fx.upload(&task, "b.bin", vec![2; 1024]).await;
+    assert_quota(&full, Quota::StoredMibPerBoard, LIMIT_MIB);
+}
+
+#[tokio::test]
+async fn board_limit_should_name_the_bin_when_it_holds_bytes() {
+    const LIMIT_MIB: u32 = 1;
+    let fx = Fixture::multi();
+    fx.set_quotas(Quotas {
+        stored_mib_per_board: LIMIT_MIB,
+        ..Quotas::default()
+    })
+    .await;
+    let (column, task) = fx.member_task();
+    let board = fx.db.task_board_id(&task).expect("read").expect("board");
+    let other = fx
+        .db
+        .create_task(&column, None, "Other", 1, None)
+        .expect("task");
+    let first = fx.upload(&task, "a.bin", vec![1; 1024]).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    set_board_usage(&fx.db, &board, u64::from(LIMIT_MIB) * MIB);
+    let full = fx.upload(&other, "b.bin", vec![2; 1024]).await;
+    assert_quota(&full, Quota::StoredMibPerBoard, LIMIT_MIB);
+    let message = full.body["message"].as_str().expect("message");
+    assert!(!message.contains("recycle bin"), "{message}");
+
+    let deleted = fx
+        .member("DELETE", &format!("/api/tasks/{task}"), None)
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    set_board_usage(&fx.db, &board, u64::from(LIMIT_MIB) * MIB);
+    let full = fx.upload(&other, "b.bin", vec![2; 1024]).await;
+    assert_eq!(full.status, StatusCode::CONFLICT, "{}", full.body);
+    assert_eq!(full.code.as_deref(), Some("quota_exceeded"));
+    let message = full.body["message"].as_str().expect("message");
+    assert!(message.contains("recycle bin"), "{message}");
+}
+
+#[test]
+fn open_should_correct_a_drifted_board_count_before_the_limit_reads_it() {
+    const LAST_VERSION_BEFORE_THE_KEPT_READ: u64 = 135;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("drift.redb");
+    let path = path.to_str().expect("utf8");
+    let (board, scanned) = {
+        let db = Db::connect(path).expect("connect");
+        let board = db
+            .create_board(&AccountId::ownerless(), "Drift")
+            .expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let task = db
+            .create_task(&column, None, "Task", 1, None)
+            .expect("task");
+        db.add_attachment(
+            &task,
+            "a.bin",
+            "application/octet-stream",
+            &[1; 2048],
+            Actor::SYSTEM,
+        )
+        .expect("attach")
+        .expect("task");
+        let scanned = db.stored_board_usage(&board).expect("read");
+        assert!(scanned >= 2048, "the attachment file counts");
+        set_board_usage(&db, &board, 1);
+        assert_ne!(db.stored_board_usage(&board).expect("read"), scanned);
+        (board, scanned)
+    };
+    stamp_schema_version(path, LAST_VERSION_BEFORE_THE_KEPT_READ);
+
+    let db = Db::connect(path).expect("upgrade from version 135");
+    assert_eq!(db.stored_board_usage(&board).expect("read"), scanned);
 }
 
 #[tokio::test]

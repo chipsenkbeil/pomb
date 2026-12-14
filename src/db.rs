@@ -1323,7 +1323,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 135;
+pub const SCHEMA_VERSION: u64 = 136;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1464,6 +1464,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "37140c9c521b8b10bc28a9d30fb2c21c3c3d26d7a68d38afbc44968b21b37a8d",
     "577b8a7a58d570f25aabec2a1365bac8e56f8dfdf2ac44d3d223334457a105cf",
     "3fcc2be4a3090d3f615a4b943a59e0b098a373124136247dbad4a3d869e68563",
+    "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
 ];
 
@@ -1759,6 +1760,9 @@ fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 135) {
         watch_tasks_of_old_board_owner_members(txn)
             .context("Failed to watch the tasks of the old board owner members")?;
+    }
+    if from.is_none_or(|version| version < 136) {
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     Ok(())
 }
@@ -3995,6 +3999,9 @@ trait Reads {
         &self,
         index: Index,
     ) -> DbResult<impl ReadableMultimapTable<&'static str, &'static str> + '_>;
+
+    /// Returns the bytes board `board_id` holds as kept, or 0 for a board with no count.
+    fn board_bytes(&self, board_id: &str) -> DbResult<u64>;
 }
 
 impl Reads for ReadTransaction {
@@ -4010,6 +4017,17 @@ impl Reads for ReadTransaction {
         self.open_multimap_table(index)
             .context("Failed to open the index table")
     }
+
+    fn board_bytes(&self, board_id: &str) -> DbResult<u64> {
+        let table = self
+            .open_table(BOARD_USAGE)
+            .context("Failed to open the board usage table")?;
+        let bytes = table
+            .get(board_id)
+            .context("Failed to read the board usage")?
+            .map_or(0, |bytes| bytes.value());
+        Ok(bytes)
+    }
 }
 
 impl Reads for WriteTxn<'_> {
@@ -4024,6 +4042,17 @@ impl Reads for WriteTxn<'_> {
     ) -> DbResult<impl ReadableMultimapTable<&'static str, &'static str> + '_> {
         self.open_multimap_table(index)
             .context("Failed to open the index table")
+    }
+
+    fn board_bytes(&self, board_id: &str) -> DbResult<u64> {
+        let table = self
+            .open_table(BOARD_USAGE)
+            .context("Failed to open the board usage table")?;
+        let bytes = table
+            .get(board_id)
+            .context("Failed to read the board usage")?
+            .map_or(0, |bytes| bytes.value());
+        Ok(bytes)
     }
 }
 
@@ -4166,8 +4195,11 @@ fn txn_refuse_board_over_bytes(txn: &impl Reads, board_id: &str, added: u64) -> 
         return Ok(());
     };
     let limit = quotas.limit(Quota::StoredMibPerBoard);
-    let held = board_use_in(txn, board_id).context("Failed to measure the board")?;
-    if held.bytes.saturating_add(added) > u64::from(limit) * MIB {
+    let kept = txn
+        .board_bytes(board_id)
+        .context("Failed to read the kept board bytes")?;
+    if kept.saturating_add(added) > u64::from(limit) * MIB {
+        let held = board_use_in(txn, board_id).context("Failed to measure the board")?;
         let bound = if held.binned > 0 {
             Bound::BoardBytesWithBin
         } else {
