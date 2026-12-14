@@ -16852,24 +16852,6 @@ mod schema_version_tests {
     }
 
     #[test]
-    fn create_token_should_refuse_a_suspended_tokens_name() {
-        let (_dir, path) = temp_path();
-        let db = Db::connect(&path).expect("connect");
-        let account = AccountId::ownerless();
-        let (held, _) = new_api_token_record(&account, "lead", AuthScope::Work, None);
-        db.create_api_token(&held).expect("token");
-        let txn = db.db.begin_write().expect("write txn");
-        move_row_to(&txn, API_TOKENS, &held.id, SUSPENDED_TOKENS, &held.id).expect("suspend");
-        txn.commit().expect("commit");
-        let (again, _) = new_api_token_record(&account, "Lead", AuthScope::Work, None);
-        let refused = db.create_api_token(&again).expect_err("name held");
-        assert!(
-            refused.downcast_ref::<TokenNameTaken>().is_some(),
-            "{refused}"
-        );
-    }
-
-    #[test]
     fn version_68_file_should_give_standard_roles_boards_read_and_no_other_role() {
         let (_dir, path) = temp_path();
         let account = AccountId::ownerless();
@@ -22295,6 +22277,23 @@ mod token_index_tests {
         assert!(db.is_suspended_token(&raw).expect("read"));
         assert!(!db.is_suspended_token("pomb_wrong").expect("read"));
         assert!(db.find_api_token(&raw).expect("find").is_none());
+    }
+
+    #[test]
+    fn create_token_should_refuse_a_suspended_tokens_name() {
+        let (_dir, db) = open();
+        let account = AccountId::ownerless();
+        let (held, _) = new_api_token_record(&account, "lead", AuthScope::Work, None);
+        db.create_api_token(&held).expect("token");
+        let txn = db.db.begin_write().expect("write txn");
+        move_row_to(&txn, API_TOKENS, &held.id, SUSPENDED_TOKENS, &held.id).expect("suspend");
+        txn.commit().expect("commit");
+        let (again, _) = new_api_token_record(&account, "Lead", AuthScope::Work, None);
+        let refused = db.create_api_token(&again).expect_err("name held");
+        assert!(
+            refused.downcast_ref::<TokenNameTaken>().is_some(),
+            "{refused}"
+        );
     }
 
     #[test]
