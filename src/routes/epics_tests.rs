@@ -1078,6 +1078,48 @@ async fn epic_children_in_the_task_api_should_carry_their_board_name() {
 }
 
 #[tokio::test]
+async fn child_on_an_archived_board_should_keep_its_board_name() {
+    let (_dir, fx) = fixture();
+
+    // Put a child from a second board under the epic
+    let epic = create(
+        &fx,
+        json!({"column_id": fx.col_todo, "name": "Epic", "kind": "epic"}),
+    )
+    .await;
+    let other = fx.db.create_board(&fx.user_id, "Elsewhere").expect("board");
+    let shipped = fx
+        .db
+        .create_column(&other, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
+    let far = fx
+        .db
+        .create_task(&shipped, None, "Far card", 1, None)
+        .expect("task");
+    adopt(&fx, &far, &epic).await;
+
+    // Archive the second board
+    let (status, archived) = call(
+        &fx,
+        "PUT",
+        &format!("/api/boards/{other}/config"),
+        Some(json!({"archived": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{archived}");
+
+    // Read the epic and check the child's board name
+    let (status, detail) = call(&fx, "GET", &format!("/api/tasks/{epic}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let children = detail["children"].as_array().expect("children");
+    let far_child = children
+        .iter()
+        .find(|child| child["id"] == json!(far))
+        .expect("far child");
+    assert_eq!(far_child["board_name"], json!("Elsewhere"), "{detail}");
+}
+
+#[tokio::test]
 async fn the_epics_list_should_name_other_board_children_for_an_owner_and_a_member() {
     let (_dir, fx) = fixture();
     let epic = create(
