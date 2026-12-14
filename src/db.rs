@@ -12022,11 +12022,16 @@ impl Db {
             parent_token: actor.parent_token.cloned(),
             stamp: actor.role_stamp(),
         };
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the comment write")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
         {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, task_id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
                 return Ok(FencedWrite::NotFound);
             };
             if !task.fence_allows(fence) {
@@ -12045,7 +12050,7 @@ impl Db {
             task.updated_at = Some(Utc::now().to_rfc3339());
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the comment")?;
         Ok(FencedWrite::Written(comment))
     }
 
@@ -12083,11 +12088,16 @@ impl Db {
             stamp: actor.role_stamp(),
             question: Some(question),
         };
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the question write")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
         {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, task_id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
                 return Ok(QuestionWrite::NotFound);
             };
             if !task.fence_allows(guard.fence) {
@@ -12117,17 +12127,21 @@ impl Db {
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
         }
         let Some(to) = to else {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the question")?;
             return Ok(QuestionWrite::Done(Box::new(comment)));
         };
         let moved = Self::move_for_question(&txn, task_id, to, actor)?;
         if moved.moved()
-            && let Some(mut task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)?
+            && let Some(mut task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
+                .context("Failed to read the moved task")?
             && !task.labels.iter().any(|label| label == NEEDS_HUMAN_LABEL)
         {
             add_needs_human(&mut task, actor);
-            let mut tbl = txn.open_table(TASKS)?;
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                .context("Failed to store the needs-human label")?;
         }
         QuestionWrite::commit_if_moved(txn, moved, comment)
     }
@@ -12158,11 +12172,16 @@ impl Db {
             parent_token: actor.parent_token.cloned(),
             stamp: actor.role_stamp(),
         };
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the escalation write")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
         {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, task_id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
                 return Ok(FencedWrite::NotFound);
             };
             if !task.fence_allows(fence) {
@@ -12179,7 +12198,7 @@ impl Db {
             task.updated_at = Some(Utc::now().to_rfc3339());
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the escalation")?;
         Ok(FencedWrite::Written(comment))
     }
 
@@ -12199,12 +12218,17 @@ impl Db {
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
         let choice = answer.choice;
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the answer write")?;
         let destination;
         let answered;
         {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, task_id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
                 return Ok(QuestionWrite::NotFound);
             };
             let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
@@ -12245,7 +12269,7 @@ impl Db {
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
         }
         let Some(column_id) = destination else {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the answer")?;
             return Ok(QuestionWrite::Done(Box::new(answered)));
         };
         let to = QuestionMove {
@@ -12268,12 +12292,17 @@ impl Db {
             column_id,
             position,
         } = to;
-        let Some(task) = txn_read_one::<TaskRow>(txn, TASKS, task_id)? else {
+        let Some(task) =
+            txn_read_one::<TaskRow>(txn, TASKS, task_id).context("Failed to read the task")?
+        else {
             return Ok(MoveOutcome::NotFound);
         };
-        let target: ColumnRow = txn_read_one(txn, COLUMNS, column_id)?
-            .ok_or_else(|| format!("unknown column: {column_id}"))?;
-        let source: Option<ColumnRow> = txn_read_one(txn, COLUMNS, &task.column_id)?;
+        let target: ColumnRow = txn_read_one(txn, COLUMNS, column_id)
+            .context("Failed to read the target column")?
+            .ok_or_else(|| format!("unknown column: {column_id}"))
+            .context("Failed to find the target column")?;
+        let source: Option<ColumnRow> = txn_read_one(txn, COLUMNS, &task.column_id)
+            .context("Failed to read the source column")?;
         let from = source
             .as_ref()
             .map_or("a column", |column| column.name.as_str());
@@ -12389,10 +12418,13 @@ impl Db {
         token_id: Option<&str>,
         actor: Actor<'_>,
     ) -> DbResult<LinkAddOutcome> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the link write")?;
         let outcome = Self::add_link_in(&txn, task_id, kind, target_id, token_id, actor)?;
         if matches!(outcome, LinkAddOutcome::Added(_)) {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the link")?;
         }
         Ok(outcome)
     }
@@ -12413,7 +12445,8 @@ impl Db {
             other => (task_id, other, target_id),
         };
         let before = if stored_kind == LinkKind::Parent {
-            blocked_before(txn, &[stored_target.to_string()])?
+            blocked_before(txn, &[stored_target.to_string()])
+                .context("Failed to read the blocked states")?
         } else {
             HashMap::new()
         };
@@ -12423,10 +12456,13 @@ impl Db {
             ..link.clone()
         };
         let link = {
-            let mut tbl = txn.open_table(TASKS)?;
-            let (Some(mut holder), Some(other)) =
-                (task_in(&tbl, holder_id)?, task_in(&tbl, stored_target)?)
-            else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let (Some(mut holder), Some(other)) = (
+                task_in(&tbl, holder_id).context("Failed to read the linking task")?,
+                task_in(&tbl, stored_target).context("Failed to read the linked task")?,
+            ) else {
                 return Ok(LinkAddOutcome::NotFound);
             };
             let same = |link: &&TaskLink, target: &str| {
@@ -12453,7 +12489,10 @@ impl Db {
             {
                 return Ok(LinkAddOutcome::Refused(LinkRefusal::Duplicate));
             }
-            if stored_kind.blocks_holder() && blocked_by_reaches(&tbl, stored_target, holder_id)? {
+            if stored_kind.blocks_holder()
+                && blocked_by_reaches(&tbl, stored_target, holder_id)
+                    .context("Failed to check for a blocking cycle")?
+            {
                 return Ok(LinkAddOutcome::Refused(LinkRefusal::Cycle));
             }
             if stored_kind == LinkKind::Parent {
@@ -12462,7 +12501,9 @@ impl Db {
                 if has_parent(&holder) {
                     return Ok(LinkAddOutcome::Refused(LinkRefusal::HasParent));
                 }
-                if parent_chain_reaches(&tbl, stored_target, holder_id)? {
+                if parent_chain_reaches(&tbl, stored_target, holder_id)
+                    .context("Failed to check for a parent cycle")?
+                {
                     return Ok(LinkAddOutcome::Refused(LinkRefusal::ParentCycle));
                 }
                 if other.kind != TaskKind::Epic {
@@ -12493,11 +12534,14 @@ impl Db {
                 HistoryKind::LinkAdded,
                 "Added",
                 actor,
-            )?;
+            )
+            .context("Failed to log the link on the target")?;
             link
         };
-        mmap_insert(txn, LINKS_BY_TARGET, stored_target, holder_id)?;
-        bump_flipped(txn, &before, &[stored_target.to_string()])?;
+        mmap_insert(txn, LINKS_BY_TARGET, stored_target, holder_id)
+            .context("Failed to index the link by its target")?;
+        bump_flipped(txn, &before, &[stored_target.to_string()])
+            .context("Failed to update the tasks the link changed")?;
         if stored_kind == LinkKind::BlockedBy {
             demote_to_waiting(txn, holder_id, &link)
                 .context("Failed to move the blocked task to Waiting")?;
@@ -12514,15 +12558,22 @@ impl Db {
         umbrella_id: &str,
         actor: Actor<'_>,
     ) -> DbResult<UmbrellaChange> {
-        let txn = self.db.begin_write()?;
-        let mut epics = parent_epics(&txn, &[task_id.to_string()])?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the umbrella change")?;
+        let mut epics = parent_epics(&txn, &[task_id.to_string()])
+            .context("Failed to read the task's umbrellas")?;
         epics.push(umbrella_id.to_string());
-        let before = blocked_before(&txn, &epics)?;
+        let before = blocked_before(&txn, &epics).context("Failed to read the blocked states")?;
         let link = {
-            let mut tbl = txn.open_table(TASKS)?;
-            let (Some(mut task), Some(umbrella)) =
-                (task_in(&tbl, task_id)?, task_in(&tbl, umbrella_id)?)
-            else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let (Some(mut task), Some(umbrella)) = (
+                task_in(&tbl, task_id).context("Failed to read the task")?,
+                task_in(&tbl, umbrella_id).context("Failed to read the new umbrella")?,
+            ) else {
                 return Ok(UmbrellaChange::NotFound);
             };
             let Some(index) = task
@@ -12535,14 +12586,18 @@ impl Db {
             if task.links[index].target_id == umbrella_id {
                 return Ok(UmbrellaChange::Changed(task.links[index].clone()));
             }
-            if parent_chain_reaches(&tbl, umbrella_id, task_id)? {
+            if parent_chain_reaches(&tbl, umbrella_id, task_id)
+                .context("Failed to check for a parent cycle")?
+            {
                 return Ok(UmbrellaChange::ParentCycle);
             }
             if umbrella.kind != TaskKind::Epic {
                 return Ok(UmbrellaChange::NotEpic);
             }
             let old = task.links.remove(index);
-            let old_name = task_in(&tbl, &old.target_id)?.map(|old_umbrella| old_umbrella.name);
+            let old_name = task_in(&tbl, &old.target_id)
+                .context("Failed to read the old umbrella")?
+                .map(|old_umbrella| old_umbrella.name);
             let removed = link_event_detail(&old, old_name.as_deref(), |detail| {
                 format!("Removed link {detail}")
             });
@@ -12568,13 +12623,17 @@ impl Db {
                 .iter()
                 .any(|other| other.target_id == old.target_id)
             {
-                mmap_remove(&txn, LINKS_BY_TARGET, &old.target_id, task_id)?;
+                mmap_remove(&txn, LINKS_BY_TARGET, &old.target_id, task_id)
+                    .context("Failed to unindex the old umbrella link")?;
             }
             link
         };
-        mmap_insert(&txn, LINKS_BY_TARGET, umbrella_id, task_id)?;
-        bump_flipped(&txn, &before, &epics)?;
-        txn.commit()?;
+        mmap_insert(&txn, LINKS_BY_TARGET, umbrella_id, task_id)
+            .context("Failed to index the new umbrella link")?;
+        bump_flipped(&txn, &before, &epics)
+            .context("Failed to update the tasks the umbrella change touched")?;
+        txn.commit()
+            .context("Failed to commit the umbrella change")?;
         Ok(UmbrellaChange::Changed(link))
     }
 
@@ -12582,12 +12641,17 @@ impl Db {
     /// `blocks`, `related` or `child` entry for each link another task holds on it.
     /// Oldest first; None when the task does not exist.
     pub fn list_task_links(&self, task_id: &str) -> DbResult<Option<Vec<TaskLink>>> {
-        let Some(task) = self.task_head(task_id)? else {
+        let Some(task) = self.task_head(task_id).context("Failed to read the task")? else {
             return Ok(None);
         };
         let mut links = task.links;
-        for holder_id in mmap_get(&self.db, LINKS_BY_TARGET, task_id)? {
-            let Some(holder) = self.task_head(&holder_id)? else {
+        for holder_id in mmap_get(&self.db, LINKS_BY_TARGET, task_id)
+            .context("Failed to list the tasks linking here")?
+        {
+            let Some(holder) = self
+                .task_head(&holder_id)
+                .context("Failed to read a linking task")?
+            else {
                 continue;
             };
             for link in holder.links.iter().filter(|link| link.target_id == task_id) {
@@ -12604,17 +12668,22 @@ impl Db {
                 .then_with(|| a.id.cmp(&b.id))
         });
         for link in &mut links {
-            link.board_id = self.task_board_id(&link.target_id)?;
+            link.board_id = self
+                .task_board_id(&link.target_id)
+                .context("Failed to find the board of a linked task")?;
         }
         Ok(Some(links))
     }
 
     /// The board a task sits on, through its column.
     pub fn task_board_id(&self, task_id: &str) -> DbResult<Option<String>> {
-        let Some(task) = self.task_head(task_id)? else {
+        let Some(task) = self.task_head(task_id).context("Failed to read the task")? else {
             return Ok(None);
         };
-        Ok(self.column(&task.column_id)?.map(|column| column.board_id))
+        Ok(self
+            .column(&task.column_id)
+            .context("Failed to read the task's column")?
+            .map(|column| column.board_id))
     }
 
     /// Deletes a link listed on `task_id`, whichever task holds it. With an `owner`, only a link
@@ -12626,10 +12695,14 @@ impl Db {
         owner: Option<&str>,
         actor: Actor<'_>,
     ) -> DbResult<LinkDeleteOutcome> {
-        let txn = self.db.begin_write()?;
-        let outcome = Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the link deletion")?;
+        let outcome = Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)
+            .context("Failed to delete the link")?;
         if outcome == LinkDeleteOutcome::Deleted {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the link deletion")?;
         }
         Ok(outcome)
     }
@@ -12648,8 +12721,13 @@ impl Db {
         actor: Actor<'_>,
     ) -> DbResult<LinkRetypeOutcome> {
         // Find the link and refuse what may not change
-        let txn = self.db.begin_write()?;
-        let Some(old) = Self::seen_link_in(&txn, task_id, link_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the link retype")?;
+        let Some(old) =
+            Self::seen_link_in(&txn, task_id, link_id).context("Failed to read the link")?
+        else {
             return Ok(LinkRetypeOutcome::NotFound);
         };
         let is_relation = |kind: LinkKind| kind.is_relation() || kind == LinkKind::Blocks;
@@ -12664,7 +12742,9 @@ impl Db {
         }
 
         // Delete the old link
-        match Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)? {
+        match Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)
+            .context("Failed to delete the old link")?
+        {
             LinkDeleteOutcome::Deleted => {}
             LinkDeleteOutcome::NotFound => return Ok(LinkRetypeOutcome::NotFound),
             LinkDeleteOutcome::NotOwner => return Ok(LinkRetypeOutcome::NotOwner),
@@ -12673,7 +12753,7 @@ impl Db {
         // Add the same relation under the new type, and commit only when it is added
         match Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)? {
             LinkAddOutcome::Added(link) => {
-                txn.commit()?;
+                txn.commit().context("Failed to commit the link retype")?;
                 Ok(LinkRetypeOutcome::Retyped(link))
             }
             LinkAddOutcome::NotFound => Ok(LinkRetypeOutcome::NotFound),
@@ -12689,9 +12769,14 @@ impl Db {
         link_id: &str,
     ) -> DbResult<Option<TaskLink>> {
         let mut holders = vec![task_id.to_string()];
-        holders.extend(txn_mmap_get(txn, LINKS_BY_TARGET, task_id)?);
+        holders.extend(
+            txn_mmap_get(txn, LINKS_BY_TARGET, task_id)
+                .context("Failed to list the tasks linking here")?,
+        );
         for holder_id in holders {
-            let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, &holder_id)? else {
+            let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, &holder_id)
+                .context("Failed to read a linking task")?
+            else {
                 continue;
             };
             let own = holder_id == task_id;
@@ -12727,9 +12812,14 @@ impl Db {
         write: BulkWrite,
         actor: Actor<'_>,
     ) -> DbResult<ChangeOutcome<LinkRefusal>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the link change")?;
         for id in ids {
-            let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)? else {
+            let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)
+                .context("Failed to read the task for a link change")?
+            else {
                 return Ok(ChangeOutcome::NotFound);
             };
             if !task.fence_allows(write.fence) {
@@ -12737,7 +12827,9 @@ impl Db {
             }
             let mut deferred = Deferred::default();
             for (kind, target_id) in edit.remove {
-                let Some(link_id) = Self::held_link_in(&txn, id, *kind, target_id)? else {
+                let Some(link_id) = Self::held_link_in(&txn, id, *kind, target_id)
+                    .context("Failed to find the link to remove")?
+                else {
                     continue;
                 };
                 let removal = Self::delete_link_in(
@@ -12791,7 +12883,9 @@ impl Db {
             holders.push((target_id, task_id));
         }
         for (holder_id, target) in holders {
-            let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, holder_id)? else {
+            let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, holder_id)
+                .context("Failed to read the task holding the link")?
+            else {
                 continue;
             };
             if let Some(link) = holder
@@ -12817,16 +12911,29 @@ impl Db {
         defer: Option<&mut Deferred>,
     ) -> DbResult<LinkDeleteOutcome> {
         let mut holders = vec![task_id.to_string()];
-        holders.extend(txn_mmap_get(txn, LINKS_BY_TARGET, task_id)?);
-        let mut before = blocked_around(txn, &[task_id.to_string()])?;
-        before.extend(blocked_states(txn, &holders)?);
+        holders.extend(
+            txn_mmap_get(txn, LINKS_BY_TARGET, task_id)
+                .context("Failed to read the tasks linking to the task")?,
+        );
+        let mut before = blocked_around(txn, &[task_id.to_string()])
+            .context("Failed to read the blocked states around the task")?;
+        before.extend(
+            blocked_states(txn, &holders)
+                .context("Failed to read the blocked states of the holders")?,
+        );
         let mut cleared = Vec::new();
         let mut found = false;
         {
-            let mut tbl = txn.open_table(TASKS)?;
-            let mut by_target = txn.open_multimap_table(LINKS_BY_TARGET)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let mut by_target = txn
+                .open_multimap_table(LINKS_BY_TARGET)
+                .context("Failed to open the link targets table")?;
             for holder_id in &holders {
-                let Some(mut holder) = task_in(&tbl, holder_id)? else {
+                let Some(mut holder) =
+                    task_in(&tbl, holder_id).context("Failed to read the link holder")?
+                else {
                     continue;
                 };
                 let Some(index) = holder.links.iter().position(|link| {
@@ -12839,7 +12946,9 @@ impl Db {
                 }
                 let link = holder.links.remove(index);
                 cleared.push(link.target_id.clone());
-                let target_name = task_in(&tbl, &link.target_id)?.map(|target| target.name);
+                let target_name = task_in(&tbl, &link.target_id)
+                    .context("Failed to read the link target")?
+                    .map(|target| target.name);
                 let detail = link_event_detail(&link, target_name.as_deref(), |detail| {
                     format!("Removed link {detail}")
                 });
@@ -12849,7 +12958,8 @@ impl Db {
                     .iter()
                     .any(|other| other.target_id == link.target_id);
                 holder.updated_at = Some(Utc::now().to_rfc3339());
-                txn_store_task(txn, &mut tbl, &holder, OverQuota::Allow, actor)?;
+                txn_store_task(txn, &mut tbl, &holder, OverQuota::Allow, actor)
+                    .context("Failed to store the task without the link")?;
                 txn_log_link_on_target(
                     txn,
                     &mut tbl,
@@ -12858,9 +12968,12 @@ impl Db {
                     HistoryKind::LinkRemoved,
                     "Removed",
                     actor,
-                )?;
+                )
+                .context("Failed to log the link removal on the target")?;
                 if !still_linked {
-                    by_target.remove(link.target_id.as_str(), holder_id.as_str())?;
+                    by_target
+                        .remove(link.target_id.as_str(), holder_id.as_str())
+                        .context("Failed to unindex the link")?;
                 }
                 found = true;
                 break;
@@ -12877,7 +12990,9 @@ impl Db {
                     .freed
                     .extend(freed.into_iter().map(|id| (id, cleared.clone())));
             }
-            None => bump_flipped(txn, &before, &cleared)?,
+            None => {
+                bump_flipped(txn, &before, &cleared).context("Failed to bump the flipped tasks")?
+            }
         }
         Ok(LinkDeleteOutcome::Deleted)
     }
@@ -12889,8 +13004,10 @@ impl Db {
     /// A board's custom fields, ordered by position, then creation time.
     pub fn list_fields(&self, board_id: &str) -> DbResult<Vec<FieldDefRow>> {
         let mut fields = Vec::new();
-        for id in mmap_get(&self.db, FIELDS_BY_BOARD, board_id)? {
-            if let Some(field) = self.field(&id)? {
+        for id in mmap_get(&self.db, FIELDS_BY_BOARD, board_id)
+            .context("Failed to list the fields of the board")?
+        {
+            if let Some(field) = self.field(&id).context("Failed to read the field")? {
                 fields.push(field);
             }
         }
@@ -12907,15 +13024,26 @@ impl Db {
     /// `position` and `created_at`.
     pub fn create_field(&self, mut field: FieldDefRow) -> DbResult<FieldCreateOutcome> {
         field.check_caps()?;
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the field creation")?;
         {
-            let defs = txn.open_table(FIELD_DEFS)?;
+            let defs = txn
+                .open_table(FIELD_DEFS)
+                .context("Failed to open the field definitions table")?;
             let mut last = -1;
-            for id in txn_mmap_get(&txn, FIELDS_BY_BOARD, &field.board_id)? {
-                let Some(guard) = defs.get(id.as_str())? else {
+            for id in txn_mmap_get(&txn, FIELDS_BY_BOARD, &field.board_id)
+                .context("Failed to list the fields of the board")?
+            {
+                let Some(guard) = defs
+                    .get(id.as_str())
+                    .context("Failed to read a field definition")?
+                else {
                     continue;
                 };
-                let existing: FieldDefRow = serde_json::from_slice(guard.value())?;
+                let existing: FieldDefRow = serde_json::from_slice(guard.value())
+                    .context("Failed to decode a field definition")?;
                 if existing.key == field.key {
                     return Ok(FieldCreateOutcome::KeyExists);
                 }
@@ -12925,11 +13053,15 @@ impl Db {
             field.position = last + 1;
             field.created_at = Utc::now().to_rfc3339();
         }
-        let held = txn_mmap_get(&txn, FIELDS_BY_BOARD, &field.board_id)?.len();
+        let held = txn_mmap_get(&txn, FIELDS_BY_BOARD, &field.board_id)
+            .context("Failed to count the fields of the board")?
+            .len();
         txn_refuse_board_over_quota(&txn, &field.board_id, Quota::FieldsPerBoard, held + 1)?;
         txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)?;
-        mmap_insert(&txn, FIELDS_BY_BOARD, &field.board_id, &field.id)?;
-        txn.commit()?;
+        mmap_insert(&txn, FIELDS_BY_BOARD, &field.board_id, &field.id)
+            .context("Failed to index the new field")?;
+        txn.commit()
+            .context("Failed to commit the field creation")?;
         Ok(FieldCreateOutcome::Created(Box::new(field)))
     }
 
@@ -12939,9 +13071,14 @@ impl Db {
     where
         F: FnOnce(&mut FieldDefRow) -> (R, bool),
     {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the field change")?;
         let result = {
-            let Some(mut field) = txn_read_one::<FieldDefRow>(&txn, FIELD_DEFS, id)? else {
+            let Some(mut field) = txn_read_one::<FieldDefRow>(&txn, FIELD_DEFS, id)
+                .context("Failed to read the field")?
+            else {
                 return Ok(None);
             };
             let (result, changed) = f(&mut field);
@@ -12953,11 +13090,11 @@ impl Db {
         };
         match result {
             (result, true) => {
-                txn.commit()?;
+                txn.commit().context("Failed to commit the field change")?;
                 Ok(Some(result))
             }
             (result, false) => {
-                txn.abort()?;
+                txn.abort().context("Failed to abort the field change")?;
                 Ok(Some(result))
             }
         }
@@ -12971,34 +13108,50 @@ impl Db {
     where
         F: FnOnce(&FieldDefRow, &mut [TaskRow]) -> Result<FieldDefRow, E>,
     {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the field conversion")?;
         let stored: Option<FieldDefRow> = txn
-            .open_table(FIELD_DEFS)?
-            .get(id)?
+            .open_table(FIELD_DEFS)
+            .context("Failed to open the field definitions table")?
+            .get(id)
+            .context("Failed to read the field definition")?
             .map(|guard| serde_json::from_slice(guard.value()))
-            .transpose()?;
+            .transpose()
+            .context("Failed to decode the field definition")?;
         let Some(field) = stored else {
             return Ok(None);
         };
         let mut columns = Vec::new();
         {
-            let table = txn.open_table(COLUMNS)?;
-            for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &field.board_id)? {
+            let table = txn
+                .open_table(COLUMNS)
+                .context("Failed to open the columns table")?;
+            for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &field.board_id)
+                .context("Failed to list the columns of the board")?
+            {
                 let column: Option<ColumnRow> = table
-                    .get(column_id.as_str())?
+                    .get(column_id.as_str())
+                    .context("Failed to read a column")?
                     .map(|guard| serde_json::from_slice(guard.value()))
-                    .transpose()?;
+                    .transpose()
+                    .context("Failed to decode a column")?;
                 columns.extend(column);
             }
         }
         columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         let mut tasks = Vec::new();
         {
-            let table = txn.open_table(TASKS)?;
+            let table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for column in &columns {
                 let mut in_column = Vec::new();
-                for task_id in txn_mmap_get(&txn, TASKS_BY_COLUMN, &column.id)? {
-                    in_column.extend(task_in(&table, &task_id)?);
+                for task_id in txn_mmap_get(&txn, TASKS_BY_COLUMN, &column.id)
+                    .context("Failed to list the tasks of the column")?
+                {
+                    in_column.extend(task_in(&table, &task_id).context("Failed to read a task")?);
                 }
                 in_column.sort_by(|a, b| {
                     a.position
@@ -13012,14 +13165,17 @@ impl Db {
         let next = match f(&field, &mut tasks) {
             Ok(next) => next,
             Err(error) => {
-                txn.abort()?;
+                txn.abort()
+                    .context("Failed to abort the field conversion")?;
                 return Ok(Some(Err(error)));
             }
         };
         next.check_caps()?;
         txn_store_owned(&txn, FIELD_DEFS, id, &next, OverQuota::Refuse)?;
         {
-            let mut table = txn.open_table(TASKS)?;
+            let mut table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             let now = Utc::now().to_rfc3339();
             for (task, before) in tasks.iter_mut().zip(before) {
                 if task.fields != before {
@@ -13028,46 +13184,67 @@ impl Db {
                 }
             }
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the field conversion")?;
         Ok(Some(Ok(next)))
     }
 
     /// Deletes a field and, in the same transaction, its value on every task
     /// of the board. Returns false when unknown.
     pub fn delete_field(&self, id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(field) = txn_remove_owned::<FieldDefRow>(&txn, FIELD_DEFS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the field deletion")?;
+        let Some(field) = txn_remove_owned::<FieldDefRow>(&txn, FIELD_DEFS, id)
+            .context("Failed to remove the field definition")?
+        else {
             return Ok(false);
         };
         let mut task_ids = Vec::new();
-        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &field.board_id)? {
-            task_ids.extend(txn_mmap_get(&txn, TASKS_BY_COLUMN, &column_id)?);
+        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &field.board_id)
+            .context("Failed to list the columns of the board")?
+        {
+            task_ids.extend(
+                txn_mmap_get(&txn, TASKS_BY_COLUMN, &column_id)
+                    .context("Failed to list the tasks of the column")?,
+            );
         }
         {
-            let mut tasks = txn.open_table(TASKS)?;
+            let mut tasks = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for task_id in &task_ids {
-                let Some(mut task) = task_in(&tasks, task_id)? else {
+                let Some(mut task) = task_in(&tasks, task_id).context("Failed to read a task")?
+                else {
                     continue;
                 };
                 if task.fields.remove(&field.key).is_some() {
                     task.updated_at = Some(Utc::now().to_rfc3339());
-                    txn_store_task(&txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)?;
+                    txn_store_task(&txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)
+                        .context("Failed to store a task without the field")?;
                 }
             }
         }
-        mmap_remove(&txn, FIELDS_BY_BOARD, &field.board_id, id)?;
+        mmap_remove(&txn, FIELDS_BY_BOARD, &field.board_id, id)
+            .context("Failed to unindex the field")?;
         let board: Option<BoardRow> = txn
-            .open_table(BOARDS)?
-            .get(field.board_id.as_str())?
+            .open_table(BOARDS)
+            .context("Failed to open the boards table")?
+            .get(field.board_id.as_str())
+            .context("Failed to read the board")?
             .map(|guard| serde_json::from_slice(guard.value()))
-            .transpose()?;
+            .transpose()
+            .context("Failed to decode the board")?;
         if let Some(mut board) = board
             && let Some(config) = rules::config_without_field(&board.config_json, &field.key)
         {
             board.config_json = config;
-            txn_store_board(&txn, &board, OverQuota::Allow)?;
+            txn_store_board(&txn, &board, OverQuota::Allow)
+                .context("Failed to store the board without the field")?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the field deletion")?;
         Ok(true)
     }
 
@@ -13080,39 +13257,54 @@ impl Db {
         row: &DeviceAuthRow,
         now: i64,
     ) -> DbResult<DeviceAuthCreateOutcome> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the device authorization")?;
         let outcome = {
-            let mut tbl = txn.open_table(DEVICE_AUTHS)?;
-            let count = count_pending(&txn, &tbl, row, now)?;
+            let mut tbl = txn
+                .open_table(DEVICE_AUTHS)
+                .context("Failed to open the device authorizations table")?;
+            let count = count_pending(&txn, &tbl, row, now)
+                .context("Failed to count the pending device authorizations")?;
             if count.code_taken {
                 return Ok(DeviceAuthCreateOutcome::UserCodeTaken);
             }
             for (key, stale) in &count.stale {
-                tbl.remove(key.as_str())?;
+                tbl.remove(key.as_str())
+                    .context("Failed to remove an expired device authorization")?;
                 if let Some(account) = &stale.account_id {
-                    mmap_remove(&txn, DEVICES_BY_ACCOUNT, account, key)?;
+                    mmap_remove(&txn, DEVICES_BY_ACCOUNT, account, key)
+                        .context("Failed to unindex an expired device authorization")?;
                 }
-                mmap_remove(&txn, DEVICES_BY_USER_CODE, &stale.user_code, key)?;
-                txn_unindex_device_expiry(&txn, stale.expires_at, key)?;
+                mmap_remove(&txn, DEVICES_BY_USER_CODE, &stale.user_code, key)
+                    .context("Failed to unindex an expired device code")?;
+                txn_unindex_device_expiry(&txn, stale.expires_at, key)
+                    .context("Failed to unindex the device expiry")?;
             }
             if count.total >= Self::MAX_PENDING_DEVICE_AUTHS
                 || count.here >= Self::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK
             {
                 DeviceAuthCreateOutcome::TooManyPending
             } else {
-                let raw = serde_json::to_vec(row)?;
-                tbl.insert(row.device_code_hash.as_str(), raw.as_slice())?;
+                let raw =
+                    serde_json::to_vec(row).context("Failed to encode the device authorization")?;
+                tbl.insert(row.device_code_hash.as_str(), raw.as_slice())
+                    .context("Failed to store the device authorization")?;
                 mmap_insert(
                     &txn,
                     DEVICES_BY_USER_CODE,
                     &row.user_code,
                     &row.device_code_hash,
-                )?;
-                txn_index_device_expiry(&txn, row.expires_at, &row.device_code_hash)?;
+                )
+                .context("Failed to index the device code")?;
+                txn_index_device_expiry(&txn, row.expires_at, &row.device_code_hash)
+                    .context("Failed to index the device expiry")?;
                 DeviceAuthCreateOutcome::Created
             }
         };
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the device authorization")?;
         Ok(outcome)
     }
 
@@ -13122,10 +13314,18 @@ impl Db {
         user_code: &str,
         now: i64,
     ) -> DbResult<Option<DeviceAuthRow>> {
-        let txn = self.db.begin_read()?;
-        let tbl = txn.open_table(DEVICE_AUTHS)?;
-        for key in index_in(&txn, DEVICES_BY_USER_CODE, user_code)? {
-            if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)?
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the device code read")?;
+        let tbl = txn
+            .open_table(DEVICE_AUTHS)
+            .context("Failed to open the device authorizations table")?;
+        for key in index_in(&txn, DEVICES_BY_USER_CODE, user_code)
+            .context("Failed to look up the device code")?
+        {
+            if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)
+                .context("Failed to read the device authorization")?
                 && row.status == DeviceAuthStatus::Pending
                 && row.expires_at >= now
             {
@@ -13139,10 +13339,18 @@ impl Db {
     /// expired, decided or not. Only codes that never existed, or expired,
     /// count toward the wrong-code lockout.
     pub fn device_code_known(&self, user_code: &str, now: i64) -> DbResult<bool> {
-        let txn = self.db.begin_read()?;
-        let tbl = txn.open_table(DEVICE_AUTHS)?;
-        for key in index_in(&txn, DEVICES_BY_USER_CODE, user_code)? {
-            if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)?
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the device code read")?;
+        let tbl = txn
+            .open_table(DEVICE_AUTHS)
+            .context("Failed to open the device authorizations table")?;
+        for key in index_in(&txn, DEVICES_BY_USER_CODE, user_code)
+            .context("Failed to look up the device code")?
+        {
+            if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)
+                .context("Failed to read the device authorization")?
                 && row.expires_at >= now
             {
                 return Ok(true);
@@ -13160,12 +13368,20 @@ impl Db {
         grant: Option<&DeviceGrant>,
         now: i64,
     ) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the device decision")?;
         let decided = {
-            let mut tbl = txn.open_table(DEVICE_AUTHS)?;
+            let mut tbl = txn
+                .open_table(DEVICE_AUTHS)
+                .context("Failed to open the device authorizations table")?;
             let mut found = None;
-            for key in txn_mmap_get(&txn, DEVICES_BY_USER_CODE, user_code)? {
-                if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)?
+            for key in txn_mmap_get(&txn, DEVICES_BY_USER_CODE, user_code)
+                .context("Failed to look up the device code")?
+            {
+                if let Some(row) = row_in::<DeviceAuthRow, _>(&tbl, &key)
+                    .context("Failed to read the device authorization")?
                     && row.status == DeviceAuthStatus::Pending
                     && row.expires_at >= now
                 {
@@ -13196,22 +13412,26 @@ impl Db {
                             row.token_expires_at = grant.expires_at;
                             row.role_id = grant.role_id.clone();
                             row.account_id = Some(account.as_str().to_string());
-                            mmap_insert(&txn, DEVICES_BY_ACCOUNT, account.as_str(), &key)?;
+                            mmap_insert(&txn, DEVICES_BY_ACCOUNT, account.as_str(), &key)
+                                .context("Failed to index the approved device")?;
                             DeviceAuthStatus::Approved
                         }
                         None => DeviceAuthStatus::Denied,
                     };
-                    let raw = serde_json::to_vec(&row)?;
-                    tbl.insert(key.as_str(), raw.as_slice())?;
+                    let raw = serde_json::to_vec(&row)
+                        .context("Failed to encode the device authorization")?;
+                    tbl.insert(key.as_str(), raw.as_slice())
+                        .context("Failed to store the device authorization")?;
                     true
                 }
                 None => false,
             }
         };
         if decided {
-            txn.commit()?;
+            txn.commit()
+                .context("Failed to commit the device decision")?;
         } else {
-            txn.abort()?;
+            txn.abort().context("Failed to abort the device decision")?;
         }
         Ok(decided)
     }
@@ -13229,13 +13449,20 @@ impl Db {
     where
         F: FnOnce(&DeviceAuthRow) -> Vec<ApiTokenRecord>,
     {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the device poll")?;
         let poll = {
-            let mut tbl = txn.open_table(DEVICE_AUTHS)?;
+            let mut tbl = txn
+                .open_table(DEVICE_AUTHS)
+                .context("Failed to open the device authorizations table")?;
             let row: Option<DeviceAuthRow> = tbl
-                .get(device_code_hash)?
+                .get(device_code_hash)
+                .context("Failed to read the device authorization")?
                 .map(|guard| serde_json::from_slice(guard.value()))
-                .transpose()?;
+                .transpose()
+                .context("Failed to decode the device authorization")?;
             let Some(mut row) = row else {
                 return Ok(DevicePoll::Invalid);
             };
@@ -13254,7 +13481,10 @@ impl Db {
                 match row.status {
                     DeviceAuthStatus::Pending => DevicePoll::Pending,
                     DeviceAuthStatus::Denied => DevicePoll::Denied,
-                    DeviceAuthStatus::Approved if !txn_account_active(&txn, &approver)? => {
+                    DeviceAuthStatus::Approved
+                        if !txn_account_active(&txn, &approver)
+                            .context("Failed to check the approving account")? =>
+                    {
                         row.status = DeviceAuthStatus::Denied;
                         DevicePoll::Denied
                     }
@@ -13272,11 +13502,13 @@ impl Db {
                     DeviceAuthStatus::Issued => DevicePoll::Invalid,
                 }
             };
-            let raw = serde_json::to_vec(&row)?;
-            tbl.insert(device_code_hash, raw.as_slice())?;
+            let raw =
+                serde_json::to_vec(&row).context("Failed to encode the device authorization")?;
+            tbl.insert(device_code_hash, raw.as_slice())
+                .context("Failed to store the device authorization")?;
             poll
         };
-        txn.commit()?;
+        txn.commit().context("Failed to commit the device poll")?;
         Ok(poll)
     }
 
@@ -13292,7 +13524,9 @@ impl Db {
         TextCap::ATTACHMENT_MIME.check(mime)?;
         let id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&id);
-        self.files.write(&id, bytes)?;
+        self.files
+            .write(&id, bytes)
+            .context("Failed to write the attachment file")?;
         let sha256 = format!("{:x}", Sha256::digest(bytes));
         let file = StoredFile {
             id,
@@ -13315,7 +13549,9 @@ impl Db {
     ) -> DbResult<Option<TaskAttachment>> {
         let id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&id);
-        self.files.write(&id, url.as_bytes())?;
+        self.files
+            .write(&id, url.as_bytes())
+            .context("Failed to write the link file")?;
         let file = StoredFile {
             id,
             size: url.len() as u64,
@@ -13338,7 +13574,9 @@ impl Db {
     ) -> DbResult<Option<TaskAttachment>> {
         TextCap::ATTACHMENT_MIME.check(mime)?;
         let _held = self.files.hold(upload.id());
-        self.files.place_incoming(upload)?;
+        self.files
+            .place_incoming(upload)
+            .context("Failed to place the uploaded attachment")?;
         let file = StoredFile {
             id: upload.id().to_string(),
             size: upload.size(),
@@ -13366,7 +13604,9 @@ impl Db {
         TextCap::ATTACHMENT_NAME.check(&name)?;
         let id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&id);
-        self.files.write(&id, text.as_bytes())?;
+        self.files
+            .write(&id, text.as_bytes())
+            .context("Failed to write the document file")?;
         let file = StoredFile {
             id,
             size: text.len() as u64,
@@ -13397,13 +13637,20 @@ impl Db {
         let size = text.len() as u64;
         let version_id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&version_id);
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
-        let board = task_board_in(&txn, task_id)?;
-        let Some(mut task) = read_in::<TaskRow>(&txn, TASKS, task_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the document save")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
+        let board = task_board_in(&txn, task_id).context("Failed to read the task board")?;
+        let Some(mut task) =
+            read_in::<TaskRow>(&txn, TASKS, task_id).context("Failed to read the task")?
+        else {
             return Ok(None);
         };
-        let held = serde_json::to_vec(&task)?.len() as u64;
+        let held = serde_json::to_vec(&task)
+            .context("Failed to encode the task")?
+            .len() as u64;
         let Some(current_name) = task
             .attachments
             .iter()
@@ -13435,7 +13682,11 @@ impl Db {
         if let Some(owner) = &owner {
             txn_refuse_over_bytes(&txn, owner, size, 0)?;
         }
-        let old = self.files.read(attachment_id)?.unwrap_or_default();
+        let old = self
+            .files
+            .read(attachment_id)
+            .context("Failed to read the earlier document content")?
+            .unwrap_or_default();
         let now = Utc::now().to_rfc3339();
         document.versions.push(AttachmentVersion {
             id: version_id.clone(),
@@ -13471,16 +13722,24 @@ impl Db {
             push_event(&mut task, HistoryKind::AttachmentRenamed, detail, actor);
         }
         task.updated_at = Some(now);
-        let bytes = serde_json::to_vec(&task)?.len() as u64;
+        let bytes = serde_json::to_vec(&task)
+            .context("Failed to encode the task")?
+            .len() as u64;
         refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
         {
-            let mut table = txn.open_table(TASKS)?;
-            txn_store_task(&txn, &mut table, &task, OverQuota::Allow, actor)?;
+            let mut table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            txn_store_task(&txn, &mut table, &task, OverQuota::Allow, actor)
+                .context("Failed to store the saved document")?;
         }
         if let Some(owner) = &owner {
-            txn_count_usage(&txn, owner, size, freed)?;
+            txn_count_usage(&txn, owner, size, freed)
+                .context("Failed to count the document bytes")?;
         }
-        self.files.write(&version_id, &old)?;
+        self.files
+            .write(&version_id, &old)
+            .context("Failed to write the earlier document version")?;
         if let Err(error) = self.files.write(attachment_id, text.as_bytes()) {
             let _ = self.files.write(attachment_id, &old);
             self.files.remove(&[version_id]);
@@ -13510,13 +13769,20 @@ impl Db {
     ) -> DbResult<Option<TaskAttachment>> {
         TextCap::ATTACHMENT_MIME.check(mime)?;
         let _held = self.files.hold(upload.id());
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
-        let board = task_board_in(&txn, task_id)?;
-        let Some(mut task) = read_in::<TaskRow>(&txn, TASKS, task_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the attachment replacement")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
+        let board = task_board_in(&txn, task_id).context("Failed to read the task board")?;
+        let Some(mut task) =
+            read_in::<TaskRow>(&txn, TASKS, task_id).context("Failed to read the task")?
+        else {
             return Ok(None);
         };
-        let held = serde_json::to_vec(&task)?.len() as u64;
+        let held = serde_json::to_vec(&task)
+            .context("Failed to encode the task")?
+            .len() as u64;
         let Some(index) = task
             .attachments
             .iter()
@@ -13555,17 +13821,26 @@ impl Db {
             push_event(&mut task, HistoryKind::CoverRemoved, detail, actor);
         }
         task.updated_at = Some(Utc::now().to_rfc3339());
-        let bytes = serde_json::to_vec(&task)?.len() as u64;
+        let bytes = serde_json::to_vec(&task)
+            .context("Failed to encode the task")?
+            .len() as u64;
         refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
         {
-            let mut table = txn.open_table(TASKS)?;
-            txn_store_task(&txn, &mut table, &task, OverQuota::Allow, actor)?;
+            let mut table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            txn_store_task(&txn, &mut table, &task, OverQuota::Allow, actor)
+                .context("Failed to store the replaced attachment")?;
         }
         if let Some(owner) = &owner {
-            txn_count_usage(&txn, owner, size, freed)?;
+            txn_count_usage(&txn, owner, size, freed)
+                .context("Failed to count the replaced attachment bytes")?;
         }
-        self.files.replace_with_incoming(attachment_id, upload)?;
-        txn.commit()?;
+        self.files
+            .replace_with_incoming(attachment_id, upload)
+            .context("Failed to replace the attachment file")?;
+        txn.commit()
+            .context("Failed to commit the attachment replacement")?;
         Ok(Some(replaced))
     }
 
@@ -13573,18 +13848,25 @@ impl Db {
     /// the task past its attachment count or its owner past the stored-bytes quota, before any
     /// byte is received. It reads only, so a concurrent write can still be refused after the upload.
     pub fn check_attachment_room(&self, task_id: &str, name: &str, bytes: u64) -> DbResult<()> {
-        let txn = self.db.begin_read()?;
-        let Some(owner) = task_owner_in(&txn, task_id)? else {
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the attachment room check")?;
+        let Some(owner) = task_owner_in(&txn, task_id).context("Failed to read the task owner")?
+        else {
             return Ok(());
         };
-        let held = read_in::<TaskRow>(&txn, TASKS, task_id)?
+        let held = read_in::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the task")?
             .map(|task| task.attachments)
             .unwrap_or_default();
         if let Some(duplicate) = DuplicateAttachment::among(&held, name, None) {
             return Err(Box::new(duplicate));
         }
         txn_refuse_over_quota(&txn, &owner, Quota::AttachmentsPerTask, held.len() + 1)?;
-        if let Some(board) = task_board_in(&txn, task_id)? {
+        if let Some(board) =
+            task_board_in(&txn, task_id).context("Failed to read the task board")?
+        {
             txn_refuse_board_over_bytes(&txn, &board, bytes)?;
         }
         read_refuse_over_bytes(&txn, &owner, bytes)
@@ -13651,27 +13933,36 @@ impl Db {
         file_bytes: u64,
         uploaded_by: Actor<'_>,
     ) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let owner = task_owner_in(&txn, task_id)?;
-        let current = read_in::<TaskRow>(&txn, TASKS, task_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the attachment write")?;
+        let owner = task_owner_in(&txn, task_id).context("Failed to read the task owner")?;
+        let current =
+            read_in::<TaskRow>(&txn, TASKS, task_id).context("Failed to read the task")?;
         if let Some(task) = &current {
             let sha256 = meta.sha256.as_deref();
             if let Some(duplicate) = DuplicateAttachment::among(&task.attachments, name, sha256) {
                 return Err(Box::new(duplicate));
             }
         }
-        if let Some(board) = task_board_in(&txn, task_id)? {
+        if let Some(board) =
+            task_board_in(&txn, task_id).context("Failed to read the task board")?
+        {
             txn_refuse_board_over_bytes(&txn, &board, file_bytes)?;
         }
         let found = {
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             match current {
                 Some(mut task) => {
                     if let Some(owner) = &owner {
                         let after = task.attachments.len() + 1;
                         txn_refuse_over_quota(&txn, owner, Quota::AttachmentsPerTask, after)?;
                         txn_refuse_over_bytes(&txn, owner, file_bytes, 0)?;
-                        txn_count_usage(&txn, owner, file_bytes, 0)?;
+                        txn_count_usage(&txn, owner, file_bytes, 0)
+                            .context("Failed to count the attachment bytes")?;
                     }
                     task.attachments.push(meta);
                     let detail = format!("Attached \"{name}\"");
@@ -13683,37 +13974,60 @@ impl Db {
                 None => false,
             }
         };
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the attachment write")?;
         Ok(found)
     }
 
     /// Moves the rows of the legacy `attachment_data` table into attachment files and drops it.
     fn move_legacy_attachments(&self) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        if !has_legacy_attachment_table(txn.list_tables()?) {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the legacy attachment move")?;
+        if !has_legacy_attachment_table(
+            txn.list_tables()
+                .context("Failed to list the tables for the legacy attachment move")?,
+        ) {
             return Ok(());
         }
         let mut named = HashSet::new();
-        for task in rows_in::<TaskRow, _>(&txn.open_table(TASKS)?)? {
+        for task in rows_in::<TaskRow, _>(
+            &txn.open_table(TASKS)
+                .context("Failed to open the tasks table")?,
+        )
+        .context("Failed to read the tasks for the legacy attachment move")?
+        {
             named.extend(task.attachments.into_iter().map(|attachment| attachment.id));
         }
         let (mut moved, mut dropped) = (0_usize, 0_usize);
         {
-            let table = txn.open_table(LEGACY_ATTACHMENT_DATA)?;
-            for row in table.iter()? {
-                let (id, bytes) = row?;
+            let table = txn
+                .open_table(LEGACY_ATTACHMENT_DATA)
+                .context("Failed to open the legacy attachment table")?;
+            for row in table
+                .iter()
+                .context("Failed to iterate the legacy attachment table")?
+            {
+                let (id, bytes) = row.context("Failed to read a legacy attachment row")?;
                 let id = id.value();
-                self.files.check_id(id)?;
+                self.files
+                    .check_id(id)
+                    .context("Failed to check a legacy attachment id")?;
                 if named.contains(id) {
-                    self.files.write(id, bytes.value())?;
+                    self.files
+                        .write(id, bytes.value())
+                        .context("Failed to write a legacy attachment file")?;
                     moved += 1;
                 } else {
                     dropped += 1;
                 }
             }
         }
-        txn.delete_table(LEGACY_ATTACHMENT_DATA)?;
-        txn.commit()?;
+        txn.delete_table(LEGACY_ATTACHMENT_DATA)
+            .context("Failed to drop the legacy attachment table")?;
+        txn.commit()
+            .context("Failed to commit the legacy attachment move")?;
         println!(
             "pomb: Moved {moved} attachments from the database into files. Dropped {dropped} \
              that no task names."
@@ -13726,12 +14040,20 @@ impl Db {
     /// backup leaves the files of newer attachments there, and the attachments whose file is
     /// missing.
     fn check_attachment_files(&self) -> DbResult<()> {
-        let named = self.named_attachments()?;
-        let swept = self.files.sweep_parts()?;
+        let named = self
+            .named_attachments()
+            .context("Failed to list the named attachments")?;
+        let swept = self
+            .files
+            .sweep_parts()
+            .context("Failed to sweep the unfinished attachment files")?;
         if swept > 0 {
             println!("pomb: removed {swept} unfinished attachment files");
         }
-        let unnamed = self.files.unnamed(&named)?;
+        let unnamed = self
+            .files
+            .unnamed(&named)
+            .context("Failed to list the unnamed attachment files")?;
         if !unnamed.is_empty() {
             println!(
                 "pomb: {} attachment files in {} belong to no task and were kept. Remove them \
@@ -13740,7 +14062,9 @@ impl Db {
                 self.files.dir().display()
             );
         }
-        let missing = self.missing_attachment_files()?;
+        let missing = self
+            .missing_attachment_files()
+            .context("Failed to list the missing attachment files")?;
         if let Some(first) = missing.first() {
             eprintln!(
                 "pomb: {} of {} attachments have no file in {}, first {first}. Restore the \
@@ -13756,13 +14080,28 @@ impl Db {
 
     /// Returns the ids of the attachments the task rows name.
     fn named_attachments(&self) -> DbResult<HashSet<String>> {
-        let txn = self.db.begin_read()?;
-        named_in(&txn.open_table(TASKS)?, &txn.open_table(BIN)?)
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the named attachment read")?;
+        named_in(
+            &txn.open_table(TASKS)
+                .context("Failed to open the tasks table")?,
+            &txn.open_table(BIN)
+                .context("Failed to open the bin table")?,
+        )
     }
 
     /// Returns how many attachment files no task names and their bytes.
     pub fn unnamed_attachment_files(&self) -> DbResult<UnnamedFiles> {
-        let files = self.files.unnamed(&self.named_attachments()?)?;
+        let files = self
+            .files
+            .unnamed(
+                &self
+                    .named_attachments()
+                    .context("Failed to list the named attachments")?,
+            )
+            .context("Failed to list the unnamed attachment files")?;
         Ok(UnnamedFiles {
             count: files.len(),
             bytes: files.iter().map(|(_, size)| size).sum(),
@@ -13772,14 +14111,27 @@ impl Db {
     /// Deletes the attachment files no task names and returns how many it deleted and their
     /// bytes. A file an upload stores meanwhile is never deleted.
     pub fn remove_unnamed_attachment_files(&self) -> DbResult<UnnamedFiles> {
-        let txn = self.db.begin_write()?;
-        let named = named_in(&txn.open_table(TASKS)?, &txn.open_table(BIN)?)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the unnamed attachment removal")?;
+        let named = named_in(
+            &txn.open_table(TASKS)
+                .context("Failed to open the tasks table")?,
+            &txn.open_table(BIN)
+                .context("Failed to open the bin table")?,
+        )
+        .context("Failed to list the named attachments")?;
         self.files.remove_unnamed(&named)
     }
 
     /// Returns the ids of the attachments whose file is missing.
     pub fn missing_attachment_files(&self) -> DbResult<Vec<String>> {
-        self.files.missing(&self.named_attachments()?)
+        self.files.missing(
+            &self
+                .named_attachments()
+                .context("Failed to list the named attachments")?,
+        )
     }
 
     /// Returns the bytes of an attachment, [`None`] when no file holds them, and an error for an
@@ -13797,16 +14149,23 @@ impl Db {
         name: &str,
         actor: Actor<'_>,
     ) -> DbResult<Option<TaskAttachment>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the attachment rename")?;
         let renamed = {
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             let current: Option<(TaskRow, u64)> = tbl
-                .get(task_id)?
+                .get(task_id)
+                .context("Failed to read the task")?
                 .map(|guard| {
                     let raw = guard.value();
                     serde_json::from_slice(raw).map(|row| (row, raw.len() as u64))
                 })
-                .transpose()?;
+                .transpose()
+                .context("Failed to decode the task")?;
             let Some((mut task, held)) = current else {
                 return Ok(None);
             };
@@ -13834,12 +14193,16 @@ impl Db {
             let updated = attachment.clone();
             push_event(&mut task, HistoryKind::AttachmentRenamed, detail, actor);
             task.updated_at = Some(Utc::now().to_rfc3339());
-            let bytes = serde_json::to_vec(&task)?.len() as u64;
+            let bytes = serde_json::to_vec(&task)
+                .context("Failed to encode the task")?
+                .len() as u64;
             refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                .context("Failed to store the renamed attachment")?;
             updated
         };
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the attachment rename")?;
         Ok(Some(renamed))
     }
 
@@ -13852,13 +14215,20 @@ impl Db {
         actor: Actor<'_>,
     ) -> DbResult<bool> {
         let mut removed = Vec::new();
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the attachment delete")?;
         {
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             let current: Option<TaskRow> = tbl
-                .get(task_id)?
+                .get(task_id)
+                .context("Failed to read the task")?
                 .map(|guard| serde_json::from_slice(guard.value()))
-                .transpose()?;
+                .transpose()
+                .context("Failed to decode the task")?;
             if let Some(mut task) = current {
                 let found = task
                     .attachments
@@ -13879,14 +14249,19 @@ impl Db {
                         push_event(&mut task, HistoryKind::CoverRemoved, detail, actor);
                     }
                     task.updated_at = Some(Utc::now().to_rfc3339());
-                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
-                    if let Some(owner) = txn_column_owner(&txn, &task.column_id)? {
-                        txn_count_usage(&txn, &owner, 0, freed)?;
+                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                        .context("Failed to store the task")?;
+                    if let Some(owner) = txn_column_owner(&txn, &task.column_id)
+                        .context("Failed to find the column owner")?
+                    {
+                        txn_count_usage(&txn, &owner, 0, freed)
+                            .context("Failed to count the freed attachment bytes")?;
                     }
                 }
             }
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the attachment delete")?;
         self.files.remove(&removed);
         Ok(!removed.is_empty())
     }
@@ -13978,16 +14353,22 @@ impl Db {
     where
         F: FnMut(&mut TaskRow, &TaskContext) -> Result<(), E>,
     {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the bulk task change")?;
         for id in ids {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, id).context("Failed to read the task")? else {
                 return Ok(ChangeOutcome::NotFound);
             };
             if !task.fence_allows(write.fence) {
                 return Ok(ChangeOutcome::StaleFence);
             }
-            let context = task_context_in(&txn, &task)?;
+            let context =
+                task_context_in(&txn, &task).context("Failed to read the task context")?;
             if let Err(error) = f(&mut task, &context) {
                 return Ok(ChangeOutcome::Refused(error));
             }
@@ -14009,26 +14390,35 @@ impl Db {
     where
         F: FnOnce(&mut TaskRow, &TaskContext) -> (R, RowWrite),
     {
-        let txn = self.db.begin_write()?;
-        let before = match read_in::<TaskColumn>(&txn, TASKS, task_id)? {
-            Some(task) if task.kind == TaskKind::Epic && task.closed => {
-                Some(blocked_before(&txn, &[task_id.to_string()])?)
-            }
-            _ => None,
-        };
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the task change")?;
+        let before =
+            match read_in::<TaskColumn>(&txn, TASKS, task_id).context("Failed to read the task")? {
+                Some(task) if task.kind == TaskKind::Epic && task.closed => Some(
+                    blocked_before(&txn, &[task_id.to_string()])
+                        .context("Failed to read the blocked states")?,
+                ),
+                _ => None,
+            };
         let result = {
-            let mut tbl = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tbl, task_id)? else {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
                 return Ok(None);
             };
             let mut context = if with_context {
-                task_context_in(&txn, &task)?
+                task_context_in(&txn, &task).context("Failed to read the task context")?
             } else {
                 TaskContext::default()
             };
             if with_context && task.kind == TaskKind::Epic {
-                context.child_ids = child_ids_in(&txn, &tbl, task_id)?;
-                context.open_children = open_among(&txn, &tbl, &context.child_ids)?;
+                context.child_ids =
+                    child_ids_in(&txn, &tbl, task_id).context("Failed to list the child tasks")?;
+                context.open_children = open_among(&txn, &tbl, &context.child_ids)
+                    .context("Failed to count the open child tasks")?;
             }
             let (result, write) = f(&mut task, &context);
             if matches!(write, RowWrite::Stamp) {
@@ -14037,7 +14427,8 @@ impl Db {
             if !matches!(write, RowWrite::Skip) {
                 txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
                 if children == ChildLinks::Remove {
-                    txn_unlink_children(&txn, &mut tbl, task_id, actor)?;
+                    txn_unlink_children(&txn, &mut tbl, task_id, actor)
+                        .context("Failed to unlink the child tasks")?;
                 }
             }
             (result, write)
@@ -14047,14 +14438,16 @@ impl Db {
         // file untouched.
         match result {
             (result, RowWrite::Skip) => {
-                txn.abort()?;
+                txn.abort()
+                    .context("Failed to abort the unchanged task write")?;
                 Ok(Some(result))
             }
             (result, _) => {
                 if let Some(before) = before {
-                    bump_flipped(&txn, &before, &[task_id.to_string()])?;
+                    bump_flipped(&txn, &before, &[task_id.to_string()])
+                        .context("Failed to update the blocked tasks")?;
                 }
-                txn.commit()?;
+                txn.commit().context("Failed to commit the task change")?;
                 Ok(Some(result))
             }
         }
@@ -14069,11 +14462,18 @@ impl Db {
         closed: bool,
         actor: Actor<'_>,
     ) -> DbResult<EpicCloseOutcome> {
-        let txn = self.db.begin_write()?;
-        let before = blocked_before(&txn, &[task_id.to_string()])?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the epic close")?;
+        let before = blocked_before(&txn, &[task_id.to_string()])
+            .context("Failed to read the blocked states")?;
         let outcome = {
-            let mut tasks = txn.open_table(TASKS)?;
-            let Some(mut task) = task_in(&tasks, task_id)? else {
+            let mut tasks = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tasks, task_id).context("Failed to read the task")?
+            else {
                 return Ok(EpicCloseOutcome::NotFound);
             };
             if task.kind != TaskKind::Epic {
@@ -14093,8 +14493,9 @@ impl Db {
             txn_store_task(&txn, &mut tasks, &task, OverQuota::Refuse, actor)?;
             EpicCloseOutcome::Changed
         };
-        bump_flipped(&txn, &before, &[task_id.to_string()])?;
-        txn.commit()?;
+        bump_flipped(&txn, &before, &[task_id.to_string()])
+            .context("Failed to update the blocked tasks")?;
+        txn.commit().context("Failed to commit the epic close")?;
         Ok(outcome)
     }
 
@@ -14226,16 +14627,24 @@ impl Db {
     /// highlight or keep, sorted. Powers the "Add labels..." suggestions (KanbanFlow parity) and
     /// the filter.
     pub fn board_labels(&self, board_id: &str) -> DbResult<Vec<String>> {
-        let mut labels: BTreeSet<String> = self.board_label_counts(board_id)?.into_keys().collect();
+        let mut labels: BTreeSet<String> = self
+            .board_label_counts(board_id)
+            .context("Failed to count the board labels")?
+            .into_keys()
+            .collect();
         self.visit_board_tasks(board_id, |task: TaskLabels| {
             if !task.kind.is_work() {
                 return Ok(());
             }
-            for entry in self.list_entries(&task.id)? {
+            for entry in self
+                .list_entries(&task.id)
+                .context("Failed to list the time entries")?
+            {
                 labels.extend(entry.labels);
             }
             Ok(())
-        })?;
+        })
+        .context("Failed to visit the board tasks")?;
         Ok(labels.into_iter().collect())
     }
 
@@ -14251,8 +14660,9 @@ impl Db {
                 *counts.entry(label).or_default() += 1;
             }
             Ok(())
-        })?;
-        if let Some(board) = self.board(board_id)? {
+        })
+        .context("Failed to visit the board tasks")?;
+        if let Some(board) = self.board(board_id).context("Failed to read the board")? {
             let settings = LabelSettings::from_config(&board.config_json);
             let kept = settings
                 .highlights
@@ -14295,7 +14705,8 @@ impl Db {
         };
 
         // Refuse a label the board lacks and a name it already has
-        let mut holders = txn_label_holders(&txn, board_id)?;
+        let mut holders =
+            txn_label_holders(&txn, board_id).context("Failed to read the label holders")?;
         let mut settings = LabelSettings::from_config(&board.config_json);
         if !holders.carries(&settings, old) {
             return Ok(LabelRename::Missing);
@@ -14308,7 +14719,9 @@ impl Db {
         let fold_case = !holders.spells_otherwise(old);
         let now = Utc::now().to_rfc3339();
         {
-            let mut table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+            let mut table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for task in &mut holders.tasks {
                 if rename_label(&mut task.labels, old, new) {
                     task.updated_at = Some(now.clone());
@@ -14323,7 +14736,8 @@ impl Db {
                     .context("Failed to store a renamed time entry")?;
             }
         }
-        txn_rename_bin_labels(&txn, board_id, old, new)?;
+        txn_rename_bin_labels(&txn, board_id, old, new)
+            .context("Failed to rename the label in the bin")?;
 
         // Rename it in the board's label settings and column rules
         let mut bag: serde_json::Map<String, serde_json::Value> =
@@ -14420,7 +14834,9 @@ impl Db {
         let fold_case = !holders.spells_otherwise(label);
         let now = Utc::now().to_rfc3339();
         {
-            let mut table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+            let mut table = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for task in &mut holders.tasks {
                 if remove_label(&mut task.labels, label) {
                     task.updated_at = Some(now.clone());
@@ -14462,11 +14878,17 @@ impl Db {
     /// one write, past the stored-bytes quota so a full account can still free space. Returns false
     /// when the entry does not exist.
     pub fn delete_entry(&self, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        if !Self::delete_entry_in(&txn, entry_id, actor)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the time entry delete")?;
+        if !Self::delete_entry_in(&txn, entry_id, actor)
+            .context("Failed to delete the time entry")?
+        {
             return Ok(false);
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the time entry delete")?;
         Ok(true)
     }
 
@@ -14480,10 +14902,16 @@ impl Db {
         kind: EntryKind,
         actor: Actor<'_>,
     ) -> DbResult<usize> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the time entry delete")?;
         let mut ids = Vec::new();
-        for entry_id in txn_mmap_get(&txn, ENTRIES_BY_TASK, task_id)? {
-            if let Some(entry) = txn_read_one::<TimeEntryRow>(&txn, TIME_ENTRIES, &entry_id)?
+        for entry_id in txn_mmap_get(&txn, ENTRIES_BY_TASK, task_id)
+            .context("Failed to list the time entries")?
+        {
+            if let Some(entry) = txn_read_one::<TimeEntryRow>(&txn, TIME_ENTRIES, &entry_id)
+                .context("Failed to read the time entry")?
                 && entry.account_id == account.as_str()
                 && entry.kind == kind.as_str()
             {
@@ -14491,24 +14919,32 @@ impl Db {
             }
         }
         for entry_id in &ids {
-            Self::delete_entry_in(&txn, entry_id, actor)?;
+            Self::delete_entry_in(&txn, entry_id, actor)
+                .context("Failed to delete the time entry")?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the time entry delete")?;
         Ok(ids.len())
     }
 
     /// Deletes the time entry `entry_id` inside `txn` and writes its `time_deleted` event, and
     /// returns false when the entry does not exist.
     fn delete_entry_in(txn: &WriteTxn<'_>, entry_id: &str, actor: Actor<'_>) -> DbResult<bool> {
-        let Some(entry) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, entry_id)? else {
+        let Some(entry) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, entry_id)
+            .context("Failed to read the time entry")?
+        else {
             return Ok(false);
         };
-        let before = txn_account_minutes(txn, &entry.account_id, &entry.task_id)?;
+        let before = txn_account_minutes(txn, &entry.account_id, &entry.task_id)
+            .context("Failed to total the account minutes")?;
         {
-            let mut tbl = txn.open_table(TIME_ENTRIES)?;
-            txn_remove_entry(txn, &mut tbl, entry_id)?;
+            let mut tbl = txn
+                .open_table(TIME_ENTRIES)
+                .context("Failed to open the time entries table")?;
+            txn_remove_entry(txn, &mut tbl, entry_id).context("Failed to remove a time entry")?;
         }
-        mmap_remove(txn, ENTRIES_BY_TASK, &entry.task_id, entry_id)?;
+        mmap_remove(txn, ENTRIES_BY_TASK, &entry.task_id, entry_id)
+            .context("Failed to unindex the time entry")?;
         if !entry.task_id.is_empty() {
             let change = EventChange {
                 from: Some(format_minutes(before)),
@@ -14526,7 +14962,8 @@ impl Db {
                     paid_by: None,
                     over: OverQuota::Allow,
                 },
-            )?;
+            )
+            .context("Failed to log the time entry delete")?;
         }
         Ok(true)
     }
@@ -14563,10 +15000,13 @@ impl Db {
         guards: MoveGuards<'_>,
         actor: Actor<'_>,
     ) -> DbResult<MoveOutcome> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the task move")?;
         let outcome = Self::move_in(&txn, id, column_id, swimlane_id, position, guards, actor)?;
         if outcome.moved() {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the task move")?;
         }
         Ok(outcome)
     }
@@ -14587,15 +15027,23 @@ impl Db {
         run: BulkMove,
         actor: Actor<'_>,
     ) -> DbResult<BulkMoved> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the bulk task move")?;
         let mut over = Vec::new();
         for (offset, id) in ids.iter().enumerate() {
-            let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)? else {
+            let Some(task) =
+                txn_read_one::<TaskRow>(&txn, TASKS, id).context("Failed to read the task")?
+            else {
                 return Ok(BulkMoved::stopped(MoveOutcome::NotFound));
             };
-            let target: ColumnRow = txn_read_one(&txn, COLUMNS, column_id)?
-                .ok_or_else(|| format!("unknown column: {column_id}"))?;
-            let source: Option<ColumnRow> = txn_read_one(&txn, COLUMNS, &task.column_id)?;
+            let target: ColumnRow = txn_read_one(&txn, COLUMNS, column_id)
+                .context("Failed to read the target column")?
+                .ok_or_else(|| format!("unknown column: {column_id}"))
+                .context("Failed to find the target column")?;
+            let source: Option<ColumnRow> = txn_read_one(&txn, COLUMNS, &task.column_id)
+                .context("Failed to read the source column")?;
             let detail = (task.column_id != column_id).then(|| {
                 let from = source
                     .as_ref()
@@ -14637,18 +15085,23 @@ impl Db {
         guards: MoveGuards<'_>,
         actor: Actor<'_>,
     ) -> DbResult<MoveOutcome> {
-        let Some(task) = txn_read_one::<TaskRow>(txn, TASKS, id)? else {
+        let Some(task) =
+            txn_read_one::<TaskRow>(txn, TASKS, id).context("Failed to read the task")?
+        else {
             return Ok(MoveOutcome::NotFound);
         };
-        let target: ColumnRow = txn_read_one(txn, COLUMNS, column_id)?
-            .ok_or_else(|| format!("unknown column: {column_id}"))?;
+        let target: ColumnRow = txn_read_one(txn, COLUMNS, column_id)
+            .context("Failed to read the target column")?
+            .ok_or_else(|| format!("unknown column: {column_id}"))
+            .context("Failed to find the target column")?;
         if task.kind == TaskKind::Epic
             && !guards.skip_epic_guard
             && task.column_id != column_id
             && (target.wip_limit.is_some() || target.is_done)
         {
             let finishing = if target.is_done { guards.batch } else { &[] };
-            let count = txn_open_children(txn, id, finishing)?;
+            let count = txn_open_children(txn, id, finishing)
+                .context("Failed to count the open child tasks")?;
             if count > 0 {
                 return Ok(MoveOutcome::OpenChildren { count });
             }
@@ -14660,17 +15113,20 @@ impl Db {
         let old_swimlane_id = task.swimlane_id.clone();
 
         let over = if guards.enforce_wip {
-            txn_wip_refusal(txn, &task, &target, Some(&old_column_id))?
+            txn_wip_refusal(txn, &task, &target, Some(&old_column_id))
+                .context("Failed to check the work in progress limit")?
         } else {
             None
         };
         if let Some(refusal) = over
-            && txn_limit_mode(txn, &target.board_id)? == LimitMode::Refuse
+            && txn_limit_mode(txn, &target.board_id).context("Failed to read the limit mode")?
+                == LimitMode::Refuse
         {
             return Ok(refusal.into());
         }
 
-        let old_column: Option<ColumnRow> = txn_read_one(txn, COLUMNS, &old_column_id)?;
+        let old_column: Option<ColumnRow> = txn_read_one(txn, COLUMNS, &old_column_id)
+            .context("Failed to read the source column")?;
         let was_done = old_column
             .as_ref()
             .map(|column| column.is_done)
@@ -14688,22 +15144,28 @@ impl Db {
             .as_ref()
             .is_some_and(|column| column.board_id != target.board_id);
         if let Some(old_column) = old_column.as_ref().filter(|_| crosses_boards) {
-            for account in txn_board_accounts(txn, &old_column.board_id)? {
-                let kept = role_in(txn, &AccountId::new(account.clone()), &target.board_id)?;
+            for account in txn_board_accounts(txn, &old_column.board_id)
+                .context("Failed to list the board accounts")?
+            {
+                let kept = role_in(txn, &AccountId::new(account.clone()), &target.board_id)
+                    .context("Failed to read the board role")?;
                 if !matches!(kept, Some(role) if role >= BoardRole::Member) {
-                    txn_clear_timer_if(txn, &account, |task_id| task_id == id)?;
+                    txn_clear_timer_if(txn, &account, |task_id| task_id == id)
+                        .context("Failed to clear the timer")?;
                 }
             }
         }
         if crosses_boards {
-            let held = txn_board_task_count(txn, &target.board_id)?;
+            let held = txn_board_task_count(txn, &target.board_id)
+                .context("Failed to count the board tasks")?;
             txn_refuse_board_over_quota(txn, &target.board_id, Quota::TasksPerBoard, held + 1)?;
         }
         let new_swimlane_id = match swimlane_id {
             Some(lane) => Some(lane.to_string()),
             None if crosses_boards => {
                 let mut lanes: Vec<SwimlaneRow> =
-                    txn_indexed_rows(txn, SWIMLANES_BY_BOARD, &target.board_id, SWIMLANES)?;
+                    txn_indexed_rows(txn, SWIMLANES_BY_BOARD, &target.board_id, SWIMLANES)
+                        .context("Failed to read the target swimlanes")?;
                 lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
                 first_unarchived_lane_id(&lanes)
             }
@@ -14711,20 +15173,22 @@ impl Db {
         };
         let cell_changed =
             column_id != old_column_id || new_swimlane_id.as_deref() != old_swimlane_id.as_deref();
-        let before = blocked_around(txn, &[id.to_string()])?;
+        let before =
+            blocked_around(txn, &[id.to_string()]).context("Failed to read the blocked states")?;
 
         // Custom field values only travel to a board that defines the same
         // key and accepts the value.
         let target_fields = if crosses_boards {
-            board_fields_in(txn, &target.board_id)?
+            board_fields_in(txn, &target.board_id)
+                .context("Failed to read the target board fields")?
         } else {
             Vec::new()
         };
 
         let number = match task.number {
-            Some(_) if crosses_boards => {
-                txn_take_task_number(txn, &target.board_id)?.or_else(|| task.number.clone())
-            }
+            Some(_) if crosses_boards => txn_take_task_number(txn, &target.board_id)
+                .context("Failed to take a task number on the target board")?
+                .or_else(|| task.number.clone()),
             _ => task.number.clone(),
         };
 
@@ -14732,9 +15196,11 @@ impl Db {
         // value, else its default.
         let color_id = match task.color_id.as_deref() {
             Some(color_id) if crosses_boards => {
-                let value =
-                    txn_read_one::<ColorRow>(txn, TASK_COLORS, color_id)?.map(|color| color.value);
-                let colors = txn_board_colors(txn, &target.board_id)?;
+                let value = txn_read_one::<ColorRow>(txn, TASK_COLORS, color_id)
+                    .context("Failed to read the task color")?
+                    .map(|color| color.value);
+                let colors = txn_board_colors(txn, &target.board_id)
+                    .context("Failed to read the target board colors")?;
                 colors
                     .iter()
                     .find(|color| Some(&color.value) == value.as_ref())
@@ -14746,7 +15212,8 @@ impl Db {
 
         // Explicit index insertion: the target cell's other tasks keep their relative order and the
         // moved task lands exactly at the client-sent index.
-        let mut siblings = txn_cell_tasks(txn, column_id, new_swimlane_id.as_deref())?;
+        let mut siblings = txn_cell_tasks(txn, column_id, new_swimlane_id.as_deref())
+            .context("Failed to read the target cell tasks")?;
         siblings.retain(|sibling| sibling.id != id && !guards.batch.contains(&sibling.id));
         let work = siblings.iter().filter(|sibling| sibling.is_work()).count();
         let work_at = (position.round() as i64).clamp(0, work as i64) as usize;
@@ -14789,7 +15256,8 @@ impl Db {
             if let Some(repeat) = moved.due_repeat.as_mut() {
                 repeat.start_column_id = None;
             }
-            remap_question_choices(txn, &mut moved, &target.board_id)?;
+            remap_question_choices(txn, &mut moved, &target.board_id)
+                .context("Failed to remap the question choices")?;
         }
         let dropped = if crosses_boards {
             carry_fields(&mut moved.fields, &target_fields)
@@ -14846,11 +15314,15 @@ impl Db {
                 let Some(board_id) = board_id else {
                     return Ok(None);
                 };
-                Ok(txn_read_one::<BoardRow>(txn, BOARDS, board_id)?.map(|board| board.name))
+                Ok(txn_read_one::<BoardRow>(txn, BOARDS, board_id)
+                    .context("Failed to read the board")?
+                    .map(|board| board.name))
             };
             let change = EventChange {
-                from: board_name(old_column.as_ref().map(|column| column.board_id.as_str()))?,
-                to: board_name(Some(target.board_id.as_str()))?,
+                from: board_name(old_column.as_ref().map(|column| column.board_id.as_str()))
+                    .context("Failed to read the source board name")?,
+                to: board_name(Some(target.board_id.as_str()))
+                    .context("Failed to read the target board name")?,
             };
             let detail = format!(
                 "Moved to board {}",
@@ -14859,7 +15331,8 @@ impl Db {
             push_change_event(&mut moved, HistoryKind::BoardUpdated, detail, actor, change);
         }
         if column_id != old_column_id && !moved.labels.is_empty() {
-            let rules = txn_read_one::<BoardRow>(txn, BOARDS, &target.board_id)?
+            let rules = txn_read_one::<BoardRow>(txn, BOARDS, &target.board_id)
+                .context("Failed to read the target board")?
                 .map(|board| rules::ColumnRules::from_config(&board.config_json))
                 .unwrap_or_default();
             let stripped = rules.strips(&old_column_id, column_id, target.is_done, &moved.labels);
@@ -14881,11 +15354,15 @@ impl Db {
                 let Some(lane_id) = lane_id else {
                     return Ok(None);
                 };
-                Ok(txn_read_one::<SwimlaneRow>(txn, SWIMLANES, lane_id)?.map(|lane| lane.name))
+                Ok(txn_read_one::<SwimlaneRow>(txn, SWIMLANES, lane_id)
+                    .context("Failed to read the swimlane")?
+                    .map(|lane| lane.name))
             };
             let change = EventChange {
-                from: lane_name(old_swimlane_id.as_deref())?,
-                to: lane_name(new_swimlane_id.as_deref())?,
+                from: lane_name(old_swimlane_id.as_deref())
+                    .context("Failed to read the source swimlane name")?,
+                to: lane_name(new_swimlane_id.as_deref())
+                    .context("Failed to read the target swimlane name")?,
             };
             let detail = format!(
                 "Moved to swimlane {}",
@@ -14901,11 +15378,15 @@ impl Db {
         }
 
         if column_id != old_column_id {
-            mmap_remove(txn, TASKS_BY_COLUMN, &old_column_id, id)?;
-            mmap_insert(txn, TASKS_BY_COLUMN, column_id, id)?;
+            mmap_remove(txn, TASKS_BY_COLUMN, &old_column_id, id)
+                .context("Failed to unindex the task from its old column")?;
+            mmap_insert(txn, TASKS_BY_COLUMN, column_id, id)
+                .context("Failed to index the task in its new column")?;
         }
         {
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             let quota = if guards.allow_over_quota {
                 OverQuota::Allow
             } else {
@@ -14919,21 +15400,27 @@ impl Db {
                 }
                 sibling.position = dense;
                 sibling.updated_at = Some(Utc::now().to_rfc3339());
-                txn_store_task(txn, &mut tbl, &sibling, OverQuota::Allow, actor)?;
+                txn_store_task(txn, &mut tbl, &sibling, OverQuota::Allow, actor)
+                    .context("Failed to store a renumbered sibling task")?;
             }
         }
         if cell_changed {
-            txn_renumber_cell(txn, &old_column_id, old_swimlane_id.as_deref())?;
+            txn_renumber_cell(txn, &old_column_id, old_swimlane_id.as_deref())
+                .context("Failed to renumber the old cell")?;
         }
-        bump_flipped(txn, &before, &[id.to_string()])?;
+        bump_flipped(txn, &before, &[id.to_string()])
+            .context("Failed to update the blocked tasks")?;
         Ok(over.map_or(MoveOutcome::Moved, MoveOutcome::MovedOver))
     }
 
     /// Rewrites positions in one column x swimlane cell as dense 0..n ordering.
     pub fn renumber_cell(&self, column_id: &str, swimlane_id: Option<&str>) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        txn_renumber_cell(&txn, column_id, swimlane_id)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the cell renumber")?;
+        txn_renumber_cell(&txn, column_id, swimlane_id).context("Failed to renumber the cell")?;
+        txn.commit().context("Failed to commit the cell renumber")?;
         Ok(())
     }
 
@@ -14941,12 +15428,22 @@ impl Db {
     /// column position, swimlane position (no swimlane sorts last), task
     /// position, task id.
     pub fn board_tasks(&self, board_id: &str) -> DbResult<Vec<TaskRow>> {
-        let lanes = self.lane_positions(board_id)?;
+        let lanes = self
+            .lane_positions(board_id)
+            .context("Failed to read the swimlane positions")?;
         let mut out = Vec::new();
-        for column in &self.list_columns(board_id)? {
+        for column in &self
+            .list_columns(board_id)
+            .context("Failed to list the columns")?
+        {
             let mut tasks = Vec::new();
-            for task_id in mmap_get(&self.db, TASKS_BY_COLUMN, &column.id)? {
-                if let Some(task) = self.board_task(&task_id)? {
+            for task_id in mmap_get(&self.db, TASKS_BY_COLUMN, &column.id)
+                .context("Failed to list the tasks of a column")?
+            {
+                if let Some(task) = self
+                    .board_task(&task_id)
+                    .context("Failed to read a board task")?
+                {
                     tasks.push(task);
                 }
             }
@@ -14966,9 +15463,12 @@ impl Db {
     /// Returns the ids of a board's tasks in the order of [`Db::board_tasks`]. Each task is read
     /// and dropped in turn, so the board is never held whole.
     pub fn board_task_ids(&self, board_id: &str) -> DbResult<Vec<String>> {
-        let lanes = self.lane_positions(board_id)?;
+        let lanes = self
+            .lane_positions(board_id)
+            .context("Failed to read the swimlane positions")?;
         let columns: HashMap<String, usize> = self
-            .list_columns(board_id)?
+            .list_columns(board_id)
+            .context("Failed to list the columns")?
             .into_iter()
             .enumerate()
             .map(|(index, column)| (column.id, index))
@@ -14979,7 +15479,8 @@ impl Db {
             let order = CellOrder::of(&lanes, task.id, task.swimlane_id.as_deref(), task.position);
             keys.push((column, order));
             Ok(())
-        })?;
+        })
+        .context("Failed to read the board tasks")?;
         keys.sort();
         Ok(keys.into_iter().map(|(_, key)| key.id).collect())
     }
@@ -14991,9 +15492,16 @@ impl Db {
         board_id: &str,
         mut visit: impl FnMut(T) -> DbResult<()>,
     ) -> DbResult<()> {
-        for column in self.list_columns(board_id)? {
-            for task_id in mmap_get(&self.db, TASKS_BY_COLUMN, &column.id)? {
-                if let Some(task) = read_one::<T>(&self.db, TASKS, &task_id)? {
+        for column in self
+            .list_columns(board_id)
+            .context("Failed to list the columns")?
+        {
+            for task_id in mmap_get(&self.db, TASKS_BY_COLUMN, &column.id)
+                .context("Failed to list the tasks of a column")?
+            {
+                if let Some(task) = read_one::<T>(&self.db, TASKS, &task_id)
+                    .context("Failed to read a board task")?
+                {
                     visit(task)?;
                 }
             }
@@ -15013,17 +15521,20 @@ impl Db {
 
     /// Returns task `id` with its minutes filled in, as [`Db::board_tasks`] lists it.
     pub fn board_task(&self, id: &str) -> DbResult<Option<TaskRow>> {
-        let Some(mut task) = self.task(id)? else {
+        let Some(mut task) = self.task(id).context("Failed to read the task")? else {
             return Ok(None);
         };
-        task.total_minutes = self.task_total_minutes(id)?;
+        task.total_minutes = self
+            .task_total_minutes(id)
+            .context("Failed to total the task minutes")?;
         Ok(Some(task))
     }
 
     /// Returns the stored position of each of a board's swimlanes by id.
     fn lane_positions(&self, board_id: &str) -> DbResult<HashMap<String, i64>> {
         Ok(self
-            .list_swimlanes(board_id)?
+            .list_swimlanes(board_id)
+            .context("Failed to list the swimlanes")?
             .into_iter()
             .map(|lane| (lane.id, lane.position))
             .collect())
@@ -15035,8 +15546,13 @@ impl Db {
     /// empty when the task does not exist.
     pub fn create_entry(&self, task_id: &str, minutes: i64, note: &str) -> DbResult<String> {
         let owner = {
-            let txn = self.db.begin_read()?;
-            task_owner_in(&txn, task_id)?.map_or_else(AccountId::ownerless, AccountId::new)
+            let txn = self
+                .db
+                .begin_read()
+                .context("Failed to begin the entry owner read")?;
+            task_owner_in(&txn, task_id)
+                .context("Failed to read the task owner")?
+                .map_or_else(AccountId::ownerless, AccountId::new)
         };
         Ok(self
             .create_entry_full(
@@ -15102,9 +15618,15 @@ impl Db {
         } else {
             OverQuota::TimerSession
         };
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the time log write")?;
         txn_refuse_stranded(&txn, account)?;
-        if task_role_in(&txn, account, task_id)?.is_none() {
+        if task_role_in(&txn, account, task_id)
+            .context("Failed to read the task role")?
+            .is_none()
+        {
             return Ok(None);
         }
         let entry = entry.into_row(
@@ -15112,9 +15634,11 @@ impl Db {
             task_id,
             account.as_str().to_string(),
         );
-        let before = txn_account_minutes(&txn, &entry.account_id, task_id)?;
+        let before = txn_account_minutes(&txn, &entry.account_id, task_id)
+            .context("Failed to total the account minutes")?;
         txn_store_entry(&txn, &entry, over)?;
-        mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &entry.id)?;
+        mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &entry.id)
+            .context("Failed to index the time entry")?;
         let change = EventChange {
             from: Some(format_minutes(before)),
             to: Some(format_minutes(before + entry.minutes)),
@@ -15148,8 +15672,13 @@ impl Db {
     /// Time entries for a task, newest first.
     pub fn list_entries(&self, task_id: &str) -> DbResult<Vec<TimeEntryRow>> {
         let mut entries = Vec::new();
-        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)? {
-            if let Some(entry) = self.entry(&entry_id)? {
+        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)
+            .context("Failed to list the time entries of a task")?
+        {
+            if let Some(entry) = self
+                .entry(&entry_id)
+                .context("Failed to read a time entry")?
+            {
                 entries.push(entry);
             }
         }
@@ -15174,7 +15703,8 @@ impl Db {
 
     /// `account`'s settings; defaults when never saved.
     pub fn settings(&self, account: &AccountId) -> DbResult<Settings> {
-        let stored: Option<Settings> = read_one(&self.db, ACCOUNT_SETTINGS, account.as_str())?;
+        let stored: Option<Settings> = read_one(&self.db, ACCOUNT_SETTINGS, account.as_str())
+            .context("Failed to read the settings")?;
         Ok(settings_or_default(stored))
     }
 
@@ -15185,42 +15715,61 @@ impl Db {
         account: &AccountId,
         edit: impl FnOnce(&mut Settings) -> R,
     ) -> DbResult<R> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the settings write")?;
         txn_refuse_stranded(&txn, account)?;
-        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())?;
+        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
+            .context("Failed to read the settings")?;
         let mut settings = settings_or_default(stored.clone());
         let edited = edit(&mut settings);
         settings.check_caps(stored.as_ref())?;
-        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)?;
-        txn.commit()?;
+        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
+            .context("Failed to store the settings")?;
+        txn.commit()
+            .context("Failed to commit the settings write")?;
         Ok(edited)
     }
 
     /// Stores `account`'s settings.
     pub fn update_settings(&self, account: &AccountId, settings: &Settings) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the settings write")?;
         txn_refuse_stranded(&txn, account)?;
-        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())?;
+        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
+            .context("Failed to read the settings")?;
         let mut settings = settings.clone();
         if let Some(stored) = &stored {
             settings.avatar = stored.avatar.clone();
         }
         settings.check_caps(stored.as_ref())?;
-        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)?;
-        txn.commit()?;
+        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
+            .context("Failed to store the settings")?;
+        txn.commit()
+            .context("Failed to commit the settings write")?;
         Ok(())
     }
 
     /// Returns the backup schedule settings, or their defaults when never saved.
     pub fn backup_settings(&self) -> DbResult<BackupSettings> {
-        Ok(read_one(&self.db, SETTINGS, BACKUP_SETTINGS_KEY)?.unwrap_or_default())
+        Ok(read_one(&self.db, SETTINGS, BACKUP_SETTINGS_KEY)
+            .context("Failed to read the backup settings")?
+            .unwrap_or_default())
     }
 
     /// Stores the backup schedule settings.
     pub fn update_backup_settings(&self, settings: &BackupSettings) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        write_one(&txn, SETTINGS, BACKUP_SETTINGS_KEY, settings)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the backup settings write")?;
+        write_one(&txn, SETTINGS, BACKUP_SETTINGS_KEY, settings)
+            .context("Failed to store the backup settings")?;
+        txn.commit()
+            .context("Failed to commit the backup settings write")?;
         Ok(())
     }
 
@@ -15231,9 +15780,14 @@ impl Db {
 
     /// Stores the outcome of a backup attempt.
     pub fn record_backup_status(&self, status: &BackupStatus) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        write_one(&txn, SETTINGS, BACKUP_STATUS_KEY, status)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the backup status write")?;
+        write_one(&txn, SETTINGS, BACKUP_STATUS_KEY, status)
+            .context("Failed to store the backup status")?;
+        txn.commit()
+            .context("Failed to commit the backup status write")?;
         Ok(())
     }
 
@@ -15279,10 +15833,16 @@ impl Db {
     /// A writer that starts meanwhile waits until `work` returns, and nothing `work` leaves
     /// uncommitted is stored.
     pub fn with_writes_held<T>(&self, work: impl FnOnce() -> std::io::Result<T>) -> DbResult<T> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write hold")?;
         let result = work();
-        txn.abort()?;
-        Ok(result?)
+        txn.abort().context("Failed to end the write hold")?;
+        result.or_else(|error| {
+            let message = format!("Failed to run the work under the write hold: {error}");
+            Err(error).context(message)
+        })
     }
 
     /// `account`'s running timer, if one runs.
@@ -15318,24 +15878,34 @@ impl Db {
 
     /// Stores `account`'s running timer.
     pub fn set_active_timer(&self, account: &AccountId, timer: &ActiveTimer) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the timer write")?;
         txn_refuse_stranded(&txn, account)?;
         if let Some(task_id) = &timer.task_id {
             txn_refuse_timer_below_member(&txn, account, task_id)?;
         }
-        write_one(&txn, ACTIVE_TIMER, account.as_str(), timer)?;
-        txn.commit()?;
+        write_one(&txn, ACTIVE_TIMER, account.as_str(), timer)
+            .context("Failed to store the active timer")?;
+        txn.commit().context("Failed to commit the timer write")?;
         Ok(())
     }
 
     /// Stops `account`'s timer without logging it.
     pub fn clear_active_timer(&self, account: &AccountId) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the timer clear")?;
         {
-            let mut tbl = txn.open_table(ACTIVE_TIMER)?;
-            tbl.remove(account.as_str())?;
+            let mut tbl = txn
+                .open_table(ACTIVE_TIMER)
+                .context("Failed to open the active timer table")?;
+            tbl.remove(account.as_str())
+                .context("Failed to remove the active timer")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the timer clear")?;
         Ok(())
     }
 
@@ -15344,7 +15914,8 @@ impl Db {
     pub fn record_pomodoro_complete(&self, task_id: &str) -> DbResult<()> {
         mutate_task_as(&self.db, task_id, OverQuota::Allow, Actor::SYSTEM, |task| {
             task.pomodori_completed += 1;
-        })?;
+        })
+        .context("Failed to record the completed pomodoro")?;
         Ok(())
     }
 
@@ -15352,7 +15923,8 @@ impl Db {
     pub fn record_interruption(&self, task_id: &str) -> DbResult<()> {
         mutate_task_as(&self.db, task_id, OverQuota::Allow, Actor::SYSTEM, |task| {
             task.interruptions += 1;
-        })?;
+        })
+        .context("Failed to record the interruption")?;
         Ok(())
     }
 
@@ -15367,10 +15939,19 @@ impl Db {
         account: &AccountId,
         entry: NewTimeEntry<'_>,
     ) -> DbResult<Option<String>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the time entry write")?;
         txn_refuse_stranded(&txn, account)?;
         let task_id = match entry.task_id {
-            Some(id) if task_role_in(&txn, account, id)?.is_some() => id,
+            Some(id)
+                if task_role_in(&txn, account, id)
+                    .context("Failed to read the task role")?
+                    .is_some() =>
+            {
+                id
+            }
             Some(_) => return Ok(None),
             None => "",
         };
@@ -15383,9 +15964,11 @@ impl Db {
         let row = entry.into_row(id.clone(), task_id, account.as_str().to_string());
         txn_store_entry(&txn, &row, over)?;
         if !task_id.is_empty() {
-            mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &id)?;
+            mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &id)
+                .context("Failed to index the time entry")?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the time entry write")?;
         Ok(Some(id))
     }
 
@@ -15400,12 +15983,19 @@ impl Db {
         edit: EntryEdit<'_>,
         actor: Actor<'_>,
     ) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let tbl = txn.open_table(TIME_ENTRIES)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the time entry update")?;
+        let tbl = txn
+            .open_table(TIME_ENTRIES)
+            .context("Failed to open the time entries table")?;
         let existing: Option<TimeEntryRow> = tbl
-            .get(entry_id)?
+            .get(entry_id)
+            .context("Failed to read the time entry")?
             .map(|v| serde_json::from_slice(v.value()))
-            .transpose()?;
+            .transpose()
+            .context("Failed to decode the time entry")?;
         let mut row = match existing {
             Some(r) => r,
             None => return Ok(false),
@@ -15420,9 +16010,13 @@ impl Db {
 
         drop(tbl);
         let moved = !old_task.is_empty() && old_task != task_id;
-        let before = txn_account_minutes(&txn, &row.account_id, task_id)?;
+        let before = txn_account_minutes(&txn, &row.account_id, task_id)
+            .context("Failed to total the account minutes")?;
         let old_before = if moved {
-            Some(txn_account_minutes(&txn, &row.account_id, &old_task)?)
+            Some(
+                txn_account_minutes(&txn, &row.account_id, &old_task)
+                    .context("Failed to total the account minutes of the old task")?,
+            )
         } else {
             None
         };
@@ -15431,14 +16025,17 @@ impl Db {
         // Task-less entries (empty `task_id`) are not in the index
         if old_task != task_id {
             if !old_task.is_empty() {
-                mmap_remove(&txn, ENTRIES_BY_TASK, &old_task, entry_id)?;
+                mmap_remove(&txn, ENTRIES_BY_TASK, &old_task, entry_id)
+                    .context("Failed to unindex the time entry")?;
             }
             if !task_id.is_empty() {
-                mmap_insert(&txn, ENTRIES_BY_TASK, task_id, entry_id)?;
+                mmap_insert(&txn, ENTRIES_BY_TASK, task_id, entry_id)
+                    .context("Failed to index the time entry")?;
             }
         }
         if !task_id.is_empty() {
-            let after = txn_account_minutes(&txn, &row.account_id, task_id)?;
+            let after = txn_account_minutes(&txn, &row.account_id, task_id)
+                .context("Failed to total the account minutes")?;
             let change = EventChange {
                 from: Some(format_minutes(before)),
                 to: Some(format_minutes(after)),
@@ -15458,7 +16055,8 @@ impl Db {
             )?;
         }
         if let Some(old_before) = old_before {
-            let after = txn_account_minutes(&txn, &row.account_id, &old_task)?;
+            let after = txn_account_minutes(&txn, &row.account_id, &old_task)
+                .context("Failed to total the account minutes of the old task")?;
             let change = EventChange {
                 from: Some(format_minutes(old_before)),
                 to: Some(format_minutes(after)),
@@ -15477,7 +16075,8 @@ impl Db {
                 },
             )?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the time entry update")?;
         Ok(true)
     }
 }
