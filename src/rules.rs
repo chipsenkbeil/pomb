@@ -69,6 +69,15 @@ pub struct LabelMove {
 /// column it leaves.
 pub type RoleMoves = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
 
+/// The columns of a board and the id of the one it marks as Blocked.
+#[derive(Copy, Clone, Debug)]
+pub struct ColumnLayout<'a> {
+    /// The columns of the board.
+    pub columns: &'a [ColumnRow],
+    /// The id of the Blocked column, if the board marks one.
+    pub blocked: Option<&'a str>,
+}
+
 /// What a task must have to enter one column, or to be edited while it sits there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -263,12 +272,11 @@ impl ColumnRules {
         role_id: &str,
         standard: Option<StandardKey>,
         from: &str,
-        columns: &[ColumnRow],
-        blocked: Option<&str>,
+        layout: ColumnLayout<'_>,
     ) -> Option<BTreeSet<String>> {
         match &self.role_moves {
             Some(moves) => moves.get(role_id)?.get(from).cloned(),
-            None => standard_targets(standard, from, columns, blocked),
+            None => standard_targets(standard, from, layout),
         }
     }
 
@@ -285,15 +293,12 @@ impl ColumnRules {
     pub fn effective_role_moves(
         &self,
         roles: &[(&str, Option<StandardKey>)],
-        columns: &[ColumnRow],
-        blocked: Option<&str>,
+        layout: ColumnLayout<'_>,
     ) -> RoleMoves {
         let mut moves = RoleMoves::new();
         for (role_id, standard) in roles {
-            for column in columns {
-                if let Some(targets) =
-                    self.role_targets(role_id, *standard, &column.id, columns, blocked)
-                {
+            for column in layout.columns {
+                if let Some(targets) = self.role_targets(role_id, *standard, &column.id, layout) {
                     moves
                         .entry((*role_id).to_string())
                         .or_default()
@@ -416,15 +421,15 @@ enum Stage {
 }
 
 impl Stage {
-    /// Reports whether `column` is this stage on a board whose Blocked column is `blocked`.
-    fn is(self, column: &ColumnRow, blocked: Option<&str>) -> bool {
+    /// Reports whether `column` is this stage on a board laid out as `layout`.
+    fn is(self, column: &ColumnRow, layout: ColumnLayout<'_>) -> bool {
         match self {
             Self::InProgress => column.stage == Some(ColumnStage::InProgress),
             Self::Review => column.stage == Some(ColumnStage::Review),
             Self::Verify => column.stage == Some(ColumnStage::Verify),
             Self::Release => column.stage == Some(ColumnStage::Release),
             Self::Ready => column.stage == Some(ColumnStage::Ready),
-            Self::Blocked => blocked == Some(column.id.as_str()),
+            Self::Blocked => layout.blocked == Some(column.id.as_str()),
             Self::Done => column.is_done,
         }
     }
@@ -463,19 +468,20 @@ const STANDARD_MOVES: &[StandardMove] = &[
 fn standard_targets(
     key: Option<StandardKey>,
     from: &str,
-    columns: &[ColumnRow],
-    blocked: Option<&str>,
+    layout: ColumnLayout<'_>,
 ) -> Option<BTreeSet<String>> {
     let standard = STANDARD_MOVES
         .iter()
         .find(|standard| Some(standard.role) == key)?;
-    let leaving_own_stage = columns
+    let leaving_own_stage = layout
+        .columns
         .iter()
         .find(|column| column.id == from)
-        .map(|column| standard.from.is(column, blocked))?;
-    if !columns
+        .map(|column| standard.from.is(column, layout))?;
+    if !layout
+        .columns
         .iter()
-        .any(|column| standard.from.is(column, blocked))
+        .any(|column| standard.from.is(column, layout))
     {
         return None;
     }
@@ -484,10 +490,11 @@ fn standard_targets(
     } else {
         &[standard.from, Stage::Ready, Stage::Blocked]
     };
-    let targets: BTreeSet<String> = columns
+    let targets: BTreeSet<String> = layout
+        .columns
         .iter()
         .filter(|column| column.id != from)
-        .filter(|column| onward.iter().any(|stage| stage.is(column, blocked)))
+        .filter(|column| onward.iter().any(|stage| stage.is(column, layout)))
         .map(|column| column.id.clone())
         .collect();
     (!targets.is_empty()).then_some(targets)
@@ -1176,8 +1183,12 @@ mod tests {
             from: &str,
             columns: &[ColumnRow],
         ) -> Option<Vec<String>> {
+            let layout = ColumnLayout {
+                columns,
+                blocked: Some("blk"),
+            };
             ColumnRules::default()
-                .role_targets("id", role, from, columns, Some("blk"))
+                .role_targets("id", role, from, layout)
                 .map(|set| set.into_iter().collect())
         }
 
@@ -1265,13 +1276,12 @@ mod tests {
                 role_moves: Some(RoleMoves::new()),
                 ..ColumnRules::default()
             };
-            let found = rules.role_targets(
-                "id",
-                Some(StandardKey::Implementer),
-                "wip",
-                &board(),
-                Some("blk"),
-            );
+            let columns = board();
+            let layout = ColumnLayout {
+                columns: &columns,
+                blocked: Some("blk"),
+            };
+            let found = rules.role_targets("id", Some(StandardKey::Implementer), "wip", layout);
             assert_eq!(found, None);
         }
     }

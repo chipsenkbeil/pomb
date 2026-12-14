@@ -106,7 +106,7 @@ use crate::passkey::{
     Registered, RelyingParty, SignedIn,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
-use crate::rules::{self, ColumnRules, EntryRule, LabelMove};
+use crate::rules::{self, ColumnLayout, ColumnRules, EntryRule, LabelMove, RoleMoves};
 use crate::webhook::{HostCheck, ProbeError};
 use crate::{AppState, image, markdown, search, webhook};
 
@@ -11637,9 +11637,7 @@ async fn move_task(
         to_column.row(),
     )?;
     if before.row().column_id != to_column.row().id {
-        if let Some(from) = &from_column {
-            ensure_role_move_allowed(db, &user, from.row(), to_column.row())?;
-        }
+        ensure_role_move_allowed(db, &user, before.row(), to_column.row())?;
         ensure_entry_allowed(db, to_column.row(), before.board_id(), before.row())?;
     }
 
@@ -12714,9 +12712,7 @@ fn run_bulk_move(
     }
     for task in run.tasks {
         if task.row().column_id != column.row().id {
-            if let Some(from) = db.column(&task.row().column_id).map_err(AppError::from)? {
-                ensure_role_move_allowed(db, run.user, from.row(), column.row())?;
-            }
+            ensure_role_move_allowed(db, run.user, task.row(), column.row())?;
             ensure_entry_allowed(db, column.row(), task.board_id(), task.row())?;
         }
     }
@@ -16576,9 +16572,7 @@ async fn answer_comment_question(
                     from_column.as_ref().map(|c| c.row()),
                     destination.row(),
                 )?;
-                if let Some(from) = &from_column {
-                    ensure_role_move_allowed(&account, &user, from.row(), destination.row())?;
-                }
+                ensure_role_move_allowed(&account, &user, task.row(), destination.row())?;
                 ensure_entry_allowed(&account, destination.row(), task.board_id(), task.row())?;
             }
             placement_index(new_task_placement(&account, &destination.row().board_id)?)
@@ -26059,18 +26053,22 @@ fn ensure_epic_close_allowed(
     Ok(())
 }
 
-/// Refuses a token issued as an agent role the move of a task out of `from` into `to` when the
-/// board of `from` limits the role's moves there. The owner's browser session and a token with no
-/// role pass.
+/// Refuses a token issued as an agent role the move of `task` out of its column into `to` when the
+/// board of that column limits the role's moves there. The owner's browser session, a token with
+/// no role and a task whose column is gone pass.
 fn ensure_role_move_allowed(
     db: &AccountDb,
     user: &AuthUser,
-    from: &ColumnRow,
+    task: &TaskRow,
     to: &ColumnRow,
 ) -> Result<(), AppError> {
     let Some(role_id) = user.stamp.role_id.as_deref() else {
         return Ok(());
     };
+    let Some(from) = db.column(&task.column_id).map_err(AppError::from)? else {
+        return Ok(());
+    };
+    let from = from.row();
     if from.id == to.id {
         return Ok(());
     }
@@ -26083,7 +26081,11 @@ fn ensure_role_move_allowed(
         .map_err(AppError::from)?
         .and_then(|role| role.standard);
     let rules = ColumnRules::from_config(&board.row().config_json);
-    let allowed = rules.role_targets(role_id, standard, &from.id, &columns, blocked.as_deref());
+    let layout = ColumnLayout {
+        columns: &columns,
+        blocked: blocked.as_deref(),
+    };
+    let allowed = rules.role_targets(role_id, standard, &from.id, layout);
     let refused = match &allowed {
         Some(targets) => !targets.contains(&to.id),
         None => rules.is_closed(role_id),
@@ -27824,6 +27826,46 @@ struct SettingsLaneView {
     name: String,
 }
 
+/// Returns the roles tab of the board settings page: one entry for each of `agent_roles`, with
+/// the moves in force from each of `board_columns`.
+fn rules_roles_view(
+    rules: &ColumnRules,
+    agent_roles: &[AgentRoleRow],
+    board_columns: &[ColumnRow],
+    role_moves: &RoleMoves,
+) -> Vec<RulesRoleView> {
+    agent_roles
+        .iter()
+        .map(|role| RulesRoleView {
+            id: role.id.clone(),
+            name: role.name.clone(),
+            closed: rules.is_closed(&role.id),
+            rows: board_columns
+                .iter()
+                .map(|from| {
+                    let limit = role_moves
+                        .get(&role.id)
+                        .and_then(|moves| moves.get(&from.id));
+                    RulesMoveRowView {
+                        from_id: from.id.clone(),
+                        from_name: from.name.clone(),
+                        limited: limit.is_some(),
+                        targets: board_columns
+                            .iter()
+                            .filter(|to| to.id != from.id)
+                            .map(|to| RulesMoveTargetView {
+                                id: to.id.clone(),
+                                name: to.name.clone(),
+                                checked: limit.is_some_and(|set| set.contains(&to.id)),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 fn board_settings_context(
     state: &AppState,
     db: &AccountDb,
@@ -27866,41 +27908,13 @@ fn board_settings_context(
         .iter()
         .map(|role| (role.id.as_str(), role.standard))
         .collect();
-    let role_moves = rules.effective_role_moves(
-        &role_keys,
-        &board_columns,
-        board.blocked_column_id().as_deref(),
-    );
-    let rules_roles: Vec<RulesRoleView> = agent_roles
-        .iter()
-        .map(|role| RulesRoleView {
-            id: role.id.clone(),
-            name: role.name.clone(),
-            closed: rules.is_closed(&role.id),
-            rows: board_columns
-                .iter()
-                .map(|from| {
-                    let limit = role_moves
-                        .get(&role.id)
-                        .and_then(|moves| moves.get(&from.id));
-                    RulesMoveRowView {
-                        from_id: from.id.clone(),
-                        from_name: from.name.clone(),
-                        limited: limit.is_some(),
-                        targets: board_columns
-                            .iter()
-                            .filter(|to| to.id != from.id)
-                            .map(|to| RulesMoveTargetView {
-                                id: to.id.clone(),
-                                name: to.name.clone(),
-                                checked: limit.is_some_and(|set| set.contains(&to.id)),
-                            })
-                            .collect(),
-                    }
-                })
-                .collect(),
-        })
-        .collect();
+    let blocked = board.blocked_column_id();
+    let layout = ColumnLayout {
+        columns: &board_columns,
+        blocked: blocked.as_deref(),
+    };
+    let role_moves = rules.effective_role_moves(&role_keys, layout);
+    let rules_roles = rules_roles_view(&rules, &agent_roles, &board_columns, &role_moves);
     let rules_columns: Vec<RulesColumnView> = board_columns
         .iter()
         .cloned()
