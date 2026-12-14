@@ -78,12 +78,7 @@ const pages = {};
 eval(source.slice(start, stop));
 pages['board-settings-rules']();
 
-let failures = 0;
-const expect = (name, got, want) => {
-  const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (!ok) failures++;
-  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ': got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want)));
-};
+const { check: expect, finish } = require('./support/check.js');
 
 form.listeners.submit({ preventDefault: () => {} });
 expect('label_move_rows sends one request', sent.length, 1);
@@ -103,5 +98,5 @@ expect('label_move_rows sends the rows left after an add and a remove', JSON.par
 
 new Promise((resolve) => setTimeout(resolve, 20)).then(() => {
   expect('label_move_rows shows the 400 text in the error box', [elements['br-error'].textContent, elements['br-error'].hidden], ['label_moves strip needs a label', false]);
-  process.exit(failures ? 1 : 0);
+  finish();
 });

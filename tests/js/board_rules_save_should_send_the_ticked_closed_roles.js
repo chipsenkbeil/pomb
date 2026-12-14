@@ -48,16 +48,11 @@ const pages = {};
 eval(source.slice(start, stop));
 pages['board-settings-rules']();
 
-let failures = 0;
-const expect = (name, got, want) => {
-  const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (!ok) failures++;
-  console.log((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ': got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want)));
-};
+const { check: expect, finish } = require('./support/check.js');
 
 form.listeners.submit({ preventDefault: () => {} });
 expect('board_rules_save_should_send_the_ticked_closed_roles sends the ticked roles', JSON.parse(sent[0].options.body).closed_roles, ['r1', 'r3']);
 elements['br-standard'].listeners.click();
 expect('board_rules_save_should_send_the_ticked_closed_roles sends no closed roles on a restore', 'closed_roles' in JSON.parse(sent[1].options.body), false);
 
-process.exit(failures ? 1 : 0);
+finish();

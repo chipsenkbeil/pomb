@@ -27,12 +27,18 @@ return function(ctx: Ctx, words: { string }): number?
     end
     for _, name: string in ipairs(names :: { string }) do
         if name:sub(1, 1) ~= "." and name:match("%.js$") then
-            local failed = dev_os.run(
-                { "node", "tests/js/" .. name, "static/app.js" },
-                { cwd = root }
+            local file = "tests/js/" .. name
+            dev_command.say(file)
+            local output, code = dev_os.capture(
+                { "node", file, "static/app.js" },
+                { cwd = root, stderr = "stdout" }
             )
-            if failed ~= 0 then
-                return failed or 1
+            dev_command.relay(output)
+            if code ~= 0 then
+                return code
+            end
+            if not ("\n" .. output):find("\nok\n$") then
+                dev_command.die(`{file} exited without printing its ok line.`)
             end
         end
     end
