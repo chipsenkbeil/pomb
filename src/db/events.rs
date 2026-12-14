@@ -425,6 +425,7 @@ mod tests {
                 token_name: Some("ci"),
                 token_id: None,
                 kind: None,
+                proposal: None,
             };
             self.db
                 .add_comment(&task, new, TOKEN, None)
@@ -774,6 +775,7 @@ mod tests {
             token_name: Some("ci"),
             token_id: None,
             kind: None,
+            proposal: None,
         };
         fx.db.add_comment(&task, new, TOKEN, None).expect("comment");
         let comment = fx.db.task(&task).expect("read").expect("task").comments[0]
@@ -899,6 +901,7 @@ mod tests {
             token_name: Some("ci"),
             token_id: None,
             kind: None,
+            proposal: None,
         };
         let child = Actor {
             parent_token: Some(&parent),

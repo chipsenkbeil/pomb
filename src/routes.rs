@@ -11865,6 +11865,7 @@ fn import_subtasks(text: &str) -> Result<Vec<Subtask>, String> {
                 name: name.to_string(),
                 done,
                 due_at: None,
+                ai: false,
             })
         })
         .collect();
@@ -12538,6 +12539,7 @@ fn run_bulk_subtasks(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError
                     name: name.clone(),
                     done: false,
                     due_at: None,
+                    ai: false,
                 });
                 let detail = format!("Added subtask \"{name}\"");
                 push_event(task, HistoryKind::SubtaskAdded, detail, actor);
@@ -14700,6 +14702,7 @@ async fn create_subtask(
         name: input.name.trim().to_string(),
         done: false,
         due_at,
+        ai: false,
     };
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
 
@@ -15455,6 +15458,7 @@ async fn add_subtasks_from_template(
             name,
             done: false,
             due_at: None,
+            ai: false,
         })
         .collect();
 
@@ -15865,19 +15869,135 @@ struct CreateCommentInput {
     /// Optional display label for the comment, such as "reviewer · glm", so agents that share one
     /// token can tell themselves apart. It is at most 80 characters after trimming. Defaults to the
     /// authenticated username (`api-token` for API-token requests). The token name is stored
-    /// separately and shown beside the label. A label equal to your own username, in any case,
-    /// is refused.
+    /// separately and shown beside the label. A label equal to your own username, or to
+    /// `Pomb AI`, in any case, is refused.
     author: Option<String>,
     /// Optional free-form tag, e.g. "agent", "oracle", "review", "system";
     /// at most 64 characters. Blank means untagged. A comment with a `question` has kind
     /// `question`, and any other kind is refused. A comment of kind `question` without a `question` is refused too.
+    /// A comment with a `proposal` has kind `proposal`, and any other kind is refused, as is
+    /// kind `proposal` without a `proposal`. The kinds `ai_chat`, `ai_failed` and `ai_note` belong
+    /// to the server, and a request that sets one gets 400.
     kind: Option<String>,
+    /// Makes the comment an AI review proposal, which only the browser session may post: any API
+    /// token gets 403. The server stores it as the owner's comment, with no AI badge, and a
+    /// proposal refuses an edit. A comment cannot hold a `question` and a `proposal`.
+    proposal: Option<ProposalInput>,
     /// Makes the comment a structured question. A question for the owner blocks the card: the card
     /// moves to the board's Blocked column and gains the `needs:human` label in the same write,
     /// which also drops its `needs:lead` and `needs:planner` labels, until the question is
     /// answered. A question for an agent role or a member adds no label and
     /// moves no card. Every part is required, except a choice's `column_id` and the addressee.
     question: Option<QuestionInput>,
+}
+
+/// The parts of an AI review proposal. A missing, blank or over-long part, or one that holds a URL
+/// (`http://`, `https://` or `www.`), is refused with a 400 that names it.
+#[derive(Deserialize, ToSchema)]
+struct ProposalInput {
+    /// What the review found, 1 to 1200 characters after trimming.
+    #[serde(default)]
+    brief: String,
+    /// The actions the review proposes, in the order they apply: 1 to 10. A `move` names the id of
+    /// a column on the card's board, and a `note` or `add_outcome` holds text of at most 500
+    /// characters. Every action holds a reason of 1 to 200 characters.
+    #[serde(default)]
+    actions: Vec<ProposedAction>,
+}
+
+/// Fewest actions a proposal holds.
+const MIN_PROPOSAL_ACTIONS: usize = 1;
+
+/// Most actions a proposal holds.
+const MAX_PROPOSAL_ACTIONS: usize = 10;
+
+/// Longest proposal brief, in characters.
+const MAX_PROPOSAL_BRIEF_CHARS: usize = 1200;
+
+/// Longest proposal action text, in characters.
+const MAX_PROPOSAL_TEXT_CHARS: usize = 500;
+
+/// Longest proposal action reason, in characters.
+const MAX_PROPOSAL_REASON_CHARS: usize = 200;
+
+/// Returns `text` trimmed, or the 400 that names `part` when it is blank, longer than `max`
+/// characters or holds a URL.
+fn proposal_part(text: &str, part: &str, max: usize) -> Result<String, AppError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AppError::bad_request(format!(
+            "proposal {part} is required"
+        )));
+    }
+    if text.chars().count() > max {
+        return Err(AppError::bad_request(format!(
+            "proposal {part} must be at most {max} characters"
+        )));
+    }
+    let lower = text.to_lowercase();
+    if ["http://", "https://", "www."]
+        .iter()
+        .any(|scheme| lower.contains(scheme))
+    {
+        return Err(AppError::bad_request(format!(
+            "proposal {part} must not hold a URL"
+        )));
+    }
+    Ok(text.to_string())
+}
+
+/// Returns the proposal `input` describes, or the 400 that names its first invalid part. A move's
+/// column is on the board `board_id`.
+fn proposal_from_input(
+    db: &AccountDb,
+    board_id: &str,
+    input: &ProposalInput,
+) -> Result<ReviewProposal, AppError> {
+    let brief = proposal_part(&input.brief, "brief", MAX_PROPOSAL_BRIEF_CHARS)?;
+    if !(MIN_PROPOSAL_ACTIONS..=MAX_PROPOSAL_ACTIONS).contains(&input.actions.len()) {
+        return Err(AppError::bad_request(format!(
+            "proposal actions needs between {MIN_PROPOSAL_ACTIONS} and {MAX_PROPOSAL_ACTIONS} actions"
+        )));
+    }
+    let mut actions = Vec::with_capacity(input.actions.len());
+    for (index, action) in input.actions.iter().enumerate() {
+        let number = index + 1;
+        let part = |name: &str| format!("action {number} {name}");
+        let action = match action {
+            ProposedAction::Move { column_id, reason } => {
+                let reason = proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?;
+                let column_id = column_id.trim();
+                let on_board = db
+                    .column(column_id)
+                    .map_err(AppError::from)?
+                    .is_some_and(|column| column.row().board_id == board_id);
+                if !on_board {
+                    return Err(AppError::bad_request(format!(
+                        "proposal {} names a column that is not on this board",
+                        part("column_id")
+                    )));
+                }
+                ProposedAction::Move {
+                    column_id: column_id.to_string(),
+                    reason,
+                }
+            }
+            ProposedAction::Note { text, reason } => ProposedAction::Note {
+                text: proposal_part(text, &part("text"), MAX_PROPOSAL_TEXT_CHARS)?,
+                reason: proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?,
+            },
+            ProposedAction::AddOutcome { text, reason } => ProposedAction::AddOutcome {
+                text: proposal_part(text, &part("text"), MAX_PROPOSAL_TEXT_CHARS)?,
+                reason: proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?,
+            },
+        };
+        actions.push(action);
+    }
+    Ok(ReviewProposal {
+        brief,
+        actions,
+        resolution: None,
+    })
 }
 
 /// The parts of a structured question. A missing part is refused with a 400 that names it.
@@ -16120,8 +16240,8 @@ async fn list_comments(
     request_body = CreateCommentInput,
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
-        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`"),
-        (status = 403, description = "`card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
+        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question"),
+        (status = 403, description = "A proposal from any API token: only the browser session posts one, and it is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -16136,6 +16256,11 @@ async fn create_comment(
 ) -> Result<Json<TaskComment>, AppError> {
     let input: CreateCommentInput = parse_body(&headers, body).await?;
     let task = found(account.task(&id), "task not found")?;
+    if input.proposal.is_some() && user.kind != CredentialKind::Session {
+        return Err(AppError::forbidden(
+            "only the browser session posts a proposal",
+        ));
+    }
     ensure_lane_open(&account, task.row())?;
     let newest_by_owner =
         task.row().comments.last().is_some_and(|comment| {
@@ -16155,6 +16280,18 @@ async fn create_comment(
         return Err(decision_locked());
     }
     let fence = write_fence_header(&headers)?;
+    if kind
+        .is_some_and(|kind| is_ai_comment_kind(kind) && !kind.eq_ignore_ascii_case(PROPOSAL_KIND))
+    {
+        return Err(AppError::bad_request(
+            "comment kinds ai_chat, ai_failed and ai_note are written by the server only",
+        ));
+    }
+    if input.question.is_some() && input.proposal.is_some() {
+        return Err(AppError::bad_request(
+            "a comment holds a question or a proposal, not both",
+        ));
+    }
     let question = match &input.question {
         Some(question) => {
             let board = found(account.board(task.board_id()), "board not found")?;
@@ -16162,11 +16299,16 @@ async fn create_comment(
         }
         None => None,
     };
+    let proposal = match &input.proposal {
+        Some(proposal) => Some(proposal_from_input(&account, task.board_id(), proposal)?),
+        None => None,
+    };
     if question.as_ref().is_some_and(CommentQuestion::for_owner) && !newest_by_owner {
         ensure_labels_unlocked(&account, &user, task.board_id(), task.row())?;
     }
-    let body = match &question {
-        Some(question) if input.body.trim().is_empty() => question.text.clone(),
+    let body = match (&question, &proposal) {
+        (Some(question), _) if input.body.trim().is_empty() => question.text.clone(),
+        (_, Some(proposal)) if input.body.trim().is_empty() => proposal.brief.clone(),
         _ => input.body.clone(),
     };
     let text = comment_text(&body)?;
@@ -16185,6 +16327,16 @@ async fn create_comment(
             "a comment of kind question needs a question",
         ));
     }
+    if proposal.is_some() && kind.is_some_and(|kind| !kind.eq_ignore_ascii_case(PROPOSAL_KIND)) {
+        return Err(AppError::bad_request(
+            "a comment with a proposal has kind proposal",
+        ));
+    }
+    if proposal.is_none() && kind.is_some_and(|kind| kind.eq_ignore_ascii_case(PROPOSAL_KIND)) {
+        return Err(AppError::bad_request(
+            "a comment of kind proposal needs a proposal",
+        ));
+    }
 
     let label = input
         .author
@@ -16201,6 +16353,9 @@ async fn create_comment(
             "comment author must not match your username",
         ));
     }
+    if label.is_some_and(is_ai_author) {
+        return Err(AppError::bad_request("comment author must not be Pomb AI"));
+    }
 
     // API callers can attribute the comment to a display name, and blank falls back to the
     // authenticated username
@@ -16215,7 +16370,12 @@ async fn create_comment(
         },
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
-        kind,
+        kind: if proposal.is_some() {
+            Some(PROPOSAL_KIND)
+        } else {
+            kind
+        },
+        proposal: proposal.as_ref(),
     };
     if let Some(question) = question {
         let board_id = task.board_id();
@@ -16298,7 +16458,8 @@ struct EditCommentInput {
 /// Replaces the body of a comment and returns it. A token without `comments.edit_any` may edit
 /// only a comment that same token wrote, and gets 403 `permission_denied` on any other. The edit
 /// stamps `edited_at` and never changes `author`, `actor_kind`, `token_name`, `token_id`, `kind`
-/// or `created_at`.
+/// or `created_at`. A comment of kind `proposal`, `ai_chat`, `ai_failed` or `ai_note` refuses
+/// every edit with a 400.
 #[utoipa::path(
     patch,
     path = "/api/tasks/{id}/comments/{comment_id}",
@@ -16311,7 +16472,7 @@ struct EditCommentInput {
     request_body = EditCommentInput,
     responses(
         (status = 200, description = "The edited comment", body = TaskComment),
-        (status = 400, description = "Comment body is required or too long"),
+        (status = 400, description = "Comment body is required or too long, or the comment is an AI comment (kind `proposal`, `ai_chat`, `ai_failed` or `ai_note`), which no request edits"),
         (status = 403, description = "`permission_denied`: the token lacks `comments.write`, or lacks `comments.edit_any` and did not write the comment"),
         (status = 404, description = "Task or comment not found"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -16327,6 +16488,16 @@ async fn edit_comment(
     let input: EditCommentInput = parse_body(&headers, body).await?;
     let task = writable_task(&account, &user, &id, "task or comment not found")?;
     let text = comment_text(&input.body)?;
+    if task
+        .row()
+        .comments
+        .iter()
+        .find(|comment| comment.id == comment_id)
+        .and_then(|comment| comment.kind.as_deref())
+        .is_some_and(is_ai_comment_kind)
+    {
+        return Err(AppError::bad_request("an AI comment cannot be edited"));
+    }
     match account
         .edit_comment(
             &task,
@@ -16779,6 +16950,7 @@ async fn escalate_task(
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
         kind: Some(BLOCKED_KIND),
+        proposal: None,
     };
     match account
         .escalate_task(&task, new, tier, user.actor(), fence)
@@ -35010,6 +35182,11 @@ them, which the Backups section of the settings page calls after a confirmation.
             CreateCommentInput,
             QuestionInput,
             QuestionChoiceInput,
+            ProposalInput,
+            ReviewProposal,
+            ProposedAction,
+            ProposalResolution,
+            ProposalStatus,
             AnswerInput,
             EditCommentInput,
             UploadAttachmentInput,
@@ -35249,6 +35426,9 @@ mod epics_tests;
 
 #[cfg(test)]
 mod questions_tests;
+
+#[cfg(test)]
+mod proposal_tests;
 
 #[cfg(test)]
 mod import_tests;
@@ -35774,6 +35954,7 @@ mod tests {
             name: String::new(),
             done,
             due_at: None,
+            ai: false,
         };
         assert!(!folds_done_subtasks(&[sub(true), sub(false), sub(false)]));
         assert!(folds_done_subtasks(&[
@@ -35847,6 +36028,7 @@ mod tests {
             name: name.into(),
             done,
             due_at: None,
+            ai: false,
         };
         let subtasks = vec![
             sub("a", true),

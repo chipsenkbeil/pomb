@@ -927,6 +927,7 @@ async fn disk_guard_should_refuse_writes_to_parameterised_routes() {
                 token_name: None,
                 token_id: None,
                 kind: None,
+                proposal: None,
             },
             Actor::SYSTEM,
             None,
@@ -3056,6 +3057,7 @@ async fn rename_should_stop_at_the_task_row_cap_with_a_409() {
         token_name: None,
         token_id: None,
         kind: None,
+        proposal: None,
     };
     let big = "c".repeat(COMMENT_BYTES);
     let big = NewComment {
@@ -4221,6 +4223,7 @@ async fn timer_stop_should_record_its_entry_when_the_task_row_is_at_its_cap() {
             token_name: None,
             token_id: None,
             kind: None,
+            proposal: None,
         };
         while fx
             .db
@@ -5175,6 +5178,7 @@ async fn task_rows_should_stop_growing_at_one_mib_with_a_409() {
         token_name: None,
         token_id: None,
         kind: None,
+        proposal: None,
     };
     let refusal = (0..=MAX_TASK_ROW_BYTES / COMMENT_BYTES)
         .find_map(|_| fx.db.add_comment(&task, comment, Actor::SYSTEM, None).err())

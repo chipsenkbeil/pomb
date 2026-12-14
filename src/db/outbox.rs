@@ -613,6 +613,7 @@ mod tests {
                 token_name: None,
                 token_id: None,
                 kind: None,
+                proposal: None,
             };
             match self.db.add_comment(task, new, USER, None).expect("comment") {
                 FencedWrite::Written(comment) => comment.id,
@@ -1054,6 +1055,7 @@ mod tests {
                     name: "Step".to_string(),
                     done: false,
                     due_at: None,
+                    ai: false,
                 });
                 ((), true)
             })

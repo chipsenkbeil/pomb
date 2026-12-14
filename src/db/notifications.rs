@@ -464,6 +464,7 @@ mod tests {
                 token_name: actor.token_name,
                 token_id: None,
                 kind: None,
+                proposal: None,
             };
             self.db
                 .add_comment(task, new, actor, None)

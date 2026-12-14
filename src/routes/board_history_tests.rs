@@ -391,6 +391,7 @@ async fn history_should_hold_comments_and_deleted_tasks() {
                 question: None,
                 parent_token: None,
                 stamp: RoleStamp::default(),
+                proposal: None,
             });
             ((), true)
         })
@@ -662,6 +663,7 @@ fn add_comment(fx: &Fixture, id: &str, comment_id: &str, body: &str, at: &str) {
                 question: None,
                 parent_token: None,
                 stamp: RoleStamp::default(),
+                proposal: None,
             });
             ((), true)
         })

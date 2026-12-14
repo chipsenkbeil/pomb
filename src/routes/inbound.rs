@@ -933,6 +933,7 @@ fn mail_task(
             name: name.clone(),
             done: false,
             due_at: None,
+            ai: false,
         })
         .collect();
     ensure_entry_allowed(account, column.row(), &board_id, &row)?;

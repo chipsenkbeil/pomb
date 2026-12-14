@@ -10068,6 +10068,7 @@ async fn a_token_should_get_403_on_a_comment_written_before_comments_recorded_to
                 token_name: Some("agent"),
                 token_id: None,
                 kind: None,
+                proposal: None,
             },
             Actor::SYSTEM,
             None,

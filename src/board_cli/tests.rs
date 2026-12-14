@@ -750,6 +750,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             token_name: Some("builder"),
             token_id: None,
             kind: Some("status"),
+            proposal: None,
         },
     );
     server.comment(
@@ -761,6 +762,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             token_name: None,
             token_id: None,
             kind: None,
+            proposal: None,
         },
     );
     server.comment(
@@ -772,6 +774,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             token_name: None,
             token_id: None,
             kind: None,
+            proposal: None,
         },
     );
     let listed = server

@@ -146,11 +146,12 @@ use crate::models::{
     MAX_NUMBERING_PREFIX_CHARS, MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL,
     NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND,
     QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
-    Responsible, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow,
-    Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead,
-    TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow,
-    column_work_tasks, custom_color_hexes, custom_color_value, format_minutes, is_custom_color,
-    lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
+    Responsible, ReviewProposal, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot,
+    SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent,
+    TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
+    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
+    is_custom_color, lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color,
+    text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -723,6 +724,8 @@ pub struct NewComment<'a> {
     /// Id of the API token writing the comment, or none.
     pub token_id: Option<&'a str>,
     pub kind: Option<&'a str>,
+    /// The review proposal the comment carries, or none.
+    pub proposal: Option<&'a ReviewProposal>,
 }
 
 /// Checks a move makes inside its write transaction.
@@ -1323,7 +1326,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 136;
+pub const SCHEMA_VERSION: u64 = 137;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1466,6 +1469,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "3fcc2be4a3090d3f615a4b943a59e0b098a373124136247dbad4a3d869e68563",
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
+    "187369e8cb865a68bb92bedb067b7aeaa38e157c2776809efb984340909499ec",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -11911,6 +11915,7 @@ impl Db {
             name: name.to_string(),
             done: false,
             due_at: None,
+            ai: false,
         };
         let added = sub.clone();
         let found = mutate_task(&self.db, task_id, |task| {
@@ -12051,6 +12056,7 @@ impl Db {
             kind: new.kind.map(str::to_string),
             reactions: Vec::new(),
             question: None,
+            proposal: new.proposal.cloned(),
             parent_token: actor.parent_token.cloned(),
             stamp: actor.role_stamp(),
         };
@@ -12119,6 +12125,7 @@ impl Db {
             parent_token: actor.parent_token.cloned(),
             stamp: actor.role_stamp(),
             question: Some(question),
+            proposal: None,
         };
         let txn = self
             .db
@@ -12201,6 +12208,7 @@ impl Db {
             kind: Some(BLOCKED_KIND.to_string()),
             reactions: Vec::new(),
             question: None,
+            proposal: None,
             parent_token: actor.parent_token.cloned(),
             stamp: actor.role_stamp(),
         };
@@ -20634,6 +20642,7 @@ mod schema_version_tests {
                 token_name: None,
                 token_id: None,
                 kind: None,
+                proposal: None,
             };
             let FencedWrite::Written(comment) = db
                 .add_comment(
@@ -21529,10 +21538,11 @@ mod schema_fingerprint_tests {
         AgentRoleGrantRow, AgentRoleRow, Avatar, AvatarKind, BinLink, BoardEventRow,
         BoardMemberRow, BoardRole, BoardWidgetData, BreakActivity, ColumnDisplay, DashboardRow,
         DashboardWidget, DeviceGrantRow, DiskLimits, DisplayMode, FieldColumn, InviteRow,
-        LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken, PruneSettings,
-        PruneStatus, QuestionChoice, Quotas, RateLimits, RegistrationMode, RepeatKind,
-        RepeatWeekday, Responsible, SeatVerdict, SpentBookmark, SubtaskTemplate, TimeFormat,
-        TimerMode, WebhookEvent, WeekStart, WidgetData, WidgetDisplay, WidgetFilter,
+        LimitGroup, NotificationRow, OutboxRow, OwnerHolder, ParentToken, ProposalResolution,
+        ProposalStatus, ProposedAction, PruneSettings, PruneStatus, QuestionChoice, Quotas,
+        RateLimits, RegistrationMode, RepeatKind, RepeatWeekday, Responsible, SeatVerdict,
+        SpentBookmark, SubtaskTemplate, TimeFormat, TimerMode, WebhookEvent, WeekStart, WidgetData,
+        WidgetDisplay, WidgetFilter,
     };
     use crate::permissions::StandardKey;
 
@@ -21894,7 +21904,7 @@ mod schema_fingerprint_tests {
         }
         TaskComment {
             id, author, body, created_at, actor_kind, token_name, token_id, kind, edited_at,
-            parent_token, reactions, question,
+            parent_token, reactions, question, proposal,
         }
         TaskEvent {
             id, kind, detail, actor, created_at, column_id, token_name, from, to, parent_token,
@@ -22014,6 +22024,10 @@ mod schema_fingerprint_tests {
             shape::<CommentReaction>("CommentReaction"),
             shape::<QuestionAnswer>("QuestionAnswer"),
             shape::<QuestionChoice>("QuestionChoice"),
+            shape::<ReviewProposal>("ReviewProposal"),
+            shape::<ProposedAction>("ProposedAction"),
+            shape::<ProposalResolution>("ProposalResolution"),
+            shape::<ProposalStatus>("ProposalStatus"),
             shape::<TaskEvent>("TaskEvent"),
             shape::<TaskKind>("TaskKind"),
             shape::<TaskRow>("TaskRow"),

@@ -39,6 +39,7 @@ ignores:
   - src/routes/owner_tests.rs
   - src/routes/passkey_tests.rs
   - src/routes/prune_tests.rs
+  - src/routes/proposal_tests.rs
   - src/routes/questions_tests.rs
   - src/routes/reauth_tests.rs
   - src/routes/reports_tests.rs

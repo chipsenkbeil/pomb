@@ -587,6 +587,7 @@ mod tests {
             token_name: None,
             token_id: None,
             kind: None,
+            proposal: None,
         }
     }
 

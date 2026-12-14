@@ -30,7 +30,8 @@ use crate::models::{
     MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, RepeatSchedule,
     Responsible, RoleStamp, Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment,
     TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow,
-    custom_color_hexes, is_custom_color, parse_due_time, standard_color, valid_field_key,
+    custom_color_hexes, is_ai_author, is_ai_comment_kind, is_custom_color, parse_due_time,
+    standard_color, valid_field_key,
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
@@ -1407,6 +1408,7 @@ impl Builder<'_> {
                     name: subtask.name,
                     done: subtask.done,
                     due_at: subtask.due_at,
+                    ai: false,
                 })
             })
             .collect()
@@ -1450,6 +1452,13 @@ impl Builder<'_> {
                 if let Some(kind) = &comment.kind {
                     at_most_chars(kind, MAX_COMMENT_KIND_CHARS, "a comment kind")?;
                 }
+                if is_ai_author(&comment.author)
+                    || comment.kind.as_deref().is_some_and(is_ai_comment_kind)
+                {
+                    return Err(ImportError::invalid(format!(
+                        "a comment on {label} has an author or kind that only the server writes"
+                    )));
+                }
                 if let Some(name) = &comment.token_name {
                     at_most_chars(name, MAX_HISTORY_TEXT_CHARS, "a token name")?;
                 }
@@ -1488,6 +1497,7 @@ impl Builder<'_> {
                         role_name: comment.role_name,
                         label: comment.label,
                     },
+                    proposal: None,
                 })
             })
             .collect()
@@ -3508,6 +3518,27 @@ mod tests {
     }
 
     #[test]
+    fn read_board_should_refuse_a_comment_only_the_server_writes() {
+        for (author, kind) in [
+            ("Pomb AI", json!(null)),
+            ("pomb ai", json!("note")),
+            ("chip", json!("ai_note")),
+            ("chip", json!("PROPOSAL")),
+        ] {
+            let mut document = base();
+            document["tasks"][0]["comments"] = json!([{
+                "id": "c1", "author": author, "body": "hi", "created_at": "2026-10-01T10:00:00Z",
+                "actor_kind": "system", "token_name": null, "kind": kind, "edited_at": null
+            }]);
+            let error = read(&document).expect_err("server only");
+            assert!(
+                error.to_string().contains("only the server writes"),
+                "{author} {kind}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn read_board_should_refuse_an_entry_cost_or_token_count_above_the_log_bounds() {
         for (key, over, expected) in [
             (
@@ -3743,6 +3774,7 @@ mod tests {
             token_name: None,
             token_id: Some("tok-secret-id"),
             kind: None,
+            proposal: None,
         };
         db.add_comment(&task, comment, Actor::SYSTEM, None)
             .expect("comment");

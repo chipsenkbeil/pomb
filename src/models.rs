@@ -80,6 +80,35 @@ pub const DECISION_KIND: &str = "decision";
 /// The comment `kind` of an escalation's reason.
 pub const BLOCKED_KIND: &str = "blocked";
 
+/// The comment `kind` of an AI review proposal.
+pub const PROPOSAL_KIND: &str = "proposal";
+
+/// The author label of a comment Pomb AI writes, which no request may use.
+pub const AI_AUTHOR: &str = "Pomb AI";
+
+/// Returns whether `label` reads as [`AI_AUTHOR`] once case, spacing and punctuation are ignored.
+#[must_use]
+pub fn is_ai_author(label: &str) -> bool {
+    let letters = |text: &str| -> Vec<char> {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    letters(label) == letters(AI_AUTHOR)
+}
+
+/// The comment kinds only the server writes, and which refuse an edit.
+pub const AI_COMMENT_KINDS: [&str; 4] = [PROPOSAL_KIND, "ai_chat", "ai_failed", "ai_note"];
+
+/// Returns whether `kind` is one of [`AI_COMMENT_KINDS`], in any case.
+#[must_use]
+pub fn is_ai_comment_kind(kind: &str) -> bool {
+    AI_COMMENT_KINDS
+        .iter()
+        .any(|ai| ai.eq_ignore_ascii_case(kind))
+}
+
 /// Who an escalated card waits on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EscalationTier {
@@ -3355,6 +3384,72 @@ pub struct TaskComment {
     /// The structured question this comment poses, or null for a plain comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<CommentQuestion>,
+    /// The AI review this comment proposes, or null for any other comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ReviewProposal>,
+}
+
+/// A brief and the actions an AI review proposes for a card, and how the owner settled them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReviewProposal {
+    /// What the review found, at most 1200 characters.
+    pub brief: String,
+    /// The proposed actions in the order they apply, from 1 to 10.
+    pub actions: Vec<ProposedAction>,
+    /// How the proposal was settled, or null while it is open.
+    #[serde(default)]
+    pub resolution: Option<ProposalResolution>,
+}
+
+/// One change a proposal asks for, with the reason for it of at most 200 characters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposedAction {
+    /// Moves the card to a column of its board.
+    Move {
+        /// The id of the column.
+        column_id: String,
+        /// The reason for the change, at most 200 characters.
+        reason: String,
+    },
+    /// Adds a comment to the card.
+    Note {
+        /// The comment text, at most 500 characters.
+        text: String,
+        /// The reason for the change, at most 200 characters.
+        reason: String,
+    },
+    /// Adds an unticked outcome to the card.
+    AddOutcome {
+        /// The outcome text, at most 500 characters.
+        text: String,
+        /// The reason for the change, at most 200 characters.
+        reason: String,
+    },
+}
+
+/// How a proposal was settled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProposalResolution {
+    /// Where the settlement stands.
+    pub status: ProposalStatus,
+    /// The numbers, counting from 0, of the actions that ran.
+    #[serde(default)]
+    pub applied: Vec<u32>,
+    /// Why an action was refused and the rest did not run, or null.
+    #[serde(default)]
+    pub refusal: Option<String>,
+    /// RFC3339 time of the settlement.
+    pub at: String,
+}
+
+/// The stages of settling a proposal: claimed and running, finished, or turned down.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Applying,
+    Applied,
+    Dismissed,
 }
 
 /// A question an agent posts on a card it cannot move on alone, and the answer it gets.
@@ -3605,6 +3700,14 @@ impl Actor<'_> {
 }
 
 impl Actor<'static> {
+    /// Pomb AI, which writes the review comments and applies an accepted proposal.
+    pub const AI: Self = Self {
+        name: "pomb-ai",
+        token_name: None,
+        kind: ActorKind::System,
+        parent_token: None,
+        stamp: None,
+    };
     /// The server acting on its own.
     pub const SYSTEM: Self = Self {
         name: "system",
@@ -4124,6 +4227,9 @@ pub struct Subtask {
     /// Due date/time as RFC3339. Absent when the subtask has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<String>,
+    /// Whether the outcome was added by applying an AI review proposal.
+    #[serde(default)]
+    pub ai: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

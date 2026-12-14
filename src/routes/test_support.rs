@@ -1060,6 +1060,7 @@ fn seed_comment(owned: &AccountDb, task: &str, author: &str) -> String {
         token_name: None,
         token_id: None,
         kind: None,
+        proposal: None,
     };
     match owned
         .add_comment(&task, comment, Actor::SYSTEM, None)
@@ -1080,6 +1081,7 @@ pub(crate) fn seed_question(owned: &AccountDb, task: &str, text: &str) {
         token_name: None,
         token_id: None,
         kind: Some("question"),
+        proposal: None,
     };
     let question = CommentQuestion {
         text: text.to_string(),

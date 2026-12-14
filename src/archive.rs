@@ -1517,6 +1517,7 @@ mod tests {
             token_name: None,
             token_id: Some("tok-secret-id"),
             kind: None,
+            proposal: None,
         };
         db.add_comment(&task, comment, Actor::SYSTEM, None)
             .expect("comment");
@@ -2004,6 +2005,7 @@ mod tests {
             token_name: Some("worker"),
             token_id: None,
             kind: None,
+            proposal: None,
         };
         seeded
             .db

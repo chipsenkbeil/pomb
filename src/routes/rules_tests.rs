@@ -1755,6 +1755,7 @@ mod locked {
             token_name: Some("agent"),
             token_id: Some("token-1"),
             kind: Some("question"),
+            proposal: None,
         };
         let actor = Actor {
             name: "api-token",

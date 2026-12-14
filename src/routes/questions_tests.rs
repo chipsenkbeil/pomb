@@ -2320,6 +2320,7 @@ async fn a_question_holding_another_fence_should_leave_the_owner_and_labels() {
         token_name: Some("agent-7"),
         token_id: None,
         kind: Some("question"),
+        proposal: None,
     };
     let asked: CommentQuestion = serde_json::from_value(question(&fx)).expect("question");
     let guard = QuestionGuard {
