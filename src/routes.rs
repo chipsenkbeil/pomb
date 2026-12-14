@@ -3368,6 +3368,12 @@ fn reaction_pills(reactions: &[CommentReaction], handle: &str) -> Vec<ReactionPi
     pills
 }
 
+/// Returns whether `comment` has one of the kinds only the server writes.
+#[must_use]
+fn has_ai_kind(comment: &TaskComment) -> bool {
+    comment.kind.as_deref().is_some_and(is_ai_comment_kind)
+}
+
 /// One comment shaped for templates.
 #[derive(Clone, Debug)]
 struct CommentView {
@@ -3394,6 +3400,33 @@ struct CommentView {
     reactions: Vec<ReactionPill>,
     /// The question the comment poses, or `None` for a plain comment.
     question: Option<QuestionView>,
+    /// The proposal the comment carries, or `None` for any other comment.
+    proposal: Option<ProposalView>,
+    /// Whether the server wrote the comment as Pomb AI, which draws the badge. Only the comment's
+    /// actor kind and kind say so, never its author label.
+    by_ai: bool,
+    /// Whether the body is model text, which the modal shows as plain text and never renders.
+    plain: bool,
+}
+
+/// A review proposal shaped for the modal, every field shown as escaped plain text.
+#[derive(Clone, Debug)]
+struct ProposalView {
+    /// What the review found.
+    brief: String,
+    /// The actions, in the order they apply.
+    actions: Vec<ProposalActionView>,
+    /// How many untrusted inputs came before the proposal.
+    untrusted: usize,
+}
+
+/// One action of a proposal shaped for the modal.
+#[derive(Clone, Debug)]
+struct ProposalActionView {
+    /// What the action does, with the column names of the card's board.
+    effect: String,
+    /// The reason the review gives for it.
+    reason: String,
 }
 
 /// A question comment shaped for the modal.
@@ -4594,6 +4627,9 @@ impl TaskView {
                     }),
                 reactions: reaction_pills(&c.reactions, handle),
                 question: None,
+                proposal: None,
+                by_ai: c.actor_kind == ActorKind::System && has_ai_kind(c),
+                plain: has_ai_kind(c),
             })
             .collect();
         let shown_in: Vec<HashSet<String>> = std::iter::once(row.description.as_str())
@@ -16893,6 +16929,73 @@ fn fill_questions(
     Ok(())
 }
 
+/// Returns the view of `proposal` for a card in column `from` of board `board_id`, after
+/// `untrusted` inputs the review read. A move names the column it goes to, or a deleted column when
+/// the board no longer holds it.
+fn proposal_view(
+    db: &AccountDb,
+    board_id: &str,
+    from: &str,
+    proposal: &ReviewProposal,
+    untrusted: usize,
+) -> Result<ProposalView, AppError> {
+    let mut actions = Vec::with_capacity(proposal.actions.len());
+    for action in &proposal.actions {
+        let (effect, reason) = match action {
+            ProposedAction::Move { column_id, reason } => {
+                let to = db
+                    .column(column_id)
+                    .map_err(AppError::from)?
+                    .filter(|column| column.row().board_id == board_id)
+                    .map_or_else(
+                        || "a deleted column".to_string(),
+                        |column| column.row().name.clone(),
+                    );
+                (format!("Move from {from} to {to}"), reason)
+            }
+            ProposedAction::Note { text, reason } => (format!("Add a note: {text}"), reason),
+            ProposedAction::AddOutcome { text, reason } => {
+                (format!("Add an outcome: {text}"), reason)
+            }
+        };
+        actions.push(ProposalActionView {
+            effect,
+            reason: reason.clone(),
+        });
+    }
+    Ok(ProposalView {
+        brief: proposal.brief.clone(),
+        actions,
+        untrusted,
+    })
+}
+
+/// Fills the proposal of the comment view in `views` that each proposal comment of `comments`
+/// names by id. A proposal shows how many comments before it have a provenance other than the
+/// owner's, on top of `untrusted`, which counts the inputs outside the comments, such as a mailed
+/// description.
+fn fill_proposals(
+    db: &AccountDb,
+    board_id: &str,
+    from: &str,
+    single_mode: bool,
+    mut untrusted: usize,
+    comments: &[TaskComment],
+    views: &mut [CommentView],
+) -> Result<(), AppError> {
+    for comment in comments {
+        if let Some(proposal) = &comment.proposal
+            && let Some(view) = views.iter_mut().find(|view| view.id == comment.id)
+        {
+            view.proposal = Some(proposal_view(db, board_id, from, proposal, untrusted)?);
+        }
+        if ai_review::provenance(comment, single_mode) != ai_review::Provenance::Owner {
+            untrusted += 1;
+        }
+    }
+    Ok(())
+}
+
 /// Request body to hand a card to the lead or the planner.
 #[derive(Deserialize, ToSchema)]
 struct EscalateInput {
@@ -18692,7 +18795,7 @@ async fn task_modal(
         commit_url_template: commit_url_template.as_deref(),
         ..scope
     };
-    for comment in &mut task.comments {
+    for comment in task.comments.iter_mut().filter(|comment| !comment.plain) {
         comment.body_html = markdown::render_in(&comment.body, comment_scope);
     }
     let description_html = if user.has(Permission::TasksEdit) {
@@ -18715,6 +18818,20 @@ async fn task_modal(
         &user,
         board.as_ref(),
         role,
+        &row.row().comments,
+        &mut task.comments,
+    )?;
+    let by_mail = row
+        .row()
+        .history
+        .iter()
+        .any(|event| event.kind == HistoryKind::Created && event.actor == inbound::EMAIL_ACTOR);
+    fill_proposals(
+        db,
+        &board_id,
+        &column_name,
+        state.mode == InstanceMode::Single,
+        usize::from(by_mail),
         &row.row().comments,
         &mut task.comments,
     )?;

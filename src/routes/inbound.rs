@@ -947,11 +947,14 @@ fn mail_task(
     Ok((row, placement))
 }
 
+/// The name of the actor that records a forwarded mail's changes.
+pub(crate) const EMAIL_ACTOR: &str = "email";
+
 /// Returns the actor that records a forwarded mail's changes, the server's `email` actor.
 #[must_use]
 fn email_actor() -> Actor<'static> {
     Actor {
-        name: "email",
+        name: EMAIL_ACTOR,
         token_name: None,
         kind: ActorKind::System,
         parent_token: None,

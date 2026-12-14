@@ -121,6 +121,7 @@
                 <div class="tm-comment-idwrap">
                   <span class="tm-comment-who"><strong class="tm-comment-author">{{ c.author }}</strong>{% if let Some(token) = c.via_token %}<small class="tm-comment-via"{% if let Some(title) = c.via_title %} title="{{ title }}"{% endif %}>via {{ token }}</small>{% endif %}</span>
                   <span class="tm-comment-date">{{ c.created_display|safe }}</span>
+                  {% if c.by_ai %}<span class="tm-comment-kind tm-ai-badge">Pomb AI</span>{% endif %}
                   {% if let Some(kind) = c.kind %}<span class="tm-comment-kind" title="{{ kind }}">{{ kind }}</span>{% endif %}
                   {% if let Some(addressee) = c.addressee %}<span class="tm-comment-kind tm-comment-addressee">Asks {{ addressee }}</span>{% endif %}
                 </div>
@@ -129,7 +130,14 @@
                   <button type="button" class="tm-ctool" data-tm-menu="tm-cmenu-{{ c.id }}" title="Comment options" aria-label="Comment options" aria-haspopup="menu"><svg width="5" height="16" viewBox="0 0 5 16" aria-hidden="true" focusable="false"><circle cx="2.5" cy="2.5" r="2.3" fill="currentColor"/><circle cx="2.5" cy="8" r="2.3" fill="currentColor"/><circle cx="2.5" cy="13.5" r="2.3" fill="currentColor"/></svg></button>
                 </div>
               </div>
-              <div class="tm-comment-body"><div class="tm-md tm-md-rendered">{{ c.body_html|safe }}</div><div class="tm-md-raw">{{ c.body }}</div></div>
+              <div class="tm-comment-body">{% if c.plain %}<div class="tm-md tm-md-rendered tm-md-plain">{{ c.body }}</div>{% else %}<div class="tm-md tm-md-rendered">{{ c.body_html|safe }}</div>{% endif %}<div class="tm-md-raw">{{ c.body }}</div></div>
+              {% if let Some(p) = c.proposal %}
+              <div class="tm-proposal" data-proposal="{{ c.id }}">
+                <p class="tm-proposal-brief">{{ p.brief }}</p>
+                <p class="tm-proposal-untrusted">Read {{ p.untrusted }} untrusted input{% if p.untrusted != 1 %}s{% endif %}</p>
+                <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span></li>{% endfor %}</ol>
+              </div>
+              {% endif %}
               {% if let Some(q) = c.question %}
               <div class="tm-question" data-question="{{ c.id }}">
                 <p class="tm-question-text">{{ q.text }}</p>

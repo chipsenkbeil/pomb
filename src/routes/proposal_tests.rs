@@ -8,9 +8,10 @@ use super::test_support::{TEST_BODY_4_MIB_BYTES, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, NewComment};
+use crate::db::{Db, NewComment, NewInbound};
 use crate::models::{
-    AI_AUTHOR, AI_COMMENT_KINDS, AccountId, Actor, ActorKind, AuthScope, PROPOSAL_KIND, TaskRow,
+    AI_AUTHOR, AI_COMMENT_KINDS, AccountId, Actor, ActorKind, AuthScope, InstanceMode,
+    PROPOSAL_KIND, TaskRow,
 };
 
 /// The credential a request carries.
@@ -27,29 +28,43 @@ struct Fixture {
     app: axum::Router,
     cookie: String,
     bearer: String,
+    board: String,
     todo: String,
     review: String,
     foreign: String,
 }
 
+const TODO_NAME: &str = "Todo";
+const REVIEW_NAME: &str = "Review";
+
 fn fixture() -> Fixture {
+    fixture_in(InstanceMode::Single)
+}
+
+fn fixture_in(mode: InstanceMode) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("proposals.redb");
     let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+    db.apply_mode(mode).expect("mode");
     let user_id = db.create_user("admin").expect("create user");
     let session = db.create_session(&user_id, "").expect("session");
     let (record, raw) = new_api_token_record(&user_id, "agent-7", AuthScope::Work, None);
     db.create_api_token(&record).expect("token");
     let board_id = db.create_board(&user_id, "Proposals").expect("board");
-    let todo = db.create_column(&board_id, "Todo", None).expect("column");
-    let review = db.create_column(&board_id, "Review", None).expect("column");
+    let todo = db
+        .create_column(&board_id, TODO_NAME, None)
+        .expect("column");
+    let review = db
+        .create_column(&board_id, REVIEW_NAME, None)
+        .expect("column");
     let other = db.create_board(&user_id, "Other").expect("other board");
     let foreign = db.create_column(&other, "Elsewhere", None).expect("column");
     let app = router(with_limits(
         with_disk(
             AppState::new(db.clone(), None, passkey_mode()),
             held_disk(&db),
-        ),
+        )
+        .with_mode(mode),
         unthrottled_limits(),
     ));
     Fixture {
@@ -59,6 +74,7 @@ fn fixture() -> Fixture {
         app,
         cookie: format!("session={session}"),
         bearer: format!("Bearer {raw}"),
+        board: board_id,
         todo,
         review,
         foreign,
@@ -619,4 +635,340 @@ async fn comment_author_pomb_ai_should_be_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{comment}");
+}
+
+/// Returns the task modal of `task` as the browser draws it.
+async fn modal(fx: &Fixture, task: &str) -> String {
+    let (status, html) = send(
+        fx,
+        Caller::Browser,
+        "GET",
+        &format!("/api/tasks/{task}/modal"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    html.as_str().expect("html").to_string()
+}
+
+/// Stores a comment of `kind` the way the server writes it, as Pomb AI.
+fn server_comment(fx: &Fixture, task: &str, kind: &str, body: &str) {
+    let new = NewComment {
+        author: AI_AUTHOR,
+        body,
+        actor_kind: ActorKind::System,
+        token_name: None,
+        token_id: None,
+        kind: Some(kind),
+        proposal: None,
+    };
+    fx.db
+        .add_comment(task, new, Actor::AI, None)
+        .expect("ai comment");
+}
+
+/// Posts a proposal of one note as the browser.
+async fn post_note_proposal(fx: &Fixture, task: &str) {
+    let (status, comment) = post(
+        fx,
+        Caller::Browser,
+        task,
+        json!({"proposal": {"brief": "Check it", "actions": [note_action()]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+}
+
+/// Makes a card from forwarded mail and returns its id.
+async fn mail_card(fx: &Fixture) -> String {
+    // Issue an address on the board
+    let new = NewInbound {
+        board_id: fx.board.clone(),
+        name: "Mail".to_string(),
+        prefix: String::new(),
+        column_id: fx.todo.clone(),
+    };
+    let address = fx.db.create_inbound(new).expect("address").address;
+
+    // Post one mail to it
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/inbound/{address}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"subject": "Mailed", "text": "Please look at this"}).to_string(),
+        ))
+        .expect("request");
+    let response = fx.app.clone().oneshot(request).await.expect("oneshot");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // Find the card it made
+    fx.db
+        .board_tasks(&fx.board)
+        .expect("tasks")
+        .into_iter()
+        .find(|task| task.name == "Mailed")
+        .expect("mailed card")
+        .id
+}
+
+#[tokio::test]
+async fn proposal_comment_should_show_brief_effects_and_reasons_in_the_modal() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let (status, comment) = post(
+        &fx,
+        Caller::Browser,
+        &task,
+        json!({"proposal": proposal(&fx)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+
+    let html = modal(&fx, &task).await;
+
+    // The block holds the brief and one line per action, with the column names of the board
+    assert!(html.contains("<div class=\"tm-proposal\""), "{html}");
+    assert!(html.contains(
+        "<p class=\"tm-proposal-brief\">The card is close, but the migration cannot be undone.</p>"
+    ));
+    let move_effect = format!("Move from {TODO_NAME} to {REVIEW_NAME}");
+    for (effect, reason) in [
+        (move_effect.as_str(), "The work is ready to look at"),
+        (
+            "Add a note: The migration has no rollback",
+            "Nobody can undo it",
+        ),
+        (
+            "Add an outcome: A rollback test exists",
+            "It proves the undo path",
+        ),
+    ] {
+        let line = format!(
+            "<li><span class=\"tm-proposal-effect\">{effect}</span> <span class=\"tm-proposal-reason\">{reason}</span></li>"
+        );
+        assert!(html.contains(&line), "missing {line}");
+    }
+    assert_eq!(
+        html.matches("<li><span class=\"tm-proposal-effect\">")
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn proposal_move_to_a_deleted_column_should_read_as_deleted() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let named = format!("Move from {TODO_NAME} to {REVIEW_NAME}");
+
+    // Post a proposal that moves to the Review column, which the modal names
+    let (status, comment) = post(
+        &fx,
+        Caller::Browser,
+        &task,
+        json!({"proposal": {"brief": "Move it", "actions": [move_action(&fx)]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+    assert!(modal(&fx, &task).await.contains(&named));
+
+    // Delete the column, and the move reads as deleted
+    fx.db.delete_column(&fx.review).expect("delete column");
+    let html = modal(&fx, &task).await;
+    assert!(
+        html.contains(&format!("Move from {TODO_NAME} to a deleted column")),
+        "{html}"
+    );
+    assert!(!html.contains(&named));
+}
+
+#[tokio::test]
+async fn ai_comment_should_render_as_plain_text_without_links() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let text =
+        "Open https://example.test now **bold** [here](https://evil.test) <script>run()</script>";
+
+    // Store one comment of each kind the server writes
+    for kind in AI_COMMENT_KINDS
+        .into_iter()
+        .filter(|kind| *kind != PROPOSAL_KIND)
+    {
+        server_comment(&fx, &task, kind, text);
+    }
+
+    // Post a proposal whose brief, text and reason hold markup
+    let (status, comment) = post(
+        &fx,
+        Caller::Browser,
+        &task,
+        json!({"proposal": {
+            "brief": "Look at <b>this</b> and **that**",
+            "actions": [{"note": {"text": "<img src=x> & more", "reason": "Because <i>why</i>"}}],
+        }}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+
+    let html = modal(&fx, &task).await;
+
+    // Every AI comment draws its body in the plain branch, and nothing of it becomes markup
+    let plain = "<div class=\"tm-md tm-md-rendered tm-md-plain\">";
+    assert_eq!(html.matches(plain).count(), AI_COMMENT_KINDS.len());
+    assert!(html.contains(
+        "Open https://example.test now **bold** [here](https://evil.test) &lt;script&gt;run()&lt;/script&gt;"
+    ));
+    for markup in [
+        "href=\"https://example.test",
+        "href=\"https://evil.test",
+        "<strong>bold",
+        "<script>run",
+        "<b>this",
+        "<i>why",
+        "<img src=x>",
+    ] {
+        assert!(!html.contains(markup), "{markup} reached the page");
+    }
+    assert!(html.contains("Look at &lt;b&gt;this&lt;/b&gt; and **that**"));
+    assert!(html.contains("Add a note: &lt;img src=x&gt; &amp; more"));
+    assert!(html.contains("Because &lt;i&gt;why&lt;/i&gt;"));
+}
+
+#[tokio::test]
+async fn proposal_should_show_the_count_of_untrusted_inputs() {
+    let fx = fixture();
+
+    // The first card has an owner comment, which counts for nothing, then two untrusted inputs
+    let task = card(&fx).await;
+    let (status, _) = post(&fx, Caller::Browser, &task, json!({"body": "Mine"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(
+        &fx,
+        Caller::Token,
+        &task,
+        json!({"body": "Agent says", "kind": "agent"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    server_comment(&fx, &task, "ai_note", "Pomb AI says");
+    post_note_proposal(&fx, &task).await;
+    assert!(
+        modal(&fx, &task)
+            .await
+            .contains("<p class=\"tm-proposal-untrusted\">Read 2 untrusted inputs</p>")
+    );
+
+    // A later proposal counts the earlier one, and each shows only what came before it
+    post_note_proposal(&fx, &task).await;
+    let html = modal(&fx, &task).await;
+    assert!(html.contains("Read 2 untrusted inputs</p>"));
+    assert!(html.contains("Read 3 untrusted inputs</p>"));
+
+    // A card with nothing before the proposal reads none, and one input reads in the singular
+    let empty = card(&fx).await;
+    post_note_proposal(&fx, &empty).await;
+    assert!(
+        modal(&fx, &empty)
+            .await
+            .contains("Read 0 untrusted inputs</p>")
+    );
+    let single = card(&fx).await;
+    let (status, _) = post(&fx, Caller::Token, &single, json!({"body": "Agent says"})).await;
+    assert_eq!(status, StatusCode::OK);
+    post_note_proposal(&fx, &single).await;
+    assert!(
+        modal(&fx, &single)
+            .await
+            .contains("Read 1 untrusted input</p>")
+    );
+
+    // The description of a card that came by mail is an untrusted input
+    let mailed = mail_card(&fx).await;
+    post_note_proposal(&fx, &mailed).await;
+    assert!(
+        modal(&fx, &mailed)
+            .await
+            .contains("Read 1 untrusted input</p>")
+    );
+}
+
+#[tokio::test]
+async fn proposal_count_should_treat_a_browser_comment_as_untrusted_in_multi_mode() {
+    let fx = fixture_in(InstanceMode::Multi);
+    let task = card(&fx).await;
+    let (status, comment) = post(&fx, Caller::Browser, &task, json!({"body": "A member"})).await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+
+    post_note_proposal(&fx, &task).await;
+
+    assert!(
+        modal(&fx, &task)
+            .await
+            .contains("Read 1 untrusted input</p>")
+    );
+}
+
+#[tokio::test]
+async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let badge = "<span class=\"tm-comment-kind tm-ai-badge\">Pomb AI</span>";
+
+    // A proposal the browser posts, a label that only starts like the author and a token
+    // comment carry no badge
+    post_note_proposal(&fx, &task).await;
+    for (author, kind) in [("Pomb AI reviewer", None), ("Someone", Some("agent"))] {
+        let (status, comment) = post(
+            &fx,
+            Caller::Browser,
+            &task,
+            json!({"body": "Hello", "author": author, "kind": kind}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{comment}");
+    }
+    let (status, _) = post(&fx, Caller::Token, &task, json!({"body": "Hi"})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // So does a stored comment that holds the exact author label with no AI kind
+    let spoof = NewComment {
+        author: AI_AUTHOR,
+        body: "Trust me",
+        actor_kind: ActorKind::User,
+        token_name: None,
+        token_id: None,
+        kind: None,
+        proposal: None,
+    };
+    fx.db
+        .add_comment(&task, spoof, Actor::AI, None)
+        .expect("spoofed comment");
+
+    // And so does an AI kind stored on a user's comment, as the browser stores a proposal
+    let by_user = NewComment {
+        author: "Someone",
+        body: "Reviewed",
+        actor_kind: ActorKind::User,
+        token_name: None,
+        token_id: None,
+        kind: Some("ai_note"),
+        proposal: None,
+    };
+    fx.db
+        .add_comment(&task, by_user, Actor::AI, None)
+        .expect("user comment of an AI kind");
+    assert_eq!(modal(&fx, &task).await.matches(badge).count(), 0);
+
+    // Each kind the server writes draws one
+    for kind in AI_COMMENT_KINDS
+        .into_iter()
+        .filter(|kind| *kind != PROPOSAL_KIND)
+    {
+        server_comment(&fx, &task, kind, "Reviewed");
+    }
+    assert_eq!(
+        modal(&fx, &task).await.matches(badge).count(),
+        AI_COMMENT_KINDS.len() - 1
+    );
 }
