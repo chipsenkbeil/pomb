@@ -1667,6 +1667,62 @@ mod tests {
     }
 
     #[test]
+    fn board_usage_should_follow_an_attachment_delete() {
+        // Set up a task with a file
+        let fx = fixture();
+        let task = fx
+            .db
+            .create_task(&fx.column, None, "Task", 1, None)
+            .expect("task");
+        let file = fx
+            .db
+            .add_attachment(
+                &task,
+                "a.bin",
+                "application/octet-stream",
+                &[7; 4096],
+                Actor::SYSTEM,
+            )
+            .expect("attach")
+            .expect("task");
+        let attached = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+
+        // Delete the file
+        let deleted = fx
+            .db
+            .delete_attachment(&task, &file.id, Actor::SYSTEM)
+            .expect("delete");
+        assert!(deleted, "the attachment existed");
+        let after = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(after + 4096 <= attached, "the file stops counting");
+    }
+
+    #[test]
+    fn board_usage_should_follow_a_document_save() {
+        // Set up a task with a short document
+        let fx = fixture();
+        let task = fx
+            .db
+            .create_task(&fx.column, None, "Task", 1, None)
+            .expect("task");
+        let document = fx
+            .db
+            .add_document(&task, "notes", "short", Actor::SYSTEM)
+            .expect("document")
+            .expect("task");
+        let added = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+
+        // Save a longer text
+        let longer = "x".repeat(2048);
+        fx.db
+            .save_document(&task, &document.id, None, &longer, Actor::SYSTEM)
+            .expect("save")
+            .expect("document");
+        let saved = assert_board_counts_match(&fx.db, &[&fx.board])[0];
+        assert!(saved >= added + 2048 - 5, "the longer text counts");
+    }
+
+    #[test]
     fn board_usage_should_follow_a_task_between_boards() {
         // Set up a task with a file on the first board
         let fx = fixture();
