@@ -814,8 +814,8 @@ impl Commit {
     /// Ends `txn` the way this mode says.
     fn finish(self, txn: WriteTxn<'_>) -> DbResult<()> {
         match self {
-            Self::Write => txn.commit()?,
-            Self::Discard => txn.abort()?,
+            Self::Write => txn.commit().context("Failed to commit the transaction")?,
+            Self::Discard => txn.abort().context("Failed to abort the transaction")?,
         }
         Ok(())
     }
@@ -1071,7 +1071,8 @@ impl QuestionWrite {
     ) -> DbResult<Self> {
         let refusal = match moved {
             MoveOutcome::Moved | MoveOutcome::MovedOver(_) => {
-                txn.commit()?;
+                txn.commit()
+                    .context("Failed to commit the question write")?;
                 return Ok(Self::Done(Box::new(comment)));
             }
             MoveOutcome::NotFound => Self::NotFound,
@@ -1500,7 +1501,10 @@ impl std::error::Error for SchemaTooNew {}
 
 /// Reads the stamp; `None` for a file that predates the `meta` table.
 fn read_schema_version(db: &impl ReadableDatabase) -> DbResult<Option<u64>> {
-    read_stamp(&db.begin_read()?)
+    read_stamp(
+        &db.begin_read()
+            .context("Failed to begin the read transaction")?,
+    )
 }
 
 /// Reads the stamp through an open read transaction.
@@ -1510,7 +1514,10 @@ fn read_stamp(txn: &ReadTransaction) -> DbResult<Option<u64>> {
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    Ok(tbl.get(SCHEMA_VERSION_KEY)?.map(|guard| guard.value()))
+    Ok(tbl
+        .get(SCHEMA_VERSION_KEY)
+        .context("Failed to read the schema version")?
+        .map(|guard| guard.value()))
 }
 
 /// Fails with [`SchemaTooNew`] when `found` is newer than this binary.
@@ -1548,7 +1555,12 @@ fn preflight_schema_version(path: &str) -> DbResult<bool> {
         return Ok(false);
     }
     match redb::ReadOnlyDatabase::open(path) {
-        Ok(db) => refuse_newer(path, read_schema_version(&db)?, false).map(|()| false),
+        Ok(db) => refuse_newer(
+            path,
+            read_schema_version(&db).context("Failed to check the schema version")?,
+            false,
+        )
+        .map(|()| false),
         Err(redb::DatabaseError::RepairAborted) => Ok(true),
         Err(_) => Ok(false),
     }
@@ -1574,55 +1586,60 @@ fn compact(db: &mut Store, path: &str) {
 /// a non-additive change transforms rows here.
 fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
     if from.is_none_or(|version| version < 5) {
-        rename_write_scope(txn)?;
+        rename_write_scope(txn).context("Failed to rename the write scope")?;
     }
     if from.is_none_or(|version| version < 8) {
-        drop_password_hashes(txn)?;
+        drop_password_hashes(txn).context("Failed to drop the stored password hashes")?;
     }
     if from.is_none_or(|version| version < 10) {
-        assign_rows_to_owner(txn, Utc::now().timestamp())?;
+        assign_rows_to_owner(txn, Utc::now().timestamp())
+            .context("Failed to assign the rows to the owner")?;
     }
     if from.is_none_or(|version| version < 14) {
-        txn_mark_unrecorded_boards_used(txn, Utc::now().timestamp())?;
+        txn_mark_unrecorded_boards_used(txn, Utc::now().timestamp())
+            .context("Failed to mark the unrecorded boards as used")?;
     }
     if from.is_none_or(|version| version < 15) {
-        split_template_snapshots(txn)?;
-        txn_recount_usage(txn)?;
+        split_template_snapshots(txn).context("Failed to split the template snapshots")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 16) {
-        txn_reindex_entries(txn)?;
-        txn_reindex_passkeys(txn)?;
-        txn_reindex_feed_tokens(txn)?;
+        txn_reindex_entries(txn).context("Failed to reindex the entries")?;
+        txn_reindex_passkeys(txn).context("Failed to reindex the passkeys")?;
+        txn_reindex_feed_tokens(txn).context("Failed to reindex the feed tokens")?;
     }
     if from.is_none_or(|version| version < 18) {
-        txn.open_table(SESSIONS)?.retain(|_, _| false)?;
+        txn.open_table(SESSIONS)
+            .context("Failed to open the sessions table")?
+            .retain(|_, _| false)
+            .context("Failed to clear the sessions table")?;
     }
     if from.is_none_or(|version| version < 23) {
-        rename_column_stamp(txn)?;
-        txn_reindex_device_expiry(txn)?;
+        rename_column_stamp(txn).context("Failed to rename the column stamp")?;
+        txn_reindex_device_expiry(txn).context("Failed to reindex the device expiry")?;
     }
     if from.is_none_or(|version| version < 19) {
-        stamp_column_entry(txn)?;
-        txn_recount_usage(txn)?;
+        stamp_column_entry(txn).context("Failed to stamp the column entry")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 20) {
-        txn_reindex_credentials(txn)?;
-        txn_reindex_tokens(txn)?;
-        txn_reindex_sessions(txn)?;
-        txn_reindex_devices(txn)?;
+        txn_reindex_credentials(txn).context("Failed to reindex the credentials")?;
+        txn_reindex_tokens(txn).context("Failed to reindex the tokens")?;
+        txn_reindex_sessions(txn).context("Failed to reindex the sessions")?;
+        txn_reindex_devices(txn).context("Failed to reindex the devices")?;
     }
     if from.is_none_or(|version| version < 22) {
-        txn_reindex_token_keys(txn)?;
-        txn_reindex_device_codes(txn)?;
+        txn_reindex_token_keys(txn).context("Failed to reindex the token keys")?;
+        txn_reindex_device_codes(txn).context("Failed to reindex the device codes")?;
     }
     if from.is_none_or(|version| version < 27) {
-        grant_scope_permissions(txn)?;
+        grant_scope_permissions(txn).context("Failed to grant the scope permissions")?;
     }
     if from.is_none_or(|version| version < 62) {
-        split_write_permissions(txn)?;
+        split_write_permissions(txn).context("Failed to split the write permissions")?;
     }
     if from.is_none_or(|version| version < 88) {
-        split_settings_reads(txn, &TOKEN_TABLES)?;
+        split_settings_reads(txn, &TOKEN_TABLES).context("Failed to split the settings reads")?;
     }
     let mut added = Vec::new();
     if from.is_none_or(|version| version < 41) {
@@ -1656,85 +1673,92 @@ fn upgrade_schema(txn: &WriteTxn<'_>, from: Option<u64>) -> DbResult<()> {
         added.push(Permission::OutcomesEditLocked);
     }
     if !added.is_empty() {
-        grant_added_permissions(txn, &added)?;
+        grant_added_permissions(txn, &added).context("Failed to grant the added permissions")?;
     }
     if from.is_none_or(|version| version < 58) {
-        mark_parents_as_epics(txn)?;
-        txn_recount_usage(txn)?;
+        mark_parents_as_epics(txn).context("Failed to mark the parents as epics")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 67) {
-        txn_reindex_role_tokens(txn)?;
+        txn_reindex_role_tokens(txn).context("Failed to reindex the role tokens")?;
     }
     if from.is_none_or(|version| version < 69) {
-        grant_standard_roles_boards_read(txn)?;
+        grant_standard_roles_boards_read(txn)
+            .context("Failed to grant the boards read permission to the standard roles")?;
     }
     if from.is_none_or(|version| version < 71) {
-        fit_lead_role(txn)?;
+        fit_lead_role(txn).context("Failed to fit the lead role")?;
     }
     if from.is_none_or(|version| version < 73) {
-        widen_lead_role(txn)?;
+        widen_lead_role(txn).context("Failed to widen the lead role")?;
     }
     if from.is_none_or(|version| version < 74) {
-        assign_task_owners(txn)?;
+        assign_task_owners(txn).context("Failed to assign the task owners")?;
     }
     if from.is_none_or(|version| version < 75) {
-        seed_standard_roles(txn)?;
+        seed_standard_roles(txn).context("Failed to seed the standard roles")?;
     }
     if from.is_none_or(|version| version < 78) {
-        grant_lead_role_seats_manage(txn)?;
+        grant_lead_role_seats_manage(txn)
+            .context("Failed to grant the seats manage permission to the lead role")?;
     }
     if from.is_none_or(|version| version < 79) {
-        assign_column_stages(txn)?;
-        txn_recount_usage(txn)?;
+        assign_column_stages(txn).context("Failed to assign the column stages")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 80) {
-        grant_standard_roles_seats_take(txn)?;
+        grant_standard_roles_seats_take(txn)
+            .context("Failed to grant the seats take permission to the standard roles")?;
     }
     if from.is_none_or(|version| version < 81) {
-        assign_role_keys(txn)?;
+        assign_role_keys(txn).context("Failed to assign the role keys")?;
     }
     if from.is_none_or(|version| version < 88) {
-        split_settings_reads(txn, &[AGENT_ROLES])?;
+        split_settings_reads(txn, &[AGENT_ROLES]).context("Failed to split the settings reads")?;
     }
     if from.is_none_or(|version| version < 90) {
-        grant_webhooks_manage(txn)?;
+        grant_webhooks_manage(txn).context("Failed to grant the webhooks manage permission")?;
     }
     if from.is_none_or(|version| version < 93) {
-        grant_links_delete(txn)?;
+        grant_links_delete(txn).context("Failed to grant the links delete permission")?;
     }
     if from.is_none_or(|version| version < 97) {
-        raise_default_rate_limits(txn)?;
+        raise_default_rate_limits(txn).context("Failed to raise the default rate limits")?;
     }
     if from.is_none_or(|version| version < 99) {
-        grant_lead_role_links_delete(txn)?;
+        grant_lead_role_links_delete(txn)
+            .context("Failed to grant the links delete permission to the lead role")?;
     }
     if from.is_none_or(|version| version < 103) {
-        txn_reindex_entries(txn)?;
+        txn_reindex_entries(txn).context("Failed to reindex the entries")?;
     }
     if from.is_none_or(|version| version < 104) {
-        txn_recount_board_usage(txn)?;
+        txn_recount_board_usage(txn).context("Failed to recount the board usage")?;
     }
     if from.is_none_or(|version| version < 106) {
-        grant_lead_decide_locked(txn)?;
+        grant_lead_decide_locked(txn)
+            .context("Failed to grant the decide locked permission to the lead role")?;
     }
     if from.is_none_or(|version| version < 109) {
-        txn_index_outbox_by_due(txn)?;
+        txn_index_outbox_by_due(txn).context("Failed to index the outbox by due time")?;
     }
     if from.is_none_or(|version| version < 113) {
-        txn_reindex_token_names(txn).context("Failed to rebuild the token name index")?;
+        txn_reindex_token_names(txn).context("Failed to reindex the token names")?;
     }
     if from.is_none_or(|version| version < 120) {
-        txn_recount_usage(txn).context("Failed to count the dashboards")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 129) {
-        grant_lead_role_epics_manage(txn)?;
+        grant_lead_role_epics_manage(txn)
+            .context("Failed to grant the epics manage permission to the lead role")?;
     }
     if from.is_none_or(|version| version < 131) {
-        close_finished_epics_in_done(txn)?;
-        txn_recount_usage(txn)?;
+        close_finished_epics_in_done(txn).context("Failed to close the finished epics")?;
+        txn_recount_usage(txn).context("Failed to recount the usage")?;
     }
     if from.is_none_or(|version| version < 135) {
-        watch_tasks_of_old_board_owner_members(txn)?;
+        watch_tasks_of_old_board_owner_members(txn)
+            .context("Failed to watch the tasks of the old board owner members")?;
     }
     Ok(())
 }
@@ -1796,7 +1820,8 @@ fn grant_webhooks_manage(txn: &WriteTxn<'_>) -> DbResult<()> {
             };
             row.insert("permissions".to_string(), granted);
             true
-        })?;
+        })
+        .context("Failed to rewrite the token rows")?;
     }
     Ok(())
 }
@@ -1814,7 +1839,8 @@ fn grant_links_delete(txn: &WriteTxn<'_>) -> DbResult<()> {
             lead_roles.insert(id.to_owned());
         }
         false
-    })?;
+    })
+    .context("Failed to read the lead roles")?;
     for table in TOKEN_TABLES {
         rewrite_rows(txn, table, |_, row| {
             let Some(mut held) = row
@@ -1836,7 +1862,8 @@ fn grant_links_delete(txn: &WriteTxn<'_>) -> DbResult<()> {
             };
             row.insert("permissions".to_string(), granted);
             true
-        })?;
+        })
+        .context("Failed to rewrite the token rows")?;
     }
     Ok(())
 }
@@ -1941,7 +1968,8 @@ fn grant_lead_decide_locked(txn: &WriteTxn<'_>) -> DbResult<()> {
         held.push(serde_json::Value::from(added));
         granted_roles.insert(id.to_owned());
         true
-    })?;
+    })
+    .context("Failed to rewrite the lead roles")?;
 
     // Grant it to the root tokens and device requests issued as those roles
     for table in TOKEN_TABLES {
@@ -1963,7 +1991,8 @@ fn grant_lead_decide_locked(txn: &WriteTxn<'_>) -> DbResult<()> {
             }
             held.push(serde_json::Value::from(added));
             true
-        })?;
+        })
+        .context("Failed to rewrite the token rows")?;
     }
     Ok(())
 }
@@ -2000,7 +2029,8 @@ fn split_settings_reads(txn: &WriteTxn<'_>, tables: &[Rows]) -> DbResult<()> {
                 }
             }
             changed
-        })?;
+        })
+        .context("Failed to rewrite the rows holding the settings read permission")?;
     }
     Ok(())
 }
@@ -2010,7 +2040,12 @@ fn split_settings_reads(txn: &WriteTxn<'_>, tables: &[Rows]) -> DbResult<()> {
 /// lone standard-named role is a custom one and keeps no key.
 fn assign_role_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
     let mut named: BTreeMap<(String, i64), BTreeSet<String>> = BTreeMap::new();
-    for role in rows_in::<AgentRoleRow, _>(&txn.open_table(AGENT_ROLES)?)? {
+    for role in rows_in::<AgentRoleRow, _>(
+        &txn.open_table(AGENT_ROLES)
+            .context("Failed to open the agent roles table")?,
+    )
+    .context("Failed to read the agent roles")?
+    {
         if STANDARD_ROLES
             .iter()
             .any(|standard| standard.name == role.name)
@@ -2155,9 +2190,13 @@ fn grant_standard_roles_seats_take(txn: &WriteTxn<'_>) -> DbResult<()> {
 
 /// Gives each account that holds no agent role the standard roles.
 fn seed_standard_roles(txn: &WriteTxn<'_>) -> DbResult<()> {
-    let users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
+    let users: Vec<UserRow> = rows_in(
+        &txn.open_table(USERS)
+            .context("Failed to open the users table")?,
+    )
+    .context("Failed to read the users")?;
     for user in users {
-        txn_seed_standard_roles(txn, &user.id)?;
+        txn_seed_standard_roles(txn, &user.id).context("Failed to seed the standard roles")?;
     }
     Ok(())
 }
@@ -2286,7 +2325,8 @@ const SPLIT_WRITES: [(&str, &[Permission]); 2] = [
 /// permissions they split into, which keeps every ability each had.
 fn split_write_permissions(txn: &WriteTxn<'_>) -> DbResult<()> {
     for table in [API_TOKENS, SUSPENDED_TOKENS, DEVICE_AUTHS] {
-        rewrite_rows(txn, table, |_, row| split_writes_in(row))?;
+        rewrite_rows(txn, table, |_, row| split_writes_in(row))
+            .context("Failed to rewrite the token rows")?;
     }
     Ok(())
 }
@@ -2329,7 +2369,8 @@ fn mark_parents_as_epics(txn: &WriteTxn<'_>) -> DbResult<()> {
             }
         }
         false
-    })?;
+    })
+    .context("Failed to read the parent links")?;
     rewrite_rows(txn, TASKS, |id, task| {
         if !parents.contains(id) {
             return false;
@@ -2349,7 +2390,8 @@ fn close_finished_epics_in_done(txn: &WriteTxn<'_>) -> DbResult<()> {
             done_columns.insert(id.to_string());
         }
         false
-    })?;
+    })
+    .context("Failed to read the done columns")?;
     let in_done = |task: &JsonObject| {
         task.get("column_id")
             .and_then(serde_json::Value::as_str)
@@ -2371,7 +2413,8 @@ fn close_finished_epics_in_done(txn: &WriteTxn<'_>) -> DbResult<()> {
             }
         }
         false
-    })?;
+    })
+    .context("Failed to read the parents with an open child")?;
 
     // Close each open epic in Done that has no open child
     rewrite_rows(txn, TASKS, |id, task| {
@@ -2389,7 +2432,8 @@ fn close_finished_epics_in_done(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// first member names.
 fn assign_task_owners(txn: &WriteTxn<'_>) -> DbResult<()> {
     let now = Utc::now();
-    rewrite_rows(txn, TASKS, |_, task| set_owner_of(task, now))?;
+    rewrite_rows(txn, TASKS, |_, task| set_owner_of(task, now))
+        .context("Failed to rewrite the task owners")?;
     rewrite_rows(txn, BIN, |_, bin| {
         bin.get_mut("task")
             .and_then(serde_json::Value::as_object_mut)
@@ -2410,7 +2454,8 @@ fn watch_tasks_of_old_board_owner_members(txn: &WriteTxn<'_>) -> DbResult<()> {
             board_owners.insert(id.to_string(), owner.to_string());
         }
         false
-    })?;
+    })
+    .context("Failed to read the board owners")?;
 
     // Collect the owning account of each column's board
     let mut column_owners = HashMap::new();
@@ -2423,7 +2468,8 @@ fn watch_tasks_of_old_board_owner_members(txn: &WriteTxn<'_>) -> DbResult<()> {
             column_owners.insert(id.to_string(), owner.clone());
         }
         false
-    })?;
+    })
+    .context("Failed to read the column owners")?;
 
     // Watch each task, live and binned, whose old members held its board's owner
     rewrite_rows(txn, TASKS, |_, task| {
@@ -2432,7 +2478,8 @@ fn watch_tasks_of_old_board_owner_members(txn: &WriteTxn<'_>) -> DbResult<()> {
             .and_then(serde_json::Value::as_str)
             .and_then(|column| column_owners.get(column));
         owner.is_some_and(|owner| watch_if_member(task, owner))
-    })?;
+    })
+    .context("Failed to watch the tasks")?;
     rewrite_rows(txn, BIN, |_, bin| {
         let Some(owner) = bin
             .get("board_id")
@@ -2529,12 +2576,21 @@ fn stamp_column_entry(txn: &WriteTxn<'_>) -> DbResult<()> {
 
 /// Records every board without a recorded use as used at `now`.
 fn txn_mark_unrecorded_boards_used(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
-    let boards = txn.open_table(BOARDS)?;
-    let mut used = txn.open_table(BOARD_ACTIVITY)?;
-    for item in boards.iter()? {
-        let (id, _) = item?;
-        if used.get(id.value())?.is_none() {
-            used.insert(id.value(), now)?;
+    let boards = txn
+        .open_table(BOARDS)
+        .context("Failed to open the boards table")?;
+    let mut used = txn
+        .open_table(BOARD_ACTIVITY)
+        .context("Failed to open the board activity table")?;
+    for item in boards.iter().context("Failed to iterate the boards")? {
+        let (id, _) = item.context("Failed to read the board")?;
+        if used
+            .get(id.value())
+            .context("Failed to read the board activity")?
+            .is_none()
+        {
+            used.insert(id.value(), now)
+                .context("Failed to store the board activity")?;
         }
     }
     Ok(())
@@ -2547,19 +2603,24 @@ fn rewrite_rows(
     table: Rows,
     mut edit: impl FnMut(&str, &mut JsonObject) -> bool,
 ) -> DbResult<()> {
-    let mut tbl = txn.open_table(table)?;
+    let mut tbl = txn.open_table(table).context("Failed to open the table")?;
     let mut rewritten = Vec::new();
-    for item in tbl.iter()? {
-        let (key, value) = item?;
-        let mut row: serde_json::Value = serde_json::from_slice(value.value())?;
+    for item in tbl.iter().context("Failed to iterate the table")? {
+        let (key, value) = item.context("Failed to read the row")?;
+        let mut row: serde_json::Value =
+            serde_json::from_slice(value.value()).context("Failed to decode the row")?;
         if let Some(object) = row.as_object_mut()
             && edit(key.value(), object)
         {
-            rewritten.push((key.value().to_owned(), serde_json::to_vec(&row)?));
+            rewritten.push((
+                key.value().to_owned(),
+                serde_json::to_vec(&row).context("Failed to encode the row")?,
+            ));
         }
     }
     for (key, raw) in rewritten {
-        tbl.insert(key.as_str(), raw.as_slice())?;
+        tbl.insert(key.as_str(), raw.as_slice())
+            .context("Failed to store the row")?;
     }
     Ok(())
 }
@@ -2588,10 +2649,14 @@ fn set_owner_field(
 
 /// Moves the row `from` of `table` to the key `to`, when it exists.
 fn move_row(txn: &WriteTxn<'_>, table: Rows, from: &str, to: &str) -> DbResult<()> {
-    let mut tbl = txn.open_table(table)?;
-    let row = tbl.remove(from)?.map(|guard| guard.value().to_vec());
+    let mut tbl = txn.open_table(table).context("Failed to open the table")?;
+    let row = tbl
+        .remove(from)
+        .context("Failed to remove the row")?
+        .map(|guard| guard.value().to_vec());
     if let Some(raw) = row {
-        tbl.insert(to, raw.as_slice())?;
+        tbl.insert(to, raw.as_slice())
+            .context("Failed to store the row")?;
     }
     Ok(())
 }
@@ -2605,11 +2670,16 @@ fn move_row_to(
     to: &str,
 ) -> DbResult<()> {
     let row = txn
-        .open_table(from_table)?
-        .remove(from)?
+        .open_table(from_table)
+        .context("Failed to open the source table")?
+        .remove(from)
+        .context("Failed to remove the row")?
         .map(|guard| guard.value().to_vec());
     if let Some(raw) = row {
-        txn.open_table(to_table)?.insert(to, raw.as_slice())?;
+        txn.open_table(to_table)
+            .context("Failed to open the target table")?
+            .insert(to, raw.as_slice())
+            .context("Failed to store the row")?;
     }
     Ok(())
 }
@@ -2619,23 +2689,29 @@ fn move_row_to(
 /// admin, and stores single mode. Without a user the rows stay ownerless.
 fn assign_rows_to_owner(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
     let owner = txn
-        .open_table(USERS)?
-        .first()?
+        .open_table(USERS)
+        .context("Failed to open the users table")?
+        .first()
+        .context("Failed to read the first user")?
         .map_or_else(AccountId::ownerless, |(key, _)| AccountId::new(key.value()));
-    make_users_admins(txn, now)?;
-    assign_boards(txn, &owner)?;
-    set_owner_field(txn, API_TOKENS, ACCOUNT_ID_FIELD, &owner)?;
-    assign_decided_devices(txn, &owner)?;
-    assign_saved_templates(txn, &owner)?;
-    set_owner_field(txn, TIME_ENTRIES, ACCOUNT_ID_FIELD, &owner)?;
+    make_users_admins(txn, now).context("Failed to make the users admins")?;
+    assign_boards(txn, &owner).context("Failed to assign the boards")?;
+    set_owner_field(txn, API_TOKENS, ACCOUNT_ID_FIELD, &owner)
+        .context("Failed to set the token owners")?;
+    assign_decided_devices(txn, &owner).context("Failed to assign the decided devices")?;
+    assign_saved_templates(txn, &owner).context("Failed to assign the saved templates")?;
+    set_owner_field(txn, TIME_ENTRIES, ACCOUNT_ID_FIELD, &owner)
+        .context("Failed to set the time entry owners")?;
     move_row_to(
         txn,
         SETTINGS,
         LEGACY_APP_SETTINGS_KEY,
         ACCOUNT_SETTINGS,
         owner.as_str(),
-    )?;
-    move_row(txn, ACTIVE_TIMER, LEGACY_TIMER_KEY, owner.as_str())?;
+    )
+    .context("Failed to move the legacy settings")?;
+    move_row(txn, ACTIVE_TIMER, LEGACY_TIMER_KEY, owner.as_str())
+        .context("Failed to move the active timer")?;
     write_one(
         txn,
         SETTINGS,
@@ -2646,8 +2722,10 @@ fn assign_rows_to_owner(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
 
 /// Makes every stored user an active admin created at `now`, keeping a stored creation time.
 fn make_users_admins(txn: &WriteTxn<'_>, now: i64) -> DbResult<()> {
-    let role = serde_json::to_value(AccountRole::Admin)?;
-    let status = serde_json::to_value(AccountStatus::Active)?;
+    let role =
+        serde_json::to_value(AccountRole::Admin).context("Failed to encode the admin role")?;
+    let status = serde_json::to_value(AccountStatus::Active)
+        .context("Failed to encode the active status")?;
     rewrite_rows(txn, USERS, |_, user| {
         user.insert("role".to_string(), role.clone());
         user.insert("status".to_string(), status.clone());
@@ -2663,10 +2741,15 @@ fn assign_boards(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
         boards.push(id.to_owned());
         board.insert(OWNER_ID_FIELD.to_string(), owner.as_str().into());
         true
-    })?;
-    let mut by_owner = txn.open_multimap_table(BOARDS_BY_OWNER)?;
+    })
+    .context("Failed to rewrite the boards")?;
+    let mut by_owner = txn
+        .open_multimap_table(BOARDS_BY_OWNER)
+        .context("Failed to open the boards by owner table")?;
     for id in &boards {
-        by_owner.insert(owner.as_str(), id.as_str())?;
+        by_owner
+            .insert(owner.as_str(), id.as_str())
+            .context("Failed to index the board by owner")?;
     }
     Ok(())
 }
@@ -2676,7 +2759,8 @@ fn assign_decided_devices(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()>
     let decided = [DeviceAuthStatus::Approved, DeviceAuthStatus::Issued]
         .map(serde_json::to_value)
         .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .context("Failed to encode the decided statuses")?;
     rewrite_rows(txn, DEVICE_AUTHS, |_, request| {
         let assign = request
             .get("status")
@@ -2706,7 +2790,7 @@ fn assign_saved_templates(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()>
 /// first user.
 fn claim_ownerless_rows(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let ownerless = AccountId::ownerless();
-    claim_ownerless_boards(txn, account)?;
+    claim_ownerless_boards(txn, account).context("Failed to claim the ownerless boards")?;
     for (table, field) in [
         (API_TOKENS, ACCOUNT_ID_FIELD),
         (TEMPLATES, OWNER_ID_FIELD),
@@ -2719,15 +2803,17 @@ fn claim_ownerless_rows(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()>
                 row.insert(field.to_string(), account.as_str().into());
             }
             claim
-        })?;
+        })
+        .context("Failed to claim the ownerless rows")?;
     }
     for table in [ACCOUNT_SETTINGS, ACTIVE_TIMER] {
-        move_row(txn, table, ownerless.as_str(), account.as_str())?;
+        move_row(txn, table, ownerless.as_str(), account.as_str())
+            .context("Failed to move the ownerless row")?;
     }
-    txn_reindex_templates(txn)?;
-    txn_reindex_entries(txn)?;
-    txn_reindex_tokens(txn)?;
-    txn_reindex_token_names(txn).context("Failed to rebuild the token name index")?;
+    txn_reindex_templates(txn).context("Failed to reindex the templates")?;
+    txn_reindex_entries(txn).context("Failed to reindex the entries")?;
+    txn_reindex_tokens(txn).context("Failed to reindex the tokens")?;
+    txn_reindex_token_names(txn).context("Failed to reindex the token names")?;
     txn_recount_usage(txn)
 }
 
@@ -2735,31 +2821,50 @@ fn claim_ownerless_rows(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()>
 /// row at a time, and rebuilds [`TEMPLATES_BY_OWNER`].
 fn split_template_snapshots(txn: &WriteTxn<'_>) -> DbResult<()> {
     let ids: Vec<String> = {
-        let tbl = txn.open_table(TEMPLATES)?;
+        let tbl = txn
+            .open_table(TEMPLATES)
+            .context("Failed to open the templates table")?;
         let mut ids = Vec::new();
-        for item in tbl.iter()? {
-            ids.push(item?.0.value().to_string());
+        for item in tbl.iter().context("Failed to iterate the templates")? {
+            ids.push(
+                item.context("Failed to read the template")?
+                    .0
+                    .value()
+                    .to_string(),
+            );
         }
         ids
     };
     for id in ids {
         let raw = txn
-            .open_table(TEMPLATES)?
-            .get(id.as_str())?
+            .open_table(TEMPLATES)
+            .context("Failed to open the templates table")?
+            .get(id.as_str())
+            .context("Failed to read the template")?
             .map(|guard| guard.value().to_vec());
         let Some(raw) = raw else {
             continue;
         };
-        let mut row: JsonObject = serde_json::from_slice(&raw)?;
+        let mut row: JsonObject =
+            serde_json::from_slice(&raw).context("Failed to decode the template")?;
         let Some(snapshot) = row.remove("snapshot") else {
             continue;
         };
-        let snapshot = serde_json::to_vec(&snapshot)?;
+        let snapshot = serde_json::to_vec(&snapshot).context("Failed to encode the snapshot")?;
         row.insert("snapshot_bytes".to_string(), snapshot.len().into());
-        txn.open_table(TEMPLATE_SNAPSHOTS)?
-            .insert(id.as_str(), snapshot.as_slice())?;
-        txn.open_table(TEMPLATES)?
-            .insert(id.as_str(), serde_json::to_vec(&row)?.as_slice())?;
+        txn.open_table(TEMPLATE_SNAPSHOTS)
+            .context("Failed to open the template snapshots table")?
+            .insert(id.as_str(), snapshot.as_slice())
+            .context("Failed to store the snapshot")?;
+        txn.open_table(TEMPLATES)
+            .context("Failed to open the templates table")?
+            .insert(
+                id.as_str(),
+                serde_json::to_vec(&row)
+                    .context("Failed to encode the template")?
+                    .as_slice(),
+            )
+            .context("Failed to store the template")?;
     }
     txn_reindex_templates(txn)
 }
@@ -2772,12 +2877,23 @@ fn template_owner_key(template: &BoardTemplateRow) -> &str {
 
 /// Rebuilds [`TEMPLATES_BY_OWNER`] from the template rows, inside an open write transaction.
 fn txn_reindex_templates(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(TEMPLATES_BY_OWNER)?;
-    let mut index = txn.open_multimap_table(TEMPLATES_BY_OWNER)?;
-    for item in txn.open_table(TEMPLATES)?.iter()? {
-        let (id, raw) = item?;
-        let template: BoardTemplateRow = serde_json::from_slice(raw.value())?;
-        index.insert(template_owner_key(&template), id.value())?;
+    txn.delete_multimap_table(TEMPLATES_BY_OWNER)
+        .context("Failed to delete the templates by owner table")?;
+    let mut index = txn
+        .open_multimap_table(TEMPLATES_BY_OWNER)
+        .context("Failed to open the templates by owner table")?;
+    for item in txn
+        .open_table(TEMPLATES)
+        .context("Failed to open the templates table")?
+        .iter()
+        .context("Failed to iterate the templates")?
+    {
+        let (id, raw) = item.context("Failed to read the template")?;
+        let template: BoardTemplateRow =
+            serde_json::from_slice(raw.value()).context("Failed to decode the template")?;
+        index
+            .insert(template_owner_key(&template), id.value())
+            .context("Failed to index the template by owner")?;
     }
     Ok(())
 }
@@ -2790,17 +2906,22 @@ fn txn_store_template(
     snapshot: &[u8],
 ) -> DbResult<u64> {
     template.snapshot_bytes = snapshot.len() as u64;
-    let raw = serde_json::to_vec(&*template)?;
-    txn.open_table(TEMPLATES)?
-        .insert(template.id.as_str(), raw.as_slice())?;
-    txn.open_table(TEMPLATE_SNAPSHOTS)?
-        .insert(template.id.as_str(), snapshot)?;
+    let raw = serde_json::to_vec(&*template).context("Failed to encode the template")?;
+    txn.open_table(TEMPLATES)
+        .context("Failed to open the templates table")?
+        .insert(template.id.as_str(), raw.as_slice())
+        .context("Failed to store the template")?;
+    txn.open_table(TEMPLATE_SNAPSHOTS)
+        .context("Failed to open the template snapshots table")?
+        .insert(template.id.as_str(), snapshot)
+        .context("Failed to store the snapshot")?;
     mmap_insert(
         txn,
         TEMPLATES_BY_OWNER,
         template_owner_key(template),
         &template.id,
-    )?;
+    )
+    .context("Failed to index the template by owner")?;
     Ok(raw.len() as u64 + template.snapshot_bytes)
 }
 
@@ -2808,15 +2929,22 @@ fn txn_store_template(
 /// with the bytes both took.
 fn txn_remove_template(txn: &WriteTxn<'_>, id: &str) -> DbResult<Option<(BoardTemplateRow, u64)>> {
     let raw = txn
-        .open_table(TEMPLATES)?
-        .remove(id)?
+        .open_table(TEMPLATES)
+        .context("Failed to open the templates table")?
+        .remove(id)
+        .context("Failed to remove the template")?
         .map(|guard| guard.value().to_vec());
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let template: BoardTemplateRow = serde_json::from_slice(&raw)?;
-    txn.open_table(TEMPLATE_SNAPSHOTS)?.remove(id)?;
-    mmap_remove(txn, TEMPLATES_BY_OWNER, template_owner_key(&template), id)?;
+    let template: BoardTemplateRow =
+        serde_json::from_slice(&raw).context("Failed to decode the template")?;
+    txn.open_table(TEMPLATE_SNAPSHOTS)
+        .context("Failed to open the template snapshots table")?
+        .remove(id)
+        .context("Failed to remove the snapshot")?;
+    mmap_remove(txn, TEMPLATES_BY_OWNER, template_owner_key(&template), id)
+        .context("Failed to remove the template from the owner index")?;
     let freed = raw.len() as u64 + template.snapshot_bytes;
     Ok(Some((template, freed)))
 }
@@ -2824,8 +2952,12 @@ fn txn_remove_template(txn: &WriteTxn<'_>, id: &str) -> DbResult<Option<(BoardTe
 /// Returns the templates indexed under `owner` in [`TEMPLATES_BY_OWNER`], read inside `txn`.
 fn txn_templates_of(txn: &impl Reads, owner: &str) -> DbResult<Vec<BoardTemplateRow>> {
     let mut out = Vec::new();
-    for id in index_in(txn, TEMPLATES_BY_OWNER, owner)? {
-        if let Some(template) = read_in::<BoardTemplateRow>(txn, TEMPLATES, &id)? {
+    for id in
+        index_in(txn, TEMPLATES_BY_OWNER, owner).context("Failed to read the template index")?
+    {
+        if let Some(template) = read_in::<BoardTemplateRow>(txn, TEMPLATES, &id)
+            .context("Failed to read the template")?
+        {
             out.push(template);
         }
     }
@@ -2840,17 +2972,34 @@ fn txn_template_snapshot(txn: &impl Reads, id: &str) -> DbResult<Option<serde_js
 /// Gives every ownerless board to `account` and moves it to that account's index.
 fn claim_ownerless_boards(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let ownerless = AccountId::ownerless();
-    let boards = txn_mmap_get(txn, BOARDS_BY_OWNER, ownerless.as_str())?;
-    let mut tbl = txn.open_table(BOARDS)?;
-    let mut by_owner = txn.open_multimap_table(BOARDS_BY_OWNER)?;
+    let boards = txn_mmap_get(txn, BOARDS_BY_OWNER, ownerless.as_str())
+        .context("Failed to read the ownerless boards")?;
+    let mut tbl = txn
+        .open_table(BOARDS)
+        .context("Failed to open the boards table")?;
+    let mut by_owner = txn
+        .open_multimap_table(BOARDS_BY_OWNER)
+        .context("Failed to open the boards by owner table")?;
     for id in &boards {
-        if let Some(mut board) = row_in::<BoardRow, _>(&tbl, id)? {
+        if let Some(mut board) =
+            row_in::<BoardRow, _>(&tbl, id).context("Failed to read the board")?
+        {
             board.owner_id = account.as_str().to_string();
-            tbl.insert(id.as_str(), serde_json::to_vec(&board)?.as_slice())?;
-            by_owner.insert(account.as_str(), id.as_str())?;
+            tbl.insert(
+                id.as_str(),
+                serde_json::to_vec(&board)
+                    .context("Failed to encode the board")?
+                    .as_slice(),
+            )
+            .context("Failed to store the board")?;
+            by_owner
+                .insert(account.as_str(), id.as_str())
+                .context("Failed to index the board by owner")?;
         }
     }
-    by_owner.remove_all(ownerless.as_str())?;
+    by_owner
+        .remove_all(ownerless.as_str())
+        .context("Failed to clear the ownerless index")?;
     Ok(())
 }
 
@@ -2859,20 +3008,27 @@ const LEGACY_PASSWORD_HASH: &str = "password_hash";
 
 /// Removes the stored password hash from every user row that still holds one.
 fn drop_password_hashes(txn: &WriteTxn<'_>) -> DbResult<()> {
-    let mut tbl = txn.open_table(USERS)?;
+    let mut tbl = txn
+        .open_table(USERS)
+        .context("Failed to open the users table")?;
     let mut rewritten = Vec::new();
-    for item in tbl.iter()? {
-        let (key, value) = item?;
-        let mut row: serde_json::Value = serde_json::from_slice(value.value())?;
+    for item in tbl.iter().context("Failed to iterate the users")? {
+        let (key, value) = item.context("Failed to read the user")?;
+        let mut row: serde_json::Value =
+            serde_json::from_slice(value.value()).context("Failed to decode the user")?;
         let removed = row
             .as_object_mut()
             .and_then(|object| object.remove(LEGACY_PASSWORD_HASH));
         if removed.is_some() {
-            rewritten.push((key.value().to_owned(), serde_json::to_vec(&row)?));
+            rewritten.push((
+                key.value().to_owned(),
+                serde_json::to_vec(&row).context("Failed to encode the user")?,
+            ));
         }
     }
     for (key, raw) in rewritten {
-        tbl.insert(key.as_str(), raw.as_slice())?;
+        tbl.insert(key.as_str(), raw.as_slice())
+            .context("Failed to store the user")?;
     }
     Ok(())
 }
@@ -2883,17 +3039,18 @@ const LEGACY_WRITE_SCOPE: &str = "write";
 /// Rewrites each stored `scopes` list in token and device rows to the single `scope` its highest
 /// entry names. A stored `write` scope becomes `admin`, which has the same power.
 fn rename_write_scope(txn: &WriteTxn<'_>) -> DbResult<()> {
-    rewrite_scopes_in(txn, API_TOKENS)?;
+    rewrite_scopes_in(txn, API_TOKENS).context("Failed to rewrite the token scopes")?;
     rewrite_scopes_in(txn, DEVICE_AUTHS)
 }
 
 /// Replaces `scopes` with `scope` in every row of `table` that still holds the list.
 fn rewrite_scopes_in(txn: &WriteTxn<'_>, table: TableDefinition<'_, &str, &[u8]>) -> DbResult<()> {
-    let mut tbl = txn.open_table(table)?;
+    let mut tbl = txn.open_table(table).context("Failed to open the table")?;
     let mut rewritten = Vec::new();
-    for item in tbl.iter()? {
-        let (key, value) = item?;
-        let mut row: serde_json::Value = serde_json::from_slice(value.value())?;
+    for item in tbl.iter().context("Failed to iterate the table")? {
+        let (key, value) = item.context("Failed to read the row")?;
+        let mut row: serde_json::Value =
+            serde_json::from_slice(value.value()).context("Failed to decode the row")?;
         let Some(object) = row.as_object_mut() else {
             continue;
         };
@@ -2912,11 +3069,18 @@ fn rewrite_scopes_in(txn: &WriteTxn<'_>, table: TableDefinition<'_, &str, &[u8]>
         } else {
             AuthScope::Read
         };
-        object.insert("scope".to_string(), serde_json::to_value(scope)?);
-        rewritten.push((key.value().to_owned(), serde_json::to_vec(&row)?));
+        object.insert(
+            "scope".to_string(),
+            serde_json::to_value(scope).context("Failed to encode the scope")?,
+        );
+        rewritten.push((
+            key.value().to_owned(),
+            serde_json::to_vec(&row).context("Failed to encode the row")?,
+        ));
     }
     for (key, raw) in rewritten {
-        tbl.insert(key.as_str(), raw.as_slice())?;
+        tbl.insert(key.as_str(), raw.as_slice())
+            .context("Failed to store the row")?;
     }
     Ok(())
 }
@@ -2924,8 +3088,10 @@ fn rewrite_scopes_in(txn: &WriteTxn<'_>, table: TableDefinition<'_, &str, &[u8]>
 /// Gives every token and device request all boards and the permissions of the preset its scope
 /// stands for, except the ungranted permissions.
 fn grant_scope_permissions(txn: &WriteTxn<'_>) -> DbResult<()> {
-    grant_permissions_in(txn, API_TOKENS, "api_tokens")?;
-    grant_permissions_in(txn, SUSPENDED_TOKENS, "suspended_tokens")?;
+    grant_permissions_in(txn, API_TOKENS, "api_tokens")
+        .context("Failed to grant the permissions to the tokens")?;
+    grant_permissions_in(txn, SUSPENDED_TOKENS, "suspended_tokens")
+        .context("Failed to grant the permissions to the suspended tokens")?;
     grant_permissions_in(txn, DEVICE_AUTHS, "device_auths")
 }
 
@@ -2941,7 +3107,8 @@ const UNGRANTED: [Permission; 3] = [
 /// its scope as it stood before they existed, less the ungranted permissions.
 fn grant_added_permissions(txn: &WriteTxn<'_>, added: &[Permission]) -> DbResult<()> {
     for table in [API_TOKENS, SUSPENDED_TOKENS, DEVICE_AUTHS] {
-        rewrite_rows(txn, table, |_, row| grant_to_preset(row, added))?;
+        rewrite_rows(txn, table, |_, row| grant_to_preset(row, added))
+            .context("Failed to rewrite the token rows")?;
     }
     Ok(())
 }
@@ -2993,11 +3160,12 @@ fn grant_to_preset(row: &mut JsonObject, added: &[Permission]) -> bool {
 /// Sets `permissions` and `boards` on every row of `table` from its scope, and fails on a row whose
 /// scope is not one of the four, so no row is granted by guesswork.
 fn grant_permissions_in(txn: &WriteTxn<'_>, table: Rows, name: &str) -> DbResult<()> {
-    let mut tbl = txn.open_table(table)?;
+    let mut tbl = txn.open_table(table).context("Failed to open the table")?;
     let mut rewritten = Vec::new();
-    for item in tbl.iter()? {
-        let (key, value) = item?;
-        let mut row: serde_json::Value = serde_json::from_slice(value.value())?;
+    for item in tbl.iter().context("Failed to iterate the table")? {
+        let (key, value) = item.context("Failed to read the row")?;
+        let mut row: serde_json::Value =
+            serde_json::from_slice(value.value()).context("Failed to decode the row")?;
         let Some(object) = row.as_object_mut() else {
             continue;
         };
@@ -3012,15 +3180,22 @@ fn grant_permissions_in(txn: &WriteTxn<'_>, table: Rows, name: &str) -> DbResult
         for permission in UNGRANTED {
             granted.remove(&permission);
         }
-        object.insert("permissions".to_string(), serde_json::to_value(granted)?);
+        object.insert(
+            "permissions".to_string(),
+            serde_json::to_value(granted).context("Failed to encode the permissions")?,
+        );
         object.insert(
             "boards".to_string(),
-            serde_json::to_value(BoardAccess::All)?,
+            serde_json::to_value(BoardAccess::All).context("Failed to encode the board access")?,
         );
-        rewritten.push((key.value().to_owned(), serde_json::to_vec(&row)?));
+        rewritten.push((
+            key.value().to_owned(),
+            serde_json::to_vec(&row).context("Failed to encode the row")?,
+        ));
     }
     for (key, raw) in rewritten {
-        tbl.insert(key.as_str(), raw.as_slice())?;
+        tbl.insert(key.as_str(), raw.as_slice())
+            .context("Failed to store the row")?;
     }
     Ok(())
 }
@@ -3072,16 +3247,25 @@ impl SchemaChange {
 /// Refuses a newer file before any write transaction, stamps an older or
 /// unstamped one, and leaves an equal one untouched.
 fn ensure_schema_version(db: &Store, path: &str, repaired: bool) -> DbResult<SchemaChange> {
-    let found = read_stamp(&db.begin_read()?)?;
+    let found = read_stamp(
+        &db.begin_read()
+            .context("Failed to begin the read transaction")?,
+    )
+    .context("Failed to read the schema stamp")?;
     refuse_newer(path, found, repaired)?;
     if found == Some(SCHEMA_VERSION) {
         return Ok(SchemaChange::Current);
     }
-    let txn = db.begin_write()?;
-    upgrade_schema(&txn, found)?;
-    txn.open_table(META)?
-        .insert(SCHEMA_VERSION_KEY, SCHEMA_VERSION)?;
-    txn.commit()?;
+    let txn = db
+        .begin_write()
+        .context("Failed to begin the write transaction")?;
+    upgrade_schema(&txn, found).context("Failed to upgrade the schema")?;
+    txn.open_table(META)
+        .context("Failed to open the meta table")?
+        .insert(SCHEMA_VERSION_KEY, SCHEMA_VERSION)
+        .context("Failed to store the schema version")?;
+    txn.commit()
+        .context("Failed to commit the schema version")?;
     Ok(found.map_or(SchemaChange::Stamped, SchemaChange::Upgraded))
 }
 
@@ -3472,7 +3656,9 @@ impl AppState {
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stored = instance.update_settings(edit)?;
+        let stored = instance
+            .update_settings(edit)
+            .context("Failed to update the instance settings")?;
         self.limits.apply(&stored.limits);
         self.disk.apply(&stored.disk);
         self.send_floor_kib
@@ -3653,10 +3839,14 @@ fn read_one<T: DeserializeOwned>(
     table: TableDefinition<'_, &str, &[u8]>,
     key: &str,
 ) -> DbResult<Option<T>> {
-    let txn = db.begin_read()?;
-    let tbl = txn.open_table(table)?;
-    match tbl.get(key)? {
-        Some(guard) => Ok(Some(serde_json::from_slice(guard.value())?)),
+    let txn = db
+        .begin_read()
+        .context("Failed to begin the read transaction")?;
+    let tbl = txn.open_table(table).context("Failed to open the table")?;
+    match tbl.get(key).context("Failed to read the row")? {
+        Some(guard) => Ok(Some(
+            serde_json::from_slice(guard.value()).context("Failed to decode the row")?,
+        )),
         None => Ok(None),
     }
 }
@@ -3679,9 +3869,10 @@ fn write_one<T: Serialize>(
     key: &str,
     value: &T,
 ) -> DbResult<()> {
-    let bytes = serde_json::to_vec(value)?;
-    let mut tbl = txn.open_table(table)?;
-    tbl.insert(key, bytes.as_slice())?;
+    let bytes = serde_json::to_vec(value).context("Failed to encode the row")?;
+    let mut tbl = txn.open_table(table).context("Failed to open the table")?;
+    tbl.insert(key, bytes.as_slice())
+        .context("Failed to store the row")?;
     Ok(())
 }
 
@@ -3696,24 +3887,29 @@ where
     T: Serialize + DeserializeOwned,
     F: FnOnce(&mut T),
 {
-    let txn = db.begin_write()?;
+    let txn = db
+        .begin_write()
+        .context("Failed to begin the write transaction")?;
     let found = {
-        let mut tbl = txn.open_table(table)?;
+        let mut tbl = txn.open_table(table).context("Failed to open the table")?;
         let current: Option<T> = tbl
-            .get(key)?
+            .get(key)
+            .context("Failed to read the row")?
             .map(|guard| serde_json::from_slice(guard.value()))
-            .transpose()?;
+            .transpose()
+            .context("Failed to decode the row")?;
         match current {
             Some(mut value) => {
                 f(&mut value);
-                let bytes = serde_json::to_vec(&value)?;
-                tbl.insert(key, bytes.as_slice())?;
+                let bytes = serde_json::to_vec(&value).context("Failed to encode the row")?;
+                tbl.insert(key, bytes.as_slice())
+                    .context("Failed to store the row")?;
                 true
             }
             None => false,
         }
     };
-    txn.commit()?;
+    txn.commit().context("Failed to commit the row")?;
     Ok(found)
 }
 
@@ -3746,17 +3942,21 @@ fn mutate_task_as<F>(
 where
     F: FnOnce(&mut TaskRow),
 {
-    let txn = db.begin_write()?;
+    let txn = db
+        .begin_write()
+        .context("Failed to begin the write transaction")?;
     {
-        let mut tasks = txn.open_table(TASKS)?;
-        let Some(mut task) = task_in(&tasks, key)? else {
+        let mut tasks = txn
+            .open_table(TASKS)
+            .context("Failed to open the tasks table")?;
+        let Some(mut task) = task_in(&tasks, key).context("Failed to read the task")? else {
             return Ok(false);
         };
         f(&mut task);
         task.updated_at = Some(Utc::now().to_rfc3339());
         txn_store_task(&txn, &mut tasks, &task, over, actor)?;
     }
-    txn.commit()?;
+    txn.commit().context("Failed to commit the task")?;
     Ok(true)
 }
 
@@ -3765,10 +3965,11 @@ fn task_in<T>(tbl: &T, id: &str) -> DbResult<Option<TaskRow>>
 where
     T: ReadableTable<&'static str, &'static [u8]>,
 {
-    Ok(tbl
-        .get(id)?
+    tbl.get(id)
+        .context("Failed to read the task")?
         .map(|guard| serde_json::from_slice(guard.value()))
-        .transpose()?)
+        .transpose()
+        .context("Failed to decode the task")
 }
 
 /// Reads one JSON row through an open table.
@@ -3777,10 +3978,11 @@ where
     T: DeserializeOwned,
     R: ReadableTable<&'static str, &'static [u8]>,
 {
-    Ok(tbl
-        .get(id)?
+    tbl.get(id)
+        .context("Failed to read the row")?
         .map(|guard| serde_json::from_slice(guard.value()))
-        .transpose()?)
+        .transpose()
+        .context("Failed to decode the row")
 }
 
 /// A transaction that reads tables: a read transaction, or a write transaction before it commits.
@@ -3797,67 +3999,87 @@ trait Reads {
 
 impl Reads for ReadTransaction {
     fn rows(&self, table: Rows) -> DbResult<impl ReadableTable<&'static str, &'static [u8]> + '_> {
-        Ok(self.open_table(table)?)
+        self.open_table(table)
+            .context("Failed to open the rows table")
     }
 
     fn index(
         &self,
         index: Index,
     ) -> DbResult<impl ReadableMultimapTable<&'static str, &'static str> + '_> {
-        Ok(self.open_multimap_table(index)?)
+        self.open_multimap_table(index)
+            .context("Failed to open the index table")
     }
 }
 
 impl Reads for WriteTxn<'_> {
     fn rows(&self, table: Rows) -> DbResult<impl ReadableTable<&'static str, &'static [u8]> + '_> {
-        Ok(self.open_table(table)?)
+        self.open_table(table)
+            .context("Failed to open the rows table")
     }
 
     fn index(
         &self,
         index: Index,
     ) -> DbResult<impl ReadableMultimapTable<&'static str, &'static str> + '_> {
-        Ok(self.open_multimap_table(index)?)
+        self.open_multimap_table(index)
+            .context("Failed to open the index table")
     }
 }
 
 /// Reads one JSON row by id inside an open transaction.
 fn read_in<T: DeserializeOwned>(txn: &impl Reads, table: Rows, id: &str) -> DbResult<Option<T>> {
-    row_in(&txn.rows(table)?, id)
+    row_in(
+        &txn.rows(table).context("Failed to open the rows table")?,
+        id,
+    )
 }
 
 /// Values stored under `key` in a multimap, read inside an open transaction.
 fn index_in(txn: &impl Reads, index: Index, key: &str) -> DbResult<Vec<String>> {
-    let tbl = txn.index(index)?;
+    let tbl = txn.index(index).context("Failed to open the index table")?;
     let mut out = Vec::new();
-    for guard in tbl.get(key)? {
-        out.push(guard?.value().to_owned());
+    for guard in tbl.get(key).context("Failed to read the index")? {
+        out.push(
+            guard
+                .context("Failed to read the index entry")?
+                .value()
+                .to_owned(),
+        );
     }
     Ok(out)
 }
 
 /// Returns the board `id` when `account` owns it, read inside an open transaction.
 fn owned_board_in(txn: &impl Reads, account: &AccountId, id: &str) -> DbResult<Option<BoardRow>> {
-    Ok(read_in::<BoardRow>(txn, BOARDS, id)?.filter(|board| board.owner_id == account.as_str()))
+    Ok(read_in::<BoardRow>(txn, BOARDS, id)
+        .context("Failed to read the board")?
+        .filter(|board| board.owner_id == account.as_str()))
 }
 
 /// Returns the account that owns the board task `id` sits on, read inside an open transaction.
 fn task_owner_in(txn: &impl Reads, id: &str) -> DbResult<Option<String>> {
-    let Some(task) = read_in::<TaskRow>(txn, TASKS, id)? else {
+    let Some(task) = read_in::<TaskRow>(txn, TASKS, id).context("Failed to read the task")? else {
         return Ok(None);
     };
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)? else {
+    let Some(column) =
+        read_in::<ColumnRow>(txn, COLUMNS, &task.column_id).context("Failed to read the column")?
+    else {
         return Ok(None);
     };
-    Ok(read_in::<BoardRow>(txn, BOARDS, &column.board_id)?.map(|board| board.owner_id))
+    Ok(read_in::<BoardRow>(txn, BOARDS, &column.board_id)
+        .context("Failed to read the board")?
+        .map(|board| board.owner_id))
 }
 
 /// Returns the id of the board the task `id` sits on, read inside an open transaction.
 fn task_board_in(txn: &impl Reads, id: &str) -> DbResult<Option<String>> {
-    let Some(task) = read_in::<TaskRow>(txn, TASKS, id)? else {
+    let Some(task) = read_in::<TaskRow>(txn, TASKS, id).context("Failed to read the task")? else {
         return Ok(None);
     };
-    Ok(read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)?.map(|column| column.board_id))
+    Ok(read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)
+        .context("Failed to read the column")?
+        .map(|column| column.board_id))
 }
 
 /// What one board holds in task rows and attachment files, its recycle bin included.
@@ -3874,7 +4096,9 @@ pub struct BoardUse {
 impl BoardUse {
     /// Adds the bytes of `task` and its attachment files.
     fn add_task(&mut self, task: &TaskRow) -> DbResult<()> {
-        let row_len = serde_json::to_vec(task)?.len() as u64;
+        let row_len = serde_json::to_vec(task)
+            .context("Failed to encode the task")?
+            .len() as u64;
         self.bytes += row_board_bytes(row_len, &task.attachments);
         for attachment in &task.attachments {
             self.largest_file = self.largest_file.max(attachment.size);
@@ -3899,17 +4123,28 @@ fn row_board_bytes(row_len: u64, attachments: &[TaskAttachment]) -> u64 {
 /// Each file counts at the size its row records.
 fn board_use_in(txn: &impl Reads, board_id: &str) -> DbResult<BoardUse> {
     let mut held = BoardUse::default();
-    for column_id in index_in(txn, COLUMNS_BY_BOARD, board_id)? {
-        for task_id in index_in(txn, TASKS_BY_COLUMN, &column_id)? {
-            if let Some(task) = read_in::<TaskRow>(txn, TASKS, &task_id)? {
-                held.add_task(&task)?;
+    for column_id in
+        index_in(txn, COLUMNS_BY_BOARD, board_id).context("Failed to list the columns")?
+    {
+        for task_id in
+            index_in(txn, TASKS_BY_COLUMN, &column_id).context("Failed to list the tasks")?
+        {
+            if let Some(task) =
+                read_in::<TaskRow>(txn, TASKS, &task_id).context("Failed to read the task")?
+            {
+                held.add_task(&task).context("Failed to measure the task")?;
             }
         }
     }
-    for task_id in index_in(txn, BIN_BY_BOARD, board_id)? {
-        if let Some(binned) = read_in::<BinRow>(txn, BIN, &task_id)? {
+    for task_id in
+        index_in(txn, BIN_BY_BOARD, board_id).context("Failed to list the binned tasks")?
+    {
+        if let Some(binned) =
+            read_in::<BinRow>(txn, BIN, &task_id).context("Failed to read the binned task")?
+        {
             let before = held.bytes;
-            held.add_task(&binned.task)?;
+            held.add_task(&binned.task)
+                .context("Failed to measure the binned task")?;
             held.binned += held.bytes - before;
         }
     }
@@ -3920,14 +4155,18 @@ fn board_use_in(txn: &impl Reads, board_id: &str) -> DbResult<BoardUse> {
 /// leaves it past its owner's stored-bytes quota for one board, inside that transaction. Single
 /// mode, the admin and the ownerless id have no quotas.
 fn txn_refuse_board_over_bytes(txn: &impl Reads, board_id: &str, added: u64) -> DbResult<()> {
-    let Some(board) = read_in::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(board) =
+        read_in::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board")?
+    else {
         return Ok(());
     };
-    let Some(quotas) = txn_member_quotas(txn, &board.owner_id)? else {
+    let Some(quotas) =
+        txn_member_quotas(txn, &board.owner_id).context("Failed to read the member quotas")?
+    else {
         return Ok(());
     };
     let limit = quotas.limit(Quota::StoredMibPerBoard);
-    let held = board_use_in(txn, board_id)?;
+    let held = board_use_in(txn, board_id).context("Failed to measure the board")?;
     if held.bytes.saturating_add(added) > u64::from(limit) * MIB {
         let bound = if held.binned > 0 {
             Bound::BoardBytesWithBin
@@ -3962,9 +4201,14 @@ fn highest_number_in(txn: &impl Reads, board_id: &str, prefix: &str) -> DbResult
     board_task_count_in(txn, board_id, |task: &TaskNumber| {
         note(task.number.as_deref());
         false
-    })?;
-    for task_id in index_in(txn, BIN_BY_BOARD, board_id)? {
-        if let Some(binned) = read_in::<BinRow>(txn, BIN, &task_id)? {
+    })
+    .context("Failed to count the tasks")?;
+    for task_id in
+        index_in(txn, BIN_BY_BOARD, board_id).context("Failed to list the binned tasks")?
+    {
+        if let Some(binned) =
+            read_in::<BinRow>(txn, BIN, &task_id).context("Failed to read the binned task")?
+        {
             note(binned.task.number.as_deref());
         }
     }
@@ -3981,20 +4225,26 @@ fn txn_store_numbering(
         serde_json::from_str(&board.config_json).unwrap_or_default();
     match numbering {
         Some(numbering) => {
-            config.insert(NUMBERING_KEY.to_string(), serde_json::to_value(numbering)?);
+            config.insert(
+                NUMBERING_KEY.to_string(),
+                serde_json::to_value(numbering).context("Failed to encode the numbering")?,
+            );
         }
         None => {
             config.remove(NUMBERING_KEY);
         }
     }
-    board.config_json = serde_json::to_string(&config)?;
+    board.config_json =
+        serde_json::to_string(&config).context("Failed to encode the board config")?;
     txn_store_board(txn, board, OverQuota::Allow)
 }
 
 /// Takes the next number of board `board_id`'s numbering inside an open write transaction and
 /// returns its label, or none when the board has no numbering.
 fn txn_take_task_number(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<String>> {
-    let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(mut board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board")?
+    else {
         return Ok(None);
     };
     let Some(mut numbering) = board.numbering() else {
@@ -4005,7 +4255,8 @@ fn txn_take_task_number(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<S
     }
     let label = Numbering::label(&numbering.prefix, numbering.next);
     numbering.next += 1;
-    txn_store_numbering(txn, &mut board, Some(&numbering))?;
+    txn_store_numbering(txn, &mut board, Some(&numbering))
+        .context("Failed to store the board numbering")?;
     Ok(Some(label))
 }
 
@@ -4017,9 +4268,16 @@ fn board_task_count_in<T: DeserializeOwned>(
     counts: impl Fn(&T) -> bool,
 ) -> DbResult<usize> {
     let mut count = 0;
-    for column_id in index_in(txn, COLUMNS_BY_BOARD, board_id)? {
-        for task_id in index_in(txn, TASKS_BY_COLUMN, &column_id)? {
-            if read_in::<T>(txn, TASKS, &task_id)?.is_some_and(|task| counts(&task)) {
+    for column_id in
+        index_in(txn, COLUMNS_BY_BOARD, board_id).context("Failed to list the columns")?
+    {
+        for task_id in
+            index_in(txn, TASKS_BY_COLUMN, &column_id).context("Failed to list the tasks")?
+        {
+            if read_in::<T>(txn, TASKS, &task_id)
+                .context("Failed to read the task")?
+                .is_some_and(|task| counts(&task))
+            {
                 count += 1;
             }
         }
@@ -4037,23 +4295,35 @@ fn board_color_uses_in(txn: &impl Reads, board_id: &str, color_id: &str) -> DbRe
 
 /// The board a column belongs to, read inside a write transaction.
 fn column_board_in(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<Option<String>> {
-    let columns = txn.open_table(COLUMNS)?;
+    let columns = txn
+        .open_table(COLUMNS)
+        .context("Failed to open the columns table")?;
     let column: Option<ColumnRow> = columns
-        .get(column_id)?
+        .get(column_id)
+        .context("Failed to read the column")?
         .map(|guard| serde_json::from_slice(guard.value()))
-        .transpose()?;
+        .transpose()
+        .context("Failed to decode the column")?;
     Ok(column.map(|column| column.board_id))
 }
 
 /// A board's field definitions by position, read inside a write
 /// transaction.
 fn board_fields_in(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<FieldDefRow>> {
-    let ids = txn_mmap_get(txn, FIELDS_BY_BOARD, board_id)?;
-    let defs = txn.open_table(FIELD_DEFS)?;
+    let ids = txn_mmap_get(txn, FIELDS_BY_BOARD, board_id).context("Failed to list the fields")?;
+    let defs = txn
+        .open_table(FIELD_DEFS)
+        .context("Failed to open the field definitions table")?;
     let mut fields = Vec::new();
     for id in ids {
-        if let Some(guard) = defs.get(id.as_str())? {
-            fields.push(serde_json::from_slice::<FieldDefRow>(guard.value())?);
+        if let Some(guard) = defs
+            .get(id.as_str())
+            .context("Failed to read the field definition")?
+        {
+            fields.push(
+                serde_json::from_slice::<FieldDefRow>(guard.value())
+                    .context("Failed to decode the field definition")?,
+            );
         }
     }
     fields.sort_by(|a, b| {
@@ -4097,8 +4367,10 @@ fn child_ids_in(
     epic_id: &str,
 ) -> DbResult<Vec<String>> {
     let mut children = Vec::new();
-    for holder_id in txn_mmap_get(txn, LINKS_BY_TARGET, epic_id)? {
-        let Some(holder) = task_in(tasks, &holder_id)? else {
+    for holder_id in
+        txn_mmap_get(txn, LINKS_BY_TARGET, epic_id).context("Failed to list the linked tasks")?
+    {
+        let Some(holder) = task_in(tasks, &holder_id).context("Failed to read the task")? else {
             continue;
         };
         if holder
@@ -4121,10 +4393,11 @@ fn open_among(
 ) -> DbResult<usize> {
     let mut open = 0;
     for child_id in child_ids {
-        let Some(child) = task_in(tasks, child_id)? else {
+        let Some(child) = task_in(tasks, child_id).context("Failed to read the child task")? else {
             continue;
         };
-        let column: Option<ColumnRow> = read_in(txn, COLUMNS, &child.column_id)?;
+        let column: Option<ColumnRow> =
+            read_in(txn, COLUMNS, &child.column_id).context("Failed to read the child column")?;
         if !column.is_some_and(|column| column.is_done) {
             open += 1;
         }
@@ -4136,11 +4409,15 @@ fn open_among(
 /// the children in `finishing`, which are about to move into a Done column.
 fn txn_open_children(txn: &impl Reads, epic_id: &str, finishing: &[String]) -> DbResult<usize> {
     let mut open = 0;
-    for child_id in index_in(txn, LINKS_BY_TARGET, epic_id)? {
+    for child_id in
+        index_in(txn, LINKS_BY_TARGET, epic_id).context("Failed to list the linked tasks")?
+    {
         if finishing.contains(&child_id) {
             continue;
         }
-        let Some(child) = read_in::<TaskHead>(txn, TASKS, &child_id)? else {
+        let Some(child) =
+            read_in::<TaskHead>(txn, TASKS, &child_id).context("Failed to read the child task")?
+        else {
             continue;
         };
         if !child
@@ -4150,7 +4427,8 @@ fn txn_open_children(txn: &impl Reads, epic_id: &str, finishing: &[String]) -> D
         {
             continue;
         }
-        let column: Option<ColumnRow> = read_in(txn, COLUMNS, &child.column_id)?;
+        let column: Option<ColumnRow> =
+            read_in(txn, COLUMNS, &child.column_id).context("Failed to read the child column")?;
         if !column.is_some_and(|column| column.is_done) {
             open += 1;
         }
@@ -4165,11 +4443,16 @@ fn txn_unlink_children(
     epic_id: &str,
     actor: Actor<'_>,
 ) -> DbResult<()> {
-    let children = child_ids_in(txn, tasks, epic_id)?;
-    let epic_name = task_in(tasks, epic_id)?.map(|epic| epic.name);
-    let mut by_target = txn.open_multimap_table(LINKS_BY_TARGET)?;
+    let children = child_ids_in(txn, tasks, epic_id).context("Failed to list the child tasks")?;
+    let epic_name = task_in(tasks, epic_id)
+        .context("Failed to read the epic")?
+        .map(|epic| epic.name);
+    let mut by_target = txn
+        .open_multimap_table(LINKS_BY_TARGET)
+        .context("Failed to open the task links index")?;
     for child_id in children {
-        let Some(mut child) = task_in(tasks, &child_id)? else {
+        let Some(mut child) = task_in(tasks, &child_id).context("Failed to read the child task")?
+        else {
             continue;
         };
         let (removed, kept): (Vec<_>, Vec<_>) = child
@@ -4184,9 +4467,12 @@ fn txn_unlink_children(
             push_event(&mut child, HistoryKind::LinkRemoved, detail, actor);
         }
         child.updated_at = Some(Utc::now().to_rfc3339());
-        txn_store_task(txn, tasks, &child, OverQuota::Allow, actor)?;
+        txn_store_task(txn, tasks, &child, OverQuota::Allow, actor)
+            .context("Failed to store the unlinked child")?;
         if !child.links.iter().any(|link| link.target_id == epic_id) {
-            by_target.remove(epic_id, child_id.as_str())?;
+            by_target
+                .remove(epic_id, child_id.as_str())
+                .context("Failed to remove the child link")?;
         }
     }
     Ok(())
@@ -4195,7 +4481,8 @@ fn txn_unlink_children(
 /// Points each open question choice of `task` at the column of the same name on `board_id`, and
 /// clears a choice whose column the board lacks. A choice already on `board_id` stays.
 fn remap_question_choices(txn: &WriteTxn<'_>, task: &mut TaskRow, board_id: &str) -> DbResult<()> {
-    let target: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
+    let target: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)
+        .context("Failed to read the board columns")?;
     for comment in &mut task.comments {
         let Some(question) = comment
             .question
@@ -4211,8 +4498,9 @@ fn remap_question_choices(txn: &WriteTxn<'_>, task: &mut TaskRow, board_id: &str
             if target.iter().any(|column| column.id == column_id) {
                 continue;
             }
-            let name =
-                txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)?.map(|column| column.name);
+            let name = txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)
+                .context("Failed to read the column")?
+                .map(|column| column.name);
             choice.column_id = name.and_then(|name| {
                 target
                     .iter()
@@ -4225,26 +4513,31 @@ fn remap_question_choices(txn: &WriteTxn<'_>, task: &mut TaskRow, board_id: &str
 }
 
 fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> {
-    let board_id = column_board_in(txn, &task.column_id)?;
+    let board_id =
+        column_board_in(txn, &task.column_id).context("Failed to read the task's board")?;
     let fields = match &board_id {
-        Some(board_id) => board_fields_in(txn, board_id)?,
-        None => Vec::new(),
-    };
-    let colors = match &board_id {
         Some(board_id) => {
-            txn_indexed_rows::<ColorRow>(txn, COLORS_BY_BOARD, board_id, TASK_COLORS)?
-                .into_iter()
-                .map(ColorRow::with_palette_hexes)
-                .collect()
+            board_fields_in(txn, board_id).context("Failed to read the board fields")?
         }
         None => Vec::new(),
     };
+    let colors = match &board_id {
+        Some(board_id) => txn_indexed_rows::<ColorRow>(txn, COLORS_BY_BOARD, board_id, TASK_COLORS)
+            .context("Failed to read the board colors")?
+            .into_iter()
+            .map(ColorRow::with_palette_hexes)
+            .collect(),
+        None => Vec::new(),
+    };
     let owner = match &board_id {
-        Some(board_id) => read_in::<BoardRow>(txn, BOARDS, board_id)?.map(|board| board.owner_id),
+        Some(board_id) => read_in::<BoardRow>(txn, BOARDS, board_id)
+            .context("Failed to read the board")?
+            .map(|board| board.owner_id),
         None => None,
     };
     let settings: Option<Settings> = match owner {
-        Some(owner) => txn_read_one(txn, ACCOUNT_SETTINGS, &owner)?,
+        Some(owner) => txn_read_one(txn, ACCOUNT_SETTINGS, &owner)
+            .context("Failed to read the account settings")?,
         None => None,
     };
     Ok(TaskContext {
@@ -4277,35 +4570,56 @@ impl RowWrite {
 /// Removes every link to a task in `deleted` from the tasks that hold one,
 /// and drops the deleted tasks' own index entries. Runs before the rows go.
 fn unlink_deleted_tasks(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
-    let epics: Vec<String> = parent_epics(txn, deleted)?
+    let epics: Vec<String> = parent_epics(txn, deleted)
+        .context("Failed to read the parent epics")?
         .into_iter()
         .filter(|epic| !deleted.contains(epic))
         .collect();
-    let mut before = blocked_before(txn, &epics)?;
-    before.extend(blocked_before(txn, deleted)?);
+    let mut before =
+        blocked_before(txn, &epics).context("Failed to read the blocked states of the epics")?;
+    before.extend(
+        blocked_before(txn, deleted)
+            .context("Failed to read the blocked states of the deleted tasks")?,
+    );
     before.retain(|id, _| !deleted.contains(id));
-    unlink_deleted_rows(txn, deleted)?;
+    unlink_deleted_rows(txn, deleted).context("Failed to unlink the deleted tasks")?;
     bump_flipped(txn, &before, deleted)
 }
 
 /// Removes every link to a task in `deleted` and drops those tasks' own index entries.
 fn unlink_deleted_rows(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
-    let mut tasks = txn.open_table(TASKS)?;
-    let mut by_target = txn.open_multimap_table(LINKS_BY_TARGET)?;
+    let mut tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
+    let mut by_target = txn
+        .open_multimap_table(LINKS_BY_TARGET)
+        .context("Failed to open the task links index")?;
     for id in deleted {
         let mut deleted_name = None;
-        if let Some(task) = task_in(&tasks, id)? {
+        if let Some(task) = task_in(&tasks, id).context("Failed to read the deleted task")? {
             for link in &task.links {
-                by_target.remove(link.target_id.as_str(), id.as_str())?;
+                by_target
+                    .remove(link.target_id.as_str(), id.as_str())
+                    .context("Failed to remove the task link")?;
             }
             deleted_name = Some(task.name);
         }
         let mut holders = Vec::new();
-        for guard in by_target.get(id.as_str())? {
-            holders.push(guard?.value().to_owned());
+        for guard in by_target
+            .get(id.as_str())
+            .context("Failed to read the linking tasks")?
+        {
+            holders.push(
+                guard
+                    .context("Failed to read the linking task")?
+                    .value()
+                    .to_owned(),
+            );
         }
         for holder_id in holders.iter().filter(|h| !deleted.contains(h)) {
-            if let Some(mut holder) = task_in(&tasks, holder_id)? {
+            if let Some(mut holder) =
+                task_in(&tasks, holder_id).context("Failed to read the linking task")?
+            {
                 let (gone, kept) = std::mem::take(&mut holder.links)
                     .into_iter()
                     .partition(|link| link.target_id == *id);
@@ -4317,10 +4631,13 @@ fn unlink_deleted_rows(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
                     push_event(&mut holder, HistoryKind::LinkRemoved, detail, Actor::SYSTEM);
                 }
                 holder.updated_at = Some(Utc::now().to_rfc3339());
-                txn_store_task(txn, &mut tasks, &holder, OverQuota::Allow, Actor::SYSTEM)?;
+                txn_store_task(txn, &mut tasks, &holder, OverQuota::Allow, Actor::SYSTEM)
+                    .context("Failed to store the unlinked task")?;
             }
         }
-        by_target.remove_all(id.as_str())?;
+        by_target
+            .remove_all(id.as_str())
+            .context("Failed to remove the task links")?;
     }
     Ok(())
 }
@@ -4330,7 +4647,9 @@ fn unlink_deleted_rows(txn: &WriteTxn<'_>, deleted: &[String]) -> DbResult<()> {
 fn blocked_dependents(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<Vec<String>> {
     let mut holder_ids: Vec<String> = Vec::new();
     for target in targets {
-        for holder_id in txn_mmap_get(txn, LINKS_BY_TARGET, target)? {
+        for holder_id in
+            txn_mmap_get(txn, LINKS_BY_TARGET, target).context("Failed to list the linked tasks")?
+        {
             if !holder_ids.contains(&holder_id) {
                 holder_ids.push(holder_id);
             }
@@ -4338,7 +4657,9 @@ fn blocked_dependents(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<Vec<St
     }
     let mut dependents = Vec::new();
     for holder_id in holder_ids {
-        let Some(holder) = read_in::<TaskHead>(txn, TASKS, &holder_id)? else {
+        let Some(holder) = read_in::<TaskHead>(txn, TASKS, &holder_id)
+            .context("Failed to read the holder task")?
+        else {
             continue;
         };
         let blocked_by_target = holder
@@ -4357,17 +4678,25 @@ fn blocked_states(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<HashMap<String
     let mut open = HashMap::new();
     let mut states = HashMap::new();
     for id in ids {
-        let Some(task) = read_in::<TaskHead>(txn, TASKS, id)? else {
+        let Some(task) = read_in::<TaskHead>(txn, TASKS, id).context("Failed to read the task")?
+        else {
             continue;
         };
-        states.insert(id.clone(), links_blocked_in(txn, &task.links, &mut open)?);
+        states.insert(
+            id.clone(),
+            links_blocked_in(txn, &task.links, &mut open)
+                .context("Failed to check the task's blockers")?,
+        );
     }
     Ok(states)
 }
 
 /// Returns the `blocked` value of each task that depends on one of `targets`.
 fn blocked_before(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<HashMap<String, bool>> {
-    blocked_states(txn, &blocked_dependents(txn, targets)?)
+    blocked_states(
+        txn,
+        &blocked_dependents(txn, targets).context("Failed to list the dependent tasks")?,
+    )
 }
 
 /// Returns the epics that hold a `parent` link from any of `ids`, read inside a write
@@ -4375,7 +4704,8 @@ fn blocked_before(txn: &WriteTxn<'_>, targets: &[String]) -> DbResult<HashMap<St
 fn parent_epics(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<Vec<String>> {
     let mut epics = Vec::new();
     for id in ids {
-        let Some(task) = read_in::<TaskHead>(txn, TASKS, id)? else {
+        let Some(task) = read_in::<TaskHead>(txn, TASKS, id).context("Failed to read the task")?
+        else {
             continue;
         };
         for link in task
@@ -4395,7 +4725,7 @@ fn parent_epics(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<Vec<String>> {
 /// them is a child of, to catch a done epic's dependents flipping when a child opens or closes.
 fn blocked_around(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<HashMap<String, bool>> {
     let mut targets = ids.to_vec();
-    for epic in parent_epics(txn, ids)? {
+    for epic in parent_epics(txn, ids).context("Failed to read the parent epics")? {
         if !targets.contains(&epic) {
             targets.push(epic);
         }
@@ -4416,13 +4746,19 @@ fn links_blocked_in(
         let is_open = match open.get(&link.target_id) {
             Some(is_open) => *is_open,
             None => {
-                let is_open = match read_in::<TaskColumn>(txn, TASKS, &link.target_id)? {
+                let is_open = match read_in::<TaskColumn>(txn, TASKS, &link.target_id)
+                    .context("Failed to read the blocking task")?
+                {
                     Some(target) if target.kind == TaskKind::Epic && target.closed => false,
-                    Some(target) => match read_in::<ColumnRow>(txn, COLUMNS, &target.column_id)? {
+                    Some(target) => match read_in::<ColumnRow>(txn, COLUMNS, &target.column_id)
+                        .context("Failed to read the blocking task's column")?
+                    {
                         Some(column) if !column.is_done && !column.clears_blockers => true,
                         Some(_) => {
                             target.kind == TaskKind::Epic
-                                && txn_open_children(txn, &link.target_id, &[])? > 0
+                                && txn_open_children(txn, &link.target_id, &[])
+                                    .context("Failed to count the open children")?
+                                    > 0
                         }
                         None => false,
                     },
@@ -4698,17 +5034,21 @@ fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, link: &TaskLink) -> Db
 /// one when the column is done, clear it when the column is not. `updated_at` is left alone so the
 /// ready feed still lists only blocked dependents.
 fn restamp_column_tasks(txn: &WriteTxn<'_>, column_id: &str, is_done: bool) -> DbResult<()> {
-    let ids = txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)?;
-    let mut tasks = txn.open_table(TASKS)?;
+    let ids = txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)
+        .context("Failed to read the column's tasks")?;
+    let mut tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
     for id in ids {
-        let Some(mut task) = task_in(&tasks, &id)? else {
+        let Some(mut task) = task_in(&tasks, &id).context("Failed to read the task")? else {
             continue;
         };
         if !task.is_work() || task.completed_at.is_some() == is_done {
             continue;
         }
         task.completed_at = is_done.then(|| Utc::now().to_rfc3339());
-        txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)?;
+        txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)
+            .context("Failed to store the restamped task")?;
     }
     Ok(())
 }
@@ -4727,7 +5067,7 @@ where
         if !seen.insert(id.clone()) {
             continue;
         }
-        if let Some(task) = task_in(tbl, &id)? {
+        if let Some(task) = task_in(tbl, &id).context("Failed to read the task")? {
             pending.extend(
                 task.links
                     .iter()
@@ -4753,12 +5093,14 @@ where
         if !seen.insert(id.clone()) {
             break;
         }
-        current = task_in(tbl, &id)?.and_then(|task| {
-            task.links
-                .iter()
-                .find(|link| link.kind == LinkKind::Parent)
-                .map(|link| link.target_id.clone())
-        });
+        current = task_in(tbl, &id)
+            .context("Failed to read the task")?
+            .and_then(|task| {
+                task.links
+                    .iter()
+                    .find(|link| link.kind == LinkKind::Parent)
+                    .map(|link| link.target_id.clone())
+            });
     }
     Ok(false)
 }
@@ -4787,8 +5129,11 @@ fn cut_text(text: &str, max: usize) -> String {
 /// Returns the minutes `account` logged on a task inside `txn`.
 fn txn_account_minutes(txn: &WriteTxn<'_>, account: &str, task_id: &str) -> DbResult<i64> {
     let mut total = 0;
-    for entry_id in txn_mmap_get(txn, ENTRIES_BY_TASK, task_id)? {
-        if let Some(held) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, &entry_id)?
+    for entry_id in
+        txn_mmap_get(txn, ENTRIES_BY_TASK, task_id).context("Failed to read the task's entries")?
+    {
+        if let Some(held) = txn_read_one::<TimeEntryRow>(txn, TIME_ENTRIES, &entry_id)
+            .context("Failed to read the time entry")?
             && held.account_id == account
         {
             total += held.minutes;
@@ -4818,8 +5163,10 @@ fn txn_push_task_event(
     charge: EventCharge<'_>,
 ) -> DbResult<bool> {
     let EventCharge { paid_by, over } = charge;
-    let mut tasks = txn.open_table(TASKS)?;
-    let Some(mut task) = task_in(&tasks, task_id)? else {
+    let mut tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
+    let Some(mut task) = task_in(&tasks, task_id).context("Failed to read the task")? else {
         return Ok(false);
     };
     push_change_event(&mut task, kind, detail.to_string(), actor, change);
@@ -4987,7 +5334,9 @@ fn txn_label_holders(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LabelHolder
     }
     let mut tasks = Vec::new();
     {
-        let table = txn.open_table(TASKS).context("Failed to open the tasks")?;
+        let table = txn
+            .open_table(TASKS)
+            .context("Failed to open the tasks table")?;
         for task_id in &task_ids {
             tasks.extend(task_in(&table, task_id).context("Failed to read a task")?);
         }
@@ -5003,7 +5352,7 @@ fn txn_label_holders(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LabelHolder
             );
         }
     }
-    let bin = txn_bin_labels(txn, board_id)?;
+    let bin = txn_bin_labels(txn, board_id).context("Failed to read the board's binned labels")?;
     Ok(LabelHolders {
         tasks,
         entries,
@@ -5122,7 +5471,9 @@ fn txn_log_link_on_target(
     verb: &str,
     actor: Actor<'_>,
 ) -> DbResult<()> {
-    let Some(mut target) = task_in(tasks, &link.target_id)? else {
+    let Some(mut target) =
+        task_in(tasks, &link.target_id).context("Failed to read the linked task")?
+    else {
         return Ok(());
     };
     let seen = TaskLink {
@@ -5187,7 +5538,7 @@ fn redacted_history(
     let mut visible = Vec::new();
     let mut left_outside = false;
     for event in history {
-        if !shows(&event)? {
+        if !shows(&event).context("Failed to check whether the event shows")? {
             continue;
         }
         let column = event
@@ -5202,7 +5553,7 @@ fn redacted_history(
             });
             continue;
         };
-        let here = outside(&column)?;
+        let here = outside(&column).context("Failed to check the column's board")?;
         visible.push(if here {
             redact_placed_outside(event)
         } else if left_outside && event.kind == HistoryKind::Moved {
@@ -5266,8 +5617,11 @@ fn mmap_insert(
     key: &str,
     value: &str,
 ) -> DbResult<()> {
-    let mut tbl = txn.open_multimap_table(table)?;
-    tbl.insert(key, value)?;
+    let mut tbl = txn
+        .open_multimap_table(table)
+        .context("Failed to open the index table")?;
+    tbl.insert(key, value)
+        .context("Failed to add the index entry")?;
     Ok(())
 }
 
@@ -5277,8 +5631,11 @@ fn mmap_remove(
     key: &str,
     value: &str,
 ) -> DbResult<()> {
-    let mut tbl = txn.open_multimap_table(table)?;
-    tbl.remove(key, value)?;
+    let mut tbl = txn
+        .open_multimap_table(table)
+        .context("Failed to open the index table")?;
+    tbl.remove(key, value)
+        .context("Failed to remove the index entry")?;
     Ok(())
 }
 
@@ -5287,11 +5644,20 @@ fn mmap_get(
     table: MultimapTableDefinition<'_, &str, &str>,
     key: &str,
 ) -> DbResult<Vec<String>> {
-    let txn = db.begin_read()?;
-    let tbl = txn.open_multimap_table(table)?;
+    let txn = db
+        .begin_read()
+        .context("Failed to begin the read transaction")?;
+    let tbl = txn
+        .open_multimap_table(table)
+        .context("Failed to open the index table")?;
     let mut out = Vec::new();
-    for guard in tbl.get(key)? {
-        out.push(guard?.value().to_owned());
+    for guard in tbl.get(key).context("Failed to read the index entries")? {
+        out.push(
+            guard
+                .context("Failed to read an index entry")?
+                .value()
+                .to_owned(),
+        );
     }
     Ok(out)
 }
@@ -5302,7 +5668,7 @@ fn mmap_get(
 /// Returns whether `owner` has an unarchived board other than `except`, read inside an open write
 /// transaction.
 fn other_active_board_exists(txn: &WriteTxn<'_>, owner: &str, except: &str) -> DbResult<bool> {
-    for board in txn_owner_boards(txn, owner)? {
+    for board in txn_owner_boards(txn, owner).context("Failed to read the owner's boards")? {
         if board.id != except && !board.config_bool("archived") {
             return Ok(true);
         }
@@ -5316,103 +5682,178 @@ fn other_active_board_exists(txn: &WriteTxn<'_>, owner: &str, except: &str) -> D
 /// whose files the caller deletes once the transaction commits.
 fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String>> {
     let id = board.id.as_str();
-    let column_ids = txn_mmap_get(txn, COLUMNS_BY_BOARD, id)?;
-    let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, id)?;
-    let color_ids = txn_mmap_get(txn, COLORS_BY_BOARD, id)?;
-    let field_ids = txn_mmap_get(txn, FIELDS_BY_BOARD, id)?;
-    let webhook_ids = txn_mmap_get(txn, WEBHOOKS_BY_BOARD, id)?;
-    let inbound_ids = txn_mmap_get(txn, INBOUND_BY_BOARD, id)?;
+    let column_ids =
+        txn_mmap_get(txn, COLUMNS_BY_BOARD, id).context("Failed to list the board's columns")?;
+    let swimlane_ids = txn_mmap_get(txn, SWIMLANES_BY_BOARD, id)
+        .context("Failed to list the board's swimlanes")?;
+    let color_ids =
+        txn_mmap_get(txn, COLORS_BY_BOARD, id).context("Failed to list the board's colors")?;
+    let field_ids =
+        txn_mmap_get(txn, FIELDS_BY_BOARD, id).context("Failed to list the board's fields")?;
+    let webhook_ids =
+        txn_mmap_get(txn, WEBHOOKS_BY_BOARD, id).context("Failed to list the board's webhooks")?;
+    let inbound_ids = txn_mmap_get(txn, INBOUND_BY_BOARD, id)
+        .context("Failed to list the board's inbound addresses")?;
     for webhook_id in &webhook_ids {
-        txn_remove_webhook_outbox(txn, webhook_id)?;
+        txn_remove_webhook_outbox(txn, webhook_id)
+            .context("Failed to remove the webhook's outbox")?;
     }
     let mut task_ids: Vec<String> = Vec::new();
     let mut entry_ids: Vec<String> = Vec::new();
     for column_id in &column_ids {
-        for task_id in txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)? {
-            entry_ids.extend(txn_mmap_get(txn, ENTRIES_BY_TASK, &task_id)?);
+        for task_id in txn_mmap_get(txn, TASKS_BY_COLUMN, column_id)
+            .context("Failed to list the column's tasks")?
+        {
+            entry_ids.extend(
+                txn_mmap_get(txn, ENTRIES_BY_TASK, &task_id)
+                    .context("Failed to list the task's entries")?,
+            );
             task_ids.push(task_id);
         }
     }
-    let tasks_freed = txn_task_bytes(txn, &task_ids)?;
-    tasks_freed.release_payers(txn)?;
+    let tasks_freed =
+        txn_task_bytes(txn, &task_ids).context("Failed to measure the board's tasks")?;
+    tasks_freed
+        .release_payers(txn)
+        .context("Failed to release the task payers")?;
     let freed = tasks_freed.owner
-        + txn_rows_bytes(txn, BOARDS, &[id.to_string()])?
-        + txn_rows_bytes(txn, COLUMNS, &column_ids)?
-        + txn_rows_bytes(txn, SWIMLANES, &swimlane_ids)?
-        + txn_rows_bytes(txn, TASK_COLORS, &color_ids)?
-        + txn_rows_bytes(txn, FIELD_DEFS, &field_ids)?
-        + txn_rows_bytes(txn, WEBHOOKS, &webhook_ids)?
-        + txn_rows_bytes(txn, INBOUND_ADDRESSES, &inbound_ids)?;
-    let mut attachment_ids = txn_attachment_ids(txn, &task_ids)?;
-    unlink_deleted_tasks(txn, &task_ids)?;
-    txn_prune_token_sets(txn, &board.owner_id, id)?;
-    let (binned_ids, binned_bytes) = txn_remove_board_bin(txn, id)?;
+        + txn_rows_bytes(txn, BOARDS, &[id.to_string()]).context("Failed to measure the board")?
+        + txn_rows_bytes(txn, COLUMNS, &column_ids).context("Failed to measure the columns")?
+        + txn_rows_bytes(txn, SWIMLANES, &swimlane_ids)
+            .context("Failed to measure the swimlanes")?
+        + txn_rows_bytes(txn, TASK_COLORS, &color_ids).context("Failed to measure the colors")?
+        + txn_rows_bytes(txn, FIELD_DEFS, &field_ids).context("Failed to measure the fields")?
+        + txn_rows_bytes(txn, WEBHOOKS, &webhook_ids).context("Failed to measure the webhooks")?
+        + txn_rows_bytes(txn, INBOUND_ADDRESSES, &inbound_ids)
+            .context("Failed to measure the inbound addresses")?;
+    let mut attachment_ids =
+        txn_attachment_ids(txn, &task_ids).context("Failed to list the attachments")?;
+    unlink_deleted_tasks(txn, &task_ids)
+        .context("Failed to unlink the tasks of the removed board")?;
+    txn_prune_token_sets(txn, &board.owner_id, id).context("Failed to prune the token sets")?;
+    let (binned_ids, binned_bytes) =
+        txn_remove_board_bin(txn, id).context("Failed to remove the board's bin")?;
     attachment_ids.extend(binned_ids);
-    txn_count_usage(txn, &board.owner_id, 0, freed + binned_bytes)?;
+    txn_count_usage(txn, &board.owner_id, 0, freed + binned_bytes)
+        .context("Failed to count the freed usage")?;
     {
-        let mut boards = txn.open_table(BOARDS)?;
-        boards.remove(id)?;
-        mmap_remove(txn, BOARDS_BY_OWNER, &board.owner_id, id)?;
-        txn.open_table(BOARD_ACTIVITY)?.remove(id)?;
-        txn.open_table(BOARD_USAGE)?.remove(id)?;
-        let mut feed_tokens = txn.open_table(FEED_TOKENS)?;
+        let mut boards = txn
+            .open_table(BOARDS)
+            .context("Failed to open the boards table")?;
+        boards.remove(id).context("Failed to remove the board")?;
+        mmap_remove(txn, BOARDS_BY_OWNER, &board.owner_id, id)
+            .context("Failed to unindex the board")?;
+        txn.open_table(BOARD_ACTIVITY)
+            .context("Failed to open the board activity table")?
+            .remove(id)
+            .context("Failed to remove the board activity")?;
+        txn.open_table(BOARD_USAGE)
+            .context("Failed to open the board usage table")?
+            .remove(id)
+            .context("Failed to remove the board usage")?;
+        let mut feed_tokens = txn
+            .open_table(FEED_TOKENS)
+            .context("Failed to open the feed tokens table")?;
         for feed in board.feeds() {
-            feed_tokens.remove(feed_token_key(&feed.token).as_str())?;
+            feed_tokens
+                .remove(feed_token_key(&feed.token).as_str())
+                .context("Failed to remove the feed token")?;
         }
-        let mut columns = txn.open_table(COLUMNS)?;
+        let mut columns = txn
+            .open_table(COLUMNS)
+            .context("Failed to open the columns table")?;
         for column_id in &column_ids {
-            columns.remove(column_id.as_str())?;
-            mmap_remove(txn, COLUMNS_BY_BOARD, id, column_id)?;
+            columns
+                .remove(column_id.as_str())
+                .context("Failed to remove the column")?;
+            mmap_remove(txn, COLUMNS_BY_BOARD, id, column_id)
+                .context("Failed to unindex the column")?;
         }
-        let mut swimlanes = txn.open_table(SWIMLANES)?;
+        let mut swimlanes = txn
+            .open_table(SWIMLANES)
+            .context("Failed to open the swimlanes table")?;
         for swimlane_id in &swimlane_ids {
-            swimlanes.remove(swimlane_id.as_str())?;
-            mmap_remove(txn, SWIMLANES_BY_BOARD, id, swimlane_id)?;
+            swimlanes
+                .remove(swimlane_id.as_str())
+                .context("Failed to remove the swimlane")?;
+            mmap_remove(txn, SWIMLANES_BY_BOARD, id, swimlane_id)
+                .context("Failed to unindex the swimlane")?;
         }
-        let mut colors = txn.open_table(TASK_COLORS)?;
+        let mut colors = txn
+            .open_table(TASK_COLORS)
+            .context("Failed to open the task colors table")?;
         for color_id in &color_ids {
-            colors.remove(color_id.as_str())?;
-            mmap_remove(txn, COLORS_BY_BOARD, id, color_id)?;
+            colors
+                .remove(color_id.as_str())
+                .context("Failed to remove the task color")?;
+            mmap_remove(txn, COLORS_BY_BOARD, id, color_id)
+                .context("Failed to unindex the task color")?;
         }
-        let mut fields = txn.open_table(FIELD_DEFS)?;
+        let mut fields = txn
+            .open_table(FIELD_DEFS)
+            .context("Failed to open the field definitions table")?;
         for field_id in &field_ids {
-            fields.remove(field_id.as_str())?;
-            mmap_remove(txn, FIELDS_BY_BOARD, id, field_id)?;
+            fields
+                .remove(field_id.as_str())
+                .context("Failed to remove the field definition")?;
+            mmap_remove(txn, FIELDS_BY_BOARD, id, field_id)
+                .context("Failed to unindex the field definition")?;
         }
-        let mut webhooks = txn.open_table(WEBHOOKS)?;
+        let mut webhooks = txn
+            .open_table(WEBHOOKS)
+            .context("Failed to open the webhooks table")?;
         for webhook_id in &webhook_ids {
-            webhooks.remove(webhook_id.as_str())?;
-            mmap_remove(txn, WEBHOOKS_BY_BOARD, id, webhook_id)?;
+            webhooks
+                .remove(webhook_id.as_str())
+                .context("Failed to remove the webhook")?;
+            mmap_remove(txn, WEBHOOKS_BY_BOARD, id, webhook_id)
+                .context("Failed to unindex the webhook")?;
         }
         for inbound_id in &inbound_ids {
-            txn_drop_inbound(txn, inbound_id)?;
-            mmap_remove(txn, INBOUND_BY_BOARD, id, inbound_id)?;
+            txn_drop_inbound(txn, inbound_id).context("Failed to drop the inbound address")?;
+            mmap_remove(txn, INBOUND_BY_BOARD, id, inbound_id)
+                .context("Failed to unindex the inbound address")?;
         }
-        let mut tasks = txn.open_table(TASKS)?;
-        let mut entries = txn.open_table(TIME_ENTRIES)?;
+        let mut tasks = txn
+            .open_table(TASKS)
+            .context("Failed to open the tasks table")?;
+        let mut entries = txn
+            .open_table(TIME_ENTRIES)
+            .context("Failed to open the time entries table")?;
         for task_id in &task_ids {
-            tasks.remove(task_id.as_str())?;
+            tasks
+                .remove(task_id.as_str())
+                .context("Failed to remove the task")?;
         }
         for entry_id in &entry_ids {
-            txn_remove_entry(txn, &mut entries, entry_id)?;
+            txn_remove_entry(txn, &mut entries, entry_id)
+                .context("Failed to remove the time entry")?;
         }
 
         // Drop the multimap index entries for tasks/entries
         for column_id in &column_ids {
-            let mut idx = txn.open_multimap_table(TASKS_BY_COLUMN)?;
-            idx.remove_all(column_id.as_str())?;
+            let mut idx = txn
+                .open_multimap_table(TASKS_BY_COLUMN)
+                .context("Failed to open the column tasks index")?;
+            idx.remove_all(column_id.as_str())
+                .context("Failed to clear the column tasks index")?;
         }
         for task_id in &task_ids {
-            let mut idx = txn.open_multimap_table(ENTRIES_BY_TASK)?;
-            idx.remove_all(task_id.as_str())?;
+            let mut idx = txn
+                .open_multimap_table(ENTRIES_BY_TASK)
+                .context("Failed to open the task entries index")?;
+            idx.remove_all(task_id.as_str())
+                .context("Failed to clear the task entries index")?;
         }
     }
-    txn_remove_events(txn, id)?;
-    txn_remove_grants_of_board(txn, id)?;
-    txn_remove_members_of_board(txn, id, &task_ids)?;
+    txn_remove_events(txn, id).context("Failed to remove the board's events")?;
+    txn_remove_grants_of_board(txn, id).context("Failed to remove the board's grants")?;
+    txn_remove_members_of_board(txn, id, &task_ids)
+        .context("Failed to remove the board's members")?;
     txn_clear_timer_if(txn, &board.owner_id, |task_id| {
         task_ids.iter().any(|id| id == task_id)
-    })?;
+    })
+    .context("Failed to clear the owner's timer")?;
     Ok(attachment_ids)
 }
 
@@ -5421,7 +5862,9 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
 fn txn_attachment_ids(txn: &WriteTxn<'_>, task_ids: &[String]) -> DbResult<Vec<String>> {
     let mut attachment_ids = Vec::new();
     for task_id in task_ids {
-        if let Some(task) = txn_read_one::<TaskRow>(txn, TASKS, task_id)? {
+        if let Some(task) =
+            txn_read_one::<TaskRow>(txn, TASKS, task_id).context("Failed to read the task")?
+        {
             attachment_ids.extend(
                 task.attachments
                     .iter()
@@ -5443,11 +5886,13 @@ fn txn_read_one<T: DeserializeOwned>(
     table: TableDefinition<'_, &str, &[u8]>,
     key: &str,
 ) -> DbResult<Option<T>> {
-    let tbl = txn.open_table(table)?;
+    let tbl = txn.open_table(table).context("Failed to open the table")?;
     let row = tbl
-        .get(key)?
+        .get(key)
+        .context("Failed to read the row")?
         .map(|guard| serde_json::from_slice(guard.value()))
-        .transpose()?;
+        .transpose()
+        .context("Failed to parse the row")?;
     Ok(row)
 }
 
@@ -5458,14 +5903,14 @@ fn named_in(
     bin: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> DbResult<HashSet<String>> {
     let mut named = HashSet::new();
-    for task in rows_in::<TaskRow, _>(tasks)? {
+    for task in rows_in::<TaskRow, _>(tasks).context("Failed to read the tasks")? {
         named.extend(
             task.attachments
                 .iter()
                 .flat_map(|attachment| attachment.file_ids().map(str::to_string)),
         );
     }
-    for row in rows_in::<BinRow, _>(bin)? {
+    for row in rows_in::<BinRow, _>(bin).context("Failed to read the binned tasks")? {
         named.extend(
             row.task
                 .attachments
@@ -5483,9 +5928,9 @@ where
     R: ReadableTable<&'static str, &'static [u8]>,
 {
     let mut rows = Vec::new();
-    for item in tbl.iter()? {
-        let (_, guard) = item?;
-        rows.push(serde_json::from_slice(guard.value())?);
+    for item in tbl.iter().context("Failed to iterate the table")? {
+        let (_, guard) = item.context("Failed to read a row")?;
+        rows.push(serde_json::from_slice(guard.value()).context("Failed to parse a row")?);
     }
     Ok(rows)
 }
@@ -5496,7 +5941,7 @@ fn owner_in<R>(tbl: &R) -> DbResult<Option<UserRow>>
 where
     R: ReadableTable<&'static str, &'static [u8]>,
 {
-    let users: Vec<UserRow> = rows_in(tbl)?;
+    let users: Vec<UserRow> = rows_in(tbl).context("Failed to read the users")?;
     Ok(users
         .iter()
         .find(|user| user.role == AccountRole::Admin)
@@ -5507,24 +5952,33 @@ where
 /// Stores a user row and its username index entry. The instance's first user claims every
 /// ownerless row in the same transaction.
 fn txn_insert_user(txn: &WriteTxn<'_>, user: &UserRow) -> DbResult<()> {
-    let first = txn.open_table(USERS)?.is_empty()?;
-    write_one(txn, USERS, &user.id, user)?;
-    txn.open_table(USERNAMES)?
-        .insert(user.username.as_str(), user.id.as_str())?;
+    let first = txn
+        .open_table(USERS)
+        .context("Failed to open the users table")?
+        .is_empty()
+        .context("Failed to check the users table")?;
+    write_one(txn, USERS, &user.id, user).context("Failed to store the user")?;
+    txn.open_table(USERNAMES)
+        .context("Failed to open the usernames table")?
+        .insert(user.username.as_str(), user.id.as_str())
+        .context("Failed to index the username")?;
     if first {
-        claim_ownerless_rows(txn, &user.account_id())?;
+        claim_ownerless_rows(txn, &user.account_id())
+            .context("Failed to claim the ownerless rows")?;
     }
-    txn_seed_standard_roles(txn, &user.id)?;
+    txn_seed_standard_roles(txn, &user.id).context("Failed to seed the standard roles")?;
     Ok(())
 }
 
 /// Returns whether a stored passkey already holds the credential of `passkey`, read inside an
 /// open write transaction.
 fn txn_credential_registered(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<bool> {
-    let key = credential_key(&passkey.passkey()?);
+    let key = credential_key(&passkey.passkey().context("Failed to parse the passkey")?);
     Ok(txn
-        .open_table(PASSKEYS_BY_CREDENTIAL)?
-        .get(key.as_str())?
+        .open_table(PASSKEYS_BY_CREDENTIAL)
+        .context("Failed to open the passkey credentials table")?
+        .get(key.as_str())
+        .context("Failed to read the passkey credential")?
         .is_some())
 }
 
@@ -5537,8 +5991,10 @@ fn credential_key(credential: &Passkey) -> String {
 /// [`QuotaExceeded`], a passkey past [`MAX_PASSKEYS_PER_ACCOUNT`].
 fn txn_store_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> {
     let held = txn
-        .open_multimap_table(PASSKEYS_BY_USER)?
-        .get(passkey.user_id.as_str())?
+        .open_multimap_table(PASSKEYS_BY_USER)
+        .context("Failed to open the user passkeys index")?
+        .get(passkey.user_id.as_str())
+        .context("Failed to read the user's passkeys")?
         .len();
     if held as usize >= MAX_PASSKEYS_PER_ACCOUNT {
         return Err(Box::new(QuotaExceeded {
@@ -5552,11 +6008,14 @@ fn txn_store_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> {
 /// Stores `passkey` and indexes it under its user, inside an open write transaction, past
 /// [`MAX_PASSKEYS_PER_ACCOUNT`], for a recovery that replaces lost passkeys.
 fn txn_insert_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> {
-    write_one(txn, PASSKEYS, &passkey.id, passkey)?;
-    txn.open_table(PASSKEYS_BY_CREDENTIAL)?.insert(
-        credential_key(&passkey.passkey()?).as_str(),
-        passkey.id.as_str(),
-    )?;
+    write_one(txn, PASSKEYS, &passkey.id, passkey).context("Failed to store the passkey")?;
+    txn.open_table(PASSKEYS_BY_CREDENTIAL)
+        .context("Failed to open the passkey credentials table")?
+        .insert(
+            credential_key(&passkey.passkey().context("Failed to parse the passkey")?).as_str(),
+            passkey.id.as_str(),
+        )
+        .context("Failed to index the passkey credential")?;
     mmap_insert(txn, PASSKEYS_BY_USER, &passkey.user_id, &passkey.id)
 }
 
@@ -5564,34 +6023,51 @@ fn txn_insert_passkey(txn: &WriteTxn<'_>, passkey: &PasskeyRow) -> DbResult<()> 
 /// transaction. A row whose credential does not parse has no credential entry to remove.
 fn txn_remove_passkey(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
     let credential = txn
-        .open_table(PASSKEYS)?
-        .remove(id)?
+        .open_table(PASSKEYS)
+        .context("Failed to open the passkeys table")?
+        .remove(id)
+        .context("Failed to remove the passkey")?
         .and_then(|guard| serde_json::from_slice::<PasskeyRow>(guard.value()).ok())
         .and_then(|row| row.passkey().ok());
     if let Some(credential) = credential {
-        txn.open_table(PASSKEYS_BY_CREDENTIAL)?
-            .remove(credential_key(&credential).as_str())?;
+        txn.open_table(PASSKEYS_BY_CREDENTIAL)
+            .context("Failed to open the passkey credentials table")?
+            .remove(credential_key(&credential).as_str())
+            .context("Failed to remove the passkey credential")?;
     }
     Ok(())
 }
 
 /// Removes every passkey of `user`, inside an open write transaction.
 fn txn_remove_passkeys_of(txn: &WriteTxn<'_>, user: &str) -> DbResult<()> {
-    for id in txn_mmap_get(txn, PASSKEYS_BY_USER, user)? {
-        txn_remove_passkey(txn, &id)?;
+    for id in
+        txn_mmap_get(txn, PASSKEYS_BY_USER, user).context("Failed to list the user's passkeys")?
+    {
+        txn_remove_passkey(txn, &id).context("Failed to remove the passkey")?;
     }
-    txn.open_multimap_table(PASSKEYS_BY_USER)?
-        .remove_all(user)?;
+    txn.open_multimap_table(PASSKEYS_BY_USER)
+        .context("Failed to open the user passkeys index")?
+        .remove_all(user)
+        .context("Failed to clear the user passkeys index")?;
     Ok(())
 }
 
 /// Rebuilds [`PASSKEYS_BY_USER`] from the passkey rows, inside an open write transaction.
 fn txn_reindex_passkeys(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(PASSKEYS_BY_USER)?;
-    let rows: Vec<PasskeyRow> = rows_in(&txn.open_table(PASSKEYS)?)?;
-    let mut index = txn.open_multimap_table(PASSKEYS_BY_USER)?;
+    txn.delete_multimap_table(PASSKEYS_BY_USER)
+        .context("Failed to clear the user passkeys index")?;
+    let rows: Vec<PasskeyRow> = rows_in(
+        &txn.open_table(PASSKEYS)
+            .context("Failed to open the passkeys table")?,
+    )
+    .context("Failed to read the passkeys")?;
+    let mut index = txn
+        .open_multimap_table(PASSKEYS_BY_USER)
+        .context("Failed to open the user passkeys index")?;
     for row in &rows {
-        index.insert(row.user_id.as_str(), row.id.as_str())?;
+        index
+            .insert(row.user_id.as_str(), row.id.as_str())
+            .context("Failed to index the passkey")?;
     }
     Ok(())
 }
@@ -5599,12 +6075,22 @@ fn txn_reindex_passkeys(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds [`PASSKEYS_BY_CREDENTIAL`] from the passkey rows, inside an open write transaction. A
 /// row whose credential does not parse gets no entry.
 fn txn_reindex_credentials(txn: &WriteTxn<'_>) -> DbResult<()> {
-    let rows: Vec<PasskeyRow> = rows_in(&txn.open_table(PASSKEYS)?)?;
-    let mut index = txn.open_table(PASSKEYS_BY_CREDENTIAL)?;
-    index.retain(|_, _| false)?;
+    let rows: Vec<PasskeyRow> = rows_in(
+        &txn.open_table(PASSKEYS)
+            .context("Failed to open the passkeys table")?,
+    )
+    .context("Failed to read the passkeys")?;
+    let mut index = txn
+        .open_table(PASSKEYS_BY_CREDENTIAL)
+        .context("Failed to open the passkey credentials table")?;
+    index
+        .retain(|_, _| false)
+        .context("Failed to clear the passkey credentials")?;
     for row in &rows {
         if let Ok(credential) = row.passkey() {
-            index.insert(credential_key(&credential).as_str(), row.id.as_str())?;
+            index
+                .insert(credential_key(&credential).as_str(), row.id.as_str())
+                .context("Failed to index the passkey credential")?;
         }
     }
     Ok(())
@@ -5613,11 +6099,21 @@ fn txn_reindex_credentials(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds [`TOKENS_BY_ACCOUNT`] from the live and suspended tokens, inside an open write
 /// transaction.
 fn txn_reindex_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(TOKENS_BY_ACCOUNT)?;
-    let mut index = txn.open_multimap_table(TOKENS_BY_ACCOUNT)?;
+    txn.delete_multimap_table(TOKENS_BY_ACCOUNT)
+        .context("Failed to clear the account tokens index")?;
+    let mut index = txn
+        .open_multimap_table(TOKENS_BY_ACCOUNT)
+        .context("Failed to open the account tokens index")?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
-        for token in rows_in::<ApiTokenRecord, _>(&txn.open_table(table)?)? {
-            index.insert(token.account_id.as_str(), token.id.as_str())?;
+        for token in rows_in::<ApiTokenRecord, _>(
+            &txn.open_table(table)
+                .context("Failed to open a token table")?,
+        )
+        .context("Failed to read the tokens")?
+        {
+            index
+                .insert(token.account_id.as_str(), token.id.as_str())
+                .context("Failed to index the token")?;
         }
     }
     Ok(())
@@ -5626,11 +6122,20 @@ fn txn_reindex_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds [`TOKEN_IDS_BY_HASH`] and [`SALTED_TOKENS_BY_LAST4`] from the live and suspended
 /// tokens, inside an open write transaction.
 fn txn_reindex_token_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.open_table(TOKEN_IDS_BY_HASH)?.retain(|_, _| false)?;
-    txn.delete_multimap_table(SALTED_TOKENS_BY_LAST4)?;
+    txn.open_table(TOKEN_IDS_BY_HASH)
+        .context("Failed to open the token hash index")?
+        .retain(|_, _| false)
+        .context("Failed to clear the token hash index")?;
+    txn.delete_multimap_table(SALTED_TOKENS_BY_LAST4)
+        .context("Failed to clear the salted tokens index")?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
-        for token in rows_in::<ApiTokenRecord, _>(&txn.open_table(table)?)? {
-            txn_index_token_key(txn, &token)?;
+        for token in rows_in::<ApiTokenRecord, _>(
+            &txn.open_table(table)
+                .context("Failed to open a token table")?,
+        )
+        .context("Failed to read the tokens")?
+        {
+            txn_index_token_key(txn, &token).context("Failed to index the token key")?;
         }
     }
     Ok(())
@@ -5656,26 +6161,48 @@ fn txn_reindex_token_names(txn: &WriteTxn<'_>) -> DbResult<()> {
 
 /// Rebuilds [`DEVICES_BY_USER_CODE`] from the device requests, inside an open write transaction.
 fn txn_reindex_device_codes(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(DEVICES_BY_USER_CODE)?;
-    let mut index = txn.open_multimap_table(DEVICES_BY_USER_CODE)?;
-    let tbl = txn.open_table(DEVICE_AUTHS)?;
-    for item in tbl.iter()? {
-        let (key, raw) = item?;
-        let request: DeviceAuthRow = serde_json::from_slice(raw.value())?;
-        index.insert(request.user_code.as_str(), key.value())?;
+    txn.delete_multimap_table(DEVICES_BY_USER_CODE)
+        .context("Failed to clear the device codes index")?;
+    let mut index = txn
+        .open_multimap_table(DEVICES_BY_USER_CODE)
+        .context("Failed to open the device codes index")?;
+    let tbl = txn
+        .open_table(DEVICE_AUTHS)
+        .context("Failed to open the device requests table")?;
+    for item in tbl
+        .iter()
+        .context("Failed to iterate the device requests")?
+    {
+        let (key, raw) = item.context("Failed to read a device request")?;
+        let request: DeviceAuthRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse a device request")?;
+        index
+            .insert(request.user_code.as_str(), key.value())
+            .context("Failed to index the device code")?;
     }
     Ok(())
 }
 
 /// Rebuilds [`DEVICES_BY_EXPIRY`] from the device requests, inside an open write transaction.
 fn txn_reindex_device_expiry(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(DEVICES_BY_EXPIRY)?;
-    let mut index = txn.open_multimap_table(DEVICES_BY_EXPIRY)?;
-    let tbl = txn.open_table(DEVICE_AUTHS)?;
-    for item in tbl.iter()? {
-        let (key, raw) = item?;
-        let request: DeviceAuthRow = serde_json::from_slice(raw.value())?;
-        index.insert(request.expires_at, key.value())?;
+    txn.delete_multimap_table(DEVICES_BY_EXPIRY)
+        .context("Failed to clear the device expiry index")?;
+    let mut index = txn
+        .open_multimap_table(DEVICES_BY_EXPIRY)
+        .context("Failed to open the device expiry index")?;
+    let tbl = txn
+        .open_table(DEVICE_AUTHS)
+        .context("Failed to open the device requests table")?;
+    for item in tbl
+        .iter()
+        .context("Failed to iterate the device requests")?
+    {
+        let (key, raw) = item.context("Failed to read a device request")?;
+        let request: DeviceAuthRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse a device request")?;
+        index
+            .insert(request.expires_at, key.value())
+            .context("Failed to index the device expiry")?;
     }
     Ok(())
 }
@@ -5683,28 +6210,45 @@ fn txn_reindex_device_expiry(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds [`SESSIONS_BY_USER`] from the sessions, inside an open write transaction. A session
 /// that does not parse is deleted.
 fn txn_reindex_sessions(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(SESSIONS_BY_USER)?;
-    let mut index = txn.open_multimap_table(SESSIONS_BY_USER)?;
-    txn.open_table(SESSIONS)?.retain(|key, raw| {
-        let Ok(session) = serde_json::from_slice::<SessionRow>(raw) else {
-            return false;
-        };
-        index.insert(session.user_id.as_str(), key).is_ok()
-    })?;
+    txn.delete_multimap_table(SESSIONS_BY_USER)
+        .context("Failed to clear the user sessions index")?;
+    let mut index = txn
+        .open_multimap_table(SESSIONS_BY_USER)
+        .context("Failed to open the user sessions index")?;
+    txn.open_table(SESSIONS)
+        .context("Failed to open the sessions table")?
+        .retain(|key, raw| {
+            let Ok(session) = serde_json::from_slice::<SessionRow>(raw) else {
+                return false;
+            };
+            index.insert(session.user_id.as_str(), key).is_ok()
+        })
+        .context("Failed to prune the sessions")?;
     Ok(())
 }
 
 /// Rebuilds [`DEVICES_BY_ACCOUNT`] from the device requests that name an account, inside an open
 /// write transaction.
 fn txn_reindex_devices(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(DEVICES_BY_ACCOUNT)?;
-    let mut index = txn.open_multimap_table(DEVICES_BY_ACCOUNT)?;
-    let tbl = txn.open_table(DEVICE_AUTHS)?;
-    for item in tbl.iter()? {
-        let (key, raw) = item?;
-        let request: DeviceAuthRow = serde_json::from_slice(raw.value())?;
+    txn.delete_multimap_table(DEVICES_BY_ACCOUNT)
+        .context("Failed to clear the account devices index")?;
+    let mut index = txn
+        .open_multimap_table(DEVICES_BY_ACCOUNT)
+        .context("Failed to open the account devices index")?;
+    let tbl = txn
+        .open_table(DEVICE_AUTHS)
+        .context("Failed to open the device requests table")?;
+    for item in tbl
+        .iter()
+        .context("Failed to iterate the device requests")?
+    {
+        let (key, raw) = item.context("Failed to read a device request")?;
+        let request: DeviceAuthRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse a device request")?;
         if let Some(account) = request.account_id {
-            index.insert(account.as_str(), key.value())?;
+            index
+                .insert(account.as_str(), key.value())
+                .context("Failed to index the device")?;
         }
     }
     Ok(())
@@ -5713,10 +6257,16 @@ fn txn_reindex_devices(txn: &WriteTxn<'_>) -> DbResult<()> {
 /// Rebuilds [`TOKENS_BY_ROLE_BOARD`] from the live and suspended tokens that name a role, inside an
 /// open write transaction.
 fn txn_reindex_role_tokens(txn: &WriteTxn<'_>) -> DbResult<()> {
-    txn.delete_multimap_table(TOKENS_BY_ROLE_BOARD)?;
+    txn.delete_multimap_table(TOKENS_BY_ROLE_BOARD)
+        .context("Failed to clear the role tokens index")?;
     for table in [API_TOKENS, SUSPENDED_TOKENS] {
-        for token in rows_in::<ApiTokenRecord, _>(&txn.open_table(table)?)? {
-            txn_index_role_token(txn, &token)?;
+        for token in rows_in::<ApiTokenRecord, _>(
+            &txn.open_table(table)
+                .context("Failed to open a token table")?,
+        )
+        .context("Failed to read the tokens")?
+        {
+            txn_index_role_token(txn, &token).context("Failed to index the role token")?;
         }
     }
     Ok(())
@@ -5742,7 +6292,8 @@ fn role_board_keys(token: &ApiTokenRecord) -> Vec<String> {
 /// Adds `token` under every key [`role_board_keys`] lists, inside an open write transaction.
 fn txn_index_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     for key in role_board_keys(token) {
-        mmap_insert(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)?;
+        mmap_insert(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)
+            .context("Failed to index the role token")?;
     }
     Ok(())
 }
@@ -5750,7 +6301,8 @@ fn txn_index_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<
 /// Removes `token` from every key [`role_board_keys`] lists, inside an open write transaction.
 fn txn_unindex_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     for key in role_board_keys(token) {
-        mmap_remove(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)?;
+        mmap_remove(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)
+            .context("Failed to unindex the role token")?;
     }
     Ok(())
 }
@@ -5762,7 +6314,9 @@ fn txn_role_token_ids(
     role_id: &str,
     board_id: Option<&str>,
 ) -> DbResult<BTreeSet<String>> {
-    let tbl = txn.open_multimap_table(TOKENS_BY_ROLE_BOARD)?;
+    let tbl = txn
+        .open_multimap_table(TOKENS_BY_ROLE_BOARD)
+        .context("Failed to open the role tokens index")?;
     let every = format!("{role_id}/");
     let mut keys = Vec::new();
     let mut ids = BTreeSet::new();
@@ -5770,16 +6324,32 @@ fn txn_role_token_ids(
         Some(board_id) => keys.extend([every.clone(), role_board_key(role_id, board_id)]),
         None => {
             let end = format!("{role_id}0");
-            for entry in tbl.range(every.as_str()..end.as_str())? {
-                for guard in entry?.1 {
-                    ids.insert(guard?.value().to_owned());
+            for entry in tbl
+                .range(every.as_str()..end.as_str())
+                .context("Failed to scan the role tokens index")?
+            {
+                for guard in entry.context("Failed to read a role tokens entry")?.1 {
+                    ids.insert(
+                        guard
+                            .context("Failed to read a role token")?
+                            .value()
+                            .to_owned(),
+                    );
                 }
             }
         }
     }
     for key in keys {
-        for guard in tbl.get(key.as_str())? {
-            ids.insert(guard?.value().to_owned());
+        for guard in tbl
+            .get(key.as_str())
+            .context("Failed to read the role tokens")?
+        {
+            ids.insert(
+                guard
+                    .context("Failed to read a role token")?
+                    .value()
+                    .to_owned(),
+            );
         }
     }
     Ok(ids)
@@ -5854,11 +6424,12 @@ fn txn_issue_device_tokens(
 fn txn_create_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     let account = AccountId::new(token.account_id.as_str());
     txn_refuse_stranded(txn, &account)?;
-    if !txn_account_active(txn, &account)? {
+    if !txn_account_active(txn, &account).context("Failed to check the account is active")? {
         return Err(ACCOUNT_NOT_ACTIVE.into());
     }
     if token.parent_id.is_none()
-        && let Some(refusal) = txn_token_cap_reached(txn, &token.account_id, 1)?
+        && let Some(refusal) = txn_token_cap_reached(txn, &token.account_id, 1)
+            .context("Failed to check the token cap")?
     {
         return Err(Box::new(refusal));
     }
@@ -5884,7 +6455,8 @@ fn txn_check_child_token(
     let Some(parent_id) = record.parent_id.as_deref() else {
         return Err("a child token must name its parent".into());
     };
-    let parent = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, parent_id)?;
+    let parent = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, parent_id)
+        .context("Failed to read the parent token")?;
     let Some(parent) = parent.filter(|parent| parent.account_id == record.account_id) else {
         return Ok(Err(ChildTokenRefusal::ParentGone));
     };
@@ -5953,9 +6525,14 @@ fn txn_unindex_token_name(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResul
 /// Returns the tokens of `account`, live and suspended, inside an open write transaction.
 fn txn_account_tokens(txn: &WriteTxn<'_>, account: &str) -> DbResult<Vec<ApiTokenRecord>> {
     let mut tokens = Vec::new();
-    for id in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)? {
+    for id in txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)
+        .context("Failed to list the account's tokens")?
+    {
         for table in [API_TOKENS, SUSPENDED_TOKENS] {
-            tokens.extend(txn_read_one::<ApiTokenRecord>(txn, table, &id)?);
+            tokens.extend(
+                txn_read_one::<ApiTokenRecord>(txn, table, &id)
+                    .context("Failed to read the token")?,
+            );
         }
     }
     Ok(tokens)
@@ -5977,7 +6554,8 @@ fn txn_remove_expired_issued_tokens(
         .collect();
     let mut removed = 0;
     for id in expired {
-        removed += txn_remove_token_from(txn, account, tokens, &id)?;
+        removed += txn_remove_token_from(txn, account, tokens, &id)
+            .context("Failed to remove the expired token")?;
         let gone = token_subtree_ids(tokens, &id);
         tokens.retain(|token| !gone.contains(&token.id));
     }
@@ -5987,9 +6565,10 @@ fn txn_remove_expired_issued_tokens(
 /// Stores `token` and indexes it under its account and its key, inside an open write
 /// transaction.
 fn txn_store_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
-    write_one(txn, API_TOKENS, &token.id, token)?;
-    mmap_insert(txn, TOKENS_BY_ACCOUNT, &token.account_id, &token.id)?;
-    txn_index_role_token(txn, token)?;
+    write_one(txn, API_TOKENS, &token.id, token).context("Failed to store the token")?;
+    mmap_insert(txn, TOKENS_BY_ACCOUNT, &token.account_id, &token.id)
+        .context("Failed to index the token by account")?;
+    txn_index_role_token(txn, token).context("Failed to index the token by role")?;
     txn_index_token_name(txn, token).context("Failed to index the token name")?;
     txn_index_token_key(txn, token)
 }
@@ -5998,8 +6577,10 @@ fn txn_store_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
 /// hash, inside an open write transaction.
 fn txn_index_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     if token.salt.is_empty() {
-        txn.open_table(TOKEN_IDS_BY_HASH)?
-            .insert(token.token_hash.as_str(), token.id.as_str())?;
+        txn.open_table(TOKEN_IDS_BY_HASH)
+            .context("Failed to open the token hash index")?
+            .insert(token.token_hash.as_str(), token.id.as_str())
+            .context("Failed to index the token hash")?;
         Ok(())
     } else {
         mmap_insert(txn, SALTED_TOKENS_BY_LAST4, &token.last4, &token.id)
@@ -6010,8 +6591,10 @@ fn txn_index_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<(
 /// transaction.
 fn txn_unindex_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     if token.salt.is_empty() {
-        txn.open_table(TOKEN_IDS_BY_HASH)?
-            .remove(token.token_hash.as_str())?;
+        txn.open_table(TOKEN_IDS_BY_HASH)
+            .context("Failed to open the token hash index")?
+            .remove(token.token_hash.as_str())
+            .context("Failed to remove the token hash")?;
         Ok(())
     } else {
         mmap_remove(txn, SALTED_TOKENS_BY_LAST4, &token.last4, &token.id)
@@ -6021,7 +6604,7 @@ fn txn_unindex_token_key(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult
 /// Deletes the token `id` of `account` and the children it issued, reading the account's tokens
 /// once, inside an open write transaction, and returns how many live tokens it deleted.
 fn txn_remove_token(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<u64> {
-    let tokens = txn_account_tokens(txn, account)?;
+    let tokens = txn_account_tokens(txn, account).context("Failed to read the account's tokens")?;
     txn_remove_token_from(txn, account, &tokens, id)
 }
 
@@ -6035,7 +6618,8 @@ fn txn_remove_token_from(
 ) -> DbResult<u64> {
     let mut removed = 0;
     for gone in token_subtree_ids(tokens, id) {
-        removed += txn_delete_token_rows(txn, account, &gone)?;
+        removed += txn_delete_token_rows(txn, account, &gone)
+            .context("Failed to delete the token rows")?;
     }
     Ok(removed)
 }
@@ -6062,21 +6646,28 @@ fn token_subtree_ids(tokens: &[ApiTokenRecord], id: &str) -> Vec<String> {
 /// entries, inside an open write transaction, and returns 1 when it deleted a live token, else 0.
 fn txn_delete_token_rows(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResult<u64> {
     let live = txn
-        .open_table(API_TOKENS)?
-        .remove(id)?
+        .open_table(API_TOKENS)
+        .context("Failed to open the tokens table")?
+        .remove(id)
+        .context("Failed to remove the token")?
         .map(|guard| serde_json::from_slice::<ApiTokenRecord>(guard.value()))
-        .transpose()?;
+        .transpose()
+        .context("Failed to parse the token")?;
     let suspended = txn
-        .open_table(SUSPENDED_TOKENS)?
-        .remove(id)?
+        .open_table(SUSPENDED_TOKENS)
+        .context("Failed to open the suspended tokens table")?
+        .remove(id)
+        .context("Failed to remove the suspended token")?
         .map(|guard| serde_json::from_slice::<ApiTokenRecord>(guard.value()))
-        .transpose()?;
+        .transpose()
+        .context("Failed to parse the suspended token")?;
     if let Some(token) = live.as_ref().or(suspended.as_ref()) {
-        txn_unindex_token_key(txn, token)?;
-        txn_unindex_role_token(txn, token)?;
+        txn_unindex_token_key(txn, token).context("Failed to unindex the token key")?;
+        txn_unindex_role_token(txn, token).context("Failed to unindex the role token")?;
         txn_unindex_token_name(txn, token).context("Failed to drop the token name")?;
     }
-    mmap_remove(txn, TOKENS_BY_ACCOUNT, account, id)?;
+    mmap_remove(txn, TOKENS_BY_ACCOUNT, account, id)
+        .context("Failed to unindex the token by account")?;
     Ok(u64::from(live.is_some()))
 }
 
@@ -6095,7 +6686,8 @@ fn txn_remove_subtrees(
         if gone.contains(id) {
             continue;
         }
-        removed += txn_remove_token_from(txn, account, tokens, id)?;
+        removed += txn_remove_token_from(txn, account, tokens, id)
+            .context("Failed to remove the token")?;
         gone.extend(token_subtree_ids(tokens, id));
     }
     Ok(removed)
@@ -6104,8 +6696,9 @@ fn txn_remove_subtrees(
 /// Deletes every token of `account`, live or suspended, from [`API_TOKENS`], [`SUSPENDED_TOKENS`]
 /// and the index, inside an open write transaction, and returns how many live ones it deleted.
 fn txn_remove_tokens_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<u64> {
-    let tokens = txn_account_tokens(txn, account)?;
-    let ids = txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)?;
+    let tokens = txn_account_tokens(txn, account).context("Failed to read the account's tokens")?;
+    let ids = txn_mmap_get(txn, TOKENS_BY_ACCOUNT, account)
+        .context("Failed to list the account's tokens")?;
     txn_remove_subtrees(txn, account, &tokens, &ids)
 }
 
@@ -6113,12 +6706,17 @@ fn txn_remove_tokens_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<u64> {
 /// transaction, and returns how many it ended.
 fn txn_end_sessions_of(txn: &WriteTxn<'_>, user: &str, keep: Option<&str>) -> DbResult<u64> {
     let mut ended = 0;
-    for key in txn_mmap_get(txn, SESSIONS_BY_USER, user)? {
+    for key in
+        txn_mmap_get(txn, SESSIONS_BY_USER, user).context("Failed to list the user's sessions")?
+    {
         if Some(key.as_str()) == keep {
             continue;
         }
-        txn.open_table(SESSIONS)?.remove(key.as_str())?;
-        mmap_remove(txn, SESSIONS_BY_USER, user, &key)?;
+        txn.open_table(SESSIONS)
+            .context("Failed to open the sessions table")?
+            .remove(key.as_str())
+            .context("Failed to remove the session")?;
+        mmap_remove(txn, SESSIONS_BY_USER, user, &key).context("Failed to unindex the session")?;
         ended += 1;
     }
     Ok(ended)
@@ -6127,8 +6725,10 @@ fn txn_end_sessions_of(txn: &WriteTxn<'_>, user: &str, keep: Option<&str>) -> Db
 /// Returns `user`'s passkeys, oldest first, read inside an open transaction.
 fn passkeys_of_in(txn: &impl Reads, user: &str) -> DbResult<Vec<PasskeyRow>> {
     let mut rows = Vec::new();
-    for id in index_in(txn, PASSKEYS_BY_USER, user)? {
-        rows.extend(read_in::<PasskeyRow>(txn, PASSKEYS, &id)?);
+    for id in index_in(txn, PASSKEYS_BY_USER, user).context("Failed to list the user's passkeys")? {
+        rows.extend(
+            read_in::<PasskeyRow>(txn, PASSKEYS, &id).context("Failed to read the passkey")?,
+        );
     }
     rows.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
     Ok(rows)
