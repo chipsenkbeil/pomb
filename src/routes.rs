@@ -14200,7 +14200,7 @@ fn write_fence_header(headers: &HeaderMap) -> Result<Option<u64>, AppError> {
 }
 
 fn stale_fence() -> AppError {
-    AppError::conflict("stale claim fence").with_code(ErrorCode::StaleFence)
+    AppError::conflict("stale owner fence").with_code(ErrorCode::StaleFence)
 }
 
 /// Longest lease a grab or renew may ask for, in seconds.

@@ -124,7 +124,7 @@ catalog! {
     TasksEdit, "tasks.edit", "tasks", Work, "Update a task, tick the boxes in its description, close and reopen an epic, bulk update and restore tasks.";
     TasksMove, "tasks.move", "tasks", Work, "Move a task to another column or position.";
     TasksEditLocked, "tasks.edit_locked", "tasks", Grant, "Move, edit and add a decision note to a task that carries a locking label, which no preset holds. Without it a token still sizes such a task, reorders it within its column and comments on it.";
-    TasksClaim, "tasks.claim", "tasks", Work, "Claim a task, renew or release the claim, and watch the task.";
+    TasksClaim, "tasks.claim", "tasks", Work, "Take the owner lease on a task, renew or release it, and watch the task.";
     TasksBin, "tasks.bin", "tasks", Lead, "Move a task to the recycle bin.";
     TasksDelete, "tasks.delete", "tasks", Admin, "Delete a task from the recycle bin for good.";
     BinEmpty, "bin.empty", "bin", Grant, "Empty a board's recycle bin, which deletes every task in it for good and frees the space they use, and which no preset holds.";
@@ -281,7 +281,7 @@ pub const STANDARD_ROLES: &[StandardRole] = &[
     StandardRole {
         key: StandardKey::Implementer,
         name: "implementer",
-        description: "Claims and moves cards, logs time",
+        description: "Takes or releases the owner lease, moves cards, logs time",
         extra: &[
             Permission::TasksClaim,
             Permission::TasksMove,
@@ -292,7 +292,7 @@ pub const STANDARD_ROLES: &[StandardRole] = &[
     StandardRole {
         key: StandardKey::Reviewer,
         name: "reviewer",
-        description: "Claims and moves cards",
+        description: "Takes or releases the owner lease, moves cards",
         extra: &[
             Permission::TasksClaim,
             Permission::TasksMove,
@@ -313,7 +313,7 @@ pub const STANDARD_ROLES: &[StandardRole] = &[
     StandardRole {
         key: StandardKey::Release,
         name: "release",
-        description: "Claims and moves cards",
+        description: "Takes or releases the owner lease, moves cards",
         extra: &[Permission::TasksClaim, Permission::TasksMove],
     },
     StandardRole {

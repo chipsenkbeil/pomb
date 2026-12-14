@@ -1813,7 +1813,7 @@ async fn if_owner_fence_should_guard_move_update_and_comment() {
         let (status, text) = fenced(method, path.clone(), body.clone(), Some("2")).await;
         assert_eq!(
             (status, text.as_str()),
-            (StatusCode::CONFLICT, "stale claim fence"),
+            (StatusCode::CONFLICT, "stale owner fence"),
             "{path}"
         );
         let (status, _) = fenced(method, path.clone(), body.clone(), Some("1")).await;
@@ -14878,7 +14878,7 @@ async fn kind_epic_should_follow_the_owner_fence() {
     let body = json!({"kind": "epic"});
     let (status, text) = fenced_request(&fx, "PATCH", &uri, body.clone(), Some("99")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("stale claim fence"), "{text}");
+    assert!(text.contains("stale owner fence"), "{text}");
     assert_eq!(stored(&fx, &id)["kind"], "task");
 
     let (status, text) = fenced_request(&fx, "PATCH", &uri, body, Some(fence)).await;

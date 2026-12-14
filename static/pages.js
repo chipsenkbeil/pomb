@@ -601,7 +601,7 @@
       templates: 'Save and delete board templates.',
       labels: 'Highlight, color and add labels.',
       epics: 'Close, reopen or turn an epic back into a task.',
-      tasks: 'Create, edit, move, claim, bin and delete tasks.',
+      tasks: 'Create, edit, move, take or release the owner lease, bin and delete tasks.',
       subtasks: 'A card\'s outcomes.',
       outcomes: 'Edit the outcomes of a column that locks them.',
       links: 'Create and delete task links.',
