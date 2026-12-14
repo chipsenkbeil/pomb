@@ -1526,6 +1526,20 @@ fn refuse_newer(path: &str, found: Option<u64>, repaired: bool) -> DbResult<()> 
     }
 }
 
+/// Prefixes `err` with the database path, leaving a [`SchemaTooNew`] as it is since it names the
+/// path already.
+fn name_database(path: &str, err: Box<dyn Error>) -> Box<dyn Error> {
+    if err.is::<SchemaTooNew>() {
+        return err;
+    }
+    let chain: &(dyn Error + 'static) = &*err;
+    let detail = std::iter::successors(Some(chain), |&link| link.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    format!("database {path}: {detail}").into()
+}
+
 /// Refuses a cleanly closed newer file without opening it writable, so the
 /// refusal leaves it byte-identical. Returns true when the file needs
 /// redb's crash repair, which only a writable open performs.
@@ -3016,27 +3030,59 @@ fn has_legacy_attachment_table(mut tables: impl Iterator<Item = UntypedTableHand
     tables.any(|table| table.name() == LEGACY_ATTACHMENT_DATA.name())
 }
 
+/// What [`ensure_schema_version`] did to a file.
+#[derive(Debug, PartialEq, Eq)]
+enum SchemaChange {
+    /// The stamp already matched this binary.
+    Current,
+    /// The file was at this older version and now is at [`SCHEMA_VERSION`].
+    Upgraded(u64),
+    /// The file had no stamp and now has one.
+    Stamped,
+}
+
+impl SchemaChange {
+    /// Returns the start-up log line for a change to the file at `path`.
+    fn log_line(&self, path: &str) -> String {
+        match self {
+            Self::Current => format!("pomb: database {path} is at schema version {SCHEMA_VERSION}"),
+            Self::Upgraded(old) => format!(
+                "pomb: upgraded database {path} from schema version {old} to {SCHEMA_VERSION}"
+            ),
+            Self::Stamped => {
+                format!("pomb: stamped database {path} with schema version {SCHEMA_VERSION}")
+            }
+        }
+    }
+
+    /// Returns the `pomb upgrade-check` line for the file at `path`.
+    fn check_line(&self, path: &str) -> String {
+        match self {
+            Self::Current => format!("pomb: {path} is at schema version {SCHEMA_VERSION}"),
+            Self::Upgraded(old) => {
+                format!("pomb: {path} upgrades from schema version {old} to {SCHEMA_VERSION}")
+            }
+            Self::Stamped => {
+                format!("pomb: {path} upgrades from schema version none to {SCHEMA_VERSION}")
+            }
+        }
+    }
+}
+
 /// Refuses a newer file before any write transaction, stamps an older or
 /// unstamped one, and leaves an equal one untouched.
-fn ensure_schema_version(db: &Store, path: &str, repaired: bool) -> DbResult<()> {
+fn ensure_schema_version(db: &Store, path: &str, repaired: bool) -> DbResult<SchemaChange> {
     let found = read_stamp(&db.begin_read()?)?;
     refuse_newer(path, found, repaired)?;
     if found == Some(SCHEMA_VERSION) {
-        println!("pomb: database {path} is at schema version {SCHEMA_VERSION}");
-        return Ok(());
+        return Ok(SchemaChange::Current);
     }
     let txn = db.begin_write()?;
     upgrade_schema(&txn, found)?;
     txn.open_table(META)?
         .insert(SCHEMA_VERSION_KEY, SCHEMA_VERSION)?;
     txn.commit()?;
-    match found {
-        Some(old) => {
-            println!("pomb: upgraded database {path} from schema version {old} to {SCHEMA_VERSION}")
-        }
-        None => println!("pomb: stamped database {path} with schema version {SCHEMA_VERSION}"),
-    }
-    Ok(())
+    Ok(found.map_or(SchemaChange::Stamped, SchemaChange::Upgraded))
 }
 
 /// device-code hash -> [`DeviceAuthRow`].
@@ -7618,18 +7664,48 @@ impl Db {
     /// binary. The owner is NOT created here: the /setup page
     /// handles first-run account creation.
     pub fn connect(path: &str) -> DbResult<Self> {
-        Self::open(path).map_err(|err| {
-            if err.is::<SchemaTooNew>() {
-                err
-            } else {
-                let chain: &(dyn Error + 'static) = &*err;
-                let detail = std::iter::successors(Some(chain), |&link| link.source())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(": ");
-                format!("database {path}: {detail}").into()
+        Self::open(path).map_err(|err| name_database(path, err))
+    }
+
+    /// Opens the existing database file at `path` writable as a start does, so redb repairs a file
+    /// that was not closed cleanly, runs the schema upgrade on it and closes it, and returns the
+    /// line `pomb upgrade-check` prints. It is for a scratch copy and changes the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaTooNew`] for a file from a newer binary, which stays byte-identical when it
+    /// was closed cleanly, and an error naming `path` for a missing file, a file that a running
+    /// pomb holds open, or one that cannot be repaired or upgraded.
+    pub fn upgrade_check(path: &str) -> DbResult<String> {
+        let checked = || -> DbResult<SchemaChange> {
+            if !Path::new(path).is_file() {
+                return Err("does not exist".into());
             }
-        })
+            let (store, repaired) = Self::open_store(path)?;
+            ensure_schema_version(&store, path, repaired)
+        };
+        checked()
+            .map(|change| change.check_line(path))
+            .map_err(|err| name_database(path, err))
+    }
+
+    /// Opens the file at `path`, creating it when missing, and tells whether redb repaired it.
+    fn open_store(path: &str) -> DbResult<(Store, bool)> {
+        let repaired = preflight_schema_version(path)?;
+        match Database::builder()
+            .set_cache_size(Self::CACHE_BYTES)
+            .create(path)
+        {
+            Ok(db) => Ok((Store::new(db), repaired)),
+            Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
+                Err("is held open by a running pomb".into())
+            }
+            Err(err) if repaired => Err(format!(
+                "was not closed cleanly and needs redb's crash repair, which failed: {err}"
+            )
+            .into()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     fn open(path: &str) -> DbResult<Self> {
@@ -7640,24 +7716,14 @@ impl Db {
             std::fs::create_dir_all(parent).context("Failed to create the database directory")?;
         }
 
-        let repaired = preflight_schema_version(path)?;
-        let mut db = match Database::builder()
-            .set_cache_size(Self::CACHE_BYTES)
-            .create(path)
-        {
-            Ok(db) => Store::new(db),
-            Err(err) if repaired => {
-                return Err(format!(
-                    "was not closed cleanly and needs redb's crash repair, which failed: {err}"
-                )
-                .into());
-            }
-            Err(err) => return Err(err.into()),
-        };
+        let (mut db, repaired) = Self::open_store(path)?;
         if repaired {
             println!("pomb: Database {path} was not closed cleanly. Redb repaired it.");
         }
-        ensure_schema_version(&db, path, repaired)?;
+        println!(
+            "{}",
+            ensure_schema_version(&db, path, repaired)?.log_line(path)
+        );
         let txn = db.begin_write()?;
         {
             txn.open_table(USERS)?;
@@ -20105,6 +20171,117 @@ mod schema_version_tests {
             file_hash(&control),
             "equal stamp must not be rewritten"
         );
+    }
+
+    #[test]
+    fn upgrade_check_should_repair_and_upgrade_an_unclean_older_copy() {
+        // Leave a copy that redb must repair and that carries an older stamp
+        let (dir, path) = temp_path();
+        drop(Db::connect(&path).expect("connect"));
+        let killed = dir.path().join("killed.redb");
+        let killed = killed.to_str().expect("utf8 path").to_string();
+        crash_left_copy(&path, &killed, 8);
+
+        // Run the check on the copy
+        let line = Db::upgrade_check(&killed).expect("upgrade check");
+
+        // The line names both versions and the copy holds the new stamp
+        assert_eq!(
+            line,
+            format!("pomb: {killed} upgrades from schema version 8 to {SCHEMA_VERSION}")
+        );
+        assert_eq!(stamp_of(&killed), Some(SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn upgrade_check_should_report_a_current_file_as_current() {
+        // Close a file at the current version
+        let (_dir, path) = temp_path();
+        drop(Db::connect(&path).expect("connect"));
+
+        // Run the check on it
+        let line = Db::upgrade_check(&path).expect("upgrade check");
+
+        // The line says nothing changed
+        assert_eq!(
+            line,
+            format!("pomb: {path} is at schema version {SCHEMA_VERSION}")
+        );
+    }
+
+    #[test]
+    fn upgrade_check_should_stamp_a_file_with_no_stamp() {
+        // Create a database file with no meta table
+        let (_dir, path) = temp_path();
+        drop(Database::create(&path).expect("raw create"));
+
+        // Run the check on it
+        let line = Db::upgrade_check(&path).expect("upgrade check");
+
+        // The line says there was no version and the file now has one
+        assert_eq!(
+            line,
+            format!("pomb: {path} upgrades from schema version none to {SCHEMA_VERSION}")
+        );
+        assert_eq!(stamp_of(&path), Some(SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn upgrade_check_should_name_both_versions_for_a_newer_stamp() {
+        // Stamp a closed file with a version past this build
+        let (_dir, path) = temp_path();
+        drop(Db::connect(&path).expect("connect"));
+        let newer = SCHEMA_VERSION + 1;
+        stamp(&path, newer);
+        let before = file_hash(&path);
+
+        // Run the check on it
+        let err = Db::upgrade_check(&path).expect_err("a newer file must fail");
+
+        // The one-line error names both versions and the file is untouched
+        let refusal = err.downcast_ref::<SchemaTooNew>().expect("typed refusal");
+        assert_eq!((refusal.found, refusal.supported), (newer, SCHEMA_VERSION));
+        let text = err.to_string();
+        assert!(!text.contains('\n'), "one line expected: {text:?}");
+        for needle in [
+            &format!("database {path} has schema version {newer}"),
+            &format!("supports up to schema version {SCHEMA_VERSION}"),
+        ] {
+            assert!(text.contains(needle), "{needle:?} missing from {text:?}");
+        }
+        assert_eq!(file_hash(&path), before, "a newer file must be left alone");
+    }
+
+    #[test]
+    fn upgrade_check_should_refuse_a_file_held_open() {
+        // Hold the file open as a running pomb does
+        let (_dir, path) = temp_path();
+        let held = Db::connect(&path).expect("connect");
+        let before = file_hash(&path);
+
+        // Run the check on it
+        let err = Db::upgrade_check(&path).expect_err("a held file must be refused");
+
+        // The error says it is held open and the file is untouched
+        assert_eq!(
+            err.to_string(),
+            format!("database {path}: is held open by a running pomb")
+        );
+        assert_eq!(file_hash(&path), before, "a held file must be left alone");
+        drop(held);
+    }
+
+    #[test]
+    fn upgrade_check_should_refuse_a_missing_file_without_creating_it() {
+        // Name a path with no file behind it
+        let (_dir, path) = temp_path();
+
+        // Run the check on it
+        let err = Db::upgrade_check(&path).expect_err("a missing file must fail");
+
+        // The error says so and no file appears
+        assert_eq!(err.to_string(), format!("database {path}: does not exist"));
+        assert!(!Path::new(&path).exists());
     }
 }
 

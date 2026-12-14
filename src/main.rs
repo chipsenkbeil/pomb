@@ -25,6 +25,13 @@
 //! untied time beside them for each account. It opens the file read-only and needs no server,
 //! and it stops with an error while a server holds the file.
 //!
+//! `pomb upgrade-check --database-path FILE` opens a scratch copy of a database file writable, as a
+//! start does, so redb repairs a file that was not closed cleanly, then runs the schema upgrade on
+//! it. It prints `pomb: FILE upgrades from schema version N to M` (or `is at schema version M`)
+//! and exits 0, or prints one error line and exits 1, naming the stamped and the newest supported
+//! version for a file from a newer build. It changes the file and stops with an error while a
+//! server holds it, so run it only on a copy.
+//!
 //! Without `--auth`, a public URL whose host is not loopback stops the start, since a proxy in
 //! front would open the board to everyone it serves, and `--auth none` with a `--trust-proxy` other
 //! than `none` stops it for the same reason. Under `--auth passkey` the owner registers the first
@@ -181,6 +188,23 @@ enum Command {
     /// token never shows in a process list or in this help.
     #[command(after_long_help = board_cli::AFTER_LONG_HELP)]
     Board(BoardArgs),
+
+    /// Opens a scratch copy of a database file writable, as a start does, and upgrades its schema.
+    ///
+    /// It repairs a file that was not closed cleanly, changes the file, and refuses one that a
+    /// running pomb holds open. Run it on a copy, never on the live file. It prints one line and
+    /// exits 0 when the file upgrades or is current, and prints one line and exits 1 when it
+    /// cannot, for example on a file from a newer schema version.
+    UpgradeCheck(UpgradeCheckArgs),
+}
+
+/// What `pomb upgrade-check` opens.
+#[derive(clap::Args)]
+struct UpgradeCheckArgs {
+    /// Path to the copy of the database file to upgrade. There is no default, so a bare run never
+    /// changes the live file.
+    #[arg(long)]
+    database_path: PathBuf,
 }
 
 /// What `pomb archive` reads and writes.
@@ -403,6 +427,25 @@ fn run_archive(top_level_path: Option<PathBuf>, args: ArchiveArgs) {
     }
 }
 
+/// Upgrades the copy of a database file `args` names, prints the one line that says what happened,
+/// and exits with status 1 when the copy cannot be opened or upgraded.
+fn run_upgrade_check(args: UpgradeCheckArgs) {
+    let Some(path) = args.database_path.to_str() else {
+        eprintln!(
+            "pomb: database path {} is not valid UTF-8",
+            args.database_path.display()
+        );
+        std::process::exit(1);
+    };
+    match Db::upgrade_check(path) {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("pomb: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let matches = Args::command().get_matches();
     let public_url_source = PublicUrlSource::of(&matches);
@@ -413,6 +456,10 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(Command::Board(board)) => std::process::exit(board_cli::execute(&board)),
+        Some(Command::UpgradeCheck(check)) => {
+            run_upgrade_check(check);
+            return Ok(());
+        }
         None => {}
     }
 
