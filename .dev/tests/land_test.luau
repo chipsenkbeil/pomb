@@ -38,6 +38,12 @@ case "$1" in -l) exec '@dev@' "$@";; esac
 [ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
 if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
 if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
+if [ "$1" = board ] && [ "$2" = note ] && [ "$(cat '@dir@/note-fails' 2>/dev/null || echo 0)" -gt 0 ]; then
+echo $(($(cat '@dir@/note-fails') - 1)) >'@dir@/note-fails'
+echo "$*" >>'@dir@/note-failures'
+echo 'dev: Pomb answered 502' >&2
+exit 1
+fi
 if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi
 if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi
 touch '@dir@/runs.jsonl'
@@ -389,6 +395,16 @@ end
 
 local STUB_SLEEP = [=[
 echo "$*" >>'@dir@/sleeps'
+]=]
+
+local STUB_TICK_SLEEP = [=[
+echo "$*" >>'@dir@/sleeps'
+n=$(cat '@dir@/sleeps-until-tick' 2>/dev/null || echo 0)
+if [ "$n" -gt 1 ]; then echo $((n - 1)) >'@dir@/sleeps-until-tick'; fi
+if [ "$n" -eq 1 ]; then
+echo 0 >'@dir@/sleeps-until-tick'
+'@dev@' board outcome '@card@' --tick 1 --as verifier
+fi
 ]=]
 
 local WAIT_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2" }
@@ -1011,9 +1027,7 @@ t.test("land should carry the check onto the landed commit", function()
     done(fix)
 end)
 
-t.test("land warns when the move to release fails", function()
-    local fix = fixture()
-    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+local function untick_outcomes(fix)
     local path = fix.dir .. "/state/dev/boards/" .. BOARD .. ".json"
     local doc = assert(json.decode(assert(fs.read(path))))
     for _, listed in ipairs(doc.cards) do
@@ -1024,12 +1038,88 @@ t.test("land warns when the move to release fails", function()
         end
     end
     assert(fs.write(path, json.encode(doc)))
+end
+
+t.test("land warns when the move to release fails", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_SLEEP)
+    untick_outcomes(fix)
     local _, code, err = land(fix, cand)
     t.ok(code == 0, err)
     t.ok(err:find("the move of card " .. fix.card .. " to release failed", 1, true), err)
     local found, card = board_card(fix)
     t.ok(card.card.column ~= found:release_column())
     t.ok(not move_worktree_exists(fix))
+    done(fix)
+end)
+
+t.test("land_should_retry_the_note_and_the_move_after_a_failure", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_TICK_SLEEP)
+    assert(fs.write(fix.dir .. "/note-fails", "1"))
+    assert(fs.write(fix.dir .. "/sleeps-until-tick", "2"))
+    untick_outcomes(fix)
+    local out, code, err = land(fix, cand, { POMB_LAND_RETRY_INTERVAL = "7" })
+    t.ok(code == 0, err)
+    t.ok(out:find("The landing note failed", 1, true), out)
+    t.ok(out:find("The move to release failed", 1, true), out)
+    t.ok(not err:find("Landed, but", 1, true), err)
+    eq_list(lines(fix, "sleeps"), { "7", "7" })
+    t.eq(#lines(fix, "note-failures"), 1)
+    local notes = lines(fix, "notes")
+    t.eq(#notes, 1, table.concat(notes, "|"))
+    t.eq(
+        notes[1],
+        "board note "
+            .. CARD
+            .. " landed "
+            .. remote_main(fix)
+            .. " on origin/main, waited 0 s for the land lock"
+    )
+    local found, card = board_card(fix)
+    t.eq(card.card.column, found:release_column())
+    done(fix)
+end)
+
+t.test(
+    "land should print only the note command when the note stays down and the move works",
+    function()
+        local fix = fixture()
+        local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+        stub(fix.dir, "sleep", STUB_SLEEP)
+        assert(fs.write(fix.dir .. "/note-fails", "99"))
+        local _, code, err = land(fix, cand, { POMB_LAND_RETRY_INTERVAL = "7" })
+        t.ok(code == 0, err)
+        t.eq(#lines(fix, "note-failures"), 5)
+        local found, card = board_card(fix)
+        t.eq(card.card.column, found:release_column())
+        t.ok(err:find(('dev board note %s "landed '):format(CARD), 1, true), err)
+        t.ok(not err:find("dev board move", 1, true), err)
+        done(fix)
+    end
+)
+
+t.test("land_should_print_the_finish_commands_when_pomb_stays_down", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix.dir, "sleep", STUB_SLEEP)
+    assert(fs.write(fix.dir .. "/note-fails", "99"))
+    untick_outcomes(fix)
+    local _, code, err = land(fix, cand, { POMB_LAND_RETRY_INTERVAL = "7" })
+    t.ok(code == 0, err)
+    eq_list(lines(fix, "sleeps"), { "7", "7", "7", "7", "7", "7", "7", "7" })
+    t.eq(#lines(fix, "note-failures"), 5)
+    t.eq(#lines(fix, "notes"), 0)
+    local found, card = board_card(fix)
+    t.ok(card.card.column ~= found:release_column())
+    local note = ('dev board note %s "landed %s on origin/main, waited 0 s for the land lock"'):format(
+        CARD,
+        remote_main(fix)
+    )
+    t.ok(err:find(note, 1, true), err)
+    t.ok(err:find(("dev board move %s %s"):format(CARD, found:release_column()), 1, true), err)
     done(fix)
 end)
 
