@@ -1629,7 +1629,7 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     (
         Method::POST,
         "/api/v1/agent-roles/:id/revoke-tokens",
-        Permission::SettingsWrite,
+        Permission::RolesGrant,
     ),
     (
         Method::DELETE,
@@ -2830,6 +2830,11 @@ mod tests {
         (
             Method::POST,
             "/api/v1/agent-roles/:id/boards/:board_id/revoke-tokens",
+            AuthScope::Provision,
+        ),
+        (
+            Method::POST,
+            "/api/v1/agent-roles/:id/revoke-tokens",
             AuthScope::Provision,
         ),
         (

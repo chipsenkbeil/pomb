@@ -259,7 +259,6 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
             "regenerate_recovery_code",
             "register_passkey",
             "remove_passkey",
-            "revoke_agent_role_tokens",
             "revoke_api_token",
             "revoke_children_of_token",
             "revoke_invite",
@@ -304,7 +303,7 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(scheme["name"], "session");
     assert_eq!(
         reference.matches("Auth: the browser session only.").count(),
-        30
+        29
     );
 }
 

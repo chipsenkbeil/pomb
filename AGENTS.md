@@ -100,7 +100,8 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   Lead token, a child token or a member token gets 403.
   Only the owner edits, renames or deletes an agent role, in the browser. A
   Bearer token only creates the standard roles the account lacks and grants or revokes a role on
-  boards it holds. A token acts as a role when it is issued from the Settings form or by device
+  boards it holds, and with `roles.grant` it revokes a role's tokens that reach a board it holds.
+  A token acts as a role when it is issued from the Settings form or by device
   approval, or as the child of a token holding `tokens.issue` made with `role_id`. A token edit
   changes only the name, so a permission, board or lifetime change is a revoke and a new token. Browser writes (every non-Bearer write, with or without a cookie) must be
   same-origin (`src/csrf.rs`, the router's outermost layer), and Bearer requests skip that

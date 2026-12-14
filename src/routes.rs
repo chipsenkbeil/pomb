@@ -1772,7 +1772,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::POST,
             "/api/v1/agent-roles/:id/revoke-tokens",
-            Rc::AccountSession,
+            Rc::Account,
             Wr::Exempt,
         ),
         (
@@ -32661,9 +32661,12 @@ async fn revoke_agent_role_board_tokens(
     Ok(Json(RevokedRoleTokens { revoked }))
 }
 
-/// Revokes every live token issued as an agent role on every board of the account, with the tokens
-/// they issued, and keeps the role and its grants. Only the owner's browser session does this, so
-/// an API token cannot: it needs the browser session, not a token permission.
+/// Revokes every live token issued as an agent role, with the tokens they issued, and keeps the
+/// role and its grants.
+///
+/// The owner's browser session revokes on every board of the account. A token needs `roles.grant`
+/// and revokes only the tokens that reach a board it holds, and leaves the role's tokens that
+/// reach only other boards live.
 #[utoipa::path(
     post,
     path = "/api/v1/agent-roles/{id}/revoke-tokens",
@@ -32672,20 +32675,30 @@ async fn revoke_agent_role_board_tokens(
     params(("id" = String, Path, description = "Agent role id")),
     responses(
         (status = 200, description = "How many live tokens were revoked", body = RevokedRoleTokens),
-        (status = 403, description = "`session_required`: needs the browser session cookie"),
+        (status = 403, description = "`permission_denied`: the calling token lacks `roles.grant`, and nothing was revoked"),
         (status = 404, description = "`unknown_role`: the account has no such role"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
 async fn revoke_agent_role_tokens(
     account: AccountDb,
-    _: FreshSession,
     Path(id): Path<String>,
 ) -> Result<Json<RevokedRoleTokens>, AppError> {
     let role = role_or_404(account.agent_role(&id))?;
-    let revoked = account.revoke_role_tokens(&role.id, None)?.ok_or_else(|| {
-        AppError::not_found("no such agent role").with_code(ErrorCode::UnknownRole)
-    })?;
+    let unknown = || AppError::not_found("no such agent role").with_code(ErrorCode::UnknownRole);
+    let revoked = if account.restricted() {
+        let mut total = 0;
+        for board in account.list_boards()? {
+            total += account
+                .revoke_role_tokens(&role.id, Some(&board.id))?
+                .ok_or_else(unknown)?;
+        }
+        total
+    } else {
+        account
+            .revoke_role_tokens(&role.id, None)?
+            .ok_or_else(unknown)?
+    };
     Ok(Json(RevokedRoleTokens { revoked }))
 }
 
@@ -34575,8 +34588,9 @@ token calls `POST /api/v1/auth/tokens/children` with `role_id` for a child that 
 permissions that the lead also holds, never `tokens.issue`, and that always expires. A permission
 or board outside what the caller may give is 403 `exceeds_grant`. Revoking a role's tokens on a
 board or on every board, or deleting the role, revokes each live token issued as it and the
-tokens those issued. Each operation below names the permission it needs, or says it needs the
-browser session."#;
+tokens those issued. A token with `roles.grant` revokes on every board it holds, and the browser
+on every board of the account. Each operation below names the permission it needs, or says it
+needs the browser session."#;
 
 /// Concept prose for the `Sign-in` tag.
 const SIGN_IN_DOC: &str = r#"How a browser signs in depends on the mode the server started with. Under `--auth none`

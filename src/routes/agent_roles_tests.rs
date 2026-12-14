@@ -2151,22 +2151,84 @@ async fn board_token_revoke_should_keep_the_grant() {
 }
 
 #[tokio::test]
-async fn role_wide_revoke_should_need_the_owner_session_and_keep_the_role() {
+async fn role_wide_revoke_should_end_the_role_tokens_on_the_boards_a_token_holds() {
     let fx = Fixture::new();
     let held = role_with_tokens(&fx).await;
+    let lead = lead_bearer(&fx, &[&fx.boards[ALICE], &held.other]);
     let uri = format!("/api/v1/agent-roles/{}/revoke-tokens", held.role_id);
-    let refused = fx.bearer(ALICE, "POST", &uri, None).await;
+
+    let revoked = call(&fx.app, "POST", &uri, &[("authorization", &lead)], None).await;
+
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    assert_eq!(revoked.body, json!({"revoked": 4}));
+    assert_eq!(live_names(&fx), names(&["agent", "issuer", "lead"]));
+    let role = fx
+        .bearer(
+            ALICE,
+            "GET",
+            &format!("/api/v1/agent-roles/{}", held.role_id),
+            None,
+        )
+        .await;
+    assert_eq!(role.body["boards"].as_array().map(Vec::len), Some(2));
+}
+
+#[tokio::test]
+async fn role_wide_revoke_should_leave_tokens_on_boards_the_caller_lacks() {
+    let fx = Fixture::new();
+    let held = role_with_tokens(&fx).await;
+    let lead = lead_bearer(&fx, &[&fx.boards[ALICE]]);
+    let uri = format!("/api/v1/agent-roles/{}/revoke-tokens", held.role_id);
+
+    let revoked = call(&fx.app, "POST", &uri, &[("authorization", &lead)], None).await;
+
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    assert_eq!(revoked.body, json!({"revoked": 3}));
+    assert_eq!(
+        live_names(&fx),
+        names(&["agent", "issuer", "lead", "on-other"]),
+        "the token that reaches only the other board stays live"
+    );
+}
+
+#[tokio::test]
+async fn role_wide_revoke_should_refuse_a_token_without_roles_grant() {
+    let fx = Fixture::new();
+    let held = role_with_tokens(&fx).await;
+    let work = work_bearer(&fx);
+    let before = live_names(&fx);
+    let uri = format!("/api/v1/agent-roles/{}/revoke-tokens", held.role_id);
+
+    let refused = call(&fx.app, "POST", &uri, &[("authorization", &work)], None).await;
+
     assert_eq!(
         (refused.status, refused.code.as_deref()),
-        (StatusCode::FORBIDDEN, Some("session_required")),
+        (StatusCode::FORBIDDEN, Some("permission_denied")),
         "{}",
         refused.body
     );
-    assert_eq!(live_names(&fx).len(), 6);
+    assert_eq!(
+        refused.body["permission"], "roles.grant",
+        "{}",
+        refused.body
+    );
+    assert_eq!(live_names(&fx), before);
+}
+
+#[tokio::test]
+async fn role_wide_revoke_should_end_every_role_token_for_the_owner_session_and_keep_the_role() {
+    let fx = Fixture::new();
+    let held = role_with_tokens(&fx).await;
+    let uri = format!("/api/v1/agent-roles/{}/revoke-tokens", held.role_id);
 
     let foreign = fx.browse(BOB, "POST", &uri, None).await;
     assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
-    assert_eq!(live_names(&fx).len(), 6);
+    assert_eq!(
+        live_names(&fx),
+        names(&[
+            "agent", "child", "issuer", "on-both", "on-first", "on-other"
+        ])
+    );
 
     let revoked = fx.browse(ALICE, "POST", &uri, None).await;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
