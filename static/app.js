@@ -3170,40 +3170,123 @@
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   }
 
+  const fetchModalHtml = (taskId) => fetch('/api/tasks/' + encodeURIComponent(taskId) + '/modal', {
+    headers: { 'Accept': 'text/html' },
+  }).then((res) => (res.ok ? res.text() : Promise.reject(res.status)));
+
+  const renderModal = (taskId, html, keepDirty, commentId) => {
+    const sameTask = String(modalTaskId()) === String(taskId);
+    if (!sameTask) modalTab = 'description';
+    const descDraft = sameTask ? descEditorDraft() : null;
+    document.getElementById('modal-root').innerHTML = html;
+    // A refresh must not clear unsaved-changes state (e.g. after a
+    // labels/due-date save the board still needs a reload on close).
+    modalDirty = !!keepDirty;
+    modalSubviewOpen = false;
+    // lock the board behind the modal so it cannot scroll.
+    document.body.classList.add('modal-open');
+    showTaskHash(taskId);
+    wireModal();
+    descEditorRestore(descDraft);
+    revealComment(commentId);
+    if (document.querySelector('.board-wrap[data-role="viewer"]')) {
+      document.querySelectorAll('#modal-root textarea, #modal-root input:not([type="search"])').forEach((field) => {
+        field.readOnly = true;
+        if (field.type === 'checkbox') field.disabled = true;
+      });
+    }
+  };
+
   function openModal(taskId, keepDirty, commentId) {
-    return fetch('/api/tasks/' + encodeURIComponent(taskId) + '/modal', {
-      headers: { 'Accept': 'text/html' },
-    })
-      .then(function (res) { return res.ok ? res.text() : Promise.reject(res.status); })
-      .then(function (html) {
-        const sameTask = String(modalTaskId()) === String(taskId);
-        if (!sameTask) modalTab = 'description';
-        const descDraft = sameTask ? descEditorDraft() : null;
-        document.getElementById('modal-root').innerHTML = html;
-        // A refresh must not clear unsaved-changes state (e.g. after a
-        // labels/due-date save the board still needs a reload on close).
-        modalDirty = !!keepDirty;
-        modalSubviewOpen = false;
-        // lock the board behind the modal so it cannot scroll.
-        document.body.classList.add('modal-open');
-        showTaskHash(taskId);
-        wireModal();
-        descEditorRestore(descDraft);
-        revealComment(commentId);
-        if (document.querySelector('.board-wrap[data-role="viewer"]')) {
-          document.querySelectorAll('#modal-root textarea, #modal-root input:not([type="search"])').forEach(function (field) {
-            field.readOnly = true;
-            if (field.type === 'checkbox') field.disabled = true;
-          });
-        }
-      })
-      .catch(function () { /* leave the board as-is on failure */ });
+    return fetchModalHtml(taskId)
+      .then((html) => renderModal(taskId, html, keepDirty, commentId))
+      .catch(() => { /* leave the board as-is on failure */ });
   }
 
   function refreshModal() {
     var id = modalTaskId();
     return id ? openModal(id, modalDirty) : Promise.resolve();
   }
+
+  const MODAL_TYPED_FIELDS = '#modal-root textarea, #modal-root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="search"])';
+  const MODAL_SCROLLERS = '#modal-root #modal-overlay, #modal-root .tm-main, #modal-root .tm-side, #modal-root .tm-layout';
+
+  const modalFieldKey = (field) => {
+    if (field.id) return field.id;
+    const form = field.closest('[data-question-form]');
+    return form ? 'question:' + form.getAttribute('data-question-form') : null;
+  };
+
+  const modalFieldsByKey = () => {
+    const found = new Map();
+    document.querySelectorAll(MODAL_TYPED_FIELDS).forEach((field) => {
+      const key = modalFieldKey(field);
+      if (key) found.set(key, field);
+    });
+    return found;
+  };
+
+  const keptModalState = () => {
+    const active = document.activeElement;
+    const fields = [];
+    modalFieldsByKey().forEach((field, key) => {
+      const typed = field.value !== field.defaultValue;
+      const focused = field === active;
+      if (!typed && !focused) return;
+      fields.push({
+        key,
+        typed,
+        focused,
+        value: field.value,
+        start: field.selectionStart,
+        end: field.selectionEnd,
+        direction: field.selectionDirection,
+      });
+    });
+    const scrolls = Array.from(document.querySelectorAll(MODAL_SCROLLERS), (el) => el.scrollTop);
+    const inModal = active && active.id && active.closest('#modal-root');
+    return { fields, scrolls, focusId: inModal ? active.id : null };
+  };
+
+  const restoreModalState = (kept) => {
+    const found = modalFieldsByKey();
+    kept.fields.forEach((saved) => {
+      const field = found.get(saved.key);
+      if (!field) return;
+      if (saved.typed) field.value = saved.value;
+      if (saved.focused) field.focus();
+      try { field.setSelectionRange(saved.start, saved.end, saved.direction); } catch (ignore) {}
+    });
+    const focusTarget = kept.focusId && document.getElementById(kept.focusId);
+    if (focusTarget) focusTarget.focus();
+    if (modalTab === 'comments') fitOpenCommentBox();
+    document.querySelectorAll(MODAL_SCROLLERS).forEach((el, i) => {
+      if (i < kept.scrolls.length) el.scrollTop = kept.scrolls[i];
+    });
+  };
+
+  const MODAL_OPEN_EDITORS = '#modal-root [data-qc-form]:not([hidden]), #modal-root .tm-comment-edit-input, #modal-root .tm-subtask-edit, #modal-root [data-new-child-row]:not([hidden])';
+
+  let modalRefreshSeq = 0;
+
+  const modalRefreshable = (taskId) => String(modalTaskId()) === String(taskId)
+    && !modalSubviewOpen
+    && !descEditorOpen()
+    && !document.querySelector(MODAL_OPEN_EDITORS);
+
+  const refreshOpenModal = (taskId) => {
+    if (!modalRefreshable(taskId)) return Promise.resolve();
+    modalRefreshSeq += 1;
+    const seq = modalRefreshSeq;
+    return fetchModalHtml(taskId)
+      .then((html) => {
+        if (seq !== modalRefreshSeq || !modalRefreshable(taskId)) return;
+        const kept = keptModalState();
+        renderModal(taskId, html, modalDirty);
+        restoreModalState(kept);
+      })
+      .catch(() => {});
+  };
 
   var modalSubviewOpen = false;
 
@@ -23804,7 +23887,7 @@
           if (this.abort !== token) return;
           this.delay = BOARD_LIVE_RETRY_MS;
           if (body) {
-            if (this.cursor !== null) this.apply(boardEventPlan(body.events, this.cardColumns()));
+            if (this.cursor !== null) this.apply(boardEventPlan(body.events, this.cardColumns()), body.events);
             this.cursor = body.cursor;
           }
           this.loop(token);
@@ -23817,16 +23900,18 @@
         });
     },
 
-    apply(plan) {
+    apply(plan, events = []) {
       if (plan.reload) {
         this.reloadWhenIdle();
         return;
       }
       if (dragging) {
-        window.setTimeout(() => this.apply(plan), BOARD_LIVE_IDLE_POLL_MS);
+        window.setTimeout(() => this.apply(plan, events), BOARD_LIVE_IDLE_POLL_MS);
         return;
       }
       plan.refresh.forEach((id) => refreshBoardCard(id));
+      const open = modalTaskId();
+      if (open && events.some((event) => String(event.task_id) === String(open))) refreshOpenModal(open);
     },
 
     busy() {
