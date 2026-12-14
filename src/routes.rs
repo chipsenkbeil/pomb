@@ -2355,6 +2355,16 @@ impl From<Box<dyn std::error::Error>> for AppError {
     }
 }
 
+/// Returns the text of the innermost error in the chain, which a context wrapper leaves as the
+/// original refusal wrote it.
+#[must_use]
+fn root_text(error: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(error), |&link| link.source())
+        .last()
+        .map(|link| link.to_string())
+        .unwrap_or_default()
+}
+
 /// Returns the row a getter found, or a 404 with `message` when there is none.
 fn found<T>(
     row: Result<Option<T>, Box<dyn std::error::Error>>,
@@ -10433,7 +10443,7 @@ async fn create_task(
             WipCheck::forcing(input.force),
             user.actor(),
         )
-        .map_err(|err| match err.to_string().as_str() {
+        .map_err(|err| match root_text(&*err).as_str() {
             UNKNOWN_COLOR => AppError::bad_request(UNKNOWN_COLOR),
             _ => AppError::from(err),
         })?
@@ -25420,11 +25430,11 @@ impl NumberingChange {
             } => db
                 .activate_numbering(board, &name, &prefix, start)
                 .map(drop)
-                .map_err(|error| AppError::bad_request(error.to_string())),
+                .map_err(|error| AppError::bad_request(root_text(&*error))),
             Self::Update { name, prefix } => db
                 .update_numbering(board, name.as_deref(), prefix.as_deref())
                 .map(drop)
-                .map_err(|error| AppError::bad_request(error.to_string())),
+                .map_err(|error| AppError::bad_request(root_text(&*error))),
         }
     }
 }
@@ -28889,7 +28899,7 @@ async fn create_board_color(
         let label = input.label.as_deref().unwrap_or_default();
         let id = db
             .create_custom_color(&board, hex, label, input.description.as_deref())
-            .map_err(|error| AppError::bad_request(error.to_string()))?;
+            .map_err(|error| AppError::bad_request(root_text(&*error)))?;
         return Ok(Json(IdResult { id }));
     }
     if standard_color(value).is_none() {
@@ -28910,7 +28920,7 @@ async fn create_board_color(
             input.label.as_deref(),
             input.description.as_deref(),
         )
-        .map_err(|error| AppError::bad_request(error.to_string()))?;
+        .map_err(|error| AppError::bad_request(root_text(&*error)))?;
     Ok(Json(IdResult { id }))
 }
 

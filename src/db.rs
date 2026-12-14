@@ -9803,7 +9803,10 @@ impl Db {
     }
 
     pub fn board_exists(&self, id: &str) -> DbResult<bool> {
-        Ok(self.board(id)?.is_some())
+        Ok(self
+            .board(id)
+            .context("Failed to check whether the board exists")?
+            .is_some())
     }
 
     /// Trims a board name and checks it is 1-100 characters long.
@@ -9818,24 +9821,32 @@ impl Db {
     /// Renames a board. Errors on a blank or over-long name; returns false
     /// when the board is unknown.
     pub fn rename_board(&self, id: &str, name: &str) -> DbResult<bool> {
-        let name = Self::validate_board_name(name)?;
-        let txn = self.db.begin_write()?;
+        let name =
+            Self::validate_board_name(name).context_with_cause("Failed to check the board name")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
         let updated = {
             let current: Option<BoardRow> = txn
-                .open_table(BOARDS)?
-                .get(id)?
+                .open_table(BOARDS)
+                .context("Failed to open the boards table")?
+                .get(id)
+                .context("Failed to read the board")?
                 .map(|guard| serde_json::from_slice(guard.value()))
-                .transpose()?;
+                .transpose()
+                .context("Failed to decode the board")?;
             match current {
                 None => false,
                 Some(mut row) => {
                     row.name = name.to_string();
-                    txn_store_board(&txn, &row, OverQuota::Refuse)?;
+                    txn_store_board(&txn, &row, OverQuota::Refuse)
+                        .context("Failed to store the renamed board")?;
                     true
                 }
             }
         };
-        txn.commit()?;
+        txn.commit().context("Failed to commit the board rename")?;
         Ok(updated)
     }
 
@@ -9847,13 +9858,19 @@ impl Db {
         id: &str,
         updates: &serde_json::Map<String, serde_json::Value>,
     ) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
         let updated = {
             let current: Option<BoardRow> = txn
-                .open_table(BOARDS)?
-                .get(id)?
+                .open_table(BOARDS)
+                .context("Failed to open the boards table")?
+                .get(id)
+                .context("Failed to read the board")?
                 .map(|guard| serde_json::from_slice(guard.value()))
-                .transpose()?;
+                .transpose()
+                .context("Failed to decode the board")?;
             match current {
                 None => false,
                 Some(mut row) => {
@@ -9861,23 +9878,30 @@ impl Db {
                         serde_json::from_str(&row.config_json).unwrap_or_default();
                     let archives = updates.get("archived") == Some(&serde_json::Value::Bool(true))
                         && !row.config_bool("archived");
-                    if archives && !other_active_board_exists(&txn, &row.owner_id, id)? {
+                    if archives
+                        && !other_active_board_exists(&txn, &row.owner_id, id)
+                            .context("Failed to check for another active board")?
+                    {
                         return Err("cannot archive the last active board".into());
                     }
                     for (k, v) in updates {
                         cfg.insert(k.clone(), v.clone());
                     }
-                    let config_json = serde_json::to_string(&cfg)?;
+                    let config_json =
+                        serde_json::to_string(&cfg).context("Failed to encode the board config")?;
                     if config_json.len() > row.config_json.len() {
-                        TextCap::CONFIG.check(&config_json)?;
+                        TextCap::CONFIG
+                            .check(&config_json)
+                            .context("Failed to check the board config size")?;
                     }
                     row.config_json = config_json;
-                    txn_store_board(&txn, &row, OverQuota::Refuse)?;
+                    txn_store_board(&txn, &row, OverQuota::Refuse)
+                        .context("Failed to store the board config")?;
                     true
                 }
             }
         };
-        txn.commit()?;
+        txn.commit().context("Failed to commit the board config")?;
         Ok(updated)
     }
 
@@ -9888,18 +9912,28 @@ impl Db {
         id: &str,
         updates: serde_json::Map<String, serde_json::Value>,
     ) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        txn_merge_board_config(&txn, id, updates)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        txn_merge_board_config(&txn, id, updates).context("Failed to merge the board config")?;
+        txn.commit().context("Failed to commit the board config")?;
         Ok(())
     }
 
     /// Adds a calendar feed with `label` and the bearer token `token` to a board, in one
     /// transaction, unless the board already holds [`MAX_BOARD_FEEDS`].
     pub fn add_board_feed(&self, id: &str, label: &str, token: &str) -> DbResult<FeedAdd> {
-        TextCap::FEED_LABEL.check(label)?;
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        TextCap::FEED_LABEL
+            .check(label)
+            .context("Failed to check the feed label size")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(FeedAdd::NoBoard);
         };
         let mut feeds = row.feeds();
@@ -9913,21 +9947,26 @@ impl Db {
         };
         feeds.push(feed.clone());
         row.config_json = row.config_with_feeds(&feeds);
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to store the board feed")?;
+        txn.commit().context("Failed to commit the board feed")?;
         Ok(FeedAdd::Added(feed))
     }
 
     /// Replaces the seats a board offers, which tasks created later copy, in one transaction.
     /// Returns `false` when the board is unknown.
     pub fn set_board_seats(&self, id: &str, seats: Vec<SeatSlot>) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(false);
         };
         row.seats = seats;
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to store the board seats")?;
+        txn.commit().context("Failed to commit the board seats")?;
         Ok(true)
     }
 
@@ -9960,22 +9999,31 @@ impl Db {
         prefix: &str,
         start: u64,
     ) -> DbResult<Option<Numbering>> {
-        let (name, prefix) = Self::validate_numbering(name, prefix)?;
-        let txn = self.db.begin_write()?;
-        let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let (name, prefix) = Self::validate_numbering(name, prefix)
+            .context_with_cause("Failed to check the numbering")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
             return Ok(None);
         };
         if board.numbering().is_some() {
             return Err("the board is numbered already".into());
         }
-        let highest = highest_number_in(&txn, board_id, &prefix)?;
+        let highest = highest_number_in(&txn, board_id, &prefix)
+            .context("Failed to find the highest task number")?;
         let numbering = Numbering {
             name,
             prefix,
-            next: Numbering::resume_at(start, highest)?,
+            next: Numbering::resume_at(start, highest)
+                .context_with_cause("Failed to resume the numbering")?,
         };
-        txn_store_numbering(&txn, &mut board, Some(&numbering))?;
-        txn.commit()?;
+        txn_store_numbering(&txn, &mut board, Some(&numbering))
+            .context("Failed to store the numbering")?;
+        txn.commit().context("Failed to commit the numbering")?;
         Ok(Some(numbering))
     }
 
@@ -9988,8 +10036,13 @@ impl Db {
         name: Option<&str>,
         prefix: Option<&str>,
     ) -> DbResult<Option<Numbering>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
             return Ok(None);
         };
         let Some(mut numbering) = board.numbering() else {
@@ -9998,44 +10051,64 @@ impl Db {
         let (name, prefix) = Self::validate_numbering(
             name.unwrap_or(&numbering.name),
             prefix.unwrap_or(&numbering.prefix),
-        )?;
+        )
+        .context_with_cause("Failed to check the numbering")?;
         if prefix != numbering.prefix {
-            let highest = highest_number_in(&txn, board_id, &prefix)?;
-            numbering.next = Numbering::resume_after_prefix_change(numbering.next, highest)?;
+            let highest = highest_number_in(&txn, board_id, &prefix)
+                .context("Failed to find the highest task number")?;
+            numbering.next = Numbering::resume_after_prefix_change(numbering.next, highest)
+                .context_with_cause("Failed to resume the numbering after the prefix change")?;
         }
         numbering.name = name;
         numbering.prefix = prefix;
-        txn_store_numbering(&txn, &mut board, Some(&numbering))?;
-        txn.commit()?;
+        txn_store_numbering(&txn, &mut board, Some(&numbering))
+            .context("Failed to store the numbering")?;
+        txn.commit().context("Failed to commit the numbering")?;
         Ok(Some(numbering))
     }
 
     /// Returns the highest number under `prefix` that a task of board `board_id` holds, in the
     /// board or in its recycle bin, and 0 when it holds none.
     pub fn highest_task_number(&self, board_id: &str, prefix: &str) -> DbResult<u64> {
-        highest_number_in(&self.read()?, board_id, prefix)
+        highest_number_in(
+            &self
+                .read()
+                .context("Failed to begin the read transaction")?,
+            board_id,
+            prefix,
+        )
     }
 
     /// Removes the numbering of board `board_id` and leaves the numbers its tasks hold. Returns
     /// false when the board has none.
     pub fn delete_numbering(&self, board_id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
             return Ok(false);
         };
         if board.numbering().is_none() {
             return Ok(false);
         }
-        txn_store_numbering(&txn, &mut board, None)?;
-        txn.commit()?;
+        txn_store_numbering(&txn, &mut board, None).context("Failed to remove the numbering")?;
+        txn.commit().context("Failed to commit the numbering")?;
         Ok(true)
     }
 
     /// Removes the calendar feed `feed_id` from a board, so its URL stops serving at once, in one
     /// transaction. Returns false when the board has no such feed.
     pub fn remove_board_feed(&self, id: &str, feed_id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(false);
         };
         let mut feeds = row.feeds();
@@ -10045,24 +10118,32 @@ impl Db {
             return Ok(false);
         }
         row.config_json = row.config_with_feeds(&feeds);
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow)
+            .context("Failed to store the board without the feed")?;
+        txn.commit().context("Failed to commit the feed removal")?;
         Ok(true)
     }
 
     /// Adds a report bookmark to a board in one transaction, unless the board already holds
     /// [`MAX_REPORT_BOOKMARKS`].
     pub fn add_report_bookmark(&self, id: &str, bookmark: ReportBookmark) -> DbResult<BookmarkAdd> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(BookmarkAdd::NoBoard);
         };
         if row.report_bookmarks.len() >= MAX_REPORT_BOOKMARKS {
             return Ok(BookmarkAdd::Full);
         }
         row.report_bookmarks.push(bookmark.clone());
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow)
+            .context("Failed to store the report bookmark")?;
+        txn.commit()
+            .context("Failed to commit the report bookmark")?;
         Ok(BookmarkAdd::Added(bookmark))
     }
 
@@ -10075,8 +10156,13 @@ impl Db {
         account: &str,
         patch: BookmarkPatch,
     ) -> DbResult<Option<ReportBookmark>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(None);
         };
         let Some(held) = row
@@ -10099,8 +10185,10 @@ impl Db {
             held.filters = filters;
         }
         let updated = held.clone();
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow)
+            .context("Failed to store the report bookmark")?;
+        txn.commit()
+            .context("Failed to commit the report bookmark")?;
         Ok(Some(updated))
     }
 
@@ -10112,8 +10200,13 @@ impl Db {
         bookmark_id: &str,
         account: &str,
     ) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Ok(false);
         };
         let before = row.report_bookmarks.len();
@@ -10122,8 +10215,10 @@ impl Db {
         if row.report_bookmarks.len() == before {
             return Ok(false);
         }
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow)
+            .context("Failed to store the board without the bookmark")?;
+        txn.commit()
+            .context("Failed to commit the bookmark removal")?;
         Ok(true)
     }
 
@@ -10222,12 +10317,17 @@ impl Db {
 
     /// All boards, ordered by position (then id for stability).
     pub fn list_boards(&self) -> DbResult<Vec<BoardRow>> {
-        let txn = self.db.begin_read()?;
-        let tbl = txn.open_table(BOARDS)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the read transaction")?;
+        let tbl = txn
+            .open_table(BOARDS)
+            .context("Failed to open the boards table")?;
         let mut out: Vec<BoardRow> = Vec::new();
-        for item in tbl.iter()? {
-            let (_, value) = item?;
-            out.push(serde_json::from_slice(value.value())?);
+        for item in tbl.iter().context("Failed to iterate the boards")? {
+            let (_, value) = item.context("Failed to read the board")?;
+            out.push(serde_json::from_slice(value.value()).context("Failed to decode the board")?);
         }
         out.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
@@ -10235,10 +10335,15 @@ impl Db {
 
     /// Returns every board `owner` owns, ordered by position (then id for stability).
     pub fn owner_boards(&self, owner: &AccountId) -> DbResult<Vec<BoardRow>> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the read transaction")?;
         let mut out = Vec::new();
-        for id in index_in(&txn, BOARDS_BY_OWNER, owner.as_str())? {
-            out.extend(read_in::<BoardRow>(&txn, BOARDS, &id)?);
+        for id in index_in(&txn, BOARDS_BY_OWNER, owner.as_str())
+            .context("Failed to list the boards of the owner")?
+        {
+            out.extend(read_in::<BoardRow>(&txn, BOARDS, &id).context("Failed to read the board")?);
         }
         out.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
@@ -10247,7 +10352,11 @@ impl Db {
     /// Returns the id of `owner`'s lowest-position unarchived board, or of its lowest-position
     /// archived one when every board is archived, or [`None`] when it has no board.
     pub fn first_board_id(&self, owner: &AccountId) -> DbResult<Option<String>> {
-        Ok(first_board(&self.owner_boards(owner)?))
+        Ok(first_board(
+            &self
+                .owner_boards(owner)
+                .context("Failed to find the owner's first board")?,
+        ))
     }
 
     /// Deletes a board and everything in it: columns, swimlanes, tasks with their attachments,
@@ -10255,16 +10364,23 @@ impl Db {
     /// of its tasks. Errors when the board id is unknown, and when it is its owner's only board or
     /// last unarchived one.
     pub fn delete_board(&self, id: &str) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        let Some(board) = txn_read_one::<BoardRow>(&txn, BOARDS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, id).context("Failed to read the board")?
+        else {
             return Err("board not found".into());
         };
-        let boards = txn_owner_boards(&txn, &board.owner_id)?;
+        let boards =
+            txn_owner_boards(&txn, &board.owner_id).context("Failed to list the owner's boards")?;
         if let Some(refusal) = board_delete_refusal(&boards, id) {
             return Err(refusal.into());
         }
-        let attachment_ids = txn_remove_board(&txn, &board)?;
-        txn.commit()?;
+        let attachment_ids =
+            txn_remove_board(&txn, &board).context("Failed to remove the board")?;
+        txn.commit().context("Failed to commit the board removal")?;
         self.files.remove(&attachment_ids);
         Ok(())
     }
@@ -10278,8 +10394,10 @@ impl Db {
     /// Columns of a board, ordered by position (then id for stability).
     pub fn list_columns(&self, board_id: &str) -> DbResult<Vec<ColumnRow>> {
         let mut columns = Vec::new();
-        for id in mmap_get(&self.db, COLUMNS_BY_BOARD, board_id)? {
-            if let Some(column) = self.column(&id)? {
+        for id in mmap_get(&self.db, COLUMNS_BY_BOARD, board_id)
+            .context("Failed to list the board's columns")?
+        {
+            if let Some(column) = self.column(&id).context("Failed to read the column")? {
                 columns.push(column);
             }
         }
@@ -10303,7 +10421,10 @@ impl Db {
         wip_limit: Option<i64>,
         kind: ColumnKind,
     ) -> DbResult<String> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
         let is_done = kind == ColumnKind::Done;
         let id = txn_insert_column(
             &txn,
@@ -10313,8 +10434,9 @@ impl Db {
             is_done,
             None,
             OverQuota::Refuse,
-        )?;
-        txn.commit()?;
+        )
+        .context("Failed to insert the column")?;
+        txn.commit().context("Failed to commit the column")?;
         Ok(id)
     }
 
@@ -10323,22 +10445,31 @@ impl Db {
     /// re-stamps `completed_at` on the column's tasks to match. Returns false when the column is
     /// unknown.
     pub fn update_column(&self, id: &str, patch: &ColumnPatch<'_>) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
         let before = if patch.is_done.is_some() || patch.clears_blockers.is_some() {
-            let in_column = txn_mmap_get(&txn, TASKS_BY_COLUMN, id)?;
-            blocked_around(&txn, &in_column)?
+            let in_column = txn_mmap_get(&txn, TASKS_BY_COLUMN, id)
+                .context("Failed to list the column's tasks")?;
+            blocked_around(&txn, &in_column)
+                .context("Failed to read the blocked states of the column's tasks")?
         } else {
             HashMap::new()
         };
         let mut restamp = None;
         {
-            let Some(mut column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, id)? else {
+            let Some(mut column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, id)
+                .context("Failed to read the column")?
+            else {
                 return Ok(false);
             };
 
             // A rename remembers the old name in `former_names`
             if let Some(name) = patch.name.filter(|name| *name != column.name) {
-                TextCap::COLUMN_NAME.check(name)?;
+                TextCap::COLUMN_NAME
+                    .check(name)
+                    .context("Failed to check the column name size")?;
                 column.rename(name);
             }
             if let Some(wip_limit) = patch.wip_limit {
@@ -10354,14 +10485,17 @@ impl Db {
             if let Some(gate_pending) = patch.gate_pending {
                 column.gate_pending = gate_pending;
                 if gate_pending {
-                    txn_clear_gate_pending(&txn, &column.board_id, id)?;
+                    txn_clear_gate_pending(&txn, &column.board_id, id)
+                        .context("Failed to clear the gate from the other columns")?;
                 }
             }
             if let Some(stage) = patch.stage {
                 column.stage = stage;
             }
             if let Some(description) = patch.description {
-                TextCap::DESCRIPTION.check(description)?;
+                TextCap::DESCRIPTION
+                    .check(description)
+                    .context("Failed to check the column description size")?;
                 column.description = description.to_string();
             }
             if let Some(collapsed) = patch.collapsed {
@@ -10371,30 +10505,41 @@ impl Db {
                 column.watchers.retain(|watcher| watcher != watch.account);
                 if watch.watched {
                     column.watchers.push(watch.account.to_string());
-                    TextCap::COLUMN_WATCHERS.check_count(&column.watchers)?;
+                    TextCap::COLUMN_WATCHERS
+                        .check_count(&column.watchers)
+                        .context("Failed to check the column watcher count")?;
                 }
             }
             if let Some(config_json) = patch.config_json {
-                TextCap::CONFIG.check(config_json)?;
+                TextCap::CONFIG
+                    .check(config_json)
+                    .context("Failed to check the column config size")?;
                 column.config_json = config_json.to_string();
             }
-            txn_store_owned(&txn, COLUMNS, id, &column, OverQuota::Refuse)?;
+            txn_store_owned(&txn, COLUMNS, id, &column, OverQuota::Refuse)
+                .context("Failed to store the column")?;
             if let Some(is_blocked) = patch.is_blocked {
-                txn_set_blocked_column(&txn, &column.board_id, id, is_blocked)?;
+                txn_set_blocked_column(&txn, &column.board_id, id, is_blocked)
+                    .context("Failed to set the blocked column")?;
             }
         }
         if let Some(is_done) = restamp {
-            restamp_column_tasks(&txn, id, is_done)?;
+            restamp_column_tasks(&txn, id, is_done)
+                .context("Failed to update the completion time of the column's tasks")?;
         }
-        let cleared = txn_mmap_get(&txn, TASKS_BY_COLUMN, id)?;
-        bump_flipped(&txn, &before, &cleared)?;
-        txn.commit()?;
+        let cleared =
+            txn_mmap_get(&txn, TASKS_BY_COLUMN, id).context("Failed to list the column's tasks")?;
+        bump_flipped(&txn, &before, &cleared)
+            .context("Failed to mark the tasks whose blocked state changed")?;
+        txn.commit().context("Failed to commit the column")?;
         Ok(true)
     }
 
     /// Renames a column, remembering the old name in `former_names`.
     pub fn rename_column(&self, id: &str, name: &str) -> DbResult<bool> {
-        TextCap::COLUMN_NAME.check(name)?;
+        TextCap::COLUMN_NAME
+            .check(name)
+            .context("Failed to check the column name size")?;
         mutate_owned(&self.db, COLUMNS, id, |column: &mut ColumnRow| {
             if column.name != name {
                 column.rename(name);
@@ -10421,26 +10566,36 @@ impl Db {
     /// Reorders a column within its board and renumbers the positions densely. A move that would
     /// split a limit group's columns apart is refused.
     pub fn move_column(&self, id: &str, position: i64) -> DbResult<ColumnMove> {
-        let txn = self.db.begin_write()?;
-        let Some(column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(column) =
+            txn_read_one::<ColumnRow>(&txn, COLUMNS, id).context("Failed to read the column")?
+        else {
             return Ok(ColumnMove::NotFound);
         };
         let mut columns: Vec<ColumnRow> =
-            txn_indexed_rows(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)?;
+            txn_indexed_rows(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)
+                .context("Failed to list the board's columns")?;
         columns.retain(|column| column.id != id);
         columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         let at = position.clamp(0, columns.len() as i64) as usize;
         columns.insert(at, column);
         let order: Vec<&str> = columns.iter().map(|column| column.id.as_str()).collect();
-        if txn_order_splits_group(&txn, &columns[at].board_id, &order)? {
+        if txn_order_splits_group(&txn, &columns[at].board_id, &order)
+            .context("Failed to check whether the move splits a limit group")?
+        {
             return Ok(ColumnMove::BreaksGroup);
         }
-        txn_sort_groups(&txn, &columns[at].board_id, &order)?;
+        txn_sort_groups(&txn, &columns[at].board_id, &order)
+            .context("Failed to sort the limit groups")?;
         for (index, mut row) in columns.into_iter().enumerate() {
             row.position = index as i64;
-            txn_store_owned(&txn, COLUMNS, &row.id, &row, OverQuota::Allow)?;
+            txn_store_owned(&txn, COLUMNS, &row.id, &row, OverQuota::Allow)
+                .context("Failed to store the column")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the column move")?;
         Ok(ColumnMove::Moved)
     }
 
@@ -10453,11 +10608,18 @@ impl Db {
     /// color the source lacks by value and hex, so no task is stranded or recolored.
     /// Returns the number of colors copied.
     pub fn copy_colors(&self, target_board_id: &str, source_board_id: &str) -> DbResult<usize> {
-        let txn = self.db.begin_write()?;
-        if txn_read_one::<BoardRow>(&txn, BOARDS, source_board_id)?.is_none() {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        if txn_read_one::<BoardRow>(&txn, BOARDS, source_board_id)
+            .context("Failed to read the source board")?
+            .is_none()
+        {
             return Err(format!("unknown source board: {source_board_id}").into());
         }
-        let source = txn_board_colors(&txn, source_board_id)?;
+        let source = txn_board_colors(&txn, source_board_id)
+            .context("Failed to read the source board's colors")?;
         let mut new_id_by_value: HashMap<String, String> = HashMap::new();
         let mut copies: Vec<ColorRow> = Vec::with_capacity(source.len());
         for color in &source {
@@ -10469,7 +10631,8 @@ impl Db {
                 )
             } else {
                 let (background, border, light, _) = standard_color(&color.value)
-                    .ok_or_else(|| format!("unknown color value: {}", color.value))?;
+                    .ok_or_else(|| format!("unknown color value: {}", color.value))
+                    .context_with_cause("Failed to copy the color")?;
                 (
                     background.to_string(),
                     border.to_string(),
@@ -10494,19 +10657,20 @@ impl Db {
         }
 
         let old_target: Vec<ColorRow> =
-            txn_indexed_rows(&txn, COLORS_BY_BOARD, target_board_id, TASK_COLORS)?;
+            txn_indexed_rows(&txn, COLORS_BY_BOARD, target_board_id, TASK_COLORS)
+                .context("Failed to read the target board's colors")?;
         let old_value_by_id: HashMap<String, String> = old_target
             .iter()
             .map(|color| (color.id.clone(), color.value.clone()))
             .collect();
         let mut tasks: Vec<TaskRow> = Vec::new();
-        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, target_board_id)? {
-            tasks.extend(txn_indexed_rows::<TaskRow>(
-                &txn,
-                TASKS_BY_COLUMN,
-                &column_id,
-                TASKS,
-            )?);
+        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, target_board_id)
+            .context("Failed to list the target board's columns")?
+        {
+            tasks.extend(
+                txn_indexed_rows::<TaskRow>(&txn, TASKS_BY_COLUMN, &column_id, TASKS)
+                    .context("Failed to list the column's tasks")?,
+            );
         }
         for task in &tasks {
             let used = task
@@ -10526,14 +10690,20 @@ impl Db {
         }
         {
             for color in &old_target {
-                txn_remove_owned::<ColorRow>(&txn, TASK_COLORS, &color.id)?;
-                mmap_remove(&txn, COLORS_BY_BOARD, target_board_id, &color.id)?;
+                txn_remove_owned::<ColorRow>(&txn, TASK_COLORS, &color.id)
+                    .context("Failed to remove the old color")?;
+                mmap_remove(&txn, COLORS_BY_BOARD, target_board_id, &color.id)
+                    .context("Failed to remove the old color from its index")?;
             }
             for color in &copies {
-                txn_store_owned(&txn, TASK_COLORS, &color.id, color, OverQuota::Refuse)?;
-                mmap_insert(&txn, COLORS_BY_BOARD, target_board_id, &color.id)?;
+                txn_store_owned(&txn, TASK_COLORS, &color.id, color, OverQuota::Refuse)
+                    .context("Failed to store the copied color")?;
+                mmap_insert(&txn, COLORS_BY_BOARD, target_board_id, &color.id)
+                    .context("Failed to index the copied color")?;
             }
-            let mut tasks_tbl = txn.open_table(TASKS)?;
+            let mut tasks_tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for mut task in tasks {
                 let new_id = task
                     .color_id
@@ -10543,7 +10713,8 @@ impl Db {
                 if let Some(new_id) = new_id {
                     task.color_id = Some(new_id.clone());
                     task.updated_at = Some(Utc::now().to_rfc3339());
-                    txn_store_task(&txn, &mut tasks_tbl, &task, OverQuota::Allow, Actor::SYSTEM)?;
+                    txn_store_task(&txn, &mut tasks_tbl, &task, OverQuota::Allow, Actor::SYSTEM)
+                        .context("Failed to store the recolored task")?;
                 }
             }
             for inbound_id in txn_mmap_get(&txn, INBOUND_BY_BOARD, target_board_id)
@@ -10572,33 +10743,45 @@ impl Db {
                 .context("Failed to move the preset color")?;
             }
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the copied colors")?;
         Ok(copies.len())
     }
 
     /// Deletes a column unless it is the board's last or still holds tasks. Both checks and the
     /// delete share one write transaction.
     pub fn delete_column(&self, id: &str) -> DbResult<ColumnDeleteOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(column) = txn_read_one::<ColumnRow>(&txn, COLUMNS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(column) =
+            txn_read_one::<ColumnRow>(&txn, COLUMNS, id).context("Failed to read the column")?
+        else {
             return Ok(ColumnDeleteOutcome::NotFound);
         };
-        if txn_mmap_get(&txn, COLUMNS_BY_BOARD, &column.board_id)?.len() <= 1 {
+        if txn_mmap_get(&txn, COLUMNS_BY_BOARD, &column.board_id)
+            .context("Failed to list the board's columns")?
+            .len()
+            <= 1
+        {
             return Ok(ColumnDeleteOutcome::RefusedLast);
         }
-        let held: Vec<TaskRow> = txn_indexed_rows(&txn, TASKS_BY_COLUMN, id, TASKS)?;
+        let held: Vec<TaskRow> = txn_indexed_rows(&txn, TASKS_BY_COLUMN, id, TASKS)
+            .context("Failed to list the column's tasks")?;
         let work = column_work_tasks(&held, id).count();
         if work > 0 {
             return Ok(ColumnDeleteOutcome::RefusedHasTasks(work));
         }
         if !held.is_empty() {
             let mut siblings: Vec<ColumnRow> =
-                txn_indexed_rows(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)?;
+                txn_indexed_rows(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)
+                    .context("Failed to list the board's columns")?;
             siblings.retain(|sibling| sibling.id != id);
             siblings.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
             let first = siblings
                 .first()
-                .ok_or_else(|| format!("no column left beside: {id}"))?;
+                .ok_or_else(|| format!("no column left beside: {id}"))
+                .context_with_cause("Failed to find the column that takes the tasks")?;
             let detail = format!("Moved from {} to {}", column.name, first.name);
             for epic in &held {
                 let guards = MoveGuards {
@@ -10614,7 +10797,8 @@ impl Db {
                     f64::MAX,
                     guards,
                     Actor::SYSTEM,
-                )?;
+                )
+                .context("Failed to move the column's tasks to the next column")?;
                 if !outcome.moved() {
                     return Err(format!("epic did not move: {}", epic.id).into());
                 }
@@ -10623,10 +10807,14 @@ impl Db {
 
         // No task keeps a due target or repeat start column that no longer exists
         for sibling in
-            txn_indexed_rows::<ColumnRow>(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)?
+            txn_indexed_rows::<ColumnRow>(&txn, COLUMNS_BY_BOARD, &column.board_id, COLUMNS)
+                .context("Failed to list the board's columns")?
         {
-            let tasks: Vec<TaskRow> = txn_indexed_rows(&txn, TASKS_BY_COLUMN, &sibling.id, TASKS)?;
-            let mut tbl = txn.open_table(TASKS)?;
+            let tasks: Vec<TaskRow> = txn_indexed_rows(&txn, TASKS_BY_COLUMN, &sibling.id, TASKS)
+                .context("Failed to list the column's tasks")?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for mut task in tasks {
                 let target_gone = task.due_target_column_id.as_deref() == Some(id);
                 let start_gone = task
@@ -10641,26 +10829,31 @@ impl Db {
                         repeat.start_column_id = None;
                     }
                     task.updated_at = Some(Utc::now().to_rfc3339());
-                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, Actor::SYSTEM)?;
+                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, Actor::SYSTEM)
+                        .context("Failed to store the task without the deleted column")?;
                 }
             }
         }
 
         for mut lane in
-            txn_indexed_rows::<SwimlaneRow>(&txn, SWIMLANES_BY_BOARD, &column.board_id, SWIMLANES)?
+            txn_indexed_rows::<SwimlaneRow>(&txn, SWIMLANES_BY_BOARD, &column.board_id, SWIMLANES)
+                .context("Failed to list the board's swimlanes")?
         {
             if lane.limits.iter().any(|limit| limit.column_id == id) {
                 lane.limits.retain(|limit| limit.column_id != id);
-                txn_store_owned(&txn, SWIMLANES, &lane.id, &lane, OverQuota::Allow)?;
+                txn_store_owned(&txn, SWIMLANES, &lane.id, &lane, OverQuota::Allow)
+                    .context("Failed to store the swimlane without the deleted column's limit")?;
             }
         }
         for mut hook in
-            txn_indexed_rows::<WebhookRow>(&txn, WEBHOOKS_BY_BOARD, &column.board_id, WEBHOOKS)?
+            txn_indexed_rows::<WebhookRow>(&txn, WEBHOOKS_BY_BOARD, &column.board_id, WEBHOOKS)
+                .context("Failed to list the board's webhooks")?
         {
             if hook.column_id.as_deref() == Some(id) {
                 hook.column_id = None;
                 hook.enabled = false;
-                txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Allow)?;
+                txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Allow)
+                    .context("Failed to store the webhook without the deleted column")?;
             }
         }
         for address in txn_indexed_rows::<InboundAddressRow>(
@@ -10668,29 +10861,44 @@ impl Db {
             INBOUND_BY_BOARD,
             &column.board_id,
             INBOUND_ADDRESSES,
-        )? {
+        )
+        .context("Failed to list the board's inbound addresses")?
+        {
             if address.column_id == id {
-                txn_remove_inbound(&txn, &address.id)?;
-                mmap_remove(&txn, INBOUND_BY_BOARD, &column.board_id, &address.id)?;
+                txn_remove_inbound(&txn, &address.id)
+                    .context("Failed to remove the inbound addresses of a deleted column")?;
+                mmap_remove(&txn, INBOUND_BY_BOARD, &column.board_id, &address.id)
+                    .context("Failed to remove the inbound address from its index")?;
             }
         }
-        txn_set_blocked_column(&txn, &column.board_id, id, false)?;
-        txn_leave_limit_groups(&txn, &column.board_id, id)?;
-        txn_remove_owned::<ColumnRow>(&txn, COLUMNS, id)?;
-        mmap_remove(&txn, COLUMNS_BY_BOARD, &column.board_id, id)?;
-        txn.commit()?;
+        txn_set_blocked_column(&txn, &column.board_id, id, false)
+            .context("Failed to clear the blocked column")?;
+        txn_leave_limit_groups(&txn, &column.board_id, id)
+            .context("Failed to remove the column from its limit groups")?;
+        txn_remove_owned::<ColumnRow>(&txn, COLUMNS, id).context("Failed to remove the column")?;
+        mmap_remove(&txn, COLUMNS_BY_BOARD, &column.board_id, id)
+            .context("Failed to remove the column from its index")?;
+        txn.commit()
+            .context("Failed to commit the column removal")?;
         Ok(ColumnDeleteOutcome::Deleted)
     }
 
     pub fn count_tasks_in_column(&self, column_id: &str) -> DbResult<usize> {
         let mut held: Vec<TaskRow> = Vec::new();
-        for id in mmap_get(&self.db, TASKS_BY_COLUMN, column_id)? {
-            held.extend(read_one::<TaskRow>(&self.db, TASKS, &id)?);
+        for id in mmap_get(&self.db, TASKS_BY_COLUMN, column_id)
+            .context("Failed to list the column's tasks")?
+        {
+            held.extend(
+                read_one::<TaskRow>(&self.db, TASKS, &id).context("Failed to read the task")?,
+            );
         }
         let mut work = 0;
         for task in column_work_tasks(&held, column_id) {
             let frozen = match task.swimlane_id.as_deref() {
-                Some(lane) => self.swimlane(lane)?.is_some_and(|lane| lane.archived),
+                Some(lane) => self
+                    .swimlane(lane)
+                    .context("Failed to read the swimlane")?
+                    .is_some_and(|lane| lane.archived),
                 None => false,
             };
             work += usize::from(!frozen);
@@ -10707,8 +10915,10 @@ impl Db {
     /// Swimlanes of a board, ordered by position (then id for stability).
     pub fn list_swimlanes(&self, board_id: &str) -> DbResult<Vec<SwimlaneRow>> {
         let mut lanes = Vec::new();
-        for id in mmap_get(&self.db, SWIMLANES_BY_BOARD, board_id)? {
-            if let Some(lane) = self.swimlane(&id)? {
+        for id in mmap_get(&self.db, SWIMLANES_BY_BOARD, board_id)
+            .context("Failed to list the board's swimlanes")?
+        {
+            if let Some(lane) = self.swimlane(&id).context("Failed to read the swimlane")? {
                 lanes.push(lane);
             }
         }
@@ -10728,12 +10938,16 @@ impl Db {
         name: &str,
         position: Option<i64>,
     ) -> DbResult<String> {
-        let txn = self.db.begin_write()?;
-        let id = txn_insert_swimlane(&txn, board_id, name, OverQuota::Refuse)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let id = txn_insert_swimlane(&txn, board_id, name, OverQuota::Refuse)
+            .context("Failed to insert the swimlane")?;
         if let Some(position) = position {
-            txn_move_swimlane(&txn, &id, position)?;
+            txn_move_swimlane(&txn, &id, position).context("Failed to move the new swimlane")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the swimlane")?;
         Ok(id)
     }
 
@@ -10741,13 +10955,16 @@ impl Db {
     ///
     /// Runs at startup and is idempotent, so reads never write.
     fn assign_main_swimlanes(&self) -> DbResult<()> {
-        for board in self.list_boards()? {
+        for board in self.list_boards().context("Failed to list the boards")? {
             if board.main_swimlane_id().is_some() {
                 continue;
             }
-            let lanes = self.list_swimlanes(&board.id)?;
+            let lanes = self
+                .list_swimlanes(&board.id)
+                .context("Failed to find the swimlanes that may be main")?;
             if let Some(id) = board.main_swimlane(&lanes) {
-                self.merge_board_config(&board.id, main_swimlane_entry(&id))?;
+                self.merge_board_config(&board.id, main_swimlane_entry(&id))
+                    .context("Failed to store the main swimlane")?;
                 println!("pomb: board {} got main swimlane {id}", board.id);
             }
         }
@@ -10761,20 +10978,30 @@ impl Db {
         id: &str,
         patch: &SwimlanePatch<'_>,
     ) -> DbResult<SwimlaneUpdateOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(mut lane) = txn_read_one::<SwimlaneRow>(&txn, SWIMLANES, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut lane) = txn_read_one::<SwimlaneRow>(&txn, SWIMLANES, id)
+            .context("Failed to read the swimlane")?
+        else {
             return Ok(SwimlaneUpdateOutcome::NotFound);
         };
         if let Some(name) = patch.name {
-            TextCap::SWIMLANE_NAME.check(name)?;
+            TextCap::SWIMLANE_NAME
+                .check(name)
+                .context("Failed to check the swimlane name size")?;
             lane.name = name.to_string();
         }
         if let Some(description) = patch.description {
-            TextCap::SWIMLANE_DESCRIPTION.check(description)?;
+            TextCap::SWIMLANE_DESCRIPTION
+                .check(description)
+                .context("Failed to check the swimlane description size")?;
             lane.description = description.to_string();
         }
         if let Some(limits) = patch.limits {
-            let columns = txn_mmap_get(&txn, COLUMNS_BY_BOARD, &lane.board_id)?;
+            let columns = txn_mmap_get(&txn, COLUMNS_BY_BOARD, &lane.board_id)
+                .context("Failed to list the board's columns")?;
             if limits
                 .iter()
                 .any(|limit| !columns.contains(&limit.column_id))
@@ -10790,12 +11017,15 @@ impl Db {
             // Refuse an archive that leaves no visible lane or strands a running timer
             if archived && !lane.archived {
                 let mut lanes: Vec<SwimlaneRow> =
-                    txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, &lane.board_id, SWIMLANES)?;
+                    txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, &lane.board_id, SWIMLANES)
+                        .context("Failed to list the board's swimlanes")?;
                 lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
                 if lanes.iter().all(|other| other.id == id || other.archived) {
                     return Ok(SwimlaneUpdateOutcome::LastUnarchived);
                 }
-                if let Some(name) = txn_timer_card_in_lane(&txn, id)? {
+                if let Some(name) = txn_timer_card_in_lane(&txn, id)
+                    .context("Failed to find the running timer in the swimlane")?
+                {
                     return Ok(SwimlaneUpdateOutcome::TimerRunning(name));
                 }
 
@@ -10816,17 +11046,21 @@ impl Db {
         if let Some(height) = patch.height {
             lane.height = height;
         }
-        txn_store_owned(&txn, SWIMLANES, id, &lane, OverQuota::Refuse)?;
-        txn.commit()?;
+        txn_store_owned(&txn, SWIMLANES, id, &lane, OverQuota::Refuse)
+            .context("Failed to store the swimlane")?;
+        txn.commit().context("Failed to commit the swimlane")?;
         Ok(SwimlaneUpdateOutcome::Updated)
     }
 
     /// Reorders a swimlane within its board; positions are renumbered densely.
     /// Returns false when the swimlane is unknown.
     pub fn move_swimlane(&self, id: &str, position: i64) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let moved = txn_move_swimlane(&txn, id, position)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let moved = txn_move_swimlane(&txn, id, position).context("Failed to move the swimlane")?;
+        txn.commit().context("Failed to commit the swimlane move")?;
         Ok(moved)
     }
 
@@ -10838,12 +11072,18 @@ impl Db {
         board_id: &str,
         actor: Actor<'_>,
     ) -> DbResult<SwimlaneMergeOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(board) =
+            txn_read_one::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board")?
+        else {
             return Ok(SwimlaneMergeOutcome::NotFound);
         };
         let mut lanes: Vec<SwimlaneRow> =
-            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)?;
+            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)
+                .context("Failed to list the board's swimlanes")?;
         lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         if lanes.len() < 2 {
             return Ok(SwimlaneMergeOutcome::RefusedSingle);
@@ -10860,20 +11100,28 @@ impl Db {
         let detail = format!("Merged into swimlane {}", main.name);
 
         let mut moved = 0;
-        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, board_id)? {
+        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, board_id)
+            .context("Failed to list the board's columns")?
+        {
             let mut arriving = Vec::new();
             for lane in lanes.iter().filter(|lane| lane.id != main_id) {
-                arriving.extend(txn_cell_tasks(&txn, &column_id, Some(lane.id.as_str()))?);
+                arriving.extend(
+                    txn_cell_tasks(&txn, &column_id, Some(lane.id.as_str()))
+                        .context("Failed to list the tasks of the merged swimlane")?,
+                );
             }
             if arriving.is_empty() {
                 continue;
             }
-            let next = txn_cell_tasks(&txn, &column_id, Some(main_id.as_str()))?
+            let next = txn_cell_tasks(&txn, &column_id, Some(main_id.as_str()))
+                .context("Failed to list the tasks of the main swimlane")?
                 .iter()
                 .map(|task| task.position)
                 .fold(-1.0, f64::max)
                 + 1.0;
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for (index, mut task) in arriving.into_iter().enumerate() {
                 task.swimlane_id = Some(main_id.clone());
                 task.position = next + index as f64;
@@ -10884,22 +11132,28 @@ impl Db {
                     detail.clone(),
                     actor,
                 );
-                txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+                txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                    .context("Failed to store the merged task")?;
                 moved += 1;
             }
             drop(tbl);
-            txn_renumber_cell(&txn, &column_id, Some(main_id.as_str()))?;
+            txn_renumber_cell(&txn, &column_id, Some(main_id.as_str()))
+                .context("Failed to renumber the main swimlane's cell")?;
         }
         let removed = lanes.len() - 1;
         for lane in lanes.iter().filter(|lane| lane.id != main_id) {
-            txn_remove_owned::<SwimlaneRow>(&txn, SWIMLANES, &lane.id)?;
-            mmap_remove(&txn, SWIMLANES_BY_BOARD, board_id, &lane.id)?;
+            txn_remove_owned::<SwimlaneRow>(&txn, SWIMLANES, &lane.id)
+                .context("Failed to remove the merged swimlane")?;
+            mmap_remove(&txn, SWIMLANES_BY_BOARD, board_id, &lane.id)
+                .context("Failed to remove the merged swimlane from its index")?;
         }
         let mut main = main;
         main.collapsed = false;
         main.archived = false;
-        txn_store_owned(&txn, SWIMLANES, &main_id, &main, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_owned(&txn, SWIMLANES, &main_id, &main, OverQuota::Allow)
+            .context("Failed to store the main swimlane")?;
+        txn.commit()
+            .context("Failed to commit the swimlane merge")?;
         Ok(SwimlaneMergeOutcome::Merged {
             swimlanes: removed,
             tasks: moved,
@@ -10911,12 +11165,18 @@ impl Db {
     /// the tasks already in that cell. The refusal, the move and the delete share one write
     /// transaction.
     pub fn delete_swimlane(&self, id: &str) -> DbResult<SwimlaneDeleteOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(lane) = txn_read_one::<SwimlaneRow>(&txn, SWIMLANES, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(lane) = txn_read_one::<SwimlaneRow>(&txn, SWIMLANES, id)
+            .context("Failed to read the swimlane")?
+        else {
             return Ok(SwimlaneDeleteOutcome::NotFound);
         };
         let mut lanes: Vec<SwimlaneRow> =
-            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, &lane.board_id, SWIMLANES)?;
+            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, &lane.board_id, SWIMLANES)
+                .context("Failed to list the board's swimlanes")?;
         lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         let Some(at) = lanes.iter().position(|row| row.id == id) else {
             return Ok(SwimlaneDeleteOutcome::NotFound);
@@ -10930,42 +11190,57 @@ impl Db {
             return Ok(SwimlaneDeleteOutcome::RefusedLast);
         };
 
-        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &lane.board_id)? {
-            let leaving = txn_cell_tasks(&txn, &column_id, Some(id))?;
+        for column_id in txn_mmap_get(&txn, COLUMNS_BY_BOARD, &lane.board_id)
+            .context("Failed to list the board's columns")?
+        {
+            let leaving = txn_cell_tasks(&txn, &column_id, Some(id))
+                .context("Failed to list the tasks of the deleted swimlane")?;
             if leaving.is_empty() {
                 continue;
             }
-            let next = txn_cell_tasks(&txn, &column_id, Some(target.id.as_str()))?
+            let next = txn_cell_tasks(&txn, &column_id, Some(target.id.as_str()))
+                .context("Failed to list the tasks of the receiving swimlane")?
                 .iter()
                 .map(|task| task.position)
                 .fold(-1.0, f64::max)
                 + 1.0;
-            let mut tbl = txn.open_table(TASKS)?;
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             for (index, mut task) in leaving.into_iter().enumerate() {
                 task.swimlane_id = Some(target.id.clone());
                 task.position = next + index as f64;
                 task.updated_at = Some(Utc::now().to_rfc3339());
-                txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, Actor::SYSTEM)?;
+                txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, Actor::SYSTEM)
+                    .context("Failed to store the moved task")?;
             }
             drop(tbl);
-            txn_renumber_cell(&txn, &column_id, Some(target.id.as_str()))?;
+            txn_renumber_cell(&txn, &column_id, Some(target.id.as_str()))
+                .context("Failed to renumber the receiving swimlane's cell")?;
         }
-        txn_remove_owned::<SwimlaneRow>(&txn, SWIMLANES, id)?;
-        mmap_remove(&txn, SWIMLANES_BY_BOARD, &lane.board_id, id)?;
+        txn_remove_owned::<SwimlaneRow>(&txn, SWIMLANES, id)
+            .context("Failed to remove the swimlane")?;
+        mmap_remove(&txn, SWIMLANES_BY_BOARD, &lane.board_id, id)
+            .context("Failed to remove the swimlane from its index")?;
 
         // Deleting the main lane hands the role to the nearest unarchived lane
-        let board = txn_read_one::<BoardRow>(&txn, BOARDS, &lane.board_id)?;
+        let board = txn_read_one::<BoardRow>(&txn, BOARDS, &lane.board_id)
+            .context("Failed to read the board of the swimlane")?;
         if board.is_some_and(|board| board.main_swimlane_id().as_deref() == Some(id)) {
             let heir = nearest_unarchived_lane(&lanes, at).unwrap_or(target);
-            txn_merge_board_config(&txn, &lane.board_id, main_swimlane_entry(&heir.id))?;
+            txn_merge_board_config(&txn, &lane.board_id, main_swimlane_entry(&heir.id))
+                .context("Failed to hand the main swimlane on")?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the swimlane removal")?;
         Ok(SwimlaneDeleteOutcome::Deleted)
     }
 
     /// Column description (shown in the column settings dialog).
     pub fn set_column_description(&self, id: &str, description: &str) -> DbResult<bool> {
-        TextCap::DESCRIPTION.check(description)?;
+        TextCap::DESCRIPTION
+            .check(description)
+            .context("Failed to check the column description size")?;
         mutate_owned(&self.db, COLUMNS, id, |column: &mut ColumnRow| {
             column.description = description.to_string();
         })
@@ -10981,7 +11256,9 @@ impl Db {
     /// Opaque settings bag for the column dialog (column sums, sorting,
     /// group-by-date, display options). Callers validate it is JSON.
     pub fn set_column_config(&self, id: &str, config_json: &str) -> DbResult<bool> {
-        TextCap::CONFIG.check(config_json)?;
+        TextCap::CONFIG
+            .check(config_json)
+            .context("Failed to check the column config size")?;
         mutate_owned(&self.db, COLUMNS, id, |column: &mut ColumnRow| {
             column.config_json = config_json.to_string();
         })
@@ -11008,7 +11285,8 @@ impl Db {
     /// A standard color reads back with the palette's current hex values, so rows stored before a
     /// palette correction render correctly.
     pub fn color(&self, id: &str) -> DbResult<Option<ColorRow>> {
-        let color: Option<ColorRow> = read_one(&self.db, TASK_COLORS, id)?;
+        let color: Option<ColorRow> =
+            read_one(&self.db, TASK_COLORS, id).context("Failed to read the color")?;
         Ok(color.map(ColorRow::with_palette_hexes))
     }
 
@@ -11016,8 +11294,13 @@ impl Db {
     /// predate colors are backfilled at startup instead.
     pub fn list_colors(&self, board_id: &str) -> DbResult<Vec<ColorRow>> {
         let mut colors = Vec::new();
-        for id in mmap_get(&self.db, COLORS_BY_BOARD, board_id)? {
-            if let Some(color) = self.color(&id)? {
+        for id in mmap_get(&self.db, COLORS_BY_BOARD, board_id)
+            .context("Failed to list the board's colors")?
+        {
+            if let Some(color) = self
+                .color(&id)
+                .context("Failed to read the colors of the board")?
+            {
                 colors.push(color);
             }
         }
@@ -11031,7 +11314,10 @@ impl Db {
 
     /// The board's default color (used for new tasks), if one is set.
     pub fn default_color(&self, board_id: &str) -> DbResult<Option<ColorRow>> {
-        for color in self.list_colors(board_id)? {
+        for color in self
+            .list_colors(board_id)
+            .context("Failed to find the default color")?
+        {
             if color.is_default {
                 return Ok(Some(color));
             }
@@ -11044,9 +11330,13 @@ impl Db {
     /// A board that doesn't exist (e.g. after deletion) gets none, so
     /// list_colors on a deleted board stays empty.
     pub fn ensure_board_colors(&self, board_id: &str) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        if txn_ensure_board_colors(&txn, board_id)? {
-            txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        if txn_ensure_board_colors(&txn, board_id).context("Failed to create the board's colors")? {
+            txn.commit()
+                .context("Failed to commit the board's colors")?;
         }
         Ok(())
     }
@@ -11057,14 +11347,24 @@ impl Db {
     /// board has none. A board that doesn't exist (e.g. after deletion) gets none, so
     /// list_swimlanes on a deleted board stays empty.
     pub fn ensure_default_swimlane(&self, board_id: &str) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
         let lanes: Vec<SwimlaneRow> =
-            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)?;
-        if !lanes.is_empty() || txn_read_one::<BoardRow>(&txn, BOARDS, board_id)?.is_none() {
+            txn_indexed_rows(&txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)
+                .context("Failed to list the board's swimlanes")?;
+        if !lanes.is_empty()
+            || txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+                .context("Failed to read the board")?
+                .is_none()
+        {
             return Ok(());
         }
-        txn_insert_swimlane(&txn, board_id, "Default", OverQuota::Allow)?;
-        txn.commit()?;
+        txn_insert_swimlane(&txn, board_id, "Default", OverQuota::Allow)
+            .context("Failed to insert the default swimlane")?;
+        txn.commit()
+            .context("Failed to commit the default swimlane")?;
         Ok(())
     }
 
@@ -11082,16 +11382,22 @@ impl Db {
             .iter()
             .find(|(value_name, _, _, _, _)| *value_name == value)
             .map(|(_, _, _, _, label)| *label)
-            .ok_or_else(|| format!("unknown color value: {value}"))?;
+            .ok_or_else(|| format!("unknown color value: {value}"))
+            .context_with_cause("Failed to find the standard color")?;
         let label = label
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .unwrap_or(default_label);
-        Self::validate_color_label(label)
-            .map_err(|message| -> Box<dyn Error> { message.into() })?;
-        TextCap::COLOR_DESCRIPTION.check(description.unwrap_or_default())?;
-        let txn = self.db.begin_write()?;
-        let colors = txn_board_colors(&txn, board_id)?;
+        Self::validate_color_label(label).context_with_cause("Failed to check the color label")?;
+        TextCap::COLOR_DESCRIPTION
+            .check(description.unwrap_or_default())
+            .context_with_cause("Failed to check the color description size")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let colors =
+            txn_board_colors(&txn, board_id).context("Failed to read the board's colors")?;
         if colors.iter().any(|color| color.value == value) {
             return Err(format!("color '{value}' already exists on this board").into());
         }
@@ -11108,8 +11414,9 @@ impl Db {
                 sort_order: next_position(colors.iter().map(|color| color.sort_order)),
             },
             OverQuota::Refuse,
-        )?;
-        txn.commit()?;
+        )
+        .context("Failed to insert the color")?;
+        txn.commit().context("Failed to commit the color")?;
         Ok(id)
     }
 
@@ -11142,16 +11449,22 @@ impl Db {
         label: &str,
         description: Option<&str>,
     ) -> DbResult<String> {
-        let hex = Self::validate_custom_hex(hex)?;
-        Self::validate_color_label(label)
-            .map_err(|message| -> Box<dyn Error> { message.into() })?;
-        TextCap::COLOR_DESCRIPTION.check(description.unwrap_or_default())?;
-        let txn = self.db.begin_write()?;
-        let colors = txn_board_colors(&txn, board_id)?;
+        let hex = Self::validate_custom_hex(hex).context_with_cause("Failed to check the color")?;
+        Self::validate_color_label(label).context_with_cause("Failed to check the color label")?;
+        TextCap::COLOR_DESCRIPTION
+            .check(description.unwrap_or_default())
+            .context_with_cause("Failed to check the color description size")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let colors =
+            txn_board_colors(&txn, board_id).context("Failed to read the board's colors")?;
         let value = (1..=MAX_CUSTOM_COLORS)
             .map(custom_color_value)
             .find(|value| colors.iter().all(|color| &color.value != value))
-            .ok_or_else(|| format!("a board holds at most {MAX_CUSTOM_COLORS} custom colors"))?;
+            .ok_or_else(|| format!("a board holds at most {MAX_CUSTOM_COLORS} custom colors"))
+            .context_with_cause("Failed to find a free slot for the custom color")?;
         let id = txn_insert_color(
             &txn,
             board_id,
@@ -11165,29 +11478,37 @@ impl Db {
                 sort_order: next_position(colors.iter().map(|color| color.sort_order)),
             },
             OverQuota::Refuse,
-        )?;
-        txn.commit()?;
+        )
+        .context("Failed to insert the custom color")?;
+        txn.commit().context("Failed to commit the custom color")?;
         Ok(id)
     }
 
     /// Changes the background of custom color `id` to `hex`. Returns false when the color is
     /// unknown or is not a custom one.
     pub fn set_custom_color_hex(&self, id: &str, hex: &str) -> DbResult<bool> {
-        let hex = Self::validate_custom_hex(hex)?;
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<ColorRow>(&txn, TASK_COLORS, id)? else {
+        let hex = Self::validate_custom_hex(hex).context_with_cause("Failed to check the color")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<ColorRow>(&txn, TASK_COLORS, id).context("Failed to read the color")?
+        else {
             return Ok(false);
         };
         if !is_custom_color(&row.value) {
             return Ok(false);
         }
-        let (background, border, light) =
-            custom_color_hexes(&hex).ok_or_else(|| format!("not a hex color: {hex}"))?;
+        let (background, border, light) = custom_color_hexes(&hex)
+            .ok_or_else(|| format!("not a hex color: {hex}"))
+            .context_with_cause("Failed to derive the custom color's shades")?;
         row.background_hex = background;
         row.border_hex = border;
         row.light_hex = light;
-        txn_store_owned(&txn, TASK_COLORS, id, &row, OverQuota::Refuse)?;
-        txn.commit()?;
+        txn_store_owned(&txn, TASK_COLORS, id, &row, OverQuota::Refuse)
+            .context("Failed to store the custom color")?;
+        txn.commit().context("Failed to commit the custom color")?;
         Ok(true)
     }
 
@@ -11205,21 +11526,31 @@ impl Db {
     ) -> DbResult<bool> {
         if let Some(label) = label {
             Self::validate_color_label(label)
-                .map_err(|message| -> Box<dyn Error> { message.into() })?;
+                .context_with_cause("Failed to check the color label")?;
         }
         if let Some(description) = description {
-            TextCap::COLOR_DESCRIPTION.check(description)?;
+            TextCap::COLOR_DESCRIPTION
+                .check(description)
+                .context("Failed to check the color description size")?;
         }
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<ColorRow>(&txn, TASK_COLORS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<ColorRow>(&txn, TASK_COLORS, id).context("Failed to read the color")?
+        else {
             return Ok(false);
         };
         if is_default == Some(true) {
             // Clear the default flag on the board's other colors first
-            for mut other in txn_board_colors(&txn, &row.board_id)? {
+            for mut other in txn_board_colors(&txn, &row.board_id)
+                .context("Failed to read the board's colors")?
+            {
                 if other.id != id && other.is_default {
                     other.is_default = false;
-                    txn_store_owned(&txn, TASK_COLORS, &other.id, &other, OverQuota::Allow)?;
+                    txn_store_owned(&txn, TASK_COLORS, &other.id, &other, OverQuota::Allow)
+                        .context("Failed to clear the old default color")?;
                 }
             }
         }
@@ -11235,8 +11566,9 @@ impl Db {
         if let Some(is_default) = is_default {
             row.is_default = is_default;
         }
-        txn_store_owned(&txn, TASK_COLORS, id, &row, OverQuota::Refuse)?;
-        txn.commit()?;
+        txn_store_owned(&txn, TASK_COLORS, id, &row, OverQuota::Refuse)
+            .context("Failed to store the color")?;
+        txn.commit().context("Failed to commit the color")?;
         Ok(true)
     }
 
@@ -11244,28 +11576,42 @@ impl Db {
     /// board's other colors. Returns false when the color is unknown or on
     /// a different board.
     pub fn set_board_default_color(&self, board_id: &str, color_id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        match txn_read_one::<ColorRow>(&txn, TASK_COLORS, color_id)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        match txn_read_one::<ColorRow>(&txn, TASK_COLORS, color_id)
+            .context("Failed to read the color")?
+        {
             Some(color) if color.board_id == board_id => {}
             _ => return Ok(false),
         }
-        for mut row in txn_board_colors(&txn, board_id)? {
+        for mut row in
+            txn_board_colors(&txn, board_id).context("Failed to read the board's colors")?
+        {
             row.is_default = row.id == color_id;
-            txn_store_owned(&txn, TASK_COLORS, &row.id, &row, OverQuota::Allow)?;
+            txn_store_owned(&txn, TASK_COLORS, &row.id, &row, OverQuota::Allow)
+                .context("Failed to store the color")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the default color")?;
         Ok(true)
     }
 
     /// Reorders a color within its board; positions are renumbered densely.
     /// Returns false when the color is unknown.
     pub fn move_color(&self, id: &str, position: i64) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(color) = txn_read_one::<ColorRow>(&txn, TASK_COLORS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(color) =
+            txn_read_one::<ColorRow>(&txn, TASK_COLORS, id).context("Failed to read the color")?
+        else {
             return Ok(false);
         };
         let mut colors: Vec<ColorRow> =
-            txn_indexed_rows(&txn, COLORS_BY_BOARD, &color.board_id, TASK_COLORS)?;
+            txn_indexed_rows(&txn, COLORS_BY_BOARD, &color.board_id, TASK_COLORS)
+                .context("Failed to list the board's colors")?;
         colors.retain(|color| color.id != id);
         colors.sort_by(|a, b| {
             a.sort_order
@@ -11276,9 +11622,10 @@ impl Db {
         colors.insert(at, color);
         for (index, mut row) in colors.into_iter().enumerate() {
             row.sort_order = index as i64;
-            txn_store_owned(&txn, TASK_COLORS, &row.id, &row, OverQuota::Allow)?;
+            txn_store_owned(&txn, TASK_COLORS, &row.id, &row, OverQuota::Allow)
+                .context("Failed to store the color")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the color move")?;
         Ok(true)
     }
 
@@ -11286,8 +11633,13 @@ impl Db {
     pub fn delete_color(&self, id: &str) -> DbResult<ColorDeleteOutcome> {
         // The checks and the removal share one write transaction, so a task cannot take the color
         // in between.
-        let txn = self.db.begin_write()?;
-        let color = match txn_read_one::<ColorRow>(&txn, TASK_COLORS, id)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let color = match txn_read_one::<ColorRow>(&txn, TASK_COLORS, id)
+            .context("Failed to read the color")?
+        {
             Some(color) => color,
             None => return Ok(ColorDeleteOutcome::NotFound),
         };
@@ -11297,7 +11649,8 @@ impl Db {
         if color.is_default {
             return Ok(ColorDeleteOutcome::RefusedDefault);
         }
-        let in_use = board_color_uses_in(&txn, &color.board_id, id)?;
+        let in_use = board_color_uses_in(&txn, &color.board_id, id)
+            .context("Failed to count the tasks that use the color")?;
         if in_use > 0 {
             return Ok(ColorDeleteOutcome::RefusedInUse(in_use));
         }
@@ -11322,9 +11675,11 @@ impl Db {
                 .context("Failed to clear the preset color")?;
             }
         }
-        txn_remove_owned::<ColorRow>(&txn, TASK_COLORS, id)?;
-        mmap_remove(&txn, COLORS_BY_BOARD, &color.board_id, id)?;
-        txn.commit()?;
+        txn_remove_owned::<ColorRow>(&txn, TASK_COLORS, id)
+            .context("Failed to remove the color")?;
+        mmap_remove(&txn, COLORS_BY_BOARD, &color.board_id, id)
+            .context("Failed to remove the color from its index")?;
+        txn.commit().context("Failed to commit the color removal")?;
         Ok(ColorDeleteOutcome::Deleted)
     }
 
@@ -11333,9 +11688,15 @@ impl Db {
     /// Returns the built-in templates and those `owner` saved, built-ins first, then by name,
     /// without reading a snapshot.
     pub fn list_templates(&self, owner: &AccountId) -> DbResult<Vec<BoardTemplateRow>> {
-        let txn = self.read()?;
-        let mut out = txn_templates_of(&txn, BUILT_IN_TEMPLATES)?;
-        out.extend(txn_templates_of(&txn, owner.as_str())?);
+        let txn = self
+            .read()
+            .context("Failed to begin the read transaction")?;
+        let mut out = txn_templates_of(&txn, BUILT_IN_TEMPLATES)
+            .context("Failed to list the built-in templates")?;
+        out.extend(
+            txn_templates_of(&txn, owner.as_str())
+                .context("Failed to list the account's templates")?,
+        );
         out.sort_by(|a, b| {
             b.built_in
                 .cmp(&a.built_in)
@@ -11366,8 +11727,11 @@ impl Db {
 
     /// Returns the column names of the snapshot of template `id`, left to right.
     pub fn template_columns(&self, id: &str) -> DbResult<Vec<String>> {
-        let txn = self.read()?;
-        let snapshot = txn_template_snapshot(&txn, id)?;
+        let txn = self
+            .read()
+            .context("Failed to begin the read transaction")?;
+        let snapshot =
+            txn_template_snapshot(&txn, id).context("Failed to read the template's snapshot")?;
         let mut columns: Vec<(i64, String)> = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot["columns"].as_array())
@@ -11384,20 +11748,26 @@ impl Db {
 
     /// Typed outcome: built-in templates cannot be deleted.
     pub fn delete_template(&self, id: &str) -> DbResult<TemplateDeleteOutcome> {
-        let template = match self.template(id)? {
+        let template = match self.template(id).context("Failed to read the template")? {
             Some(template) => template,
             None => return Ok(TemplateDeleteOutcome::NotFound),
         };
         if template.built_in {
             return Ok(TemplateDeleteOutcome::RefusedBuiltIn);
         }
-        let txn = self.db.begin_write()?;
-        if let Some((removed, freed)) = txn_remove_template(&txn, id)?
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        if let Some((removed, freed)) =
+            txn_remove_template(&txn, id).context("Failed to remove the template")?
             && let Some(owner) = &removed.owner_id
         {
-            txn_count_usage(&txn, owner, 0, freed)?;
+            txn_count_usage(&txn, owner, 0, freed)
+                .context("Failed to release the template's usage")?;
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to commit the template removal")?;
         Ok(TemplateDeleteOutcome::Deleted)
     }
 
@@ -11411,16 +11781,27 @@ impl Db {
         name: &str,
         description: &str,
     ) -> DbResult<Option<String>> {
-        TextCap::TEMPLATE_NAME.check(name)?;
-        TextCap::DESCRIPTION.check(description)?;
-        if !self.board_exists(board_id)? {
+        TextCap::TEMPLATE_NAME
+            .check(name)
+            .context("Failed to check the template name size")?;
+        TextCap::DESCRIPTION
+            .check(description)
+            .context("Failed to check the template description size")?;
+        if !self
+            .board_exists(board_id)
+            .context("Failed to find the board to save as a template")?
+        {
             return Ok(None);
         }
-        let snapshot = self.write_template_snapshot(
-            board_id,
-            &self.board_task_ids(board_id)?,
-            (Bound::TemplateRowBytes, MAX_TEMPLATE_ROW_BYTES),
-        )?;
+        let snapshot = self
+            .write_template_snapshot(
+                board_id,
+                &self
+                    .board_task_ids(board_id)
+                    .context("Failed to list the board's tasks")?,
+                (Bound::TemplateRowBytes, MAX_TEMPLATE_ROW_BYTES),
+            )
+            .context("Failed to save the board as a template")?;
         let mut row = BoardTemplateRow {
             id: Uuid::new_v4().to_string(),
             name: name.to_string(),
@@ -11429,15 +11810,27 @@ impl Db {
             owner_id: Some(owner.as_str().to_string()),
             snapshot_bytes: snapshot.len() as u64,
         };
-        let bytes = serde_json::to_vec(&row)?.len() as u64 + row.snapshot_bytes;
-        let txn = self.db.begin_write()?;
-        txn_refuse_stranded(&txn, owner)?;
-        let held = index_in(&txn, TEMPLATES_BY_OWNER, owner.as_str())?.len();
-        txn_refuse_over_quota(&txn, owner.as_str(), Quota::TemplatesPerAccount, held + 1)?;
-        txn_refuse_over_bytes(&txn, owner.as_str(), bytes, 0)?;
-        txn_count_usage(&txn, owner.as_str(), bytes, 0)?;
-        txn_store_template(&txn, &mut row, &snapshot)?;
-        txn.commit()?;
+        let bytes = serde_json::to_vec(&row)
+            .context("Failed to encode the template")?
+            .len() as u64
+            + row.snapshot_bytes;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        txn_refuse_stranded(&txn, owner)
+            .context_with_cause("Failed to check the template's owner account")?;
+        let held = index_in(&txn, TEMPLATES_BY_OWNER, owner.as_str())
+            .context("Failed to list the account's templates")?
+            .len();
+        txn_refuse_over_quota(&txn, owner.as_str(), Quota::TemplatesPerAccount, held + 1)
+            .context("Failed to check the template quota")?;
+        txn_refuse_over_bytes(&txn, owner.as_str(), bytes, 0)
+            .context("Failed to check the stored bytes quota")?;
+        txn_count_usage(&txn, owner.as_str(), bytes, 0)
+            .context("Failed to count the template's usage")?;
+        txn_store_template(&txn, &mut row, &snapshot).context("Failed to store the template")?;
+        txn.commit().context("Failed to commit the template")?;
         Ok(Some(row.id))
     }
 
@@ -11452,7 +11845,8 @@ impl Db {
     ) -> DbResult<Vec<u8>> {
         let (bound, max) = limit;
         let colors: Vec<serde_json::Value> = self
-            .list_colors(board_id)?
+            .list_colors(board_id)
+            .context("Failed to read the colors for the template snapshot")?
             .iter()
             .map(|color| {
                 serde_json::json!({
@@ -11469,7 +11863,8 @@ impl Db {
             })
             .collect();
         let columns: Vec<serde_json::Value> = self
-            .list_columns(board_id)?
+            .list_columns(board_id)
+            .context("Failed to read the columns for the template snapshot")?
             .iter()
             .map(|column| {
                 serde_json::json!({
@@ -11486,7 +11881,8 @@ impl Db {
             })
             .collect();
         let swimlanes: Vec<serde_json::Value> = self
-            .list_swimlanes(board_id)?
+            .list_swimlanes(board_id)
+            .context("Failed to read the swimlanes for the template snapshot")?
             .iter()
             .map(|lane| {
                 serde_json::json!({
@@ -11498,7 +11894,9 @@ impl Db {
 
         // A template keeps task content and layout (columns and swimlanes by name and position), never per-instance state like history or comments
         // Columns are also captured by position, since names can repeat
-        let column_order: Vec<ColumnRow> = self.list_columns(board_id)?;
+        let column_order: Vec<ColumnRow> = self
+            .list_columns(board_id)
+            .context("Failed to read the column order for the template snapshot")?;
         let column_indexes: HashMap<&str, usize> = column_order
             .iter()
             .enumerate()
@@ -11509,16 +11907,18 @@ impl Db {
             .map(|column| (column.id.clone(), column.name.clone()))
             .collect();
         let lane_names: HashMap<String, String> = self
-            .list_swimlanes(board_id)?
+            .list_swimlanes(board_id)
+            .context("Failed to read the swimlane names for the template snapshot")?
             .into_iter()
             .map(|lane| (lane.id, lane.name))
             .collect();
         let color_values: HashMap<String, String> = self
-            .list_colors(board_id)?
+            .list_colors(board_id)
+            .context("Failed to read the color values for the template snapshot")?
             .into_iter()
             .map(|color| (color.id, color.value))
             .collect();
-        let board = self.board(board_id)?;
+        let board = self.board(board_id).context("Failed to read the board")?;
         let due_time = board
             .as_ref()
             .map(|board| board.due_time().format("%H:%M").to_string());
@@ -11533,23 +11933,25 @@ impl Db {
         // The snapshot is written one task at a time and refused once it passes the cap
         let mut snapshot = Vec::new();
         snapshot.extend_from_slice(b"{\"due_time\":");
-        serde_json::to_writer(&mut snapshot, &due_time)?;
+        serde_json::to_writer(&mut snapshot, &due_time).context("Failed to encode the due time")?;
         snapshot.extend_from_slice(format!(",\"{}\":", CONFIG_KEY).as_bytes());
-        serde_json::to_writer(&mut snapshot, &label_settings)?;
+        serde_json::to_writer(&mut snapshot, &label_settings)
+            .context("Failed to encode the label settings")?;
         for (key, value) in [
             ("colors", colors),
             ("columns", columns),
             ("swimlanes", swimlanes),
         ] {
             snapshot.extend_from_slice(format!(",\"{key}\":").as_bytes());
-            serde_json::to_writer(&mut snapshot, &value)?;
+            serde_json::to_writer(&mut snapshot, &value)
+                .context("Failed to encode the template layout")?;
         }
         snapshot.extend_from_slice(b",\"seats\":");
-        serde_json::to_writer(&mut snapshot, &seats)?;
+        serde_json::to_writer(&mut snapshot, &seats).context("Failed to encode the seats")?;
         snapshot.extend_from_slice(b",\"tasks\":[");
         let mut wrote_task = false;
         for task_id in task_ids {
-            let Some(task) = self.task(task_id)? else {
+            let Some(task) = self.task(task_id).context("Failed to read the task")? else {
                 continue;
             };
             let subtasks = &task.subtasks;
@@ -11606,7 +12008,8 @@ impl Db {
             if wrote_task {
                 snapshot.push(b',');
             }
-            serde_json::to_writer(&mut snapshot, &entry)?;
+            serde_json::to_writer(&mut snapshot, &entry)
+                .context("Failed to encode the template task")?;
             wrote_task = true;
             refuse_row_past(bound, max, snapshot.len() as u64, 0)?;
         }
@@ -11630,22 +12033,33 @@ impl Db {
         actor: Actor<'_>,
     ) -> DbResult<Option<CopiedBoard>> {
         let BoardCopy { tasks, wip } = copy;
-        let txn = self.db.begin_write()?;
-        if !self.board_exists(source_id)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        if !self
+            .board_exists(source_id)
+            .context("Failed to find the board to copy")?
+        {
             return Ok(None);
         }
         let mut task_ids = match tasks {
             CopyTasks::None => Vec::new(),
-            CopyTasks::Keep => self.board_task_ids(source_id)?,
+            CopyTasks::Keep => self
+                .board_task_ids(source_id)
+                .context("Failed to list the source board's tasks")?,
         };
         let left_out = task_ids.len().saturating_sub(BOARD_COPY_TASK_CAP);
         task_ids.truncate(BOARD_COPY_TASK_CAP);
-        let snapshot = self.write_template_snapshot(
-            source_id,
-            &task_ids,
-            (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
-        )?;
-        let snapshot: serde_json::Value = serde_json::from_slice(&snapshot)?;
+        let snapshot = self
+            .write_template_snapshot(
+                source_id,
+                &task_ids,
+                (Bound::BoardCopyBytes, MAX_BOARD_COPY_BYTES),
+            )
+            .context("Failed to snapshot the board to copy")?;
+        let snapshot: serde_json::Value = serde_json::from_slice(&snapshot)
+            .context("Failed to decode the board copy snapshot")?;
         let board_id = Self::build_from_template(
             &txn,
             owner,
@@ -11654,15 +12068,19 @@ impl Db {
             joining_token,
             OverQuota::Refuse,
             actor,
-        )?;
-        let held = txn_board_task_count(&txn, &board_id)?;
-        txn_refuse_board_over_quota(&txn, &board_id, Quota::TasksPerBoard, held)?;
+        )
+        .context("Failed to build the board copy")?;
+        let held = txn_board_task_count(&txn, &board_id)
+            .context("Failed to count the copied board's tasks")?;
+        txn_refuse_board_over_quota(&txn, &board_id, Quota::TasksPerBoard, held)
+            .context("Failed to check the copied board's task quota")?;
         if wip == WipCheck::Enforce
-            && let Some(refusal) = txn_board_over_wip(&txn, &board_id)?
+            && let Some(refusal) = txn_board_over_wip(&txn, &board_id)
+                .context("Failed to check the copied board's WIP limits")?
         {
             return Err(refusal.into());
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the board copy")?;
         Ok(Some(CopiedBoard {
             id: board_id,
             left_out,
@@ -11701,8 +12119,13 @@ impl Db {
         wip: WipCheck,
         actor: Actor<'_>,
     ) -> DbResult<Option<String>> {
-        let txn = self.db.begin_write()?;
-        let Some(snapshot) = txn_template_snapshot(&txn, template_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let Some(snapshot) = txn_template_snapshot(&txn, template_id)
+            .context("Failed to read the template's snapshot")?
+        else {
             return Ok(None);
         };
         let board_id = Self::build_from_template(
@@ -11713,15 +12136,20 @@ impl Db {
             joining_token,
             OverQuota::Refuse,
             actor,
-        )?;
-        let held = txn_board_task_count(&txn, &board_id)?;
-        txn_refuse_board_over_quota(&txn, &board_id, Quota::TasksPerBoard, held)?;
+        )
+        .context("Failed to build the board from the template")?;
+        let held = txn_board_task_count(&txn, &board_id)
+            .context("Failed to count the new board's tasks")?;
+        txn_refuse_board_over_quota(&txn, &board_id, Quota::TasksPerBoard, held)
+            .context("Failed to check the new board's task quota")?;
         if wip == WipCheck::Enforce
-            && let Some(refusal) = txn_board_over_wip(&txn, &board_id)?
+            && let Some(refusal) = txn_board_over_wip(&txn, &board_id)
+                .context("Failed to check the new board's WIP limits")?
         {
             return Err(refusal.into());
         }
-        txn.commit()?;
+        txn.commit()
+            .context("Failed to save the board built from the template")?;
         Ok(Some(board_id))
     }
 
@@ -11736,7 +12164,8 @@ impl Db {
         over: OverQuota,
         actor: Actor<'_>,
     ) -> DbResult<String> {
-        let board_id = txn_insert_board(txn, owner, name, joining_token, over)?;
+        let board_id = txn_insert_board(txn, owner, name, joining_token, over)
+            .context("Failed to insert the board")?;
 
         // The board's "Due date time" travels with the template
         if let Some(due_time) = snapshot
@@ -11746,7 +12175,8 @@ impl Db {
         {
             let mut updates = serde_json::Map::new();
             updates.insert("due_time".to_string(), due_time.into());
-            txn_merge_board_config(txn, &board_id, updates)?;
+            txn_merge_board_config(txn, &board_id, updates)
+                .context("Failed to store the due time")?;
         }
 
         if let Some(settings) = snapshot
@@ -11755,17 +12185,19 @@ impl Db {
         {
             let mut updates = serde_json::Map::new();
             updates.insert(CONFIG_KEY.to_string(), settings.to_config_value());
-            txn_merge_board_config(txn, &board_id, updates)?;
+            txn_merge_board_config(txn, &board_id, updates)
+                .context("Failed to store the label settings")?;
         }
 
         if let Some(seats) = snapshot
             .get("seats")
             .and_then(|value| serde_json::from_value::<Vec<SeatSlot>>(value.clone()).ok())
             .and_then(|seats| SeatSlot::normalize_all(seats).ok())
-            && let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, &board_id)?
+            && let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, &board_id)
+                .context("Failed to read the new board")?
         {
             board.seats = seats;
-            txn_store_board(txn, &board, over)?;
+            txn_store_board(txn, &board, over).context("Failed to store the board seats")?;
         }
 
         if let Some(colors) = snapshot.get("colors").and_then(|value| value.as_array()) {
@@ -11816,7 +12248,8 @@ impl Db {
                             .unwrap_or(0),
                     },
                     over,
-                )?;
+                )
+                .context("Failed to insert the template color")?;
             }
         }
         if let Some(columns) = snapshot.get("columns").and_then(|value| value.as_array()) {
@@ -11847,10 +12280,13 @@ impl Db {
                         .unwrap_or(false),
                     stage,
                     over,
-                )?;
-                txn_restore_column_settings(txn, &column_id, column, over)?;
+                )
+                .context("Failed to insert the template column")?;
+                txn_restore_column_settings(txn, &column_id, column, over)
+                    .context("Failed to restore the template column's settings")?;
                 if column.get("gate_pending").and_then(|value| value.as_bool()) == Some(true) {
-                    txn_mark_gate_pending(txn, &column_id)?;
+                    txn_mark_gate_pending(txn, &column_id)
+                        .context("Failed to mark the template column as the gate")?;
                 }
             }
         }
@@ -11869,15 +12305,19 @@ impl Db {
                         .and_then(|value| value.as_str())
                         .unwrap_or("Swimlane"),
                     over,
-                )?;
+                )
+                .context("Failed to insert the template swimlane")?;
             }
         }
 
         // Snapshots that carry no colors (hand-edited templates) still get
         // the standard palette, and every board keeps exactly one default.
-        txn_ensure_board_colors(txn, &board_id)?;
-        txn_ensure_single_default(txn, &board_id)?;
-        Self::apply_template_tasks(txn, &board_id, snapshot, over, actor)?;
+        txn_ensure_board_colors(txn, &board_id)
+            .context("Failed to create the new board's colors")?;
+        txn_ensure_single_default(txn, &board_id)
+            .context("Failed to keep a single default color")?;
+        Self::apply_template_tasks(txn, &board_id, snapshot, over, actor)
+            .context("Failed to restore the template tasks")?;
         Ok(board_id)
     }
 
@@ -11897,7 +12337,8 @@ impl Db {
             _ => return Ok(()),
         };
         let mut columns: Vec<ColumnRow> =
-            txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
+            txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)
+                .context("Failed to list the board's columns")?;
         columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         let fallback_column: Option<String> = columns.first().map(|column| column.id.clone());
         let done_columns: Vec<String> = columns
@@ -11925,15 +12366,18 @@ impl Db {
             })
         };
         let mut lanes: Vec<SwimlaneRow> =
-            txn_indexed_rows(txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)?;
+            txn_indexed_rows(txn, SWIMLANES_BY_BOARD, board_id, SWIMLANES)
+                .context("Failed to list the board's swimlanes")?;
         lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         let lane_ids: HashMap<String, String> =
             lanes.into_iter().map(|lane| (lane.name, lane.id)).collect();
-        let color_ids: HashMap<String, String> = txn_board_colors(txn, board_id)?
+        let color_ids: HashMap<String, String> = txn_board_colors(txn, board_id)
+            .context("Failed to read the board's colors")?
             .into_iter()
             .map(|color| (color.value, color.id))
             .collect();
-        let seats: Vec<Seat> = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
+        let seats: Vec<Seat> = txn_read_one::<BoardRow>(txn, BOARDS, board_id)
+            .context("Failed to read the board")?
             .map(|board| board.seats.iter().map(Seat::open).collect())
             .unwrap_or_default();
         for task in tasks {
@@ -12047,8 +12491,18 @@ impl Db {
                 repeat_last_at,
                 by_mail: false,
             };
-            txn_store_task(txn, &mut txn.open_table(TASKS)?, &row, over, actor)?;
-            mmap_insert(txn, TASKS_BY_COLUMN, &column_id, &id)?;
+            txn_store_task(
+                txn,
+                &mut txn
+                    .open_table(TASKS)
+                    .context("Failed to open the tasks table")?,
+                &row,
+                over,
+                actor,
+            )
+            .context("Failed to store the template task")?;
+            mmap_insert(txn, TASKS_BY_COLUMN, &column_id, &id)
+                .context("Failed to index the template task")?;
         }
         Ok(())
     }
@@ -12061,12 +12515,17 @@ impl Db {
 
     /// All tasks (id + name), for the time-dialog task autocomplete.
     pub fn all_tasks(&self) -> DbResult<Vec<TaskRow>> {
-        let txn = self.db.begin_read()?;
-        let tbl = txn.open_table(TASKS)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the read transaction")?;
+        let tbl = txn
+            .open_table(TASKS)
+            .context("Failed to open the tasks table")?;
         let mut out: Vec<TaskRow> = Vec::new();
-        for item in tbl.iter()? {
-            let (_, value) = item?;
-            out.push(serde_json::from_slice(value.value())?);
+        for item in tbl.iter().context("Failed to iterate the tasks")? {
+            let (_, value) = item.context("Failed to read the task")?;
+            out.push(serde_json::from_slice(value.value()).context("Failed to decode the task")?);
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -12078,8 +12537,13 @@ impl Db {
 
     pub fn task_total_minutes(&self, task_id: &str) -> DbResult<i64> {
         let mut total = 0;
-        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)? {
-            if let Some(entry) = self.entry(&entry_id)? {
+        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)
+            .context("Failed to list the task's entries")?
+        {
+            if let Some(entry) = self
+                .entry(&entry_id)
+                .context("Failed to read the time entry")?
+            {
                 total += entry.minutes;
             }
         }
@@ -12089,8 +12553,12 @@ impl Db {
     /// Returns the minutes `account` logged on a task.
     pub fn task_minutes_of(&self, account: &AccountId, task_id: &str) -> DbResult<i64> {
         let mut total = 0;
-        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)? {
-            if let Some(entry) = self.entry(&entry_id)?
+        for entry_id in mmap_get(&self.db, ENTRIES_BY_TASK, task_id)
+            .context("Failed to list the task's entries")?
+        {
+            if let Some(entry) = self
+                .entry(&entry_id)
+                .context("Failed to read the time entry")?
                 && entry.account_id == account.as_str()
             {
                 total += entry.minutes;
@@ -12101,9 +12569,11 @@ impl Db {
 
     /// One task with its total logged minutes filled in.
     pub fn task_with_minutes(&self, id: &str) -> DbResult<Option<TaskRow>> {
-        match self.task(id)? {
+        match self.task(id).context("Failed to read the task")? {
             Some(mut task) => {
-                task.total_minutes = self.task_total_minutes(id)?;
+                task.total_minutes = self
+                    .task_total_minutes(id)
+                    .context("Failed to total the task's minutes")?;
                 Ok(Some(task))
             }
             None => Ok(None),
@@ -12213,7 +12683,8 @@ impl Db {
     /// boards created before colors existed.
     pub fn insert_task(&self, row: TaskRow, placement: NewTaskPlacement) -> DbResult<String> {
         Ok(self
-            .insert_task_checked(row, placement, Actor::SYSTEM, WipCheck::Force)?
+            .insert_task_checked(row, placement, Actor::SYSTEM, WipCheck::Force)
+            .context("Failed to add the task to the board")?
             .unwrap_or_else(|_| unreachable!("a row without fields always passes"))
             .id)
     }
@@ -12232,10 +12703,14 @@ impl Db {
         actor: Actor<'_>,
         wip: WipCheck,
     ) -> DbResult<Result<TaskCreated, String>> {
-        let txn = self.db.begin_write()?;
-        let created = Self::txn_insert_task(&txn, row, placement, actor, wip)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the write transaction")?;
+        let created = Self::txn_insert_task(&txn, row, placement, actor, wip)
+            .context_with_cause("Failed to create the task")?;
         if created.is_ok() {
-            txn.commit()?;
+            txn.commit().context("Failed to commit the task")?;
         }
         Ok(created)
     }
@@ -12276,25 +12751,36 @@ impl Db {
         wip: WipCheck,
     ) -> DbResult<Result<TaskCreated, String>> {
         let mut over = None;
-        if let Some(column) = txn_read_one::<ColumnRow>(txn, COLUMNS, &row.column_id)? {
-            let held = txn_board_task_count(txn, &column.board_id)?;
-            txn_refuse_board_over_quota(txn, &column.board_id, Quota::TasksPerBoard, held + 1)?;
+        if let Some(column) = txn_read_one::<ColumnRow>(txn, COLUMNS, &row.column_id)
+            .context("Failed to read the task's column")?
+        {
+            let held = txn_board_task_count(txn, &column.board_id)
+                .context("Failed to count the board's tasks")?;
+            txn_refuse_board_over_quota(txn, &column.board_id, Quota::TasksPerBoard, held + 1)
+                .context("Failed to check the board's task quota")?;
             if wip == WipCheck::Enforce
-                && let Some(refusal) = txn_wip_refusal(txn, &row, &column, None)?
+                && let Some(refusal) = txn_wip_refusal(txn, &row, &column, None)
+                    .context("Failed to check the column's WIP limit")?
             {
-                if txn_limit_mode(txn, &column.board_id)? == LimitMode::Refuse {
+                if txn_limit_mode(txn, &column.board_id)
+                    .context("Failed to read the board's limit mode")?
+                    == LimitMode::Refuse
+                {
                     return Err(refusal.into());
                 }
                 over = Some(refusal);
             }
-            txn_ensure_board_colors(txn, &column.board_id)?;
+            txn_ensure_board_colors(txn, &column.board_id)
+                .context("Failed to create the board's colors")?;
             if row.seats.is_empty()
-                && let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)?
+                && let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)
+                    .context("Failed to read the task's board")?
             {
                 row.seats = board.seats.iter().map(Seat::open).collect();
             }
             if row.number.is_none() {
-                row.number = txn_take_task_number(txn, &column.board_id)?;
+                row.number = txn_take_task_number(txn, &column.board_id)
+                    .context("Failed to take the next task number")?;
             }
 
             // A task created in a done column is complete from the start
@@ -12304,15 +12790,19 @@ impl Db {
             }
         }
         if let Some(color_id) = &row.color_id
-            && txn_read_one::<ColorRow>(txn, TASK_COLORS, color_id)?.is_none()
+            && txn_read_one::<ColorRow>(txn, TASK_COLORS, color_id)
+                .context("Failed to read the task's color")?
+                .is_none()
         {
             return Err(UNKNOWN_COLOR.into());
         }
         {
             if !row.fields.is_empty() {
-                let board_id = column_board_in(txn, &row.column_id)?;
+                let board_id = column_board_in(txn, &row.column_id)
+                    .context("Failed to read the task's board")?;
                 let defs = match &board_id {
-                    Some(board_id) => board_fields_in(txn, board_id)?,
+                    Some(board_id) => board_fields_in(txn, board_id)
+                        .context("Failed to read the board's fields")?,
                     None => Vec::new(),
                 };
                 for (key, value) in &row.fields {
@@ -12327,11 +12817,15 @@ impl Db {
 
             // The cell is read inside the transaction so two creates
             // cannot take the same position.
-            let cell = txn_mmap_get(txn, TASKS_BY_COLUMN, &row.column_id)?;
-            let tasks = txn.open_table(TASKS)?;
+            let cell = txn_mmap_get(txn, TASKS_BY_COLUMN, &row.column_id)
+                .context("Failed to list the column's tasks")?;
+            let tasks = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
             let mut bounds: Option<(f64, f64)> = None;
             for task_id in &cell {
-                if let Some(task) = task_in(&tasks, task_id)?
+                if let Some(task) =
+                    task_in(&tasks, task_id).context("Failed to read the cell's task")?
                     && task.swimlane_id == row.swimlane_id
                 {
                     let p = task.position;
@@ -12346,12 +12840,16 @@ impl Db {
         }
         txn_store_task(
             txn,
-            &mut txn.open_table(TASKS)?,
+            &mut txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?,
             &row,
             OverQuota::Refuse,
             actor,
-        )?;
-        mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
+        )
+        .context("Failed to store the task")?;
+        mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)
+            .context("Failed to index the task")?;
         Ok(Ok(TaskCreated { id: row.id, over }))
     }
 
@@ -12387,12 +12885,17 @@ impl Db {
     /// All registered users, ordered by username. In the single-admin
     /// model this is the board-member roster (KanbanFlow parity).
     pub fn list_users(&self) -> DbResult<Vec<UserRow>> {
-        let txn = self.db.begin_read()?;
-        let tbl = txn.open_table(USERS)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the read transaction")?;
+        let tbl = txn
+            .open_table(USERS)
+            .context("Failed to open the users table")?;
         let mut out: Vec<UserRow> = Vec::new();
-        for item in tbl.iter()? {
-            let (_, value) = item?;
-            out.push(serde_json::from_slice(value.value())?);
+        for item in tbl.iter().context("Failed to iterate the users")? {
+            let (_, value) = item.context("Failed to read the user")?;
+            out.push(serde_json::from_slice(value.value()).context("Failed to decode the user")?);
         }
         out.sort_by(|a, b| a.username.cmp(&b.username));
         Ok(out)
@@ -12411,7 +12914,8 @@ impl Db {
         let added = sub.clone();
         let found = mutate_task(&self.db, task_id, |task| {
             task.subtasks.push(sub.clone());
-        })?;
+        })
+        .context("Failed to add the subtask")?;
         Ok(found.then_some(added))
     }
 
@@ -12425,30 +12929,34 @@ impl Db {
         done: Option<bool>,
     ) -> DbResult<bool> {
         // An unknown subtask writes nothing
-        let touched = self.apply_task_change(task_id, Actor::SYSTEM, |task| {
-            let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == sub_id) else {
-                return (false, false);
-            };
-            if let Some(name) = name {
-                sub.name = name.to_string();
-            }
-            if let Some(done) = done {
-                sub.done = done;
-            }
-            (true, true)
-        })?;
+        let touched = self
+            .apply_task_change(task_id, Actor::SYSTEM, |task| {
+                let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == sub_id) else {
+                    return (false, false);
+                };
+                if let Some(name) = name {
+                    sub.name = name.to_string();
+                }
+                if let Some(done) = done {
+                    sub.done = done;
+                }
+                (true, true)
+            })
+            .context("Failed to update the subtask")?;
         Ok(touched == Some(true))
     }
 
     /// Removes a subtask. Returns false when the task or subtask does not exist.
     pub fn remove_subtask(&self, task_id: &str, sub_id: &str) -> DbResult<bool> {
         // An unknown subtask writes nothing
-        let removed = self.apply_task_change(task_id, Actor::SYSTEM, |task| {
-            let before = task.subtasks.len();
-            task.subtasks.retain(|s| s.id != sub_id);
-            let removed = task.subtasks.len() != before;
-            (removed, removed)
-        })?;
+        let removed = self
+            .apply_task_change(task_id, Actor::SYSTEM, |task| {
+                let before = task.subtasks.len();
+                task.subtasks.retain(|s| s.id != sub_id);
+                let removed = task.subtasks.len() != before;
+                (removed, removed)
+            })
+            .context("Failed to remove the subtask")?;
         Ok(removed == Some(true))
     }
 
@@ -12463,24 +12971,26 @@ impl Db {
         order: &[String],
         fence: Option<u64>,
     ) -> DbResult<FencedWrite<()>> {
-        let reordered = self.apply_task_change(task_id, Actor::SYSTEM, |task| {
-            if !task.fence_allows(fence) {
-                return (false, false);
-            }
-            let mut ordered: Vec<Subtask> = Vec::with_capacity(task.subtasks.len());
-            for id in order {
-                if let Some(pos) = task.subtasks.iter().position(|s| &s.id == id) {
-                    ordered.push(task.subtasks[pos].clone());
+        let reordered = self
+            .apply_task_change(task_id, Actor::SYSTEM, |task| {
+                if !task.fence_allows(fence) {
+                    return (false, false);
                 }
-            }
-            for sub in task.subtasks.iter() {
-                if !ordered.iter().any(|s| s.id == sub.id) {
-                    ordered.push(sub.clone());
+                let mut ordered: Vec<Subtask> = Vec::with_capacity(task.subtasks.len());
+                for id in order {
+                    if let Some(pos) = task.subtasks.iter().position(|s| &s.id == id) {
+                        ordered.push(task.subtasks[pos].clone());
+                    }
                 }
-            }
-            task.subtasks = ordered;
-            (true, true)
-        })?;
+                for sub in task.subtasks.iter() {
+                    if !ordered.iter().any(|s| s.id == sub.id) {
+                        ordered.push(sub.clone());
+                    }
+                }
+                task.subtasks = ordered;
+                (true, true)
+            })
+            .context("Failed to reorder the subtasks")?;
         Ok(match reordered {
             None => FencedWrite::NotFound,
             Some(false) => FencedWrite::StaleFence,
@@ -22380,6 +22890,38 @@ mod schema_version_tests {
         let chain: &(dyn Error + 'static) = &*wrapped;
         assert!(!chain.is::<Stranded>());
         assert_eq!(in_chain::<Stranded>(chain), Some(&Stranded::AccountGone));
+    }
+
+    #[test]
+    fn insert_task_checked_should_keep_the_unknown_color_text_at_the_end_of_the_chain() {
+        // Store a task whose color was deleted since
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("test.redb").to_str().expect("utf8 path"))
+            .expect("connect");
+        let board = db
+            .create_board(&AccountId::ownerless(), "Board")
+            .expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let row = Db::new_task_row(&column, None, "Kept", 1, Some("deleted-color"));
+        let refused = db
+            .insert_task_checked(
+                row,
+                NewTaskPlacement::Bottom,
+                Actor::SYSTEM,
+                WipCheck::Force,
+            )
+            .expect_err("an unknown color is refused");
+
+        // The context leads, and the refusal's own text ends the chain
+        assert_eq!(
+            refused.to_string(),
+            format!("Failed to create the task: {UNKNOWN_COLOR}")
+        );
+        let chain: &(dyn Error + 'static) = &*refused;
+        let last = std::iter::successors(Some(chain), |&link| link.source())
+            .last()
+            .expect("a chain");
+        assert_eq!(last.to_string(), UNKNOWN_COLOR);
     }
 
     #[test]

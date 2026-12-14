@@ -2,11 +2,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{TEST_TODO_COLUMN, held_disk, move_to};
-use crate::db::Db;
+use super::{root_text, router};
 use crate::db::support::{with_disk, with_limits};
+use crate::db::{Db, DbContext};
 use crate::models::HistoryKind;
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -1054,4 +1054,14 @@ async fn update_board_config_should_store_nothing_when_the_numbering_resume_fail
     let (_, config) = put_config(&fx, &fx.board_id, json!({})).await;
     assert_eq!(config["legend_visible"], false, "{config}");
     assert!(config["numbering"].is_null(), "{config}");
+}
+
+#[test]
+fn root_text_should_return_the_original_text_under_two_contexts() {
+    let wrapped = Err::<(), _>("a numbering cannot start past 9")
+        .context_with_cause("Failed to resume the numbering")
+        .context("Failed to activate the numbering")
+        .expect_err("refused");
+
+    assert_eq!(root_text(&*wrapped), "a numbering cannot start past 9");
 }
