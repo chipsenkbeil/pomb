@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use super::DbResult;
+use super::{DbContext, DbResult};
 use crate::models::UnnamedFiles;
 
 const PART_SUFFIX: &str = ".part";
@@ -140,12 +140,15 @@ impl AttachmentFiles {
     /// Returns the store for the database file at `database`, creating its directory.
     pub(crate) fn open(database: &Path) -> DbResult<Self> {
         let files = Self::beside(database);
-        fs::create_dir_all(&*files.dir)?;
+        fs::create_dir_all(&*files.dir).context("Failed to create the attachments directory")?;
         let parent = files
             .dir
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty());
-        File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+        File::open(parent.unwrap_or(Path::new(".")))
+            .context("Failed to open the attachments parent directory")?
+            .sync_all()
+            .context("Failed to flush the attachments parent directory")?;
         Ok(files)
     }
 
@@ -206,14 +209,16 @@ impl AttachmentFiles {
 
     /// Stores the file at `source` as attachment `id`.
     pub(crate) fn copy_from(&self, id: &str, source: &Path) -> DbResult<()> {
-        let mut source = File::open(source)?;
+        let mut source = File::open(source).context("Failed to open the attachment source file")?;
         self.place(id, |part| io::copy(&mut source, part).map(drop))
     }
 
     /// Writes the file of `id` through a `.part` file that `fill` writes, flushed before it is
     /// renamed into place.
     fn place(&self, id: &str, fill: impl FnOnce(&mut File) -> io::Result<()>) -> DbResult<()> {
-        let target = self.path_of(id)?;
+        let target = self
+            .path_of(id)
+            .context("Failed to resolve the attachment file path")?;
         let part = self.dir.join(format!("{id}{PART_SUFFIX}"));
         let written = File::create(&part).and_then(|mut file| {
             fill(&mut file)?;
@@ -227,7 +232,7 @@ impl AttachmentFiles {
                 drop(fs::remove_file(&target));
             }
         }
-        Ok(placed?)
+        placed.context("Failed to place the attachment file")
     }
 
     /// Renames the finished `part` file to `target` and flushes the directory entry.
@@ -240,7 +245,9 @@ impl AttachmentFiles {
     pub(crate) fn receive(&self) -> DbResult<Incoming> {
         let id = Uuid::new_v4().to_string();
         let part = self.dir.join(format!("{id}{PART_SUFFIX}"));
-        let file = tokio::fs::File::from_std(File::create(&part)?);
+        let file = tokio::fs::File::from_std(
+            File::create(&part).context("Failed to create the attachment part file")?,
+        );
         Ok(Incoming {
             id,
             part,
@@ -252,12 +259,14 @@ impl AttachmentFiles {
 
     /// Moves the finished `upload` to its final name.
     pub(crate) fn place_incoming(&self, upload: &Incoming) -> DbResult<()> {
-        let target = self.path_of(&upload.id)?;
+        let target = self
+            .path_of(&upload.id)
+            .context("Failed to resolve the attachment file path")?;
         let placed = self.settle(&upload.part, &target);
         if placed.is_err() {
             drop(fs::remove_file(&target));
         }
-        Ok(placed?)
+        placed.context("Failed to place the attachment file")
     }
 
     /// Moves the finished `upload` over the file of attachment `id`, after linking the old file
@@ -265,12 +274,16 @@ impl AttachmentFiles {
     /// the old file back when it is dropped without [`Replaced::keep`], and a `.old.part` file a
     /// crash leaves behind is deleted by [`Self::sweep_parts`].
     pub(crate) fn replace_with_incoming(&self, id: &str, upload: &Incoming) -> DbResult<Replaced> {
-        let target = self.path_of(id)?;
+        let target = self
+            .path_of(id)
+            .context("Failed to resolve the attachment file path")?;
         let aside = self.dir.join(format!("{id}.old{PART_SUFFIX}"));
 
         // Clear an aside file an earlier replace left behind
         match fs::remove_file(&aside) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).context("Failed to clear the aside attachment file");
+            }
             _ => {}
         }
 
@@ -278,42 +291,59 @@ impl AttachmentFiles {
         let aside = match fs::hard_link(&target, &aside) {
             Ok(()) => Some(aside),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(error).context("Failed to link the attachment file aside");
+            }
         };
 
         // Move the upload over the target
         let replaced = Replaced { target, aside };
-        self.settle(&upload.part, &replaced.target)?;
+        self.settle(&upload.part, &replaced.target)
+            .context("Failed to place the attachment file")?;
         Ok(replaced)
     }
 
     /// Opens attachment `id` for reading and returns it with its length, or [`None`] when no file
     /// holds it.
     pub(crate) fn open_file(&self, id: &str) -> DbResult<Option<(File, u64)>> {
-        match File::open(self.path_of(id)?) {
+        match File::open(
+            self.path_of(id)
+                .context("Failed to resolve the attachment file path")?,
+        ) {
             Ok(file) => {
-                let len = file.metadata()?.len();
+                let len = file
+                    .metadata()
+                    .context("Failed to read the attachment file metadata")?
+                    .len();
                 Ok(Some((file, len)))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error).context("Failed to open the attachment file"),
         }
     }
 
     /// Returns the bytes of attachment `id`, or [`None`] when no file holds them.
     pub(crate) fn read(&self, id: &str) -> DbResult<Option<Vec<u8>>> {
         let mut bytes = Vec::new();
-        match File::open(self.path_of(id)?) {
-            Ok(mut file) => file.read_to_end(&mut bytes)?,
+        match File::open(
+            self.path_of(id)
+                .context("Failed to resolve the attachment file path")?,
+        ) {
+            Ok(mut file) => file
+                .read_to_end(&mut bytes)
+                .context("Failed to read the attachment file")?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error).context("Failed to open the attachment file"),
         };
         Ok(Some(bytes))
     }
 
     /// Returns whether a file holds attachment `id`.
     pub(crate) fn exists(&self, id: &str) -> DbResult<bool> {
-        Ok(self.path_of(id)?.try_exists()?)
+        self.path_of(id)
+            .context("Failed to resolve the attachment file path")?
+            .try_exists()
+            .context("Failed to check the attachment file")
     }
 
     /// Deletes the files of `ids` after the transaction that dropped their rows committed, once it
@@ -359,15 +389,17 @@ impl AttachmentFiles {
     pub(crate) fn bytes(&self) -> DbResult<u64> {
         self.retry_stuck();
         let mut bytes = 0;
-        for entry in fs::read_dir(&*self.dir)? {
-            let entry = entry?;
+        for entry in fs::read_dir(&*self.dir).context("Failed to read the attachments directory")? {
+            let entry = entry.context("Failed to read the attachments directory entry")?;
             if entry.file_name().to_string_lossy().ends_with(PART_SUFFIX) {
                 continue;
             }
             match entry.metadata() {
                 Ok(meta) => bytes += meta.len(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    return Err(error).context("Failed to read the attachment file metadata");
+                }
             }
         }
         Ok(bytes)
@@ -376,12 +408,16 @@ impl AttachmentFiles {
     /// Deletes every leftover `.part` file and returns how many it deleted.
     pub(crate) fn sweep_parts(&self) -> DbResult<usize> {
         let mut swept = 0;
-        for entry in fs::read_dir(&*self.dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file()
+        for entry in fs::read_dir(&*self.dir).context("Failed to read the attachments directory")? {
+            let entry = entry.context("Failed to read the attachments directory entry")?;
+            if entry
+                .file_type()
+                .context("Failed to read the attachment file type")?
+                .is_file()
                 && entry.file_name().to_string_lossy().ends_with(PART_SUFFIX)
             {
-                fs::remove_file(entry.path())?;
+                fs::remove_file(entry.path())
+                    .context("Failed to remove the attachment part file")?;
                 swept += 1;
             }
         }
@@ -401,10 +437,13 @@ impl AttachmentFiles {
         held: &HashSet<String>,
     ) -> DbResult<Vec<(String, u64)>> {
         let mut files = Vec::new();
-        for entry in fs::read_dir(&*self.dir)? {
-            let entry = entry?;
+        for entry in fs::read_dir(&*self.dir).context("Failed to read the attachments directory")? {
+            let entry = entry.context("Failed to read the attachments directory entry")?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !entry.file_type()?.is_file()
+            if !entry
+                .file_type()
+                .context("Failed to read the attachment file type")?
+                .is_file()
                 || name.ends_with(PART_SUFFIX)
                 || named.contains(&name)
                 || held.contains(&name)
@@ -415,7 +454,9 @@ impl AttachmentFiles {
             match entry.metadata() {
                 Ok(meta) => files.push((name, meta.len())),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    return Err(error).context("Failed to read the attachment file metadata");
+                }
             }
         }
         files.sort_unstable();
@@ -427,8 +468,12 @@ impl AttachmentFiles {
     pub(crate) fn remove_unnamed(&self, named: &HashSet<String>) -> DbResult<UnnamedFiles> {
         let held = self.held();
         let mut removed = UnnamedFiles::default();
-        for (id, size) in self.scan_unnamed(named, &held)? {
-            self.delete(&id)?;
+        for (id, size) in self
+            .scan_unnamed(named, &held)
+            .context("Failed to list the unnamed attachment files")?
+        {
+            self.delete(&id)
+                .context("Failed to remove the attachment file")?;
             removed.count += 1;
             removed.bytes += size;
         }
@@ -453,7 +498,10 @@ impl AttachmentFiles {
     pub(crate) fn missing(&self, named: &HashSet<String>) -> DbResult<Vec<String>> {
         let mut ids = Vec::new();
         for id in named {
-            if !self.exists(id)? {
+            if !self
+                .exists(id)
+                .context("Failed to check the attachment file")?
+            {
                 ids.push(id.clone());
             }
         }

@@ -98,7 +98,9 @@ impl Error for InboundColorMissing {}
 
 /// Refuses a column that is not on board `board_id`, read inside an open write transaction.
 fn txn_check_column(txn: &WriteTxn<'_>, board_id: &str, column_id: &str) -> DbResult<()> {
-    match txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? {
+    match txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)
+        .context("Failed to read the column row")?
+    {
         Some(column) if column.board_id == board_id => Ok(()),
         _ => Err(Box::new(InboundColumnMissing)),
     }
@@ -122,20 +124,31 @@ fn new_address(prefix: &str) -> String {
 /// Removes inbound address `id` and its hash entry without counting the freed bytes, inside an
 /// open write transaction, for the removal of a whole board that counts them once.
 pub(crate) fn txn_drop_inbound(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
-    if let Some(row) = txn_read_one::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)? {
-        txn.open_table(INBOUND_BY_HASH)?
-            .remove(row.token_hash.as_str())?;
+    if let Some(row) = txn_read_one::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)
+        .context("Failed to read the inbound address")?
+    {
+        txn.open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .remove(row.token_hash.as_str())
+            .context("Failed to remove the inbound hash row")?;
     }
-    txn.open_table(INBOUND_ADDRESSES)?.remove(id)?;
+    txn.open_table(INBOUND_ADDRESSES)
+        .context("Failed to open the inbound addresses table")?
+        .remove(id)
+        .context("Failed to remove the inbound address row")?;
     Ok(())
 }
 
 /// Removes inbound address `id`, its hash entry and its stored bytes, inside an open write
 /// transaction.
 pub(crate) fn txn_remove_inbound(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
-    if let Some(row) = txn_remove_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)? {
-        txn.open_table(INBOUND_BY_HASH)?
-            .remove(row.token_hash.as_str())?;
+    if let Some(row) = txn_remove_owned::<InboundAddressRow>(txn, INBOUND_ADDRESSES, id)
+        .context("Failed to remove the inbound address row")?
+    {
+        txn.open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .remove(row.token_hash.as_str())
+            .context("Failed to remove the inbound hash row")?;
     }
     Ok(())
 }
@@ -149,8 +162,13 @@ impl Db {
     /// Returns a board's inbound addresses, oldest first.
     pub fn list_inbound(&self, board_id: &str) -> DbResult<Vec<InboundAddressRow>> {
         let mut rows = Vec::new();
-        for id in mmap_get(&self.db, INBOUND_BY_BOARD, board_id)? {
-            rows.extend(self.inbound_address(&id)?);
+        for id in mmap_get(&self.db, INBOUND_BY_BOARD, board_id)
+            .context("Failed to read the board's inbound address ids")?
+        {
+            rows.extend(
+                self.inbound_address(&id)
+                    .context("Failed to read the inbound address")?,
+            );
         }
         rows.sort_by(|a, b| {
             a.created_at
@@ -163,17 +181,23 @@ impl Db {
     /// Stores a new inbound address on its board and returns it with the address, refusing it
     /// with [`QuotaExceeded`] while the board holds [`MAX_INBOUND_PER_BOARD`].
     pub fn create_inbound(&self, new: NewInbound) -> DbResult<IssuedInbound> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         txn_refuse_stranded_board(&txn, &new.board_id)
             .context_with_cause("Failed to check that the board is not stranded")?;
-        let held = txn_mmap_get(&txn, INBOUND_BY_BOARD, &new.board_id)?.len();
+        let held = txn_mmap_get(&txn, INBOUND_BY_BOARD, &new.board_id)
+            .context("Failed to read the board's inbound address ids")?
+            .len();
         if held >= MAX_INBOUND_PER_BOARD {
             return Err(Box::new(QuotaExceeded {
                 bound: Bound::InboundPerBoard,
                 limit: MAX_INBOUND_PER_BOARD as u64,
             }));
         }
-        txn_check_column(&txn, &new.board_id, &new.column_id)?;
+        txn_check_column(&txn, &new.board_id, &new.column_id)
+            .context("Failed to check the inbound address's column")?;
         let address = new_address(&new.prefix);
         let row = InboundAddressRow {
             id: Uuid::new_v4().to_string(),
@@ -194,30 +218,43 @@ impl Db {
         };
         txn_store_owned(&txn, INBOUND_ADDRESSES, &row.id, &row, OverQuota::Refuse)
             .context_with_cause("Failed to store the inbound address")?;
-        txn.open_table(INBOUND_BY_HASH)?
-            .insert(row.token_hash.as_str(), row.id.as_str())?;
-        mmap_insert(&txn, INBOUND_BY_BOARD, &row.board_id, &row.id)?;
-        txn.commit()?;
+        txn.open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .insert(row.token_hash.as_str(), row.id.as_str())
+            .context("Failed to write the inbound hash row")?;
+        mmap_insert(&txn, INBOUND_BY_BOARD, &row.board_id, &row.id)
+            .context("Failed to write the board's inbound address row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(IssuedInbound { row, address })
     }
 
     /// Gives inbound address `id` a new secret, so the old address stops working at once, and
     /// returns it, or [`None`] when it is unknown.
     pub fn rotate_inbound(&self, id: &str) -> DbResult<Option<IssuedInbound>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)
+            .context("Failed to read the inbound address")?;
+        let Some(mut row) = held else {
             return Ok(None);
         };
         txn_refuse_stranded_board(&txn, &row.board_id)
             .context_with_cause("Failed to check that the board is not stranded")?;
         let address = new_address(&row.prefix);
-        txn.open_table(INBOUND_BY_HASH)?
-            .remove(row.token_hash.as_str())?;
+        txn.open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .remove(row.token_hash.as_str())
+            .context("Failed to remove the inbound hash row")?;
         row.token_hash = hash_inbound_address(&address);
-        txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Allow)?;
-        txn.open_table(INBOUND_BY_HASH)?
-            .insert(row.token_hash.as_str(), id)?;
-        txn.commit()?;
+        txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Allow)
+            .context("Failed to write the inbound address row")?;
+        txn.open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .insert(row.token_hash.as_str(), id)
+            .context("Failed to write the inbound hash row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(IssuedInbound { row, address }))
     }
 
@@ -228,7 +265,10 @@ impl Db {
         id: &str,
         presets: InboundPresets,
     ) -> DbResult<Option<InboundAddressRow>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let held = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)
             .context("Failed to read the inbound address")?;
         let Some(mut row) = held else {
@@ -254,19 +294,25 @@ impl Db {
         row.html_over_text = presets.html_over_text;
         txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Refuse)
             .context_with_cause("Failed to store the inbound presets")?;
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(row))
     }
 
     /// Deletes inbound address `id`. Returns `false` when it is unknown.
     pub fn delete_inbound(&self, id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(row) = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)
+            .context("Failed to read the inbound address")?;
+        let Some(row) = held else {
             return Ok(false);
         };
-        txn_remove_inbound(&txn, id)?;
-        mmap_remove(&txn, INBOUND_BY_BOARD, &row.board_id, id)?;
-        txn.commit()?;
+        txn_remove_inbound(&txn, id).context("Failed to remove the inbound address")?;
+        mmap_remove(&txn, INBOUND_BY_BOARD, &row.board_id, id)
+            .context("Failed to remove the board's inbound address row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 
@@ -274,15 +320,19 @@ impl Db {
     /// against the stored hash in constant time.
     pub fn inbound_by_address(&self, address: &str) -> DbResult<Option<InboundAddressRow>> {
         let hash = hash_inbound_address(address);
-        let txn = self.read()?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
         let Some(id) = txn
-            .open_table(INBOUND_BY_HASH)?
-            .get(hash.as_str())?
+            .open_table(INBOUND_BY_HASH)
+            .context("Failed to open the inbound hash table")?
+            .get(hash.as_str())
+            .context("Failed to read the inbound hash row")?
             .map(|guard| guard.value().to_string())
         else {
             return Ok(None);
         };
-        let Some(row) = read_in::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, &id)? else {
+        let found = read_in::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, &id)
+            .context("Failed to read the inbound address")?;
+        let Some(row) = found else {
             return Ok(None);
         };
         Ok(constant_time_eq(row.token_hash.as_bytes(), hash.as_bytes()).then_some(row))

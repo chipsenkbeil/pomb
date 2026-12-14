@@ -102,7 +102,8 @@ fn notification(
 /// Appends `rows` to `account`, inside an open write transaction, except the kinds the account
 /// muted, and drops its oldest past [`MAX_NOTIFICATIONS_PER_ACCOUNT`].
 fn txn_append(txn: &WriteTxn<'_>, account: &str, rows: &[NotificationRow]) -> DbResult<()> {
-    let muted = read_in::<Settings>(txn, ACCOUNT_SETTINGS, account)?
+    let muted = read_in::<Settings>(txn, ACCOUNT_SETTINGS, account)
+        .context("Failed to read the account settings row")?
         .map(|settings| settings.muted_notifications)
         .unwrap_or_default();
     let rows: Vec<&NotificationRow> = rows
@@ -112,7 +113,9 @@ fn txn_append(txn: &WriteTxn<'_>, account: &str, rows: &[NotificationRow]) -> Db
     if rows.is_empty() {
         return Ok(());
     }
-    let mut table = txn.open_table(NOTIFICATIONS)?;
+    let mut table = txn
+        .open_table(NOTIFICATIONS)
+        .context("Failed to open the notifications table")?;
     let (first, last) = account_keys(account);
     let mut meta = txn
         .open_table(META)
@@ -123,21 +126,27 @@ fn txn_append(txn: &WriteTxn<'_>, account: &str, rows: &[NotificationRow]) -> Db
         .context("Failed to read the notification sequence")?
         .map_or(0, |value| value.value());
     let mut seq = table
-        .range(first.as_str()..=last.as_str())?
+        .range(first.as_str()..=last.as_str())
+        .context("Failed to read the notification rows")?
         .next_back()
-        .transpose()?
+        .transpose()
+        .context("Failed to read the last notification row")?
         .and_then(|(key, _)| seq_of(key.value()))
         .unwrap_or(0)
         .max(issued);
     for row in rows {
         seq += 1;
-        let raw = serde_json::to_vec(row)?;
-        table.insert(notification_key(account, seq).as_str(), raw.as_slice())?;
+        let raw = serde_json::to_vec(row).context("Failed to serialize the notification")?;
+        table
+            .insert(notification_key(account, seq).as_str(), raw.as_slice())
+            .context("Failed to write the notification row")?;
         if let Some(dropped) = seq
             .checked_sub(MAX_NOTIFICATIONS_PER_ACCOUNT as u64)
             .filter(|dropped| *dropped > 0)
         {
-            table.remove(notification_key(account, dropped).as_str())?;
+            table
+                .remove(notification_key(account, dropped).as_str())
+                .context("Failed to remove the notification row")?;
         }
     }
     meta.insert(meta_key.as_str(), seq)
@@ -153,10 +162,14 @@ pub(crate) fn txn_record_task_notifications(
     after: &TaskRow,
     actor: Actor<'_>,
 ) -> DbResult<()> {
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &after.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &after.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(());
     };
-    let Some(board) = read_in::<BoardRow>(txn, BOARDS, &column.board_id)? else {
+    let Some(board) = read_in::<BoardRow>(txn, BOARDS, &column.board_id)
+        .context("Failed to read the board row")?
+    else {
         return Ok(());
     };
     let owner = board.owner_id.as_str();
@@ -205,14 +218,20 @@ pub(crate) fn txn_record_task_notifications(
 
 /// Removes every notification of `account`, inside an open write transaction.
 pub(crate) fn txn_remove_notifications(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    let mut table = txn.open_table(NOTIFICATIONS)?;
+    let mut table = txn
+        .open_table(NOTIFICATIONS)
+        .context("Failed to open the notifications table")?;
     let (first, last) = account_keys(account);
     let keys = table
-        .range(first.as_str()..=last.as_str())?
+        .range(first.as_str()..=last.as_str())
+        .context("Failed to read the notification rows")?
         .map(|entry| entry.map(|(key, _)| key.value().to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .context("Failed to read the notification keys")?;
     for key in keys {
-        table.remove(key.as_str())?;
+        table
+            .remove(key.as_str())
+            .context("Failed to remove the notification row")?;
     }
     txn.open_table(META)
         .context("Failed to open the meta table")?
@@ -223,11 +242,22 @@ pub(crate) fn txn_remove_notifications(txn: &WriteTxn<'_>, account: &str) -> DbR
 
 /// Returns how many notifications of `account` are unread, inside an open write transaction.
 fn txn_unread(txn: &WriteTxn<'_>, account: &str) -> DbResult<usize> {
-    let table = txn.open_table(NOTIFICATIONS)?;
+    let table = txn
+        .open_table(NOTIFICATIONS)
+        .context("Failed to open the notifications table")?;
     let (first, last) = account_keys(account);
     let mut unread = 0;
-    for entry in table.range(first.as_str()..=last.as_str())? {
-        let row: NotificationRow = serde_json::from_slice(entry?.1.value())?;
+    for entry in table
+        .range(first.as_str()..=last.as_str())
+        .context("Failed to read the notification rows")?
+    {
+        let row: NotificationRow = serde_json::from_slice(
+            entry
+                .context("Failed to read the notification row")?
+                .1
+                .value(),
+        )
+        .context("Failed to parse the notification")?;
         unread += usize::from(!row.read);
     }
     Ok(unread)
@@ -240,14 +270,21 @@ impl Db {
         if !is_another_party(actor.kind) {
             return Ok(());
         }
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let at = Utc::now().to_rfc3339();
         let (board, task, kind, detail) = match change {
             Change::TaskDeleted(task) => {
-                let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &task.column_id)? else {
+                let Some(column) = read_in::<ColumnRow>(&txn, COLUMNS, &task.column_id)
+                    .context("Failed to read the column row")?
+                else {
                     return Ok(());
                 };
-                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)
+                    .context("Failed to read the board row")?
+                else {
                     return Ok(());
                 };
                 if !task.watched {
@@ -256,13 +293,17 @@ impl Db {
                 (board, Some(task), NotificationKind::TaskDeleted, None)
             }
             Change::ColumnRenamed { column, name } => {
-                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)
+                    .context("Failed to read the board row")?
+                else {
                     return Ok(());
                 };
                 (board, None, NotificationKind::ColumnRenamed, Some(name))
             }
             Change::ColumnDeleted(column) => {
-                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)? else {
+                let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &column.board_id)
+                    .context("Failed to read the board row")?
+                else {
                     return Ok(());
                 };
                 (
@@ -280,7 +321,7 @@ impl Db {
             return Ok(());
         }
         let row = notification(kind, &board, task, detail, actor, &at);
-        txn_append(&txn, &board.owner_id, &[row])?;
+        txn_append(&txn, &board.owner_id, &[row]).context("Failed to append the notification")?;
         txn.commit()
     }
 
@@ -292,18 +333,25 @@ impl Db {
         before: Option<u64>,
         limit: usize,
     ) -> DbResult<NotificationPage> {
-        let txn = self.read()?;
-        let table = txn.open_table(NOTIFICATIONS)?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
+        let table = txn
+            .open_table(NOTIFICATIONS)
+            .context("Failed to open the notifications table")?;
         let (first, last) = account_keys(account.as_str());
         let mut items = Vec::new();
         let mut next_before = None;
         let mut unread = 0;
-        for entry in table.range(first.as_str()..=last.as_str())?.rev() {
-            let (key, value) = entry?;
+        for entry in table
+            .range(first.as_str()..=last.as_str())
+            .context("Failed to read the notification rows")?
+            .rev()
+        {
+            let (key, value) = entry.context("Failed to read the notification row")?;
             let Some(seq) = seq_of(key.value()) else {
                 continue;
             };
-            let row: NotificationRow = serde_json::from_slice(value.value())?;
+            let row: NotificationRow = serde_json::from_slice(value.value())
+                .context("Failed to parse the notification")?;
             unread += usize::from(!row.read);
             if before.is_some_and(|before| seq >= before) {
                 continue;
@@ -324,41 +372,74 @@ impl Db {
     /// Marks notification `seq` of `account` read and returns how many remain unread, or [`None`]
     /// when the account has no such notification.
     pub fn mark_notification_read(&self, account: &AccountId, seq: u64) -> DbResult<Option<usize>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let key = notification_key(account.as_str(), seq);
         let row = {
-            let table = txn.open_table(NOTIFICATIONS)?;
-            let Some(guard) = table.get(key.as_str())? else {
+            let table = txn
+                .open_table(NOTIFICATIONS)
+                .context("Failed to open the notifications table")?;
+            let Some(guard) = table
+                .get(key.as_str())
+                .context("Failed to read the notification row")?
+            else {
                 return Ok(None);
             };
-            let mut row: NotificationRow = serde_json::from_slice(guard.value())?;
+            let mut row: NotificationRow = serde_json::from_slice(guard.value())
+                .context("Failed to parse the notification")?;
             row.read = true;
             row
         };
-        txn.open_table(NOTIFICATIONS)?
-            .insert(key.as_str(), serde_json::to_vec(&row)?.as_slice())?;
-        let unread = txn_unread(&txn, account.as_str())?;
-        txn.commit()?;
+        txn.open_table(NOTIFICATIONS)
+            .context("Failed to open the notifications table")?
+            .insert(
+                key.as_str(),
+                serde_json::to_vec(&row)
+                    .context("Failed to serialize the notification")?
+                    .as_slice(),
+            )
+            .context("Failed to write the notification row")?;
+        let unread = txn_unread(&txn, account.as_str())
+            .context("Failed to count the unread notifications")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(unread))
     }
 
     /// Marks every notification of `account` read.
     pub fn mark_all_notifications_read(&self, account: &AccountId) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         {
-            let mut table = txn.open_table(NOTIFICATIONS)?;
+            let mut table = txn
+                .open_table(NOTIFICATIONS)
+                .context("Failed to open the notifications table")?;
             let (first, last) = account_keys(account.as_str());
             let mut unread = Vec::new();
-            for entry in table.range(first.as_str()..=last.as_str())? {
-                let (key, value) = entry?;
-                let mut row: NotificationRow = serde_json::from_slice(value.value())?;
+            for entry in table
+                .range(first.as_str()..=last.as_str())
+                .context("Failed to read the notification rows")?
+            {
+                let (key, value) = entry.context("Failed to read the notification row")?;
+                let mut row: NotificationRow = serde_json::from_slice(value.value())
+                    .context("Failed to parse the notification")?;
                 if !row.read {
                     row.read = true;
                     unread.push((key.value().to_string(), row));
                 }
             }
             for (key, row) in unread {
-                table.insert(key.as_str(), serde_json::to_vec(&row)?.as_slice())?;
+                table
+                    .insert(
+                        key.as_str(),
+                        serde_json::to_vec(&row)
+                            .context("Failed to serialize the notification")?
+                            .as_slice(),
+                    )
+                    .context("Failed to write the notification row")?;
             }
         }
         txn.commit()
@@ -367,26 +448,39 @@ impl Db {
     /// Removes notification `seq` of `account` and returns how many remain unread, or [`None`]
     /// when the account has no such notification.
     pub fn delete_notification(&self, account: &AccountId, seq: u64) -> DbResult<Option<usize>> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let removed = txn
-            .open_table(NOTIFICATIONS)?
-            .remove(notification_key(account.as_str(), seq).as_str())?
+            .open_table(NOTIFICATIONS)
+            .context("Failed to open the notifications table")?
+            .remove(notification_key(account.as_str(), seq).as_str())
+            .context("Failed to remove the notification row")?
             .is_some();
         if !removed {
             return Ok(None);
         }
-        let unread = txn_unread(&txn, account.as_str())?;
-        txn.commit()?;
+        let unread = txn_unread(&txn, account.as_str())
+            .context("Failed to count the unread notifications")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(unread))
     }
 
     /// Removes every notification of `account`.
     pub fn delete_all_notifications(&self, account: &AccountId) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         {
-            let mut table = txn.open_table(NOTIFICATIONS)?;
+            let mut table = txn
+                .open_table(NOTIFICATIONS)
+                .context("Failed to open the notifications table")?;
             let (first, last) = account_keys(account.as_str());
-            table.retain_in(first.as_str()..=last.as_str(), |_, _| false)?;
+            table
+                .retain_in(first.as_str()..=last.as_str(), |_, _| false)
+                .context("Failed to remove the notification rows")?;
         }
         txn.commit()
     }

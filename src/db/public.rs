@@ -6,8 +6,8 @@ use chrono::Utc;
 use webauthn_rs::prelude::Passkey;
 
 use super::{
-    AccountDb, AppState, Db, DbResult, DeviceAuthCreateOutcome, DevicePoll, FirstPasskeyOutcome,
-    NewAccount, RecoverOutcome, RegisterOutcome,
+    AccountDb, AppState, Db, DbContext, DbResult, DeviceAuthCreateOutcome, DevicePoll,
+    FirstPasskeyOutcome, NewAccount, RecoverOutcome, RegisterOutcome,
 };
 use crate::models::{
     AccountId, AccountStatus, ApiTokenRecord, BoardRow, ColumnRow, DeviceAuthRow, FeedTask,
@@ -263,7 +263,10 @@ impl PublicDb {
     /// Returns the grant to read the board whose calendar-feed token is `raw` when its owner is
     /// active, and records the read as a use of the board. Reads no task.
     pub fn calendar_feed_grant(&self, raw: &str) -> DbResult<Option<FeedGrant>> {
-        let Some(board) = self.feed_board(raw)? else {
+        let Some(board) = self
+            .feed_board(raw)
+            .context("Failed to read the calendar feed board")?
+        else {
             return Ok(None);
         };
         self.db.touch_board(&board.id, Utc::now().timestamp());
@@ -273,21 +276,40 @@ impl PublicDb {
     /// Returns the board `grant` names with its columns and tasks, when the token `raw` still
     /// names that board and its owner is still active.
     pub fn calendar_feed(&self, raw: &str, grant: FeedGrant) -> DbResult<Option<FeedBoard>> {
-        let Some(board) = self.feed_board(raw)?.filter(|board| board.id == grant.0.id) else {
+        let Some(board) = self
+            .feed_board(raw)
+            .context("Failed to read the calendar feed board")?
+            .filter(|board| board.id == grant.0.id)
+        else {
             return Ok(None);
         };
-        let lanes = self.db.list_swimlanes(&board.id)?;
+        let lanes = self
+            .db
+            .list_swimlanes(&board.id)
+            .context("Failed to list the swimlanes of the feed board")?;
         let mut tasks = Vec::new();
-        for id in self.db.board_task_ids(&board.id)? {
-            tasks.extend(self.db.task_as::<FeedTask>(&id)?.filter(|task| {
-                task.kind.is_work()
-                    && !board
-                        .lane_of(&lanes, task.swimlane_id.as_deref())
-                        .is_some_and(|lane| lane.archived)
-            }));
+        for id in self
+            .db
+            .board_task_ids(&board.id)
+            .context("Failed to list the task ids of the feed board")?
+        {
+            tasks.extend(
+                self.db
+                    .task_as::<FeedTask>(&id)
+                    .context("Failed to read a task of the feed board")?
+                    .filter(|task| {
+                        task.kind.is_work()
+                            && !board
+                                .lane_of(&lanes, task.swimlane_id.as_deref())
+                                .is_some_and(|lane| lane.archived)
+                    }),
+            );
         }
         Ok(Some(FeedBoard {
-            columns: self.db.list_columns(&board.id)?,
+            columns: self
+                .db
+                .list_columns(&board.id)
+                .context("Failed to list the columns of the feed board")?,
             tasks,
             board,
         }))
@@ -295,15 +317,24 @@ impl PublicDb {
 
     /// Returns the grant of the inbound address `address` when its board's owner is active.
     pub fn inbound_grant(&self, address: &str) -> DbResult<Option<InboundGrant>> {
-        let Some(row) = self.db.inbound_by_address(address)? else {
+        let Some(row) = self
+            .db
+            .inbound_by_address(address)
+            .context("Failed to read the inbound address")?
+        else {
             return Ok(None);
         };
-        let Some(board) = self.db.board(&row.board_id)? else {
+        let Some(board) = self
+            .db
+            .board(&row.board_id)
+            .context("Failed to read the board of the inbound address")?
+        else {
             return Ok(None);
         };
         let active = self
             .db
-            .user(&board.owner_id)?
+            .user(&board.owner_id)
+            .context("Failed to read the owner of the board")?
             .is_some_and(|owner| owner.status == AccountStatus::Active);
         Ok(active.then(|| InboundGrant {
             row,
@@ -319,12 +350,17 @@ impl PublicDb {
 
     /// Returns the board whose calendar-feed token is `raw` when its owner is active.
     fn feed_board(&self, raw: &str) -> DbResult<Option<BoardRow>> {
-        let Some(board) = self.db.board_by_feed_token(raw)? else {
+        let Some(board) = self
+            .db
+            .board_by_feed_token(raw)
+            .context("Failed to read the board of the feed token")?
+        else {
             return Ok(None);
         };
         let active = self
             .db
-            .user(&board.owner_id)?
+            .user(&board.owner_id)
+            .context("Failed to read the owner of the board")?
             .is_some_and(|owner| owner.status == AccountStatus::Active);
         Ok(active.then_some(board))
     }

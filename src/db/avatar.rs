@@ -10,10 +10,16 @@ use crate::models::{AccountId, Avatar, AvatarKind, Settings};
 impl Db {
     /// Returns the bytes of `account`'s uploaded avatar image, absent without one.
     pub fn avatar_image(&self, account: &AccountId) -> DbResult<Option<Vec<u8>>> {
-        let txn = self.db.begin_read()?;
-        let table = txn.open_table(AVATARS)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let table = txn
+            .open_table(AVATARS)
+            .context("Failed to open the avatars table")?;
         let image = table
-            .get(account.as_str())?
+            .get(account.as_str())
+            .context("Failed to read the avatar row")?
             .map(|guard| guard.value().to_vec());
         Ok(image)
     }
@@ -22,24 +28,35 @@ impl Db {
     /// count against the account's stored-bytes quota, and an image the quota has no room for is
     /// refused. Returns the settings it wrote.
     pub fn set_avatar_image(&self, account: &AccountId, image: &[u8]) -> DbResult<Settings> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         txn_refuse_stranded(&txn, account)
             .context_with_cause("Failed to check that the account is not stranded")?;
         let held = txn
-            .open_table(AVATARS)?
-            .get(account.as_str())?
+            .open_table(AVATARS)
+            .context("Failed to open the avatars table")?
+            .get(account.as_str())
+            .context("Failed to read the avatar row")?
             .map_or(0, |guard| guard.value().len() as u64);
         let added = image.len() as u64;
         txn_refuse_over_bytes(&txn, account.as_str(), added, held)
             .context_with_cause("Failed to check the stored bytes quota")?;
-        txn_count_usage(&txn, account.as_str(), added, held)?;
-        txn.open_table(AVATARS)?.insert(account.as_str(), image)?;
-        let mut settings =
-            txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())?.unwrap_or_default();
+        txn_count_usage(&txn, account.as_str(), added, held)
+            .context("Failed to count the stored bytes")?;
+        txn.open_table(AVATARS)
+            .context("Failed to open the avatars table")?
+            .insert(account.as_str(), image)
+            .context("Failed to write the avatar row")?;
+        let mut settings = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
+            .context("Failed to read the account settings row")?
+            .unwrap_or_default();
         settings.avatar.kind = AvatarKind::Image;
         settings.avatar.image_version = settings.avatar.image_version.saturating_add(1);
-        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)?;
-        txn.commit()?;
+        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
+            .context("Failed to write the account settings row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(settings)
     }
 
@@ -52,10 +69,14 @@ impl Db {
         avatar: Avatar,
         edit: impl FnOnce(&mut Settings) -> R,
     ) -> DbResult<R> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         txn_refuse_stranded(&txn, account)
             .context_with_cause("Failed to check that the account is not stranded")?;
-        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())?;
+        let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
+            .context("Failed to read the account settings row")?;
         let mut settings = settings_or_default(stored.clone());
         let edited = edit(&mut settings);
         settings.avatar = Avatar {
@@ -64,10 +85,13 @@ impl Db {
                 .map_or(0, |stored| stored.avatar.image_version),
             ..avatar
         };
-        settings.check_caps(stored.as_ref())?;
-        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)?;
-        txn_drop_avatar_image(&txn, account)?;
-        txn.commit()?;
+        settings
+            .check_caps(stored.as_ref())
+            .context("Failed to check the settings text caps")?;
+        write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
+            .context("Failed to write the account settings row")?;
+        txn_drop_avatar_image(&txn, account).context("Failed to remove the avatar image")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(edited)
     }
 }
@@ -76,8 +100,10 @@ impl Db {
 /// bytes off the account.
 fn txn_drop_avatar_image(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()> {
     let removed = txn
-        .open_table(AVATARS)?
-        .remove(account.as_str())?
+        .open_table(AVATARS)
+        .context("Failed to open the avatars table")?
+        .remove(account.as_str())
+        .context("Failed to remove the avatar row")?
         .map_or(0, |guard| guard.value().len() as u64);
     txn_count_usage(txn, account.as_str(), 0, removed)
 }

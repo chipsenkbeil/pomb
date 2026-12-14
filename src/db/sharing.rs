@@ -4,10 +4,10 @@ use super::agents::txn_remove_grants_of_board;
 use super::membership::handle_owner_in;
 use super::usage::{OverQuota, txn_board_bytes, txn_count_usage, txn_refuse_over_bytes};
 use super::{
-    ACTIVE_TIMER, BOARD_MEMBERS, BOARDS, BOARDS_BY_MEMBER, BOARDS_BY_OWNER, COLUMNS, Db, DbResult,
-    MEMBERS_BY_BOARD, Reads, RoleDenied, TASKS, USERNAMES, USERS, WriteTxn, index_in, mmap_insert,
-    mmap_remove, read_in, txn_clear_timer_if, txn_mmap_get, txn_prune_token_sets, txn_read_one,
-    txn_refuse_over_quota, txn_store_board, write_one,
+    ACTIVE_TIMER, BOARD_MEMBERS, BOARDS, BOARDS_BY_MEMBER, BOARDS_BY_OWNER, COLUMNS, Db, DbContext,
+    DbResult, MEMBERS_BY_BOARD, Reads, RoleDenied, TASKS, USERNAMES, USERS, WriteTxn, index_in,
+    mmap_insert, mmap_remove, read_in, txn_clear_timer_if, txn_mmap_get, txn_prune_token_sets,
+    txn_read_one, txn_refuse_over_quota, txn_store_board, write_one,
 };
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, BoardMemberRow, BoardRole, BoardRow, ColumnRow, Quota,
@@ -66,14 +66,18 @@ pub(crate) fn role_in(
     account: &AccountId,
     board_id: &str,
 ) -> DbResult<Option<BoardRole>> {
-    let Some(board) = read_in::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(board) =
+        read_in::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(None);
     };
     if board.owner_id == account.as_str() {
         return Ok(Some(BoardRole::Owner));
     }
     let key = member_key(board_id, account.as_str());
-    Ok(read_in::<BoardMemberRow>(txn, BOARD_MEMBERS, &key)?.map(|row| row.role))
+    Ok(read_in::<BoardMemberRow>(txn, BOARD_MEMBERS, &key)
+        .context("Failed to read the board member row")?
+        .map(|row| row.role))
 }
 
 /// Returns the role `account` holds on the board that task `task_id` sits on, read inside an open
@@ -83,10 +87,14 @@ pub(crate) fn task_role_in(
     account: &AccountId,
     task_id: &str,
 ) -> DbResult<Option<BoardRole>> {
-    let Some(head) = read_in::<TaskHead>(txn, TASKS, task_id)? else {
+    let Some(head) =
+        read_in::<TaskHead>(txn, TASKS, task_id).context("Failed to read the task head")?
+    else {
         return Ok(None);
     };
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(None);
     };
     role_in(txn, account, &column.board_id)
@@ -95,11 +103,15 @@ pub(crate) fn task_role_in(
 /// Returns the accounts that hold a role on board `board_id`: its owner, then its members, read
 /// inside an open write transaction.
 pub(crate) fn txn_board_accounts(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<String>> {
-    let mut accounts: Vec<String> = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
+    let mut accounts: Vec<String> = txn_read_one::<BoardRow>(txn, BOARDS, board_id)
+        .context("Failed to read the board row")?
         .map(|board| board.owner_id)
         .into_iter()
         .collect();
-    accounts.extend(txn_mmap_get(txn, MEMBERS_BY_BOARD, board_id)?);
+    accounts.extend(
+        txn_mmap_get(txn, MEMBERS_BY_BOARD, board_id)
+            .context("Failed to read the members of the board")?,
+    );
     Ok(accounts)
 }
 
@@ -110,19 +122,26 @@ pub(crate) fn txn_remove_members_of_board(
     board_id: &str,
     task_ids: &[String],
 ) -> DbResult<()> {
-    for account in txn_mmap_get(txn, MEMBERS_BY_BOARD, board_id)? {
+    for account in txn_mmap_get(txn, MEMBERS_BY_BOARD, board_id)
+        .context("Failed to read the members of the board")?
+    {
         txn_clear_timer_if(txn, &account, |task_id| {
             task_ids.iter().any(|id| id == task_id)
-        })?;
-        txn_unjoin(txn, board_id, &account)?;
+        })
+        .context("Failed to clear the active timer of the member")?;
+        txn_unjoin(txn, board_id, &account)
+            .context("Failed to remove the member from the board")?;
     }
     Ok(())
 }
 
 /// Deletes every member row of `account` inside an open write transaction.
 pub(crate) fn txn_remove_memberships_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    for board_id in txn_mmap_get(txn, BOARDS_BY_MEMBER, account)? {
-        txn_unjoin(txn, &board_id, account)?;
+    for board_id in txn_mmap_get(txn, BOARDS_BY_MEMBER, account)
+        .context("Failed to read the boards the account joined")?
+    {
+        txn_unjoin(txn, &board_id, account)
+            .context("Failed to remove the member from the board")?;
     }
     Ok(())
 }
@@ -130,18 +149,24 @@ pub(crate) fn txn_remove_memberships_of(txn: &WriteTxn<'_>, account: &str) -> Db
 /// Returns whether `account` holds a role on a board it does not own, read inside an open
 /// write transaction.
 pub(crate) fn txn_has_memberships(txn: &WriteTxn<'_>, account: &str) -> DbResult<bool> {
-    Ok(!txn_mmap_get(txn, BOARDS_BY_MEMBER, account)?.is_empty())
+    Ok(!txn_mmap_get(txn, BOARDS_BY_MEMBER, account)
+        .context("Failed to read the boards the account joined")?
+        .is_empty())
 }
 
 /// Deletes the member row of `account` on `board_id` and its index entries inside an open write
 /// transaction, and returns whether the account held a row.
 fn txn_drop_member_row(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<bool> {
     let removed = txn
-        .open_table(BOARD_MEMBERS)?
-        .remove(member_key(board_id, account).as_str())?
+        .open_table(BOARD_MEMBERS)
+        .context("Failed to open the board members table")?
+        .remove(member_key(board_id, account).as_str())
+        .context("Failed to remove the board member row")?
         .is_some();
-    mmap_remove(txn, MEMBERS_BY_BOARD, board_id, account)?;
-    mmap_remove(txn, BOARDS_BY_MEMBER, account, board_id)?;
+    mmap_remove(txn, MEMBERS_BY_BOARD, board_id, account)
+        .context("Failed to remove the member from the board index")?;
+    mmap_remove(txn, BOARDS_BY_MEMBER, account, board_id)
+        .context("Failed to remove the board from the member index")?;
     Ok(removed)
 }
 
@@ -150,10 +175,13 @@ fn txn_drop_member_row(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbR
 /// the account saved there, and its shared report bookmarks pass to the board owner, inside an
 /// open write transaction. It returns whether the account held a row.
 fn txn_unjoin(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<bool> {
-    let removed = txn_drop_member_row(txn, board_id, account)?;
+    let removed = txn_drop_member_row(txn, board_id, account)
+        .context("Failed to remove the board member row")?;
     if removed {
-        txn_prune_token_sets(txn, account, board_id)?;
-        txn_drop_saved_views(txn, board_id, account)?;
+        txn_prune_token_sets(txn, account, board_id)
+            .context("Failed to prune the board from the token sets")?;
+        txn_drop_saved_views(txn, board_id, account)
+            .context("Failed to drop the saved views of the member")?;
     }
     Ok(removed)
 }
@@ -162,7 +190,9 @@ fn txn_unjoin(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<boo
 /// shared report bookmarks to the board owner, inside an open write transaction. A board that is
 /// gone is left alone.
 fn txn_drop_saved_views(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<()> {
-    let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(mut board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(());
     };
     board
@@ -176,31 +206,44 @@ fn txn_drop_saved_views(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> Db
             bookmark.owner_id.clone_from(&board.owner_id);
         }
     }
-    txn_store_board(txn, &board, OverQuota::Allow)
+    txn_store_board(txn, &board, OverQuota::Allow).context("Failed to write the board row")
 }
 
 impl Db {
     /// Returns every account on board `board_id` with its role, the owner first and the rest by
     /// handle.
     pub fn board_members(&self, board_id: &str) -> DbResult<Vec<BoardMember>> {
-        let txn = self.db.begin_read()?;
-        let Some(board) = read_in::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let Some(board) =
+            read_in::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board row")?
+        else {
             return Ok(Vec::new());
         };
         let mut members = Vec::new();
-        if let Some(user) = read_in::<UserRow>(&txn, USERS, &board.owner_id)? {
+        if let Some(user) = read_in::<UserRow>(&txn, USERS, &board.owner_id)
+            .context("Failed to read the owner row")?
+        {
             members.push(BoardMember {
                 user,
                 role: BoardRole::Owner,
             });
         }
         let mut joined = Vec::new();
-        for account in index_in(&txn, MEMBERS_BY_BOARD, board_id)? {
+        for account in index_in(&txn, MEMBERS_BY_BOARD, board_id)
+            .context("Failed to read the members of the board")?
+        {
             let key = member_key(board_id, &account);
-            let Some(row) = read_in::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)? else {
+            let Some(row) = read_in::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
+                .context("Failed to read the board member row")?
+            else {
                 continue;
             };
-            if let Some(user) = read_in::<UserRow>(&txn, USERS, &account)? {
+            if let Some(user) = read_in::<UserRow>(&txn, USERS, &account)
+                .context("Failed to read the member's account row")?
+            {
                 joined.push(BoardMember {
                     user,
                     role: row.role,
@@ -215,14 +258,23 @@ impl Db {
     /// Returns every board `account` joined without owning, with its role there, ordered by name
     /// (then id for stability).
     pub fn joined_boards(&self, account: &AccountId) -> DbResult<Vec<(BoardRow, BoardRole)>> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         let mut out = Vec::new();
-        for id in index_in(&txn, BOARDS_BY_MEMBER, account.as_str())? {
-            let Some(board) = read_in::<BoardRow>(&txn, BOARDS, &id)? else {
+        for id in index_in(&txn, BOARDS_BY_MEMBER, account.as_str())
+            .context("Failed to read the boards the account joined")?
+        {
+            let Some(board) =
+                read_in::<BoardRow>(&txn, BOARDS, &id).context("Failed to read the board row")?
+            else {
                 continue;
             };
             let key = member_key(&id, account.as_str());
-            if let Some(row) = read_in::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)? {
+            if let Some(row) = read_in::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
+                .context("Failed to read the board member row")?
+            {
                 out.push((board, row.role));
             }
         }
@@ -242,13 +294,24 @@ impl Db {
         if role == BoardRole::Owner {
             return Ok(MemberSet::OwnerRole);
         }
-        let txn = self.db.begin_write()?;
-        let Some(board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(board) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+            .context("Failed to read the board row")?
+        else {
             return Ok(MemberSet::NoBoard);
         };
-        let account = handle_owner_in(&txn.open_table(USERNAMES)?, handle)?;
+        let account = handle_owner_in(
+            &txn.open_table(USERNAMES)
+                .context("Failed to open the usernames table")?,
+            handle,
+        )
+        .context("Failed to look up the account by handle")?;
         let user = match account {
-            Some(id) => txn_read_one::<UserRow>(&txn, USERS, &id)?,
+            Some(id) => txn_read_one::<UserRow>(&txn, USERS, &id)
+                .context("Failed to read the account row")?,
             None => None,
         };
         let Some(user) = user.filter(|user| user.status == AccountStatus::Active) else {
@@ -258,7 +321,8 @@ impl Db {
             return Ok(MemberSet::IsOwner);
         }
         let key = member_key(board_id, &user.id);
-        let added_at = txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)?
+        let added_at = txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
+            .context("Failed to read the board member row")?
             .map_or_else(|| Utc::now().timestamp(), |row| row.added_at);
         let row = BoardMemberRow {
             board_id: board_id.to_string(),
@@ -266,13 +330,17 @@ impl Db {
             role,
             added_at,
         };
-        write_one(&txn, BOARD_MEMBERS, &key, &row)?;
-        mmap_insert(&txn, MEMBERS_BY_BOARD, board_id, &user.id)?;
-        mmap_insert(&txn, BOARDS_BY_MEMBER, &user.id, board_id)?;
+        write_one(&txn, BOARD_MEMBERS, &key, &row)
+            .context("Failed to write the board member row")?;
+        mmap_insert(&txn, MEMBERS_BY_BOARD, board_id, &user.id)
+            .context("Failed to add the member to the board index")?;
+        mmap_insert(&txn, BOARDS_BY_MEMBER, &user.id, board_id)
+            .context("Failed to add the board to the member index")?;
         if role == BoardRole::Viewer {
-            txn_clear_timer_on_board(&txn, &user.id, board_id)?;
+            txn_clear_timer_on_board(&txn, &user.id, board_id)
+                .context("Failed to clear the active timer of the viewer")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(MemberSet::Set(BoardMember { user, role }))
     }
 
@@ -286,14 +354,24 @@ impl Db {
         from: &AccountId,
         handle: &str,
     ) -> DbResult<OwnerChange> {
-        let txn = self.db.begin_write()?;
-        let board = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let board = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+            .context("Failed to read the board row")?;
         let Some(mut board) = board.filter(|board| board.owner_id == from.as_str()) else {
             return Ok(OwnerChange::NoBoard);
         };
-        let account = handle_owner_in(&txn.open_table(USERNAMES)?, handle)?;
+        let account = handle_owner_in(
+            &txn.open_table(USERNAMES)
+                .context("Failed to open the usernames table")?,
+            handle,
+        )
+        .context("Failed to look up the account by handle")?;
         let user = match account {
-            Some(id) => txn_read_one::<UserRow>(&txn, USERS, &id)?,
+            Some(id) => txn_read_one::<UserRow>(&txn, USERS, &id)
+                .context("Failed to read the account row")?,
             None => None,
         };
         let Some(user) = user.filter(|user| user.status == AccountStatus::Active) else {
@@ -303,33 +381,48 @@ impl Db {
             return Ok(OwnerChange::IsOwner);
         }
         let key = member_key(board_id, &user.id);
-        if txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)?.is_none() {
+        if txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
+            .context("Failed to read the board member row")?
+            .is_none()
+        {
             return Ok(OwnerChange::NotMember);
         }
         board.config_json = board.config_with_feeds(&[]);
-        txn_store_board(&txn, &board, OverQuota::Allow)?;
-        let bytes = txn_board_bytes(&txn, board_id)?;
-        let boards = txn_mmap_get(&txn, BOARDS_BY_OWNER, &user.id)?.len();
+        txn_store_board(&txn, &board, OverQuota::Allow).context("Failed to write the board row")?;
+        let bytes =
+            txn_board_bytes(&txn, board_id).context("Failed to measure the bytes of the board")?;
+        let boards = txn_mmap_get(&txn, BOARDS_BY_OWNER, &user.id)
+            .context("Failed to read the boards of the new owner")?
+            .len();
         txn_refuse_over_quota(&txn, &user.id, Quota::BoardsPerAccount, boards + 1)?;
         txn_refuse_over_bytes(&txn, &user.id, bytes, 0)?;
         let previous = std::mem::replace(&mut board.owner_id, user.id.clone());
-        write_one(&txn, BOARDS, board_id, &board)?;
-        mmap_remove(&txn, BOARDS_BY_OWNER, &previous, board_id)?;
-        mmap_insert(&txn, BOARDS_BY_OWNER, &user.id, board_id)?;
-        txn_count_usage(&txn, &previous, 0, bytes)?;
-        txn_count_usage(&txn, &user.id, bytes, 0)?;
-        txn_drop_member_row(&txn, board_id, &user.id)?;
-        txn_remove_grants_of_board(&txn, board_id)?;
+        write_one(&txn, BOARDS, board_id, &board).context("Failed to write the board row")?;
+        mmap_remove(&txn, BOARDS_BY_OWNER, &previous, board_id)
+            .context("Failed to remove the board from the previous owner index")?;
+        mmap_insert(&txn, BOARDS_BY_OWNER, &user.id, board_id)
+            .context("Failed to add the board to the new owner index")?;
+        txn_count_usage(&txn, &previous, 0, bytes)
+            .context("Failed to count the usage of the previous owner")?;
+        txn_count_usage(&txn, &user.id, bytes, 0)
+            .context("Failed to count the usage of the new owner")?;
+        txn_drop_member_row(&txn, board_id, &user.id)
+            .context("Failed to remove the board member row")?;
+        txn_remove_grants_of_board(&txn, board_id)
+            .context("Failed to remove the agent grants of the board")?;
         let row = BoardMemberRow {
             board_id: board_id.to_string(),
             account_id: previous.clone(),
             role: BoardRole::Member,
             added_at: Utc::now().timestamp(),
         };
-        write_one(&txn, BOARD_MEMBERS, &member_key(board_id, &previous), &row)?;
-        mmap_insert(&txn, MEMBERS_BY_BOARD, board_id, &previous)?;
-        mmap_insert(&txn, BOARDS_BY_MEMBER, &previous, board_id)?;
-        txn.commit()?;
+        write_one(&txn, BOARD_MEMBERS, &member_key(board_id, &previous), &row)
+            .context("Failed to write the board member row")?;
+        mmap_insert(&txn, MEMBERS_BY_BOARD, board_id, &previous)
+            .context("Failed to add the member to the board index")?;
+        mmap_insert(&txn, BOARDS_BY_MEMBER, &previous, board_id)
+            .context("Failed to add the board to the member index")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(OwnerChange::Changed(BoardMember {
             user,
             role: BoardRole::Owner,
@@ -339,12 +432,17 @@ impl Db {
     /// Removes the member row of `account` on board `board_id`, with the account's active timer
     /// when it runs on a task of that board, and returns whether the account held one.
     pub fn remove_board_member(&self, board_id: &str, account: &AccountId) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let removed = txn_unjoin(&txn, board_id, account.as_str())?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let removed = txn_unjoin(&txn, board_id, account.as_str())
+            .context("Failed to remove the member from the board")?;
         if removed {
-            txn_clear_timer_on_board(&txn, account.as_str(), board_id)?;
+            txn_clear_timer_on_board(&txn, account.as_str(), board_id)
+                .context("Failed to clear the active timer of the member")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(removed)
     }
 }
@@ -357,13 +455,19 @@ pub(crate) fn txn_refuse_timer_below_member(
     account: &AccountId,
     task_id: &str,
 ) -> DbResult<()> {
-    let Some(head) = read_in::<TaskHead>(txn, TASKS, task_id)? else {
+    let Some(head) =
+        read_in::<TaskHead>(txn, TASKS, task_id).context("Failed to read the task head")?
+    else {
         return Ok(());
     };
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &head.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(());
     };
-    match role_in(txn, account, &column.board_id)? {
+    match role_in(txn, account, &column.board_id)
+        .context("Failed to read the account's role on the board")?
+    {
         Some(role) if role >= BoardRole::Member => Ok(()),
         _ => Err(Box::new(RoleDenied {
             board_id: column.board_id,
@@ -375,16 +479,23 @@ pub(crate) fn txn_refuse_timer_below_member(
 /// Drops `account`'s active timer when it runs on a task of board `board_id`, inside an open write
 /// transaction.
 fn txn_clear_timer_on_board(txn: &WriteTxn<'_>, account: &str, board_id: &str) -> DbResult<()> {
-    let timer: Option<ActiveTimer> = txn_read_one(txn, ACTIVE_TIMER, account)?;
+    let timer: Option<ActiveTimer> =
+        txn_read_one(txn, ACTIVE_TIMER, account).context("Failed to read the active timer")?;
     let Some(task_id) = timer.and_then(|timer| timer.task_id) else {
         return Ok(());
     };
-    let Some(head) = txn_read_one::<TaskHead>(txn, TASKS, &task_id)? else {
+    let Some(head) =
+        txn_read_one::<TaskHead>(txn, TASKS, &task_id).context("Failed to read the task head")?
+    else {
         return Ok(());
     };
-    let column = txn_read_one::<ColumnRow>(txn, COLUMNS, &head.column_id)?;
+    let column = txn_read_one::<ColumnRow>(txn, COLUMNS, &head.column_id)
+        .context("Failed to read the column row")?;
     if column.is_some_and(|column| column.board_id == board_id) {
-        txn.open_table(ACTIVE_TIMER)?.remove(account)?;
+        txn.open_table(ACTIVE_TIMER)
+            .context("Failed to open the active timer table")?
+            .remove(account)
+            .context("Failed to remove the active timer row")?;
     }
     Ok(())
 }

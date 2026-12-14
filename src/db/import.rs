@@ -141,7 +141,7 @@ impl Db {
         settings.avatar = held.avatar;
         settings
             .check_caps(stored.as_ref())
-            .context("Failed to check the imported settings against their caps")?;
+            .context_with_cause("Failed to check the settings text caps")?;
         write_one(&txn, ACCOUNT_SETTINGS, owner, &settings)
             .context("Failed to write the imported settings")?;
 
@@ -190,8 +190,7 @@ impl Db {
             txn_store_entry(&txn, entry, OverQuota::Refuse)
                 .context_with_cause("Failed to store the time entry")?;
         }
-        txn.commit()
-            .context("Failed to commit the account import")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 
@@ -203,21 +202,30 @@ impl Db {
         joining_token: &str,
         actor: Actor<'_>,
     ) -> DbResult<String> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let board_id =
             txn_insert_board(&txn, owner, &import.name, joining_token, OverQuota::Refuse)
                 .context_with_cause("Failed to store the board")?;
-        TextCap::CONFIG.check(&Value::Object(import.settings.clone()).to_string())?;
-        txn_merge_board_config(&txn, &board_id, import.settings)?;
+        TextCap::CONFIG
+            .check(&Value::Object(import.settings.clone()).to_string())
+            .context_with_cause("Failed to check the board settings text cap")?;
+        txn_merge_board_config(&txn, &board_id, import.settings)
+            .context("Failed to write the imported board settings")?;
 
         for mut color in import.colors {
             color.board_id.clone_from(&board_id);
             txn_store_owned(&txn, TASK_COLORS, &color.id, &color, OverQuota::Refuse)
                 .context_with_cause("Failed to store the color")?;
-            mmap_insert(&txn, COLORS_BY_BOARD, &board_id, &color.id)?;
+            mmap_insert(&txn, COLORS_BY_BOARD, &board_id, &color.id)
+                .context("Failed to write the imported color index")?;
         }
-        txn_ensure_board_colors(&txn, &board_id)?;
-        txn_ensure_single_default(&txn, &board_id)?;
+        txn_ensure_board_colors(&txn, &board_id)
+            .context("Failed to fill in the imported board colors")?;
+        txn_ensure_single_default(&txn, &board_id)
+            .context("Failed to settle the imported default color")?;
 
         txn_refuse_over_quota(
             &txn,
@@ -230,10 +238,12 @@ impl Db {
             column.board_id.clone_from(&board_id);
             txn_store_owned(&txn, COLUMNS, &column.id, &column, OverQuota::Refuse)
                 .context_with_cause("Failed to store the column")?;
-            mmap_insert(&txn, COLUMNS_BY_BOARD, &board_id, &column.id)?;
+            mmap_insert(&txn, COLUMNS_BY_BOARD, &board_id, &column.id)
+                .context("Failed to write the imported column index")?;
         }
         if !import.limit_groups.is_empty()
-            && let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, &board_id)?
+            && let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, &board_id)
+                .context("Failed to read the imported board row")?
         {
             board.limit_groups = import.limit_groups;
             txn_store_board(&txn, &board, OverQuota::Refuse)
@@ -250,7 +260,8 @@ impl Db {
             lane.board_id.clone_from(&board_id);
             txn_store_owned(&txn, SWIMLANES, &lane.id, &lane, OverQuota::Refuse)
                 .context_with_cause("Failed to store the swimlane")?;
-            mmap_insert(&txn, SWIMLANES_BY_BOARD, &board_id, &lane.id)?;
+            mmap_insert(&txn, SWIMLANES_BY_BOARD, &board_id, &lane.id)
+                .context("Failed to write the imported swimlane index")?;
         }
         txn_refuse_over_quota(
             &txn,
@@ -263,7 +274,8 @@ impl Db {
             field.board_id.clone_from(&board_id);
             txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)
                 .context_with_cause("Failed to store the field")?;
-            mmap_insert(&txn, FIELDS_BY_BOARD, &board_id, &field.id)?;
+            mmap_insert(&txn, FIELDS_BY_BOARD, &board_id, &field.id)
+                .context("Failed to write the imported field index")?;
         }
 
         txn_refuse_over_quota(
@@ -274,11 +286,12 @@ impl Db {
         )
         .context_with_cause("Failed to check the task quota")?;
         for task in import.tasks {
-            self.import_task(&txn, owner, task, actor)?;
+            self.import_task(&txn, owner, task, actor)
+                .context_with_cause("Failed to import a task")?;
         }
         txn_refuse_board_over_bytes(&txn, &board_id, 0)
             .context_with_cause("Failed to check the stored bytes quota of the board")?;
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(board_id)
     }
 
@@ -309,25 +322,33 @@ impl Db {
         for file in &files {
             txn_refuse_over_bytes(txn, account, file.size, 0)
                 .context_with_cause("Failed to check the stored bytes quota")?;
-            txn_count_usage(txn, account, file.size, 0)?;
-            self.files.copy_from(&file.id, &file.path)?;
+            txn_count_usage(txn, account, file.size, 0)
+                .context("Failed to count the stored bytes")?;
+            self.files
+                .copy_from(&file.id, &file.path)
+                .context("Failed to copy the attachment file")?;
         }
         txn_store_task(
             txn,
-            &mut txn.open_table(TASKS)?,
+            &mut txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?,
             &row,
             OverQuota::Refuse,
             actor,
         )
         .context_with_cause("Failed to store the task")?;
-        mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
+        mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)
+            .context("Failed to write the task column index")?;
         for link in &row.links {
-            mmap_insert(txn, LINKS_BY_TARGET, &link.target_id, &row.id)?;
+            mmap_insert(txn, LINKS_BY_TARGET, &link.target_id, &row.id)
+                .context("Failed to write the task link index")?;
         }
         for entry in &entries {
             txn_store_entry(txn, entry, OverQuota::Refuse)
                 .context_with_cause("Failed to store the time entry")?;
-            mmap_insert(txn, ENTRIES_BY_TASK, &row.id, &entry.id)?;
+            mmap_insert(txn, ENTRIES_BY_TASK, &row.id, &entry.id)
+                .context("Failed to write the time entry task index")?;
         }
         Ok(())
     }

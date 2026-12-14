@@ -46,28 +46,44 @@ fn is_due(row: &OutboxRow, now: DateTime<Utc>) -> bool {
 
 /// Removes event `key` and its index entry inside an open write transaction.
 fn txn_drop_event(txn: &WriteTxn<'_>, key: &str) -> DbResult<()> {
-    if let Some(row) = txn_remove_event(txn, key)? {
-        mmap_remove(txn, WEBHOOK_OUTBOX_BY_HOOK, &row.webhook_id, key)?;
+    if let Some(row) =
+        txn_remove_event(txn, key).context("Failed to remove the outbox event row")?
+    {
+        mmap_remove(txn, WEBHOOK_OUTBOX_BY_HOOK, &row.webhook_id, key)
+            .context("Failed to remove the outbox hook index row")?;
     }
     Ok(())
 }
 
 /// Removes every index entry whose event is gone, inside an open write transaction.
 fn txn_drop_orphan_index_entries(txn: &WriteTxn<'_>) -> DbResult<()> {
-    let events = txn.open_table(WEBHOOK_OUTBOX)?;
-    let mut index = txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)?;
+    let events = txn
+        .open_table(WEBHOOK_OUTBOX)
+        .context("Failed to open the outbox table")?;
+    let mut index = txn
+        .open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)
+        .context("Failed to open the outbox hook index")?;
     let mut orphans = Vec::new();
-    for item in index.iter()? {
-        let (hook, values) = item?;
+    for item in index
+        .iter()
+        .context("Failed to read the outbox hook index")?
+    {
+        let (hook, values) = item.context("Failed to read an outbox hook index entry")?;
         for value in values {
-            let value = value?;
-            if events.get(value.value())?.is_none() {
+            let value = value.context("Failed to read an outbox hook index key")?;
+            if events
+                .get(value.value())
+                .context("Failed to read the outbox event row")?
+                .is_none()
+            {
                 orphans.push((hook.value().to_string(), value.value().to_string()));
             }
         }
     }
     for (hook, key) in orphans {
-        index.remove(hook.as_str(), key.as_str())?;
+        index
+            .remove(hook.as_str(), key.as_str())
+            .context("Failed to remove the outbox hook index row")?;
     }
     Ok(())
 }
@@ -90,12 +106,19 @@ impl Db {
         let mut dangling = Vec::new();
         let mut taken: HashSet<String> = HashSet::new();
         {
-            let txn = self.db.begin_read()?;
-            let table = txn.open_table(WEBHOOK_OUTBOX)?;
+            let txn = self
+                .db
+                .begin_read()
+                .context("Failed to begin a read transaction")?;
+            let table = txn
+                .open_table(WEBHOOK_OUTBOX)
+                .context("Failed to open the outbox table")?;
             let index = txn
                 .open_multimap_table(WEBHOOK_OUTBOX_BY_DUE)
                 .context("Failed to open the due index")?;
-            let hooks = txn.open_table(WEBHOOKS)?;
+            let hooks = txn
+                .open_table(WEBHOOKS)
+                .context("Failed to open the webhooks table")?;
             let bound = stamp(now);
             let mut stamps: BTreeMap<String, String> = BTreeMap::new();
             let due_keys = index
@@ -130,9 +153,14 @@ impl Db {
                 let live = match enabled.get(&row.webhook_id) {
                     Some(live) => *live,
                     None => {
-                        let live = match hooks.get(row.webhook_id.as_str())? {
+                        let hook = hooks
+                            .get(row.webhook_id.as_str())
+                            .context("Failed to read the webhook row")?;
+                        let live = match hook {
                             Some(guard) => {
-                                serde_json::from_slice::<WebhookRow>(guard.value())?.enabled
+                                serde_json::from_slice::<WebhookRow>(guard.value())
+                                    .context("Failed to parse the webhook row")?
+                                    .enabled
                             }
                             None => false,
                         };
@@ -149,7 +177,10 @@ impl Db {
             return Ok(Vec::new());
         }
         let held_until = stamp(now + lease);
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         for (at, key) in &dangling {
             mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, at, key)
                 .context("Failed to drop a stale due index entry")?;
@@ -164,20 +195,24 @@ impl Db {
             eprintln!("pomb: dropped a webhook event that could not be read");
         }
         if !undecodable.is_empty() {
-            txn_drop_orphan_index_entries(&txn)?;
+            txn_drop_orphan_index_entries(&txn)
+                .context("Failed to drop the orphaned outbox index entries")?;
         }
         let mut claimed = Vec::new();
         for key in due {
-            let Some(mut row) = txn_read_one::<OutboxRow>(&txn, WEBHOOK_OUTBOX, &key)? else {
+            let held = txn_read_one::<OutboxRow>(&txn, WEBHOOK_OUTBOX, &key)
+                .context("Failed to read the outbox event row")?;
+            let Some(mut row) = held else {
                 continue;
             };
             if !is_due(&row, now) {
                 continue;
             }
-            let hook = txn_read_one::<WebhookRow>(&txn, WEBHOOKS, &row.webhook_id)?
+            let hook = txn_read_one::<WebhookRow>(&txn, WEBHOOKS, &row.webhook_id)
+                .context("Failed to read the webhook row")?
                 .filter(|hook| hook.enabled);
             let Some(hook) = hook else {
-                txn_drop_event(&txn, &key)?;
+                txn_drop_event(&txn, &key).context("Failed to drop the outbox event")?;
                 continue;
             };
             mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), &key)
@@ -185,7 +220,8 @@ impl Db {
             mmap_insert(&txn, WEBHOOK_OUTBOX_BY_DUE, &held_until, &key)
                 .context("Failed to index the lease stamp")?;
             row.next_attempt_at = Some(held_until.clone());
-            write_one(&txn, WEBHOOK_OUTBOX, &key, &row)?;
+            write_one(&txn, WEBHOOK_OUTBOX, &key, &row)
+                .context("Failed to write the outbox event row")?;
             claimed.push(Delivery {
                 key,
                 webhook_id: row.webhook_id,
@@ -196,32 +232,41 @@ impl Db {
                 secret: hook.secret,
             });
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(claimed)
     }
 
     /// Removes event `key` once it needs no more tries.
     pub fn finish_delivery(&self, key: &str) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        txn_drop_event(&txn, key)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        txn_drop_event(&txn, key).context("Failed to drop the outbox event")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 
     /// Records one more failed try of event `key` and makes `retry_at` its next try time. A missing event
     /// stays missing.
     pub fn retry_delivery(&self, key: &str, retry_at: DateTime<Utc>) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        if let Some(mut row) = txn_read_one::<OutboxRow>(&txn, WEBHOOK_OUTBOX, key)? {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_read_one::<OutboxRow>(&txn, WEBHOOK_OUTBOX, key)
+            .context("Failed to read the outbox event row")?;
+        if let Some(mut row) = held {
             mmap_remove(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), key)
                 .context("Failed to leave the old due stamp")?;
             row.attempts += 1;
             row.next_attempt_at = Some(stamp(retry_at));
             mmap_insert(&txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), key)
                 .context("Failed to index the retry stamp")?;
-            write_one(&txn, WEBHOOK_OUTBOX, key, &row)?;
+            write_one(&txn, WEBHOOK_OUTBOX, key, &row)
+                .context("Failed to write the outbox event row")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 }

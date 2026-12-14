@@ -2,8 +2,8 @@ use uuid::Uuid;
 
 use super::usage::OverQuota;
 use super::{
-    BOARDS, COLUMNS, COLUMNS_BY_BOARD, Db, DbResult, WriteTxn, txn_indexed_rows, txn_read_one,
-    txn_store_board, txn_wip_cards,
+    BOARDS, COLUMNS, COLUMNS_BY_BOARD, Db, DbContext, DbResult, WriteTxn, txn_indexed_rows,
+    txn_read_one, txn_store_board, txn_wip_cards,
 };
 use crate::models::{BoardRow, ColumnRow, LimitGroup, MAX_LIMIT_GROUPS};
 
@@ -33,7 +33,8 @@ pub enum ColumnMove {
 
 /// Returns the ids of a board's columns in board order.
 fn txn_column_order(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<String>> {
-    let mut columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
+    let mut columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)
+        .context("Failed to read the columns of the board")?;
     columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
     Ok(columns.into_iter().map(|column| column.id).collect())
 }
@@ -48,7 +49,9 @@ pub(crate) fn txn_group_over_limit(
     from: &str,
     to: &str,
 ) -> DbResult<Option<(usize, i64)>> {
-    let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(None);
     };
     let Some(group) = board
@@ -60,7 +63,8 @@ pub(crate) fn txn_group_over_limit(
     };
     let mut count = 0;
     for column_id in &group.column_ids {
-        count += txn_wip_cards(txn, column_id)?
+        count += txn_wip_cards(txn, column_id)
+            .context("Failed to read the cards of the column")?
             .iter()
             .filter(|other| other.id != task_id)
             .count();
@@ -74,7 +78,9 @@ pub(crate) fn txn_leave_limit_groups(
     board_id: &str,
     column_id: &str,
 ) -> DbResult<()> {
-    let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(mut board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(());
     };
     if !board
@@ -99,7 +105,9 @@ pub(crate) fn txn_order_splits_group(
     board_id: &str,
     order: &[&str],
 ) -> DbResult<bool> {
-    let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(false);
     };
     Ok(board
@@ -110,7 +118,9 @@ pub(crate) fn txn_order_splits_group(
 
 /// Puts the columns of each group of a board into the board order of `order`.
 pub(crate) fn txn_sort_groups(txn: &WriteTxn<'_>, board_id: &str, order: &[&str]) -> DbResult<()> {
-    let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+    let Some(mut board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board row")?
+    else {
         return Ok(());
     };
     for group in &mut board.limit_groups {
@@ -131,8 +141,13 @@ impl Db {
         column_ids: Vec<String>,
         limit: i64,
     ) -> DbResult<GroupWrite> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+            .context("Failed to read the board row")?
+        else {
             return Ok(GroupWrite::NoBoard);
         };
         if row.limit_groups.len() >= MAX_LIMIT_GROUPS {
@@ -140,7 +155,8 @@ impl Db {
                 "a board holds at most {MAX_LIMIT_GROUPS} limit groups"
             )));
         }
-        let order = txn_column_order(&txn, board_id)?;
+        let order = txn_column_order(&txn, board_id)
+            .context("Failed to read the column order of the board")?;
         let ids: Vec<&str> = order.iter().map(String::as_str).collect();
         if let Err(why) = LimitGroup::check(&ids, &row.limit_groups, &column_ids, limit) {
             return Ok(GroupWrite::Refused(why));
@@ -151,8 +167,8 @@ impl Db {
             limit,
         };
         row.limit_groups.push(group.clone());
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to write the board row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(GroupWrite::Saved(group))
     }
 
@@ -165,8 +181,13 @@ impl Db {
         column_ids: Option<Vec<String>>,
         limit: Option<i64>,
     ) -> DbResult<GroupWrite> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+            .context("Failed to read the board row")?
+        else {
             return Ok(GroupWrite::NoBoard);
         };
         let Some(held) = row.limit_groups.iter().find(|group| group.id == group_id) else {
@@ -180,7 +201,8 @@ impl Db {
             .filter(|group| group.id != group_id)
             .cloned()
             .collect();
-        let order = txn_column_order(&txn, board_id)?;
+        let order = txn_column_order(&txn, board_id)
+            .context("Failed to read the column order of the board")?;
         let ids: Vec<&str> = order.iter().map(String::as_str).collect();
         if let Err(why) = LimitGroup::check(&ids, &others, &column_ids, limit) {
             return Ok(GroupWrite::Refused(why));
@@ -195,16 +217,21 @@ impl Db {
                 *group = changed.clone();
             }
         }
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to write the board row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(GroupWrite::Saved(changed))
     }
 
     /// Unlinks group `group_id` of a board, which leaves its columns with their own limits.
     /// Returns `false` when the board has no such group.
     pub fn remove_limit_group(&self, board_id: &str, group_id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut row) = txn_read_one::<BoardRow>(&txn, BOARDS, board_id)
+            .context("Failed to read the board row")?
+        else {
             return Ok(false);
         };
         let before = row.limit_groups.len();
@@ -212,8 +239,8 @@ impl Db {
         if row.limit_groups.len() == before {
             return Ok(false);
         }
-        txn_store_board(&txn, &row, OverQuota::Allow)?;
-        txn.commit()?;
+        txn_store_board(&txn, &row, OverQuota::Allow).context("Failed to write the board row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 
@@ -221,7 +248,9 @@ impl Db {
     pub fn limit_group_count(&self, group: &LimitGroup) -> DbResult<usize> {
         let mut count = 0;
         for column_id in &group.column_ids {
-            count += self.count_tasks_in_column(column_id)?;
+            count += self
+                .count_tasks_in_column(column_id)
+                .context("Failed to count the tasks in the column")?;
         }
         Ok(count)
     }

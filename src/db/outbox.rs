@@ -150,10 +150,12 @@ fn txn_queue(
     if happenings.is_empty() {
         return Ok(());
     }
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(());
     };
-    let hooks = txn_hooks_for(txn, &column)?;
+    let hooks = txn_hooks_for(txn, &column).context("Failed to read the webhooks of the board")?;
     let wanted: Vec<&Happening<'_>> = happenings
         .iter()
         .filter(|happening| {
@@ -165,11 +167,12 @@ fn txn_queue(
     if wanted.is_empty() {
         return Ok(());
     }
-    let who = txn_who(txn, actor)?;
+    let who = txn_who(txn, actor).context("Failed to read the actor of the webhook event")?;
     let now = Utc::now().to_rfc3339();
     let mut bodies = Vec::new();
     for happening in wanted {
-        let body = payload(txn, happening, task, &column, &who, &now)?;
+        let body = payload(txn, happening, task, &column, &who, &now)
+            .context("Failed to build the webhook payload")?;
         bodies.push((happening.event(), body));
     }
     txn_queue_rows(txn, &hooks, &bodies, &now)
@@ -179,7 +182,8 @@ fn txn_queue(
 /// transaction.
 fn txn_hooks_for(txn: &WriteTxn<'_>, column: &ColumnRow) -> DbResult<Vec<WebhookRow>> {
     Ok(
-        txn_indexed_rows::<WebhookRow>(txn, WEBHOOKS_BY_BOARD, &column.board_id, WEBHOOKS)?
+        txn_indexed_rows::<WebhookRow>(txn, WEBHOOKS_BY_BOARD, &column.board_id, WEBHOOKS)
+            .context("Failed to read the webhook rows")?
             .into_iter()
             .filter(|hook| {
                 hook.enabled && hook.column_id.as_deref().is_none_or(|id| id == column.id)
@@ -196,7 +200,7 @@ fn txn_queue_rows(
     bodies: &[(WebhookEvent, String)],
     now: &str,
 ) -> DbResult<()> {
-    let mut seq = txn_last_seq(txn)?;
+    let mut seq = txn_last_seq(txn).context("Failed to read the outbox sequence number")?;
     for hook in hooks {
         for (event, body) in bodies
             .iter()
@@ -213,21 +217,32 @@ fn txn_queue_rows(
                 attempts: 0,
                 next_attempt_at: None,
             };
-            write_one(txn, WEBHOOK_OUTBOX, &row.id, &row)?;
-            mmap_insert(txn, WEBHOOK_OUTBOX_BY_HOOK, &hook.id, &row.id)?;
-            mmap_insert(txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), &row.id)?;
+            write_one(txn, WEBHOOK_OUTBOX, &row.id, &row)
+                .context("Failed to write the outbox event row")?;
+            mmap_insert(txn, WEBHOOK_OUTBOX_BY_HOOK, &hook.id, &row.id)
+                .context("Failed to write the outbox by webhook row")?;
+            mmap_insert(txn, WEBHOOK_OUTBOX_BY_DUE, due_stamp(&row), &row.id)
+                .context("Failed to write the outbox by due time row")?;
         }
-        txn_trim_outbox(txn, &hook.id)?;
+        txn_trim_outbox(txn, &hook.id).context("Failed to trim the outbox")?;
     }
-    txn.open_table(META)?.insert(OUTBOX_SEQ_KEY, seq)?;
+    txn.open_table(META)
+        .context("Failed to open the meta table")?
+        .insert(OUTBOX_SEQ_KEY, seq)
+        .context("Failed to write the outbox sequence number")?;
     Ok(())
 }
 
 /// Returns who `actor` is in a payload, read inside an open write transaction.
 fn txn_who(txn: &WriteTxn<'_>, actor: Actor<'_>) -> DbResult<Who> {
     let account = if actor.kind == ActorKind::User {
-        let usernames = txn.open_table(USERNAMES)?;
-        usernames.get(actor.name)?.map(|id| id.value().to_string())
+        let usernames = txn
+            .open_table(USERNAMES)
+            .context("Failed to open the usernames table")?;
+        usernames
+            .get(actor.name)
+            .context("Failed to read the username row")?
+            .map(|id| id.value().to_string())
     } else {
         None
     };
@@ -240,15 +255,21 @@ fn txn_who(txn: &WriteTxn<'_>, actor: Actor<'_>) -> DbResult<Who> {
 
 /// Returns the highest sequence number handed out, or 0 when none was.
 fn txn_last_seq(txn: &WriteTxn<'_>) -> DbResult<u64> {
-    let meta = txn.open_table(META)?;
-    Ok(meta.get(OUTBOX_SEQ_KEY)?.map_or(0, |seq| seq.value()))
+    let meta = txn
+        .open_table(META)
+        .context("Failed to open the meta table")?;
+    Ok(meta
+        .get(OUTBOX_SEQ_KEY)
+        .context("Failed to read the outbox sequence number")?
+        .map_or(0, |seq| seq.value()))
 }
 
 /// Drops the oldest events of webhook `webhook_id` until it holds at most
 /// [`MAX_OUTBOX_PER_WEBHOOK`] events and [`MAX_OUTBOX_BYTES_PER_WEBHOOK`] stored bytes, keeping
 /// its newest event.
 fn txn_trim_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
-    let keys = txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)?;
+    let keys = txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)
+        .context("Failed to read the outbox by webhook rows")?;
     let mut sizes = Vec::with_capacity(keys.len());
     {
         let table = txn
@@ -257,7 +278,8 @@ fn txn_trim_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
         for key in &keys {
             sizes.push(
                 table
-                    .get(key.as_str())?
+                    .get(key.as_str())
+                    .context("Failed to read the outbox event row")?
                     .map_or(0, |raw| raw.value().len() as u64),
             );
         }
@@ -269,8 +291,9 @@ fn txn_trim_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
         dropped += 1;
     }
     for key in &keys[..dropped] {
-        txn_remove_event(txn, key)?;
-        mmap_remove(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id, key)?;
+        txn_remove_event(txn, key).context("Failed to remove the outbox event row")?;
+        mmap_remove(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id, key)
+            .context("Failed to remove the outbox by webhook row")?;
     }
     Ok(())
 }
@@ -311,7 +334,7 @@ pub(crate) fn txn_index_outbox_by_due(txn: &WriteTxn<'_>) -> DbResult<()> {
             .context("Failed to open the outbox")?;
         let rows = table.iter().context("Failed to list the outbox")?;
         for item in rows {
-            let (key, raw) = item.context("Failed to read an outbox row")?;
+            let (key, raw) = item.context("Failed to read the outbox event row")?;
             let stamp = serde_json::from_slice::<OutboxRow>(raw.value())
                 .ok()
                 .and_then(|row| row.next_attempt_at)
@@ -321,18 +344,22 @@ pub(crate) fn txn_index_outbox_by_due(txn: &WriteTxn<'_>) -> DbResult<()> {
     }
     for (stamp, key) in entries {
         mmap_insert(txn, WEBHOOK_OUTBOX_BY_DUE, &stamp, &key)
-            .context("Failed to index an outbox row by due time")?;
+            .context("Failed to index an outbox event row by due time")?;
     }
     Ok(())
 }
 
 /// Removes every event queued for webhook `webhook_id`, inside an open write transaction.
 pub(crate) fn txn_remove_webhook_outbox(txn: &WriteTxn<'_>, webhook_id: &str) -> DbResult<()> {
-    for key in txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)? {
-        txn_remove_event(txn, &key)?;
+    for key in txn_mmap_get(txn, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)
+        .context("Failed to read the outbox by webhook rows")?
+    {
+        txn_remove_event(txn, &key).context("Failed to remove the outbox event row")?;
     }
-    txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)?
-        .remove_all(webhook_id)?;
+    txn.open_multimap_table(WEBHOOK_OUTBOX_BY_HOOK)
+        .context("Failed to open the outbox by webhook table")?
+        .remove_all(webhook_id)
+        .context("Failed to remove the outbox by webhook rows")?;
     Ok(())
 }
 
@@ -362,7 +389,8 @@ fn payload(
     body.insert("task".to_string(), task_value(task, column));
     match happening {
         Happening::Changed(before) => {
-            let changed = changed_properties(txn, before, task, column)?;
+            let changed = changed_properties(txn, before, task, column)
+                .context("Failed to read the changed properties of the task")?;
             body.insert("changedProperties".to_string(), Value::Object(changed));
         }
         Happening::CommentCreated(comment)
@@ -372,7 +400,7 @@ fn payload(
         }
         Happening::Created | Happening::Deleted | Happening::Restored => {}
     }
-    Ok(serde_json::to_string(&Value::Object(body))?)
+    serde_json::to_string(&Value::Object(body)).context("Failed to serialize the webhook payload")
 }
 
 /// Returns the task fields a change can report, each under the name the task API gives it, with
@@ -430,7 +458,8 @@ fn changed_properties(
     let old_column = if before.column_id == after.column_id {
         column.name.clone()
     } else {
-        read_in::<ColumnRow>(txn, COLUMNS, &before.column_id)?
+        read_in::<ColumnRow>(txn, COLUMNS, &before.column_id)
+            .context("Failed to read the previous column row")?
             .map(|old| old.name)
             .unwrap_or_default()
     };
@@ -460,8 +489,13 @@ impl Db {
     /// Returns the events queued for webhook `webhook_id`, oldest first.
     pub fn webhook_outbox(&self, webhook_id: &str) -> DbResult<Vec<OutboxRow>> {
         let mut rows = Vec::new();
-        for key in mmap_get(&self.db, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)? {
-            rows.extend(read_one(&self.db, WEBHOOK_OUTBOX, &key)?);
+        for key in mmap_get(&self.db, WEBHOOK_OUTBOX_BY_HOOK, webhook_id)
+            .context("Failed to read the outbox by webhook rows")?
+        {
+            rows.extend(
+                read_one(&self.db, WEBHOOK_OUTBOX, &key)
+                    .context("Failed to read the outbox event row")?,
+            );
         }
         Ok(rows)
     }

@@ -5,8 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 use redb::{ReadableTable, TableDefinition};
 
 use super::{
-    ACTIVITY, BOARD_ACTIVITY, BOARDS, BOARDS_BY_OWNER, Db, DbResult, Rows, USERS, WriteTxn,
-    txn_mmap_get,
+    ACTIVITY, BOARD_ACTIVITY, BOARDS, BOARDS_BY_OWNER, Db, DbContext, DbResult, Rows, USERS,
+    WriteTxn, txn_mmap_get,
 };
 use crate::models::AccountId;
 
@@ -102,10 +102,15 @@ impl Db {
         accounts: &HashMap<String, i64>,
         boards: &HashMap<String, i64>,
     ) -> DbResult<(Vec<String>, Vec<String>)> {
-        let txn = self.db.begin_write()?;
-        let gone_accounts = write_touches(&txn, accounts, USERS, ACTIVITY)?;
-        let gone_boards = write_touches(&txn, boards, BOARDS, BOARD_ACTIVITY)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let gone_accounts = write_touches(&txn, accounts, USERS, ACTIVITY)
+            .context("Failed to write the account activity")?;
+        let gone_boards = write_touches(&txn, boards, BOARDS, BOARD_ACTIVITY)
+            .context("Failed to write the board activity")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok((gone_accounts, gone_boards))
     }
 
@@ -124,9 +129,17 @@ impl Db {
     pub fn last_seen(&self) -> DbResult<HashMap<String, i64>> {
         let mut seen = HashMap::new();
         {
-            let txn = self.db.begin_read()?;
-            for item in txn.open_table(ACTIVITY)?.iter()? {
-                let (account, at) = item?;
+            let txn = self
+                .db
+                .begin_read()
+                .context("Failed to begin a read transaction")?;
+            for item in txn
+                .open_table(ACTIVITY)
+                .context("Failed to open the activity table")?
+                .iter()
+                .context("Failed to read the activity rows")?
+            {
+                let (account, at) = item.context("Failed to read the activity row")?;
                 seen.insert(account.value().to_string(), at.value());
             }
         }
@@ -139,9 +152,17 @@ impl Db {
     pub fn boards_last_used(&self) -> DbResult<HashMap<String, i64>> {
         let mut used = HashMap::new();
         {
-            let txn = self.db.begin_read()?;
-            for item in txn.open_table(BOARD_ACTIVITY)?.iter()? {
-                let (board, at) = item?;
+            let txn = self
+                .db
+                .begin_read()
+                .context("Failed to begin a read transaction")?;
+            for item in txn
+                .open_table(BOARD_ACTIVITY)
+                .context("Failed to open the board activity table")?
+                .iter()
+                .context("Failed to read the board activity rows")?
+            {
+                let (board, at) = item.context("Failed to read the board activity row")?;
                 used.insert(board.value().to_string(), at.value());
             }
         }
@@ -152,12 +173,20 @@ impl Db {
     /// Returns when each board of `boards` was last used: the later of its stored time and a
     /// touch recorded since.
     pub(crate) fn last_used_of(&self, boards: &[String]) -> DbResult<HashMap<String, i64>> {
-        let txn = self.db.begin_read()?;
-        let stored = txn.open_table(BOARD_ACTIVITY)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let stored = txn
+            .open_table(BOARD_ACTIVITY)
+            .context("Failed to open the board activity table")?;
         let recorded = lock(&self.board_activity);
         let mut used = HashMap::new();
         for board in boards {
-            let stored = stored.get(board.as_str())?.map(|at| at.value());
+            let stored = stored
+                .get(board.as_str())
+                .context("Failed to read the board activity row")?
+                .map(|at| at.value());
             if let Some(at) = stored.max(recorded.seen.get(board).copied()) {
                 used.insert(board.clone(), at);
             }
@@ -169,8 +198,10 @@ impl Db {
     /// of its stored time and a touch recorded since.
     pub(crate) fn last_used_in(&self, txn: &WriteTxn<'_>, board: &str) -> DbResult<Option<i64>> {
         let stored = txn
-            .open_table(BOARD_ACTIVITY)?
-            .get(board)?
+            .open_table(BOARD_ACTIVITY)
+            .context("Failed to open the board activity table")?
+            .get(board)
+            .context("Failed to read the board activity row")?
             .map(|at| at.value());
         Ok(stored.max(lock(&self.board_activity).seen.get(board).copied()))
     }
@@ -178,7 +209,12 @@ impl Db {
     /// Returns when `account` was last seen, read inside an open write transaction: the later of
     /// its stored time and a touch recorded since.
     pub(crate) fn last_seen_in(&self, txn: &WriteTxn<'_>, account: &str) -> DbResult<Option<i64>> {
-        let stored = txn.open_table(ACTIVITY)?.get(account)?.map(|at| at.value());
+        let stored = txn
+            .open_table(ACTIVITY)
+            .context("Failed to open the activity table")?
+            .get(account)
+            .context("Failed to read the activity row")?
+            .map(|at| at.value());
         Ok(stored.max(self.activity().seen.get(account).copied()))
     }
 
@@ -196,10 +232,19 @@ fn lock(activity: &Mutex<Activity>) -> MutexGuard<'_, Activity> {
 /// Records every board of `owner` as used at `now`, inside an open write transaction, never moving
 /// a stored time backwards.
 pub(crate) fn txn_mark_boards_used(txn: &WriteTxn<'_>, owner: &str, now: i64) -> DbResult<()> {
-    let mut stored = txn.open_table(BOARD_ACTIVITY)?;
-    for board in txn_mmap_get(txn, BOARDS_BY_OWNER, owner)? {
-        let at = stored.get(board.as_str())?.map(|at| at.value());
-        stored.insert(board.as_str(), at.map_or(now, |at| at.max(now)))?;
+    let mut stored = txn
+        .open_table(BOARD_ACTIVITY)
+        .context("Failed to open the board activity table")?;
+    for board in txn_mmap_get(txn, BOARDS_BY_OWNER, owner)
+        .context("Failed to read the boards of the owner")?
+    {
+        let at = stored
+            .get(board.as_str())
+            .context("Failed to read the board activity row")?
+            .map(|at| at.value());
+        stored
+            .insert(board.as_str(), at.map_or(now, |at| at.max(now)))
+            .context("Failed to write the board activity row")?;
     }
     Ok(())
 }
@@ -221,15 +266,28 @@ fn write_touches(
     store: TableDefinition<'_, &str, i64>,
 ) -> DbResult<Vec<String>> {
     let mut gone = Vec::new();
-    let rows = txn.open_table(rows)?;
-    let mut store = txn.open_table(store)?;
+    let rows = txn
+        .open_table(rows)
+        .context("Failed to open the rows table")?;
+    let mut store = txn
+        .open_table(store)
+        .context("Failed to open the activity store table")?;
     for (key, at) in touches {
-        if rows.get(key.as_str())?.is_none() {
+        if rows
+            .get(key.as_str())
+            .context("Failed to read the row")?
+            .is_none()
+        {
             gone.push(key.clone());
             continue;
         }
-        let stored = store.get(key.as_str())?.map(|stored| stored.value());
-        store.insert(key.as_str(), stored.map_or(*at, |stored| stored.max(*at)))?;
+        let stored = store
+            .get(key.as_str())
+            .context("Failed to read the activity store row")?
+            .map(|stored| stored.value());
+        store
+            .insert(key.as_str(), stored.map_or(*at, |stored| stored.max(*at)))
+            .context("Failed to write the activity store row")?;
     }
     Ok(gone)
 }

@@ -58,19 +58,27 @@ pub enum RestoreOutcome {
 /// Returns the bytes the account stores for `row`: its task row, its time entries and its
 /// attachment files.
 fn bin_bytes(row: &BinRow) -> DbResult<u64> {
-    Ok(task_row_bytes(row)? + entries_bytes(row)? + files_bytes(row))
+    Ok(
+        task_row_bytes(row).context("Failed to size the binned task")?
+            + entries_bytes(row).context("Failed to size the binned time entries")?
+            + files_bytes(row),
+    )
 }
 
 /// Returns the bytes of the task row of `row`.
 fn task_row_bytes(row: &BinRow) -> DbResult<u64> {
-    Ok(serde_json::to_vec(&row.task)?.len() as u64)
+    Ok(serde_json::to_vec(&row.task)
+        .context("Failed to serialize the binned task")?
+        .len() as u64)
 }
 
 /// Returns the bytes of the time entries of `row`.
 fn entries_bytes(row: &BinRow) -> DbResult<u64> {
     let mut bytes = 0;
     for entry in &row.entries {
-        bytes += serde_json::to_vec(entry)?.len() as u64;
+        bytes += serde_json::to_vec(entry)
+            .context("Failed to serialize the binned time entry")?
+            .len() as u64;
     }
     Ok(bytes)
 }
@@ -91,15 +99,22 @@ pub(crate) fn txn_remove_board_bin(
 ) -> DbResult<(Vec<String>, u64)> {
     let mut attachment_ids = Vec::new();
     let mut freed = 0;
-    for task_id in txn_mmap_get(txn, BIN_BY_BOARD, board_id)? {
-        if let Some(row) = txn_read_one::<BinRow>(txn, BIN, &task_id)? {
-            freed += bin_bytes(&row)?;
+    for task_id in txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")? {
+        if let Some(row) =
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin row")?
+        {
+            freed += bin_bytes(&row).context("Failed to size the binned task")?;
             attachment_ids.extend(attachment_ids_of(&row));
         }
-        txn.open_table(BIN)?.remove(task_id.as_str())?;
+        txn.open_table(BIN)
+            .context("Failed to open the bin table")?
+            .remove(task_id.as_str())
+            .context("Failed to remove the bin row")?;
     }
-    txn.open_multimap_table(BIN_BY_BOARD)?
-        .remove_all(board_id)?;
+    txn.open_multimap_table(BIN_BY_BOARD)
+        .context("Failed to open the bin index table")?
+        .remove_all(board_id)
+        .context("Failed to remove the bin index rows")?;
     Ok((attachment_ids, freed))
 }
 
@@ -108,7 +123,8 @@ pub(crate) fn txn_bin_labels(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec
     let mut labels = Vec::new();
     let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
     for task_id in ids {
-        let held = txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?;
+        let held =
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin row")?;
         if let Some(row) = held {
             labels.extend(row.task.labels);
             labels.extend(row.entries.into_iter().flat_map(|entry| entry.labels));
@@ -128,21 +144,21 @@ pub(crate) fn txn_rename_bin_labels(
     let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
     for task_id in ids {
         let Some(mut row) =
-            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin row")?
         else {
             continue;
         };
-        let held = bin_bytes(&row).context("Failed to size a binned task")?;
-        let held_row = task_row_bytes(&row).context("Failed to size a binned task")?;
+        let held = bin_bytes(&row).context("Failed to size the binned task")?;
+        let held_row = task_row_bytes(&row).context("Failed to size the binned task")?;
         let mut changed = rename_label(&mut row.task.labels, old, new);
         for entry in &mut row.entries {
             changed |= rename_label(&mut entry.labels, old, new);
         }
         if changed {
-            let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
+            let bytes = bin_bytes(&row).context("Failed to size the binned task")?;
             txn_count_usage(txn, &row.account_id, bytes, held)
                 .context("Failed to count the bin usage")?;
-            let row_now = task_row_bytes(&row).context("Failed to size a binned task")?;
+            let row_now = task_row_bytes(&row).context("Failed to size the binned task")?;
             txn_count_board_usage(txn, &row.board_id, row_now, held_row)
                 .context("Failed to count the board usage")?;
             write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
@@ -161,21 +177,21 @@ pub(crate) fn txn_remove_bin_label(
     let ids = txn_mmap_get(txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")?;
     for task_id in ids {
         let Some(mut row) =
-            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin")?
+            txn_read_one::<BinRow>(txn, BIN, &task_id).context("Failed to read the bin row")?
         else {
             continue;
         };
-        let held = bin_bytes(&row).context("Failed to size a binned task")?;
-        let held_row = task_row_bytes(&row).context("Failed to size a binned task")?;
+        let held = bin_bytes(&row).context("Failed to size the binned task")?;
+        let held_row = task_row_bytes(&row).context("Failed to size the binned task")?;
         let mut changed = remove_label(&mut row.task.labels, label);
         for entry in &mut row.entries {
             changed |= remove_label(&mut entry.labels, label);
         }
         if changed {
-            let bytes = bin_bytes(&row).context("Failed to size a binned task")?;
+            let bytes = bin_bytes(&row).context("Failed to size the binned task")?;
             txn_count_usage(txn, &row.account_id, bytes, held)
                 .context("Failed to count the bin usage")?;
-            let row_now = task_row_bytes(&row).context("Failed to size a binned task")?;
+            let row_now = task_row_bytes(&row).context("Failed to size the binned task")?;
             txn_count_board_usage(txn, &row.board_id, row_now, held_row)
                 .context("Failed to count the board usage")?;
             write_one(txn, BIN, &task_id, &row).context("Failed to store a binned task")?;
@@ -186,10 +202,17 @@ pub(crate) fn txn_remove_bin_label(
 
 /// Adds the bytes of every task in the recycle bins to `usage`, by owning account.
 pub(crate) fn txn_bin_usage(txn: &WriteTxn<'_>, usage: &mut HashMap<String, u64>) -> DbResult<()> {
-    for item in txn.open_table(BIN)?.iter()? {
-        let (_, raw) = item?;
-        let row: BinRow = serde_json::from_slice(raw.value())?;
-        *usage.entry(row.account_id.clone()).or_default() += bin_bytes(&row)?;
+    for item in txn
+        .open_table(BIN)
+        .context("Failed to open the bin table")?
+        .iter()
+        .context("Failed to read the bin")?
+    {
+        let (_, raw) = item.context("Failed to read the bin row")?;
+        let row: BinRow =
+            serde_json::from_slice(raw.value()).context("Failed to parse the binned task")?;
+        *usage.entry(row.account_id.clone()).or_default() +=
+            bin_bytes(&row).context("Failed to size the binned task")?;
     }
     Ok(())
 }
@@ -197,8 +220,11 @@ pub(crate) fn txn_bin_usage(txn: &WriteTxn<'_>, usage: &mut HashMap<String, u64>
 /// Returns the first column of `board_id` by position, read inside an open write transaction.
 fn first_column(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<ColumnRow>> {
     let mut first: Option<ColumnRow> = None;
-    for id in txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)? {
-        if let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &id)?
+    for id in txn_mmap_get(txn, COLUMNS_BY_BOARD, board_id)
+        .context("Failed to list the columns of the board")?
+    {
+        if let Some(column) =
+            read_in::<ColumnRow>(txn, COLUMNS, &id).context("Failed to read the column row")?
             && first
                 .as_ref()
                 .is_none_or(|held| column.position < held.position)
@@ -213,8 +239,12 @@ fn first_column(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<ColumnRow
 /// board's first lane, else none.
 fn restore_lane(txn: &WriteTxn<'_>, board_id: &str, old: Option<&str>) -> DbResult<Option<String>> {
     let mut first: Option<SwimlaneRow> = None;
-    for id in txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)? {
-        if let Some(lane) = read_in::<SwimlaneRow>(txn, SWIMLANES, &id)? {
+    for id in txn_mmap_get(txn, SWIMLANES_BY_BOARD, board_id)
+        .context("Failed to list the swimlanes of the board")?
+    {
+        if let Some(lane) = read_in::<SwimlaneRow>(txn, SWIMLANES, &id)
+            .context("Failed to read the swimlane row")?
+        {
             if old == Some(lane.id.as_str()) {
                 return Ok(Some(lane.id));
             }
@@ -243,36 +273,59 @@ fn bin_task_in(txn: &WriteTxn<'_>, id: &str, actor: Actor<'_>) -> DbResult<Optio
 /// Moves the task `id` into the recycle bin in `txn` and returns its row, or [`None`] when the
 /// task is unknown. It writes no board event.
 fn take_task_in(txn: &WriteTxn<'_>, id: &str, actor: Actor<'_>) -> DbResult<Option<BinRow>> {
-    let Some(mut task) = txn_read_one::<TaskRow>(txn, TASKS, id)? else {
+    let Some(mut task) =
+        txn_read_one::<TaskRow>(txn, TASKS, id).context("Failed to read the task row")?
+    else {
         return Ok(None);
     };
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(None);
     };
     let live_len = serde_json::to_vec(&task)
         .context("Failed to size the live task")?
         .len();
     let live = row_board_bytes(live_len as u64, &task.attachments);
-    let owner = task_owner_in(txn, id)?.unwrap_or_default();
-    let entry_ids = txn_mmap_get(txn, ENTRIES_BY_TASK, id)?;
-    let freed = txn_task_bytes(txn, &[id.to_string()])?;
-    txn_queue_task_deleted(txn, &task, actor)?;
-    let links = links_around(txn, id, &task)?;
-    unlink_deleted_tasks(txn, &[id.to_string()])?;
-    txn_count_usage(txn, &owner, 0, freed.owner)?;
-    freed.release_payers(txn)?;
+    let owner = task_owner_in(txn, id)
+        .context("Failed to find the owner of the task")?
+        .unwrap_or_default();
+    let entry_ids = txn_mmap_get(txn, ENTRIES_BY_TASK, id)
+        .context("Failed to list the time entries of the task")?;
+    let freed =
+        txn_task_bytes(txn, &[id.to_string()]).context("Failed to size the task for removal")?;
+    txn_queue_task_deleted(txn, &task, actor).context("Failed to queue the task deletion")?;
+    let links = links_around(txn, id, &task).context("Failed to read the links of the task")?;
+    unlink_deleted_tasks(txn, &[id.to_string()]).context("Failed to unlink the deleted task")?;
+    txn_count_usage(txn, &owner, 0, freed.owner).context("Failed to count the owner usage")?;
+    freed
+        .release_payers(txn)
+        .context("Failed to release the usage of the payers")?;
     let mut entries = Vec::new();
     {
-        txn.open_table(TASKS)?.remove(id)?;
-        mmap_remove(txn, TASKS_BY_COLUMN, &task.column_id, id)?;
-        let mut table = txn.open_table(TIME_ENTRIES)?;
+        txn.open_table(TASKS)
+            .context("Failed to open the tasks table")?
+            .remove(id)
+            .context("Failed to remove the task row")?;
+        mmap_remove(txn, TASKS_BY_COLUMN, &task.column_id, id)
+            .context("Failed to remove the column index row")?;
+        let mut table = txn
+            .open_table(TIME_ENTRIES)
+            .context("Failed to open the time entries table")?;
         for entry_id in &entry_ids {
-            entries.extend(txn_remove_entry(txn, &mut table, entry_id)?);
-            mmap_remove(txn, ENTRIES_BY_TASK, id, entry_id)?;
+            entries.extend(
+                txn_remove_entry(txn, &mut table, entry_id)
+                    .context("Failed to remove the time entry row")?,
+            );
+            mmap_remove(txn, ENTRIES_BY_TASK, id, entry_id)
+                .context("Failed to remove the task index row")?;
         }
     }
-    for account in txn_board_accounts(txn, &column.board_id)? {
-        txn_clear_timer_if(txn, &account, |task_id| task_id == id)?;
+    for account in txn_board_accounts(txn, &column.board_id)
+        .context("Failed to list the accounts of the board")?
+    {
+        txn_clear_timer_if(txn, &account, |task_id| task_id == id)
+            .context("Failed to clear the timer")?;
     }
     task.links.clear();
     let detail = format!("Task {} was deleted from column {}", task.name, column.name);
@@ -287,13 +340,20 @@ fn take_task_in(txn: &WriteTxn<'_>, id: &str, actor: Actor<'_>) -> DbResult<Opti
         deleted_at: chrono::Utc::now().timestamp(),
         links,
     };
-    txn_count_usage(txn, &owner, bin_bytes(&row)?, 0)?;
+    txn_count_usage(
+        txn,
+        &owner,
+        bin_bytes(&row).context("Failed to size the binned task")?,
+        0,
+    )
+    .context("Failed to count the owner usage")?;
     let binned =
         task_row_bytes(&row).context("Failed to size the binned task")? + files_bytes(&row);
     txn_count_board_usage(txn, &row.board_id, binned, live)
         .context("Failed to count the board usage")?;
-    write_one(txn, BIN, id, &row)?;
-    mmap_insert(txn, BIN_BY_BOARD, &column.board_id, id)?;
+    write_one(txn, BIN, id, &row).context("Failed to write the bin row")?;
+    mmap_insert(txn, BIN_BY_BOARD, &column.board_id, id)
+        .context("Failed to write the bin index row")?;
     Ok(Some(row))
 }
 
@@ -307,11 +367,15 @@ fn links_around(txn: &WriteTxn<'_>, id: &str, task: &TaskRow) -> DbResult<Vec<Bi
             link: link.clone(),
         })
         .collect();
-    for holder_id in txn_mmap_get(txn, LINKS_BY_TARGET, id)? {
+    for holder_id in
+        txn_mmap_get(txn, LINKS_BY_TARGET, id).context("Failed to list the links to the task")?
+    {
         if holder_id == id {
             continue;
         }
-        let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, &holder_id)? else {
+        let Some(holder) = txn_read_one::<TaskRow>(txn, TASKS, &holder_id)
+            .context("Failed to read the task row")?
+        else {
             continue;
         };
         links.extend(
@@ -331,7 +395,9 @@ fn links_around(txn: &WriteTxn<'_>, id: &str, task: &TaskRow) -> DbResult<Vec<Bi
 /// Hands `bin_link` to the deleted task `id` so its restore puts the link back, and drops it when
 /// that task is gone.
 fn defer_link(txn: &WriteTxn<'_>, id: &str, bin_link: &BinLink) -> DbResult<()> {
-    let Some(mut row) = txn_read_one::<BinRow>(txn, BIN, id)? else {
+    let Some(mut row) =
+        txn_read_one::<BinRow>(txn, BIN, id).context("Failed to read the bin row")?
+    else {
         return Ok(());
     };
     if row
@@ -349,19 +415,21 @@ fn defer_link(txn: &WriteTxn<'_>, id: &str, bin_link: &BinLink) -> DbResult<()> 
 /// still fits the link rules, and skips the rest. A link whose other task is still in the bin
 /// waits in that task's row.
 fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> DbResult<()> {
-    let mut tasks = txn.open_table(TASKS)?;
+    let mut tasks = txn
+        .open_table(TASKS)
+        .context("Failed to open the tasks table")?;
     for bin_link in links {
         let link = &bin_link.link;
         let holder_id = bin_link.holder_id.as_str();
-        let holder = task_in(&tasks, holder_id)?;
-        let target = task_in(&tasks, &link.target_id)?;
+        let holder = task_in(&tasks, holder_id).context("Failed to read the task row")?;
+        let target = task_in(&tasks, &link.target_id).context("Failed to read the task row")?;
         let missing_id = if holder.is_none() {
             holder_id
         } else {
             link.target_id.as_str()
         };
         let (Some(mut holder), Some(target)) = (holder, target) else {
-            defer_link(txn, missing_id, bin_link)?;
+            defer_link(txn, missing_id, bin_link).context("Failed to defer the link")?;
             continue;
         };
         let same = |held: &&TaskLink, target_id: &str| {
@@ -371,14 +439,16 @@ fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> 
             || (link.kind == LinkKind::Related
                 && target.links.iter().any(|held| same(&held, holder_id)));
         let refused = match link.kind {
-            LinkKind::BlockedBy => blocked_by_reaches(&tasks, &link.target_id, holder_id)?,
+            LinkKind::BlockedBy => blocked_by_reaches(&tasks, &link.target_id, holder_id)
+                .context("Failed to check the blocked by links")?,
             LinkKind::Parent => {
                 holder
                     .links
                     .iter()
                     .any(|held| held.kind == LinkKind::Parent)
                     || target.kind != TaskKind::Epic
-                    || parent_chain_reaches(&tasks, &link.target_id, holder_id)?
+                    || parent_chain_reaches(&tasks, &link.target_id, holder_id)
+                        .context("Failed to check the parent links")?
             }
             _ => false,
         };
@@ -391,20 +461,32 @@ fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> 
         holder.links.push(link.clone());
         push_event(&mut holder, HistoryKind::LinkAdded, detail, actor);
         holder.updated_at = Some(chrono::Utc::now().to_rfc3339());
-        txn_write_task(txn, &mut tasks, &holder, OverQuota::Allow, actor)?;
-        mmap_insert(txn, LINKS_BY_TARGET, &link.target_id, holder_id)?;
+        txn_write_task(txn, &mut tasks, &holder, OverQuota::Allow, actor)
+            .context("Failed to write the task row")?;
+        mmap_insert(txn, LINKS_BY_TARGET, &link.target_id, holder_id)
+            .context("Failed to write the link index row")?;
     }
     Ok(())
 }
 
 /// Takes `row` out of the recycle bin in `txn` and its bytes off its account.
 fn unbin_in(txn: &WriteTxn<'_>, row: &BinRow) -> DbResult<()> {
-    txn_count_usage(txn, &row.account_id, 0, bin_bytes(row)?)?;
+    txn_count_usage(
+        txn,
+        &row.account_id,
+        0,
+        bin_bytes(row).context("Failed to size the binned task")?,
+    )
+    .context("Failed to count the bin usage")?;
     let binned = task_row_bytes(row).context("Failed to size the binned task")? + files_bytes(row);
     txn_count_board_usage(txn, &row.board_id, 0, binned)
         .context("Failed to count the board usage")?;
-    txn.open_table(BIN)?.remove(row.task.id.as_str())?;
-    mmap_remove(txn, BIN_BY_BOARD, &row.board_id, &row.task.id)?;
+    txn.open_table(BIN)
+        .context("Failed to open the bin table")?
+        .remove(row.task.id.as_str())
+        .context("Failed to remove the bin row")?;
+    mmap_remove(txn, BIN_BY_BOARD, &row.board_id, &row.task.id)
+        .context("Failed to remove the bin index row")?;
     Ok(())
 }
 
@@ -414,11 +496,17 @@ impl Db {
     /// deleted: the task and its files stay until it is restored or [`crate::models::BIN_RETENTION_DAYS`] pass.
     /// Returns `false` when the task is unknown.
     pub fn delete_task(&self, id: &str, actor: Actor<'_>) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        if bin_task_in(&txn, id, actor)?.is_none() {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        if bin_task_in(&txn, id, actor)
+            .context("Failed to bin the task")?
+            .is_none()
+        {
             return Ok(false);
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 
@@ -431,41 +519,62 @@ impl Db {
         write: BulkWrite,
         actor: Actor<'_>,
     ) -> DbResult<BulkDeleted> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         for id in ids {
-            let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)? else {
+            let Some(task) =
+                txn_read_one::<TaskRow>(&txn, TASKS, id).context("Failed to read the task row")?
+            else {
                 return Ok(BulkDeleted::NotFound);
             };
             if !task.fence_allows(write.fence) {
                 return Ok(BulkDeleted::StaleFence);
             }
-            if bin_task_in(&txn, id, actor)?.is_none() {
+            if bin_task_in(&txn, id, actor)
+                .context("Failed to bin the task")?
+                .is_none()
+            {
                 return Ok(BulkDeleted::NotFound);
             }
         }
-        write.commit.finish(txn)?;
+        write
+            .commit
+            .finish(txn)
+            .context("Failed to finish the transaction")?;
         Ok(BulkDeleted::Deleted)
     }
 
     /// Removes a task its own creation takes back, with whatever reached it meanwhile, leaving
     /// nothing in the recycle bin. Returns `false` when the task is unknown.
     pub fn discard_task(&self, id: &str, actor: Actor<'_>) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(row) = take_task_in(&txn, id, actor)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(row) =
+            take_task_in(&txn, id, actor).context("Failed to take the task from the board")?
+        else {
             return Ok(false);
         };
-        unbin_in(&txn, &row)?;
-        txn.commit()?;
+        unbin_in(&txn, &row).context("Failed to remove the task from the bin")?;
+        txn.commit().context("Failed to commit the transaction")?;
         self.files.remove(&attachment_ids_of(&row));
         Ok(true)
     }
 
     /// Returns the deleted tasks in the recycle bin of `board_id`, newest deletion first.
     pub fn binned_tasks(&self, board_id: &str) -> DbResult<Vec<BinRow>> {
-        let txn = self.db.begin_read()?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         let mut rows = Vec::new();
-        for id in index_in(&txn, BIN_BY_BOARD, board_id)? {
-            if let Some(row) = read_in::<BinRow>(&txn, BIN, &id)? {
+        for id in index_in(&txn, BIN_BY_BOARD, board_id).context("Failed to list the bin")? {
+            if let Some(row) =
+                read_in::<BinRow>(&txn, BIN, &id).context("Failed to read the bin row")?
+            {
                 rows.push(row);
             }
         }
@@ -490,8 +599,13 @@ impl Db {
         wip: WipCheck,
         actor: Actor<'_>,
     ) -> DbResult<RestoreOutcome> {
-        let txn = self.db.begin_write()?;
-        let Some(mut row) = txn_read_one::<BinRow>(&txn, BIN, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let Some(mut row) =
+            txn_read_one::<BinRow>(&txn, BIN, id).context("Failed to read the bin row")?
+        else {
             return Ok(RestoreOutcome::NotFound);
         };
         if now >= row.expires_at() {
@@ -506,31 +620,41 @@ impl Db {
             .filter(|bin_link| bin_link.link.kind == LinkKind::Parent)
             .map(|bin_link| bin_link.link.target_id.clone())
             .collect();
-        let before = blocked_before(&txn, &epics)?;
-        let old = read_in::<ColumnRow>(&txn, COLUMNS, &row.task.column_id)?
+        let before = blocked_before(&txn, &epics)
+            .context("Failed to read the blocked state of the epics")?;
+        let old = read_in::<ColumnRow>(&txn, COLUMNS, &row.task.column_id)
+            .context("Failed to read the column row")?
             .filter(|column| column.board_id == row.board_id);
         let column = match old {
             Some(column) => column,
-            None => match first_column(&txn, &row.board_id)? {
+            None => match first_column(&txn, &row.board_id)
+                .context("Failed to read the first column of the board")?
+            {
                 Some(column) => column,
                 None => return Ok(RestoreOutcome::NotFound),
             },
         };
-        let held = txn_board_task_count(&txn, &row.board_id)?;
-        txn_refuse_board_over_quota(&txn, &row.board_id, Quota::TasksPerBoard, held + 1)?;
+        let held = txn_board_task_count(&txn, &row.board_id)
+            .context("Failed to count the tasks of the board")?;
+        txn_refuse_board_over_quota(&txn, &row.board_id, Quota::TasksPerBoard, held + 1)
+            .context("Failed to check the task quota of the board")?;
         let over = if wip == WipCheck::Enforce {
-            txn_wip_refusal(&txn, &row.task, &column, None)?
+            txn_wip_refusal(&txn, &row.task, &column, None)
+                .context("Failed to check the column limit")?
         } else {
             None
         };
         if let Some(refusal) = over
-            && txn_limit_mode(&txn, &row.board_id)? == LimitMode::Refuse
+            && txn_limit_mode(&txn, &row.board_id).context("Failed to read the limit mode")?
+                == LimitMode::Refuse
         {
             return Err(refusal.into());
         }
-        let lane = restore_lane(&txn, &row.board_id, row.task.swimlane_id.as_deref())?;
+        let lane = restore_lane(&txn, &row.board_id, row.task.swimlane_id.as_deref())
+            .context("Failed to pick the swimlane of the task")?;
         let color_gone = match row.task.color_id.as_deref() {
-            Some(color) => read_in::<ColorRow>(&txn, TASK_COLORS, color)?
+            Some(color) => read_in::<ColorRow>(&txn, TASK_COLORS, color)
+                .context("Failed to read the color row")?
                 .is_none_or(|found| found.board_id != row.board_id),
             None => false,
         };
@@ -538,7 +662,8 @@ impl Db {
             row.task.color_id = None;
         }
         let target_gone = match row.task.due_target_column_id.as_deref() {
-            Some(target) => read_in::<ColumnRow>(&txn, COLUMNS, target)?
+            Some(target) => read_in::<ColumnRow>(&txn, COLUMNS, target)
+                .context("Failed to read the column row")?
                 .is_none_or(|found| found.board_id != row.board_id),
             None => false,
         };
@@ -551,7 +676,8 @@ impl Db {
             .as_ref()
             .and_then(|repeat| repeat.start_column_id.as_deref())
         {
-            Some(start) => read_in::<ColumnRow>(&txn, COLUMNS, start)?
+            Some(start) => read_in::<ColumnRow>(&txn, COLUMNS, start)
+                .context("Failed to read the column row")?
                 .is_none_or(|found| found.board_id != row.board_id),
             None => false,
         };
@@ -559,14 +685,18 @@ impl Db {
             repeat.start_column_id = None;
         }
         let mut last: Option<f64> = None;
-        for sibling_id in txn_mmap_get(&txn, TASKS_BY_COLUMN, &column.id)? {
-            if let Some(sibling) = txn_read_one::<TaskRow>(&txn, TASKS, &sibling_id)?
+        for sibling_id in txn_mmap_get(&txn, TASKS_BY_COLUMN, &column.id)
+            .context("Failed to list the tasks of the column")?
+        {
+            if let Some(sibling) = txn_read_one::<TaskRow>(&txn, TASKS, &sibling_id)
+                .context("Failed to read the task row")?
                 && sibling.swimlane_id == lane
             {
                 last = Some(last.map_or(sibling.position, |held| held.max(sibling.position)));
             }
         }
-        txn_count_usage(&txn, &row.account_id, 0, row_bytes + entries)?;
+        txn_count_usage(&txn, &row.account_id, 0, row_bytes + entries)
+            .context("Failed to count the bin usage")?;
         txn_count_board_usage(&txn, &row.board_id, 0, binned)
             .context("Failed to count the board usage")?;
         let at = chrono::DateTime::from_timestamp(now, 0)
@@ -593,12 +723,18 @@ impl Db {
             .then(|| task.completed_at.clone().unwrap_or_else(|| at.clone()));
         task.updated_at = Some(at);
         {
-            let mut tasks = txn.open_table(TASKS)?;
-            txn_write_task(&txn, &mut tasks, task, OverQuota::Allow, actor)?;
+            let mut tasks = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            txn_write_task(&txn, &mut tasks, task, OverQuota::Allow, actor)
+                .context("Failed to write the task row")?;
         }
-        mmap_insert(&txn, TASKS_BY_COLUMN, &column.id, id)?;
-        restore_links_in(&txn, &row.links, actor)?;
-        bump_flipped(&txn, &before, &[id.to_string()])?;
+        mmap_insert(&txn, TASKS_BY_COLUMN, &column.id, id)
+            .context("Failed to write the column index row")?;
+        restore_links_in(&txn, &row.links, actor)
+            .context("Failed to restore the links of the task")?;
+        bump_flipped(&txn, &before, &[id.to_string()])
+            .context("Failed to update the blocked state of the epics")?;
 
         // Move each dependent the restored blocker holds back to Waiting
         let mut blocking: Vec<&BinLink> = row
@@ -609,19 +745,30 @@ impl Db {
         blocking.sort_by_key(|bin_link| (&bin_link.holder_id, &bin_link.link.target_id));
         for bin_link in blocking {
             let only = (bin_link.holder_id != id).then_some(&bin_link.link);
-            demote_to_waiting(&txn, &bin_link.holder_id, only)?;
+            demote_to_waiting(&txn, &bin_link.holder_id, only)
+                .context("Failed to move a dependent back to waiting")?;
         }
         for entry in &row.entries {
-            if read_in::<UserRow>(&txn, USERS, &entry.account_id)?.is_none() {
+            if read_in::<UserRow>(&txn, USERS, &entry.account_id)
+                .context("Failed to read the user row")?
+                .is_none()
+            {
                 continue;
             }
-            txn_store_entry(&txn, entry, OverQuota::Allow)?;
-            mmap_insert(&txn, ENTRIES_BY_TASK, id, &entry.id)?;
+            txn_store_entry(&txn, entry, OverQuota::Allow)
+                .context("Failed to write the time entry row")?;
+            mmap_insert(&txn, ENTRIES_BY_TASK, id, &entry.id)
+                .context("Failed to write the task index row")?;
         }
-        txn.open_table(BIN)?.remove(id)?;
-        mmap_remove(&txn, BIN_BY_BOARD, &row.board_id, id)?;
-        txn_queue_task_restored(&txn, &row.task, actor)?;
-        txn.commit()?;
+        txn.open_table(BIN)
+            .context("Failed to open the bin table")?
+            .remove(id)
+            .context("Failed to remove the bin row")?;
+        mmap_remove(&txn, BIN_BY_BOARD, &row.board_id, id)
+            .context("Failed to remove the bin index row")?;
+        txn_queue_task_restored(&txn, &row.task, actor)
+            .context("Failed to queue the task restoration")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(RestoreOutcome::Restored {
             column_id: column.id,
             column_name: column.name,
@@ -632,22 +779,33 @@ impl Db {
     /// Deletes the deleted task `id` for good when its board allows it, with its files, and takes
     /// its bytes off its account.
     pub fn purge_binned_task(&self, id: &str) -> DbResult<PurgeOutcome> {
-        let purged = self.purge_bin_where(|txn, binned| {
-            if binned.task.id != id {
-                return Ok(false);
-            }
-            Ok(txn_read_one::<BoardRow>(txn, BOARDS, &binned.board_id)?
-                .is_some_and(|board| board.config_bool(BIN_PERMANENT_DELETE_KEY)))
-        })?;
+        let purged = self
+            .purge_bin_where(|txn, binned| {
+                if binned.task.id != id {
+                    return Ok(false);
+                }
+                Ok(txn_read_one::<BoardRow>(txn, BOARDS, &binned.board_id)
+                    .context("Failed to read the board row")?
+                    .is_some_and(|board| board.config_bool(BIN_PERMANENT_DELETE_KEY)))
+            })
+            .context("Failed to purge the binned task")?;
         if purged > 0 {
             return Ok(PurgeOutcome::Purged);
         }
-        let txn = self.db.begin_read()?;
-        Ok(if read_in::<BinRow>(&txn, BIN, id)?.is_some() {
-            PurgeOutcome::Refused
-        } else {
-            PurgeOutcome::NotFound
-        })
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        Ok(
+            if read_in::<BinRow>(&txn, BIN, id)
+                .context("Failed to read the bin row")?
+                .is_some()
+            {
+                PurgeOutcome::Refused
+            } else {
+                PurgeOutcome::NotFound
+            },
+        )
     }
 
     /// Deletes the tasks of the recycle bin `pick` selects for good, their files with them, and
@@ -656,21 +814,30 @@ impl Db {
         &self,
         pick: impl Fn(&WriteTxn<'_>, &BinRow) -> DbResult<bool>,
     ) -> DbResult<u64> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         let mut rows = Vec::new();
-        for item in txn.open_table(BIN)?.iter()? {
-            let (_, raw) = item?;
-            let row: BinRow = serde_json::from_slice(raw.value())?;
-            if pick(&txn, &row)? {
+        for item in txn
+            .open_table(BIN)
+            .context("Failed to open the bin table")?
+            .iter()
+            .context("Failed to read the bin")?
+        {
+            let (_, raw) = item.context("Failed to read the bin row")?;
+            let row: BinRow =
+                serde_json::from_slice(raw.value()).context("Failed to parse the binned task")?;
+            if pick(&txn, &row).context("Failed to pick the binned tasks")? {
                 rows.push(row);
             }
         }
         let mut attachment_ids = Vec::new();
         for row in &rows {
             attachment_ids.extend(attachment_ids_of(row));
-            unbin_in(&txn, row)?;
+            unbin_in(&txn, row).context("Failed to remove the task from the bin")?;
         }
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         self.files.remove(&attachment_ids);
         Ok(rows.len() as u64)
     }
@@ -685,14 +852,21 @@ impl Db {
     /// the cleanup has not run for a day before `now`. Returns how many it deleted, [`None`]
     /// when it was not due.
     pub fn purge_bin(&self, now: i64) -> DbResult<Option<u64>> {
-        let last: Option<i64> = read_one(&self.db, SETTINGS, BIN_PURGE_KEY)?;
+        let last: Option<i64> = read_one(&self.db, SETTINGS, BIN_PURGE_KEY)
+            .context("Failed to read the bin cleanup time")?;
         if last.is_some_and(|ran| now - ran < SECONDS_PER_DAY) {
             return Ok(None);
         }
-        let purged = self.purge_bin_where(|_, row| Ok(now >= row.expires_at()))?;
-        let txn = self.db.begin_write()?;
-        write_one(&txn, SETTINGS, BIN_PURGE_KEY, &now)?;
-        txn.commit()?;
+        let purged = self
+            .purge_bin_where(|_, row| Ok(now >= row.expires_at()))
+            .context("Failed to purge the expired bin")?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        write_one(&txn, SETTINGS, BIN_PURGE_KEY, &now)
+            .context("Failed to write the bin cleanup time")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(purged))
     }
 }

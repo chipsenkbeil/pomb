@@ -10,8 +10,8 @@ use redb::{
 };
 use tokio::sync::watch;
 
-use super::DbResult;
 use super::events::txn_take_wakeups;
+use super::{DbContext, DbResult};
 
 /// The redb database, which wakes the waiters on a board's events when a commit wrote some.
 #[derive(Debug)]
@@ -195,8 +195,10 @@ impl WriteTxn<'_> {
 
     /// Commits the transaction, then wakes the waiters on the events it wrote.
     pub fn commit(self) -> DbResult<()> {
-        let boards = txn_take_wakeups(&self)?;
-        self.txn.commit()?;
+        let boards = txn_take_wakeups(&self).context("Failed to take the board wakeups")?;
+        self.txn
+            .commit()
+            .context("Failed to commit the transaction")?;
         if !boards.is_empty() {
             self.store.wake(&boards);
         }

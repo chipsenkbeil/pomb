@@ -67,7 +67,9 @@ fn txn_check_filter(txn: &WriteTxn<'_>, board_id: &str, column_id: Option<&str>)
     let Some(column_id) = column_id else {
         return Ok(());
     };
-    match txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? {
+    match txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)
+        .context("Failed to read the column row")?
+    {
         Some(column) if column.board_id == board_id => Ok(()),
         _ => Err(Box::new(WebhookColumnMissing)),
     }
@@ -92,8 +94,10 @@ impl Db {
     /// Returns a board's webhooks, oldest first.
     pub fn list_webhooks(&self, board_id: &str) -> DbResult<Vec<WebhookRow>> {
         let mut hooks = Vec::new();
-        for id in mmap_get(&self.db, WEBHOOKS_BY_BOARD, board_id)? {
-            hooks.extend(self.webhook(&id)?);
+        for id in mmap_get(&self.db, WEBHOOKS_BY_BOARD, board_id)
+            .context("Failed to read the board's webhook ids")?
+        {
+            hooks.extend(self.webhook(&id).context("Failed to read the webhook")?);
         }
         hooks.sort_by(|a, b| {
             a.created_at
@@ -106,10 +110,15 @@ impl Db {
     /// Stores a new webhook on its board, giving it an id, a secret and a creation time, and
     /// refuses it with [`QuotaExceeded`] while the board holds [`MAX_WEBHOOKS_PER_BOARD`].
     pub fn create_webhook(&self, new: NewWebhook) -> DbResult<WebhookRow> {
-        let txn = self.db.begin_write()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
         txn_refuse_stranded_board(&txn, &new.board_id)
             .context_with_cause("Failed to check that the board is not stranded")?;
-        let held = txn_mmap_get(&txn, WEBHOOKS_BY_BOARD, &new.board_id)?.len();
+        let held = txn_mmap_get(&txn, WEBHOOKS_BY_BOARD, &new.board_id)
+            .context("Failed to read the board's webhook ids")?
+            .len();
         if held >= MAX_WEBHOOKS_PER_BOARD {
             return Err(Box::new(QuotaExceeded {
                 bound: Bound::WebhooksPerBoard,
@@ -131,15 +140,21 @@ impl Db {
         };
         txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Refuse)
             .context_with_cause("Failed to store the webhook")?;
-        mmap_insert(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, &hook.id)?;
-        txn.commit()?;
+        mmap_insert(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, &hook.id)
+            .context("Failed to write the board's webhook row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(hook)
     }
 
     /// Applies `patch` to webhook `id` and returns it as stored, or [`None`] when it is unknown.
     pub fn update_webhook(&self, id: &str, patch: WebhookPatch) -> DbResult<Option<WebhookRow>> {
-        let txn = self.db.begin_write()?;
-        let Some(mut hook) = txn_read_one::<WebhookRow>(&txn, WEBHOOKS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let held = txn_read_one::<WebhookRow>(&txn, WEBHOOKS, id)
+            .context("Failed to read the webhook row")?;
+        let Some(mut hook) = held else {
             return Ok(None);
         };
         if let Some(name) = patch.name {
@@ -163,7 +178,7 @@ impl Db {
         }
         txn_store_owned(&txn, WEBHOOKS, id, &hook, OverQuota::Refuse)
             .context_with_cause("Failed to store the webhook")?;
-        txn.commit()?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(hook))
     }
 
@@ -188,13 +203,20 @@ impl Db {
 
     /// Deletes webhook `id` and the events queued for it. Returns false when it is unknown.
     pub fn delete_webhook(&self, id: &str) -> DbResult<bool> {
-        let txn = self.db.begin_write()?;
-        let Some(hook) = txn_remove_owned::<WebhookRow>(&txn, WEBHOOKS, id)? else {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        let removed = txn_remove_owned::<WebhookRow>(&txn, WEBHOOKS, id)
+            .context("Failed to remove the webhook row")?;
+        let Some(hook) = removed else {
             return Ok(false);
         };
-        mmap_remove(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, id)?;
-        txn_remove_webhook_outbox(&txn, id)?;
-        txn.commit()?;
+        mmap_remove(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, id)
+            .context("Failed to remove the board's webhook row")?;
+        txn_remove_webhook_outbox(&txn, id)
+            .context("Failed to remove the webhook's queued events")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(true)
     }
 }

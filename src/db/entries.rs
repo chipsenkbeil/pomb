@@ -3,8 +3,8 @@ use redb::ReadableMultimapTable;
 
 use super::usage::OverQuota;
 use super::{
-    Bound, Db, DbResult, ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY, QuotaExceeded, TIME_ENTRIES, WriteTxn,
-    day_in, index_in, read_in, rows_in, txn_refuse_over_quota,
+    Bound, Db, DbContext, DbResult, ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY, QuotaExceeded,
+    TIME_ENTRIES, WriteTxn, day_in, index_in, read_in, rows_in, txn_refuse_over_quota,
 };
 use crate::models::{AccountId, Quota, TimeEntryRow};
 
@@ -62,8 +62,10 @@ pub(crate) fn txn_refuse_entry(
     }
     if before.is_none() {
         let held = txn
-            .open_multimap_table(ENTRIES_BY_ACCOUNT)?
-            .get(entry.account_id.as_str())?
+            .open_multimap_table(ENTRIES_BY_ACCOUNT)
+            .context("Failed to open the entries by account index")?
+            .get(entry.account_id.as_str())
+            .context("Failed to read the entries by account index")?
             .len();
         txn_refuse_over_quota(
             txn,
@@ -79,8 +81,10 @@ pub(crate) fn txn_refuse_entry(
         return Ok(());
     }
     let held = txn
-        .open_multimap_table(ENTRIES_BY_DAY)?
-        .get(key.as_str())?
+        .open_multimap_table(ENTRIES_BY_DAY)
+        .context("Failed to open the entries by day index")?
+        .get(key.as_str())
+        .context("Failed to read the entries by day index")?
         .len();
     let (bound, limit) = if entry.token_name.is_some() {
         (Bound::AgentEntriesPerDay, MAX_AGENT_ENTRIES_PER_DAY)
@@ -104,24 +108,32 @@ pub(crate) fn txn_index_entry(
     before: Option<&TimeEntryRow>,
 ) -> DbResult<()> {
     if let Some(before) = before {
-        txn_unindex_entry(txn, before)?;
+        txn_unindex_entry(txn, before).context("Failed to remove the replaced entry's indexes")?;
     }
-    txn.open_multimap_table(ENTRIES_BY_ACCOUNT)?
-        .insert(entry.account_id.as_str(), entry.id.as_str())?;
+    txn.open_multimap_table(ENTRIES_BY_ACCOUNT)
+        .context("Failed to open the entries by account index")?
+        .insert(entry.account_id.as_str(), entry.id.as_str())
+        .context("Failed to write the entries by account index row")?;
     if let Some(key) = entry_day_key(entry) {
-        txn.open_multimap_table(ENTRIES_BY_DAY)?
-            .insert(key.as_str(), entry.id.as_str())?;
+        txn.open_multimap_table(ENTRIES_BY_DAY)
+            .context("Failed to open the entries by day index")?
+            .insert(key.as_str(), entry.id.as_str())
+            .context("Failed to write the entries by day index row")?;
     }
     Ok(())
 }
 
 /// Drops `entry` from the indexes of its account and day, inside an open write transaction.
 pub(crate) fn txn_unindex_entry(txn: &WriteTxn<'_>, entry: &TimeEntryRow) -> DbResult<()> {
-    txn.open_multimap_table(ENTRIES_BY_ACCOUNT)?
-        .remove(entry.account_id.as_str(), entry.id.as_str())?;
+    txn.open_multimap_table(ENTRIES_BY_ACCOUNT)
+        .context("Failed to open the entries by account index")?
+        .remove(entry.account_id.as_str(), entry.id.as_str())
+        .context("Failed to remove the entries by account index row")?;
     if let Some(key) = entry_day_key(entry) {
-        txn.open_multimap_table(ENTRIES_BY_DAY)?
-            .remove(key.as_str(), entry.id.as_str())?;
+        txn.open_multimap_table(ENTRIES_BY_DAY)
+            .context("Failed to open the entries by day index")?
+            .remove(key.as_str(), entry.id.as_str())
+            .context("Failed to remove the entries by day index row")?;
     }
     Ok(())
 }
@@ -129,12 +141,18 @@ pub(crate) fn txn_unindex_entry(txn: &WriteTxn<'_>, entry: &TimeEntryRow) -> DbR
 /// Rebuilds the indexes of every time entry by account and day, inside an open write transaction.
 pub(crate) fn txn_reindex_entries(txn: &WriteTxn<'_>) -> DbResult<()> {
     for index in [ENTRIES_BY_ACCOUNT, ENTRIES_BY_DAY] {
-        txn.delete_multimap_table(index)?;
-        txn.open_multimap_table(index)?;
+        txn.delete_multimap_table(index)
+            .context("Failed to remove the time entry index")?;
+        txn.open_multimap_table(index)
+            .context("Failed to open the time entry index")?;
     }
-    let entries: Vec<TimeEntryRow> = rows_in(&txn.open_table(TIME_ENTRIES)?)?;
+    let entries: Vec<TimeEntryRow> = rows_in(
+        &txn.open_table(TIME_ENTRIES)
+            .context("Failed to open the time entries table")?,
+    )
+    .context("Failed to read the time entries")?;
     for entry in &entries {
-        txn_index_entry(txn, entry, None)?;
+        txn_index_entry(txn, entry, None).context("Failed to index a time entry")?;
     }
     Ok(())
 }
@@ -148,10 +166,15 @@ pub(crate) fn started_instant(entry: &TimeEntryRow) -> i64 {
 impl Db {
     /// Returns every time entry `account` logged, in no set order.
     pub fn account_entries(&self, account: &AccountId) -> DbResult<Vec<TimeEntryRow>> {
-        let txn = self.read()?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
         let mut out = Vec::new();
-        for id in index_in(&txn, ENTRIES_BY_ACCOUNT, account.as_str())? {
-            out.extend(read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, &id)?);
+        for id in index_in(&txn, ENTRIES_BY_ACCOUNT, account.as_str())
+            .context("Failed to read the entries by account index")?
+        {
+            out.extend(
+                read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, &id)
+                    .context("Failed to read the time entry row")?,
+            );
         }
         Ok(out)
     }
@@ -178,14 +201,17 @@ impl Db {
             Some(day),
             day.checked_add_days(Days::new(1)),
         ];
-        let txn = self.read()?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
         let mut out = Vec::new();
         for utc_day in utc_days.into_iter().flatten() {
             let utc_day = utc_day.format("%Y-%m-%d").to_string();
             for bucket in [DayBucket::People, DayBucket::Agent] {
                 let key = day_key(account.as_str(), &utc_day, bucket);
-                for id in index_in(&txn, ENTRIES_BY_DAY, &key)? {
-                    let entry = read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, &id)?;
+                for id in index_in(&txn, ENTRIES_BY_DAY, &key)
+                    .context("Failed to read the entries by day index")?
+                {
+                    let entry = read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, &id)
+                        .context("Failed to read the time entry row")?;
                     out.extend(entry.filter(|entry| {
                         day_in(&entry.started_at, zone).as_deref() == Some(wanted.as_str())
                     }));

@@ -72,10 +72,15 @@ impl BoardSnapshot {
         boards: BoardAccess,
         board_id: &str,
     ) -> DbResult<Option<Self>> {
-        if role_in(&txn, account, board_id)?.is_none() {
+        if role_in(&txn, account, board_id)
+            .context("Failed to read the board role")?
+            .is_none()
+        {
             return Ok(None);
         }
-        let Some(board) = read_in::<BoardRow>(&txn, BOARDS, board_id)? else {
+        let Some(board) =
+            read_in::<BoardRow>(&txn, BOARDS, board_id).context("Failed to read the board row")?
+        else {
             return Ok(None);
         };
         Ok(Some(Self {
@@ -101,8 +106,13 @@ impl BoardSnapshot {
     /// Returns the board's columns in board order.
     pub fn columns(&self) -> DbResult<Vec<ColumnRow>> {
         let mut columns = Vec::new();
-        for id in index_in(&self.txn, COLUMNS_BY_BOARD, &self.board.id)? {
-            columns.extend(read_in::<ColumnRow>(&self.txn, COLUMNS, &id)?);
+        for id in index_in(&self.txn, COLUMNS_BY_BOARD, &self.board.id)
+            .context("Failed to read the board's column index")?
+        {
+            columns.extend(
+                read_in::<ColumnRow>(&self.txn, COLUMNS, &id)
+                    .context("Failed to read the column row")?,
+            );
         }
         columns.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         Ok(columns)
@@ -111,8 +121,13 @@ impl BoardSnapshot {
     /// Returns the board's swimlanes in board order.
     pub fn swimlanes(&self) -> DbResult<Vec<SwimlaneRow>> {
         let mut lanes = Vec::new();
-        for id in index_in(&self.txn, SWIMLANES_BY_BOARD, &self.board.id)? {
-            lanes.extend(read_in::<SwimlaneRow>(&self.txn, SWIMLANES, &id)?);
+        for id in index_in(&self.txn, SWIMLANES_BY_BOARD, &self.board.id)
+            .context("Failed to read the board's swimlane index")?
+        {
+            lanes.extend(
+                read_in::<SwimlaneRow>(&self.txn, SWIMLANES, &id)
+                    .context("Failed to read the swimlane row")?,
+            );
         }
         lanes.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         Ok(lanes)
@@ -121,8 +136,11 @@ impl BoardSnapshot {
     /// Returns the board's task colors in palette order.
     pub fn colors(&self) -> DbResult<Vec<ColorRow>> {
         let mut colors = Vec::new();
-        for id in index_in(&self.txn, COLORS_BY_BOARD, &self.board.id)? {
-            let color = read_in::<ColorRow>(&self.txn, TASK_COLORS, &id)?;
+        for id in index_in(&self.txn, COLORS_BY_BOARD, &self.board.id)
+            .context("Failed to read the board's color index")?
+        {
+            let color = read_in::<ColorRow>(&self.txn, TASK_COLORS, &id)
+                .context("Failed to read the color row")?;
             colors.extend(color.map(ColorRow::with_palette_hexes));
         }
         colors.sort_by(|a, b| {
@@ -136,8 +154,13 @@ impl BoardSnapshot {
     /// Returns the board's custom field definitions in board order.
     pub fn fields(&self) -> DbResult<Vec<FieldDefRow>> {
         let mut fields = Vec::new();
-        for id in index_in(&self.txn, FIELDS_BY_BOARD, &self.board.id)? {
-            fields.extend(read_in::<FieldDefRow>(&self.txn, FIELD_DEFS, &id)?);
+        for id in index_in(&self.txn, FIELDS_BY_BOARD, &self.board.id)
+            .context("Failed to read the board's field index")?
+        {
+            fields.extend(
+                read_in::<FieldDefRow>(&self.txn, FIELD_DEFS, &id)
+                    .context("Failed to read the field row")?,
+            );
         }
         fields.sort_by(|a, b| {
             a.position
@@ -149,15 +172,22 @@ impl BoardSnapshot {
 
     /// Returns the break activities of the owning account, which time entries name by id.
     pub fn break_activities(&self) -> DbResult<Vec<BreakActivity>> {
-        let settings = read_in::<Settings>(&self.txn, ACCOUNT_SETTINGS, self.account.as_str())?;
+        let settings = read_in::<Settings>(&self.txn, ACCOUNT_SETTINGS, self.account.as_str())
+            .context("Failed to read the account's settings")?;
         Ok(settings.map(|row| row.break_activities).unwrap_or_default())
     }
 
     /// Returns the ids of every task on the board, column by column in board order.
     pub fn task_ids(&self) -> DbResult<Vec<String>> {
         let mut ids = Vec::new();
-        for column in self.columns()? {
-            ids.extend(index_in(&self.txn, TASKS_BY_COLUMN, &column.id)?);
+        for column in self
+            .columns()
+            .context("Failed to read the board's columns")?
+        {
+            ids.extend(
+                index_in(&self.txn, TASKS_BY_COLUMN, &column.id)
+                    .context("Failed to read the column's task index")?,
+            );
         }
         Ok(ids)
     }
@@ -172,8 +202,11 @@ impl BoardSnapshot {
     pub fn time_entries(&self, task_id: &str) -> DbResult<Vec<TimeEntryRow>> {
         let owns = self.board.owner_id == self.account.as_str();
         let mut entries = Vec::new();
-        for id in index_in(&self.txn, ENTRIES_BY_TASK, task_id)? {
-            let entry = read_in::<TimeEntryRow>(&self.txn, TIME_ENTRIES, &id)?;
+        for id in index_in(&self.txn, ENTRIES_BY_TASK, task_id)
+            .context("Failed to read the task's time entry index")?
+        {
+            let entry = read_in::<TimeEntryRow>(&self.txn, TIME_ENTRIES, &id)
+                .context("Failed to read the time entry row")?;
             entries.extend(entry.filter(|entry| owns || entry.account_id == self.account.as_str()));
         }
         entries.sort_by(|a, b| {
@@ -187,18 +220,26 @@ impl BoardSnapshot {
     /// Returns the task and board names of task `id` when the account owns it and the snapshot may
     /// name its board.
     pub fn link_target(&self, id: &str) -> DbResult<Option<LinkTarget>> {
-        let Some(head) = read_in::<TaskHead>(&self.txn, TASKS, id)? else {
+        let Some(head) =
+            read_in::<TaskHead>(&self.txn, TASKS, id).context("Failed to read the task row")?
+        else {
             return Ok(None);
         };
-        let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)? else {
+        let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, &head.column_id)
+            .context("Failed to read the column row")?
+        else {
             return Ok(None);
         };
-        if role_in(&self.txn, &self.account, &column.board_id)?.is_none()
+        if role_in(&self.txn, &self.account, &column.board_id)
+            .context("Failed to read the board role")?
+            .is_none()
             || !self.boards.allows(&column.board_id)
         {
             return Ok(None);
         }
-        let Some(board) = read_in::<BoardRow>(&self.txn, BOARDS, &column.board_id)? else {
+        let Some(board) = read_in::<BoardRow>(&self.txn, BOARDS, &column.board_id)
+            .context("Failed to read the board row")?
+        else {
             return Ok(None);
         };
         Ok(Some(LinkTarget {
@@ -210,7 +251,11 @@ impl BoardSnapshot {
     /// Returns whether the archive may hold a link to task `id`: a task outside the token's set
     /// stays out.
     pub fn shows_link(&self, id: &str) -> DbResult<bool> {
-        Ok(matches!(self.boards, BoardAccess::All) || self.link_target(id)?.is_some())
+        Ok(matches!(self.boards, BoardAccess::All)
+            || self
+                .link_target(id)
+                .context("Failed to read the link target")?
+                .is_some())
     }
 
     /// Returns whether the archive may hold `event`, under the rule of [`Self::shows_link`].
@@ -224,11 +269,15 @@ impl BoardSnapshot {
         if matches!(self.boards, BoardAccess::All) {
             return Ok(false);
         }
-        let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, id)? else {
+        let Some(column) = read_in::<ColumnRow>(&self.txn, COLUMNS, id)
+            .context("Failed to read the column row")?
+        else {
             return Ok(true);
         };
         Ok(!self.boards.allows(&column.board_id)
-            && owned_board_in(&self.txn, &self.account, &column.board_id)?.is_some())
+            && owned_board_in(&self.txn, &self.account, &column.board_id)
+                .context("Failed to read the owned board row")?
+                .is_some())
     }
 
     /// Returns the events of `history` the archive may hold, with the names and ids of a board
@@ -264,8 +313,15 @@ pub struct OfflineDb {
 
 /// Returns the ids of the attachments the tasks of `database` name.
 fn named_attachments(database: &ReadOnlyDatabase) -> DbResult<HashSet<String>> {
-    let txn = database.begin_read()?;
-    named_in(&txn.open_table(TASKS)?, &txn.open_table(BIN)?)
+    let txn = database
+        .begin_read()
+        .context("Failed to begin a read transaction")?;
+    named_in(
+        &txn.open_table(TASKS)
+            .context("Failed to open the tasks table")?,
+        &txn.open_table(BIN)
+            .context("Failed to open the bin table")?,
+    )
 }
 
 impl fmt::Debug for OfflineDb {
@@ -301,7 +357,8 @@ impl OfflineDb {
             }
             Err(error) => return Err(format!("database {path}: {error}").into()),
         };
-        let found = read_schema_version(&database)?;
+        let found =
+            read_schema_version(&database).context("Failed to read the stored schema version")?;
         refuse_newer(path, found, false)?;
         if found != Some(SCHEMA_VERSION) {
             let stamp = found.map_or_else(|| "none".to_string(), |version| version.to_string());
@@ -312,7 +369,13 @@ impl OfflineDb {
             )
             .into());
         }
-        if has_legacy_attachment_table(database.begin_read()?.list_tables()?) {
+        if has_legacy_attachment_table(
+            database
+                .begin_read()
+                .context("Failed to begin a read transaction")?
+                .list_tables()
+                .context("Failed to list the tables")?,
+        ) {
             return Err(format!(
                 "database {path} still holds its attachments in the database; start pomb on it \
                  once to move them into files, stop pomb, then archive"
@@ -320,8 +383,11 @@ impl OfflineDb {
             .into());
         }
         let files = AttachmentFiles::beside_or_backup(Path::new(path));
-        let named = named_attachments(&database)?;
-        let missing = files.missing(&named)?;
+        let named = named_attachments(&database)
+            .context("Failed to read the attachment names of the tasks")?;
+        let missing = files
+            .missing(&named)
+            .context("Failed to check for missing attachment files")?;
         if let Some(first) = missing.first() {
             return Err(format!(
                 "database {path} names {} attachments that have no file in {}, first {first}; \
@@ -337,18 +403,32 @@ impl OfflineDb {
 
     /// Returns every account, ordered by handle.
     pub fn accounts(&self) -> DbResult<Vec<UserRow>> {
-        let txn = self.database.begin_read()?;
-        let mut users: Vec<UserRow> = rows_in(&txn.open_table(USERS)?)?;
+        let txn = self
+            .database
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let mut users: Vec<UserRow> = rows_in(
+            &txn.open_table(USERS)
+                .context("Failed to open the users table")?,
+        )
+        .context("Failed to read the users")?;
         users.sort_by(|a, b| a.username.cmp(&b.username).then_with(|| a.id.cmp(&b.id)));
         Ok(users)
     }
 
     /// Returns the boards `account` owns, in board order.
     pub fn boards(&self, account: &AccountId) -> DbResult<Vec<BoardRow>> {
-        let txn = self.database.begin_read()?;
+        let txn = self
+            .database
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
         let mut boards = Vec::new();
-        for id in index_in(&txn, BOARDS_BY_OWNER, account.as_str())? {
-            boards.extend(owned_board_in(&txn, account, &id)?);
+        for id in index_in(&txn, BOARDS_BY_OWNER, account.as_str())
+            .context("Failed to read the account's board index")?
+        {
+            boards.extend(
+                owned_board_in(&txn, account, &id).context("Failed to read the owned board row")?,
+            );
         }
         boards.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
         Ok(boards)
@@ -398,7 +478,9 @@ impl OfflineDb {
     /// Returns the snapshot of board `board_id`, or [`None`] when `account` does not own it.
     pub fn snapshot(&self, account: &AccountId, board_id: &str) -> DbResult<Option<BoardSnapshot>> {
         BoardSnapshot::open(
-            self.database.begin_read()?,
+            self.database
+                .begin_read()
+                .context("Failed to begin a read transaction")?,
             self.files.clone(),
             account,
             BoardAccess::All,

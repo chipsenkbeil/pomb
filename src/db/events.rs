@@ -5,8 +5,8 @@ use redb::ReadableTable;
 use tokio::sync::watch;
 
 use super::{
-    BOARD_EVENTS, COLUMNS, Db, DbResult, EVENT_WAKEUPS, MAX_HISTORY_TEXT_CHARS, WriteTxn, cut_text,
-    read_in,
+    BOARD_EVENTS, COLUMNS, Db, DbContext, DbResult, EVENT_WAKEUPS, MAX_HISTORY_TEXT_CHARS,
+    WriteTxn, cut_text, read_in,
 };
 use crate::models::{Actor, BoardEventRow, ColumnRow, EventKind, TaskComment, TaskRow};
 
@@ -61,9 +61,11 @@ fn newest_seq(
 ) -> DbResult<u64> {
     let (first, last) = board_keys(board);
     Ok(table
-        .range(first.as_str()..=last.as_str())?
+        .range(first.as_str()..=last.as_str())
+        .context("Failed to read the board event rows")?
         .next_back()
-        .transpose()?
+        .transpose()
+        .context("Failed to read the board event row")?
         .and_then(|(key, _)| seq_of(key.value()))
         .unwrap_or(0))
 }
@@ -71,13 +73,19 @@ fn newest_seq(
 /// Returns the boards that have events written in the open write transaction, and forgets them, so
 /// that no committed file holds one.
 pub(crate) fn txn_take_wakeups(txn: &WriteTxn<'_>) -> DbResult<Vec<String>> {
-    let mut table = txn.open_table(EVENT_WAKEUPS)?;
+    let mut table = txn
+        .open_table(EVENT_WAKEUPS)
+        .context("Failed to open the event wakeups table")?;
     let boards = table
-        .iter()?
+        .iter()
+        .context("Failed to read the event wakeup rows")?
         .map(|entry| entry.map(|(board, _)| board.value().to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .context("Failed to read the event wakeup rows")?;
     for board in &boards {
-        table.remove(board.as_str())?;
+        table
+            .remove(board.as_str())
+            .context("Failed to remove the event wakeup row")?;
     }
     Ok(boards)
 }
@@ -94,10 +102,13 @@ pub(crate) fn txn_record_events(
     if events.is_empty() {
         return Ok(());
     }
-    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &after.column_id)? else {
+    let Some(column) = read_in::<ColumnRow>(txn, COLUMNS, &after.column_id)
+        .context("Failed to read the column row")?
+    else {
         return Ok(());
     };
-    txn_append_events(txn, &column.board_id, &events, MAX_EVENTS_PER_BOARD)?;
+    txn_append_events(txn, &column.board_id, &events, MAX_EVENTS_PER_BOARD)
+        .context("Failed to write the board events")?;
     for event in events
         .iter()
         .filter(|event| event.kind == EventKind::TaskMoved)
@@ -105,7 +116,9 @@ pub(crate) fn txn_record_events(
         let Some(from) = event.from_column_id.as_deref() else {
             continue;
         };
-        let Some(source) = read_in::<ColumnRow>(txn, COLUMNS, from)? else {
+        let Some(source) = read_in::<ColumnRow>(txn, COLUMNS, from)
+            .context("Failed to read the source column row")?
+        else {
             continue;
         };
         if source.board_id != column.board_id {
@@ -113,7 +126,8 @@ pub(crate) fn txn_record_events(
                 column_id: None,
                 ..event.clone()
             };
-            txn_append_events(txn, &source.board_id, &[left], MAX_EVENTS_PER_BOARD)?;
+            txn_append_events(txn, &source.board_id, &[left], MAX_EVENTS_PER_BOARD)
+                .context("Failed to write the board events")?;
         }
     }
     Ok(())
@@ -141,33 +155,52 @@ fn txn_append_events(
     keep: usize,
 ) -> DbResult<()> {
     {
-        let mut table = txn.open_table(BOARD_EVENTS)?;
-        let mut seq = newest_seq(&table, board)?;
+        let mut table = txn
+            .open_table(BOARD_EVENTS)
+            .context("Failed to open the board events table")?;
+        let mut seq = newest_seq(&table, board).context("Failed to read the newest board event")?;
         for event in events {
             seq += 1;
-            let raw = serde_json::to_vec(event)?;
-            table.insert(event_key(board, seq).as_str(), raw.as_slice())?;
+            let raw = serde_json::to_vec(event).context("Failed to serialize the board event")?;
+            table
+                .insert(event_key(board, seq).as_str(), raw.as_slice())
+                .context("Failed to write the board event row")?;
             if let Some(dropped) = seq.checked_sub(keep as u64).filter(|dropped| *dropped > 0) {
-                table.remove(event_key(board, dropped).as_str())?;
+                table
+                    .remove(event_key(board, dropped).as_str())
+                    .context("Failed to remove the board event row")?;
             }
         }
     }
-    let mut wakeups = txn.open_table(EVENT_WAKEUPS)?;
-    let held = wakeups.get(board)?.map_or(0, |count| count.value());
-    wakeups.insert(board, held + events.len() as u64)?;
+    let mut wakeups = txn
+        .open_table(EVENT_WAKEUPS)
+        .context("Failed to open the event wakeups table")?;
+    let held = wakeups
+        .get(board)
+        .context("Failed to read the event wakeup row")?
+        .map_or(0, |count| count.value());
+    wakeups
+        .insert(board, held + events.len() as u64)
+        .context("Failed to write the event wakeup row")?;
     Ok(())
 }
 
 /// Removes every event of `board`, inside an open write transaction.
 pub(crate) fn txn_remove_events(txn: &WriteTxn<'_>, board: &str) -> DbResult<()> {
-    let mut table = txn.open_table(BOARD_EVENTS)?;
+    let mut table = txn
+        .open_table(BOARD_EVENTS)
+        .context("Failed to open the board events table")?;
     let (first, last) = board_keys(board);
     let keys = table
-        .range(first.as_str()..=last.as_str())?
+        .range(first.as_str()..=last.as_str())
+        .context("Failed to read the board event rows")?
         .map(|entry| entry.map(|(key, _)| key.value().to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .context("Failed to read the board event rows")?;
     for key in keys {
-        table.remove(key.as_str())?;
+        table
+            .remove(key.as_str())
+            .context("Failed to remove the board event row")?;
     }
     Ok(())
 }
@@ -311,15 +344,19 @@ impl Db {
         limit: usize,
         keep: impl Fn(&BoardEventRow) -> bool,
     ) -> DbResult<EventRead> {
-        let txn = self.read()?;
-        let table = txn.open_table(BOARD_EVENTS)?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
+        let table = txn
+            .open_table(BOARD_EVENTS)
+            .context("Failed to open the board events table")?;
         let (first, last) = board_keys(board);
         let oldest = table
-            .range(first.as_str()..=last.as_str())?
+            .range(first.as_str()..=last.as_str())
+            .context("Failed to read the board event rows")?
             .next()
-            .transpose()?
+            .transpose()
+            .context("Failed to read the board event row")?
             .and_then(|(key, _)| seq_of(key.value()));
-        let newest = newest_seq(&table, board)?;
+        let newest = newest_seq(&table, board).context("Failed to read the newest board event")?;
         let resumable = oldest.map_or(newest, |oldest| oldest - 1);
         if after < resumable || after > newest {
             return Ok(EventRead::Expired { oldest: resumable });
@@ -327,13 +364,17 @@ impl Db {
         let from = event_key(board, after + 1);
         let mut events = Vec::new();
         let mut cursor = after;
-        for entry in table.range(from.as_str()..=last.as_str())? {
-            let (key, value) = entry?;
+        for entry in table
+            .range(from.as_str()..=last.as_str())
+            .context("Failed to read the board event rows")?
+        {
+            let (key, value) = entry.context("Failed to read the board event row")?;
             let Some(seq) = seq_of(key.value()) else {
                 continue;
             };
             cursor = seq;
-            let row: BoardEventRow = serde_json::from_slice(value.value())?;
+            let row: BoardEventRow =
+                serde_json::from_slice(value.value()).context("Failed to parse the board event")?;
             if keep(&row) {
                 events.push((seq, row));
                 if events.len() >= limit {
@@ -346,8 +387,10 @@ impl Db {
 
     /// Returns the sequence number of the newest event of `board`, or 0 when it has none.
     pub fn board_event_cursor(&self, board: &str) -> DbResult<u64> {
-        let txn = self.read()?;
-        let table = txn.open_table(BOARD_EVENTS)?;
+        let txn = self.read().context("Failed to begin a read transaction")?;
+        let table = txn
+            .open_table(BOARD_EVENTS)
+            .context("Failed to open the board events table")?;
         newest_seq(&table, board)
     }
 

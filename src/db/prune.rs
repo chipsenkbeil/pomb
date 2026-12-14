@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashMap};
 use super::membership::txn_delete_account;
 use super::sharing::txn_has_memberships;
 use super::{
-    BOARDS, BOARDS_BY_OWNER, Db, DbResult, PRUNE_STATUS_KEY, SETTINGS, USERS, WriteTxn, read_one,
-    rows_in, txn_instance_settings, txn_mark_unrecorded_boards_used, txn_owner_boards,
+    BOARDS, BOARDS_BY_OWNER, Db, DbContext, DbResult, PRUNE_STATUS_KEY, SETTINGS, USERS, WriteTxn,
+    read_one, rows_in, txn_instance_settings, txn_mark_unrecorded_boards_used, txn_owner_boards,
     txn_read_one, txn_remove_board, write_one,
 };
 use crate::models::{
@@ -29,36 +29,55 @@ impl Db {
     /// Returns [`None`] and does nothing in single mode, while pruning is off, and within a day
     /// of the previous run. Boards without a recorded use count as used at `now`.
     pub fn prune_unused_boards(&self, now: i64) -> DbResult<Option<PruneStatus>> {
-        let settings = self.instance_settings()?;
+        let settings = self
+            .instance_settings()
+            .context("Failed to read the instance settings")?;
         if settings.mode != InstanceMode::Multi || !settings.prune.enabled {
             return Ok(None);
         }
         if self
-            .prune_status()?
+            .prune_status()
+            .context("Failed to read the prune status")?
             .is_some_and(|last| now - last.ran_at < SECONDS_PER_DAY)
         {
             return Ok(None);
         }
-        self.mark_unrecorded_boards_used(now)?;
-        let (boards_deleted, mut owners) = self.prune_boards(&settings, now)?;
-        owners.extend(self.boardless_members()?);
-        let accounts_deleted = self.prune_empty_accounts(&owners, now)?;
+        self.mark_unrecorded_boards_used(now)
+            .context("Failed to mark the unrecorded boards as used")?;
+        let (boards_deleted, mut owners) = self
+            .prune_boards(&settings, now)
+            .context("Failed to prune the unused boards")?;
+        owners.extend(
+            self.boardless_members()
+                .context("Failed to read the members without a board")?,
+        );
+        let accounts_deleted = self
+            .prune_empty_accounts(&owners, now)
+            .context("Failed to prune the empty accounts")?;
         let status = PruneStatus {
             ran_at: now,
             boards_deleted,
             accounts_deleted,
         };
-        let txn = self.db.begin_write()?;
-        write_one(&txn, SETTINGS, PRUNE_STATUS_KEY, &status)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        write_one(&txn, SETTINGS, PRUNE_STATUS_KEY, &status)
+            .context("Failed to write the prune status row")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(status))
     }
 
     /// Records every board without a recorded use as used at `now`.
     fn mark_unrecorded_boards_used(&self, now: i64) -> DbResult<()> {
-        let txn = self.db.begin_write()?;
-        txn_mark_unrecorded_boards_used(&txn, now)?;
-        txn.commit()?;
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin a write transaction")?;
+        txn_mark_unrecorded_boards_used(&txn, now)
+            .context("Failed to mark the unrecorded boards as used")?;
+        txn.commit().context("Failed to commit the transaction")?;
         Ok(())
     }
 
@@ -69,21 +88,31 @@ impl Db {
         settings: &InstanceSettings,
         now: i64,
     ) -> DbResult<(u64, BTreeSet<String>)> {
-        let candidates = self.unused_boards(settings, now)?;
+        let candidates = self
+            .unused_boards(settings, now)
+            .context("Failed to read the unused boards")?;
         let mut deleted = 0;
         let mut owners = BTreeSet::new();
         for batch in candidates.chunks(Self::PRUNE_BATCH_SIZE) {
-            let txn = self.db.begin_write()?;
+            let txn = self
+                .db
+                .begin_write()
+                .context("Failed to begin a write transaction")?;
             let mut removed = Vec::new();
             let mut attachment_ids = Vec::new();
             for id in batch {
-                if let Some(board) = self.unused_board_in(&txn, id, now)? {
-                    attachment_ids.extend(txn_remove_board(&txn, &board)?);
+                if let Some(board) = self
+                    .unused_board_in(&txn, id, now)
+                    .context("Failed to check whether the board is unused")?
+                {
+                    attachment_ids.extend(
+                        txn_remove_board(&txn, &board).context("Failed to remove the board")?,
+                    );
                     owners.insert(board.owner_id);
                     removed.push(id);
                 }
             }
-            txn.commit()?;
+            txn.commit().context("Failed to commit the transaction")?;
             self.files.remove(&attachment_ids);
             for id in removed {
                 self.forget_board_activity(id);
@@ -101,18 +130,25 @@ impl Db {
         id: &str,
         now: i64,
     ) -> DbResult<Option<BoardRow>> {
-        let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, id)? else {
+        let Some(board) =
+            txn_read_one::<BoardRow>(txn, BOARDS, id).context("Failed to read the board row")?
+        else {
             return Ok(None);
         };
-        let Some(owner) = txn_read_one::<UserRow>(txn, USERS, &board.owner_id)? else {
+        let Some(owner) = txn_read_one::<UserRow>(txn, USERS, &board.owner_id)
+            .context("Failed to read the board owner row")?
+        else {
             return Ok(None);
         };
-        let Some(policy) = txn_instance_settings(txn)?.prune_policy(owner.role, owner.status)
+        let Some(policy) = txn_instance_settings(txn)
+            .context("Failed to read the instance settings")?
+            .prune_policy(owner.role, owner.status)
         else {
             return Ok(None);
         };
         let due = self
-            .last_used_in(txn, id)?
+            .last_used_in(txn, id)
+            .context("Failed to read when the board was last used")?
             .is_some_and(|at| policy.is_due(at, now));
         Ok(due.then_some(board))
     }
@@ -120,36 +156,63 @@ impl Db {
     /// Returns the ids of the boards that the policy of their owner deletes at `now`, as last
     /// read outside a write transaction.
     fn unused_boards(&self, settings: &InstanceSettings, now: i64) -> DbResult<Vec<String>> {
-        let used = self.boards_last_used()?;
-        let txn = self.db.begin_read()?;
-        let policies: HashMap<String, PrunePolicy> =
-            rows_in::<UserRow, _>(&txn.open_table(USERS)?)?
-                .into_iter()
-                .filter_map(|user| {
-                    let policy = settings.prune_policy(user.role, user.status)?;
-                    Some((user.id, policy))
-                })
-                .collect();
-        Ok(rows_in::<BoardRow, _>(&txn.open_table(BOARDS)?)?
-            .into_iter()
-            .filter(|board| {
-                policies
-                    .get(&board.owner_id)
-                    .zip(used.get(&board.id))
-                    .is_some_and(|(policy, at)| policy.is_due(*at, now))
-            })
-            .map(|board| board.id)
-            .collect())
+        let used = self
+            .boards_last_used()
+            .context("Failed to read when the boards were last used")?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let policies: HashMap<String, PrunePolicy> = rows_in::<UserRow, _>(
+            &txn.open_table(USERS)
+                .context("Failed to open the users table")?,
+        )
+        .context("Failed to read the user rows")?
+        .into_iter()
+        .filter_map(|user| {
+            let policy = settings.prune_policy(user.role, user.status)?;
+            Some((user.id, policy))
+        })
+        .collect();
+        Ok(rows_in::<BoardRow, _>(
+            &txn.open_table(BOARDS)
+                .context("Failed to open the boards table")?,
+        )
+        .context("Failed to read the board rows")?
+        .into_iter()
+        .filter(|board| {
+            policies
+                .get(&board.owner_id)
+                .zip(used.get(&board.id))
+                .is_some_and(|(policy, at)| policy.is_due(*at, now))
+        })
+        .map(|board| board.id)
+        .collect())
     }
 
     /// Returns the ids of the active members that own no board.
     fn boardless_members(&self) -> DbResult<Vec<String>> {
-        let txn = self.db.begin_read()?;
-        let by_owner = txn.open_multimap_table(BOARDS_BY_OWNER)?;
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin a read transaction")?;
+        let by_owner = txn
+            .open_multimap_table(BOARDS_BY_OWNER)
+            .context("Failed to open the boards by owner table")?;
         let mut members = Vec::new();
-        for user in rows_in::<UserRow, _>(&txn.open_table(USERS)?)? {
+        for user in rows_in::<UserRow, _>(
+            &txn.open_table(USERS)
+                .context("Failed to open the users table")?,
+        )
+        .context("Failed to read the user rows")?
+        {
             let member = user.role != AccountRole::Admin && user.status == AccountStatus::Active;
-            if member && by_owner.get(user.id.as_str())?.is_empty() {
+            if member
+                && by_owner
+                    .get(user.id.as_str())
+                    .context("Failed to read the boards of the owner")?
+                    .is_empty()
+            {
                 members.push(user.id);
             }
         }
@@ -164,28 +227,42 @@ impl Db {
         let owners: Vec<&String> = owners.iter().collect();
         let mut deleted = 0;
         for batch in owners.chunks(Self::PRUNE_BATCH_SIZE) {
-            let txn = self.db.begin_write()?;
+            let txn = self
+                .db
+                .begin_write()
+                .context("Failed to begin a write transaction")?;
             let mut removed = Vec::new();
             let mut attachment_ids = Vec::new();
             for id in batch {
-                let Some(user) = txn_read_one::<UserRow>(&txn, USERS, id)? else {
+                let Some(user) = txn_read_one::<UserRow>(&txn, USERS, id)
+                    .context("Failed to read the user row")?
+                else {
                     continue;
                 };
-                let seen = self.last_seen_in(&txn, id)?.unwrap_or(user.created_at);
-                let idle = txn_instance_settings(&txn)?
+                let seen = self
+                    .last_seen_in(&txn, id)
+                    .context("Failed to read when the account was last seen")?
+                    .unwrap_or(user.created_at);
+                let idle = txn_instance_settings(&txn)
+                    .context("Failed to read the instance settings")?
                     .prune_policy(user.role, user.status)
                     .is_some_and(|policy| policy.is_due(seen, now));
                 let kept = user.role == AccountRole::Admin
                     || user.status == AccountStatus::Pending
                     || !idle
-                    || !txn_owner_boards(&txn, id)?.is_empty()
-                    || txn_has_memberships(&txn, id)?;
+                    || !txn_owner_boards(&txn, id)
+                        .context("Failed to read the boards of the account")?
+                        .is_empty()
+                    || txn_has_memberships(&txn, id)
+                        .context("Failed to read the memberships of the account")?;
                 if !kept {
-                    attachment_ids.extend(txn_delete_account(&txn, &user)?);
+                    attachment_ids.extend(
+                        txn_delete_account(&txn, &user).context("Failed to delete the account")?,
+                    );
                     removed.push(user.account_id());
                 }
             }
-            txn.commit()?;
+            txn.commit().context("Failed to commit the transaction")?;
             self.files.remove(&attachment_ids);
             for account in removed {
                 self.forget_activity(&account);
@@ -202,17 +279,22 @@ impl Db {
         boards: &[String],
         now: i64,
     ) -> DbResult<HashMap<String, PruneNotice>> {
-        let Some(user) = self.user(owner.as_str())? else {
+        let Some(user) = self
+            .user(owner.as_str())
+            .context("Failed to read the user row")?
+        else {
             return Ok(HashMap::new());
         };
         let Some(policy) = self
-            .instance_settings()?
+            .instance_settings()
+            .context("Failed to read the instance settings")?
             .prune_policy(user.role, user.status)
         else {
             return Ok(HashMap::new());
         };
         Ok(self
-            .last_used_of(boards)?
+            .last_used_of(boards)
+            .context("Failed to read when the boards were last used")?
             .into_iter()
             .filter_map(|(board, at)| policy.notice(at, now).map(|notice| (board, notice)))
             .collect())
