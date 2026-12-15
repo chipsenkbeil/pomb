@@ -29,8 +29,9 @@ pub use spool::Spool;
 use crate::db::{BoardSnapshot, DbResult, OfflineDb};
 use crate::models::{
     ActorKind, BoardRow, ColorRow, ColumnRow, ColumnStage, FieldColumn, FieldDefRow, FieldKind,
-    FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, RepeatSchedule,
-    SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow, repeat_or_legacy,
+    FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, ParentToken,
+    RepeatSchedule, SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow,
+    repeat_or_legacy,
 };
 use crate::taskjson::TaskArray;
 use crate::text::cut_to_bytes;
@@ -458,6 +459,35 @@ struct SubtaskInfo {
     due_at: Option<String>,
 }
 
+/// The token that issued the child token behind a write, as `board.json` describes it. An older
+/// binary refuses an archive that holds one, because it knows no such key.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParentInfo {
+    /// The parent token's id when the child token was issued.
+    id: String,
+    /// The parent token's name when the child token was issued.
+    name: String,
+}
+
+impl From<ParentToken> for ParentInfo {
+    fn from(parent: ParentToken) -> Self {
+        Self {
+            id: parent.id,
+            name: parent.name,
+        }
+    }
+}
+
+impl From<ParentInfo> for ParentToken {
+    fn from(parent: ParentInfo) -> Self {
+        Self {
+            id: parent.id,
+            name: parent.name,
+        }
+    }
+}
+
 /// A comment as `board.json` describes it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,6 +504,9 @@ struct CommentInfo {
     actor_kind: ActorKind,
     /// The name of the API token that wrote the comment, or null.
     token_name: Option<String>,
+    /// The token that issued the child token that wrote the comment, or absent for a root token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentInfo>,
     /// The id of the agent role the comment was written as, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -506,6 +539,9 @@ struct AttachmentInfo {
     /// The name of the API token that uploaded the file, or null.
     #[serde(default)]
     token_name: Option<String>,
+    /// The token that issued the child token that uploaded the file, or absent for a root token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentInfo>,
     /// The id of the agent role the file was uploaded as, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -580,6 +616,9 @@ struct EventInfo {
     column_id: Option<String>,
     /// The name of the API token behind the event, or null.
     token_name: Option<String>,
+    /// The token that issued the child token behind the event, or absent for a root token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentInfo>,
     /// The id of the agent role behind the event, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -626,6 +665,9 @@ struct TimeInfo {
     role: Option<String>,
     /// The name of the API token that logged the entry, or null.
     token_name: Option<String>,
+    /// The token that issued the child token that logged the entry, or absent for a root token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_token: Option<ParentInfo>,
     /// The id of the agent role the entry was logged as, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role_id: Option<String>,
@@ -828,6 +870,7 @@ fn time_entry_info(entry: TimeEntryRow, activity: Option<String>, owner: &str) -
         },
         role: entry.role,
         token_name: entry.token_name,
+        parent_token: entry.parent_token.map(ParentInfo::from),
         role_id: entry.role_id,
         role_name: entry.role_name,
         cost_micros: entry.cost_micros,
@@ -912,6 +955,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             size: attachment.size,
             uploaded_by: attachment.uploaded_by,
             token_name: attachment.token_name,
+            parent_token: attachment.parent_token.map(ParentInfo::from),
             role_id: attachment.stamp.role_id,
             role_name: attachment.stamp.role_name,
             label: attachment.stamp.label,
@@ -953,6 +997,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             created_at: comment.created_at,
             actor_kind: comment.actor_kind,
             token_name: comment.token_name,
+            parent_token: comment.parent_token.map(ParentInfo::from),
             role_id: comment.stamp.role_id,
             role_name: comment.stamp.role_name,
             label: comment.stamp.label,
@@ -970,6 +1015,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             created_at: event.created_at,
             column_id: lookup.column(event.column_id),
             token_name: event.token_name,
+            parent_token: event.parent_token.map(ParentInfo::from),
             role_id: event.stamp.role_id,
             role_name: event.stamp.role_name,
             label: event.stamp.label,

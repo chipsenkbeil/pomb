@@ -16,7 +16,7 @@ use super::spool::Spool;
 use super::tar::{self, Cap, Data, ReadLimits};
 use super::{
     AttachmentInfo, BOARD_JSON, BoardDocument, ColorInfo, ColumnInfo, CommentInfo, EventInfo,
-    FORMAT, FieldInfo, LaneInfo, LimitGroupInfo, LinkInfo, OwnerHolderInfo, OwnerInfo,
+    FORMAT, FieldInfo, LaneInfo, LimitGroupInfo, LinkInfo, OwnerHolderInfo, OwnerInfo, ParentInfo,
     ResponsibleInfo, SubtaskInfo, TaskInfo, TimeInfo, VersionInfo, attachment_path, version_path,
 };
 use crate::db::{
@@ -27,11 +27,11 @@ use crate::models::{
     ALARM_SOUNDS, AccountId, AccountRole, AttachmentVersion, BreakActivity, ColorRow, ColumnRow,
     ColumnStage, EntryKind, FieldDefRow, FieldKind, HINT_IDS, LaneLimit, LimitGroup, LinkKind,
     MAIN_SWIMLANE_KEY, MAX_DAILY_GOAL, MAX_LIMIT_GROUPS, MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES,
-    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, Quotas, RepeatSchedule,
-    Responsible, RoleStamp, Settings, Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment,
-    TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow,
-    custom_color_hexes, is_ai_author, is_ai_comment_kind, is_custom_color, parse_due_time,
-    standard_color, valid_field_key,
+    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, Quotas,
+    RepeatSchedule, Responsible, RoleStamp, Settings, Subtask, SwimlaneRow, TICKING_MODES,
+    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap,
+    TimeEntryRow, custom_color_hexes, is_ai_author, is_ai_comment_kind, is_custom_color,
+    parse_due_time, standard_color, valid_field_key,
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
@@ -647,6 +647,23 @@ fn at_most_chars(text: &str, max: usize, what: &str) -> Result<(), ImportError> 
         )));
     }
     Ok(())
+}
+
+/// Returns `parent` as the token a row stores, refusing an id or a name past the history text cap.
+fn parent_token(
+    parent: Option<ParentInfo>,
+    what: &str,
+) -> Result<Option<ParentToken>, ImportError> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    at_most_chars(&parent.id, MAX_HISTORY_TEXT_CHARS, &format!("{what} id"))?;
+    at_most_chars(
+        &parent.name,
+        MAX_HISTORY_TEXT_CHARS,
+        &format!("{what} name"),
+    )?;
+    Ok(Some(parent.into()))
 }
 
 /// Refuses a list of `count` rows when the most the admin could ever allow is `max`.
@@ -1492,7 +1509,7 @@ impl Builder<'_> {
                     edited_at: comment.edited_at,
                     reactions: Vec::new(),
                     question: None,
-                    parent_token: None,
+                    parent_token: parent_token(comment.parent_token, "a comment parent token")?,
                     stamp: RoleStamp {
                         role_id: comment.role_id,
                         role_name: comment.role_name,
@@ -1655,7 +1672,7 @@ impl Builder<'_> {
                 size: attachment.size,
                 uploaded_by: attachment.uploaded_by,
                 token_name: attachment.token_name,
-                parent_token: None,
+                parent_token: parent_token(attachment.parent_token, "an attachment parent token")?,
                 stamp: RoleStamp {
                     role_id: attachment.role_id,
                     role_name: attachment.role_name,
@@ -1861,7 +1878,7 @@ impl Builder<'_> {
                     token_name: event.token_name,
                     from: event.from,
                     to: event.to,
-                    parent_token: None,
+                    parent_token: parent_token(event.parent_token, "an event parent token")?,
                     stamp: RoleStamp {
                         role_id: event.role_id,
                         role_name: event.role_name,
@@ -1969,7 +1986,7 @@ impl Builder<'_> {
                 account_id: self.importer.account.as_str().to_string(),
                 role: entry.role,
                 token_name: entry.token_name,
-                parent_token: None,
+                parent_token: parent_token(entry.parent_token, "a time entry parent token")?,
                 role_id: entry.role_id,
                 role_name: entry.role_name,
                 cost_micros: entry.cost_micros,
@@ -2160,7 +2177,7 @@ mod tests {
 
     use super::*;
     use crate::archive::Archive;
-    use crate::db::{ColumnKind, GroupWrite, NewComment};
+    use crate::db::{ColumnKind, GroupWrite, NewComment, NewTimeEntry};
     use crate::models::{
         API_TOKEN_ACTOR, Actor, ActorKind, FieldOwner, HistoryKind, InstanceMode, RepeatKind,
     };
@@ -3519,6 +3536,106 @@ mod tests {
     }
 
     #[test]
+    fn read_board_should_refuse_an_overlong_parent_token() {
+        let long = json!({"id": "t1", "name": "p".repeat(5000)});
+
+        // A time entry parent name past the cap is refused
+        let mut document = base();
+        let mut tagged = entry("n1", "2026-10-01T10:00:00Z");
+        tagged["parent_token"] = long.clone();
+        document["tasks"][0]["time_entries"] = json!([tagged]);
+        let error = read(&document).expect_err("too long");
+        assert!(
+            error.to_string().contains("a time entry parent token name"),
+            "{error}"
+        );
+
+        // So is a parent id
+        let mut document = base();
+        let mut tagged = entry("n1", "2026-10-01T10:00:00Z");
+        tagged["parent_token"] = json!({"id": "i".repeat(5000), "name": "lead"});
+        document["tasks"][0]["time_entries"] = json!([tagged]);
+        let error = read(&document).expect_err("too long");
+        assert!(
+            error.to_string().contains("a time entry parent token id"),
+            "{error}"
+        );
+
+        // So is a comment parent name
+        let mut document = base();
+        document["tasks"][0]["comments"] = json!([{
+            "id": "c1", "author": "chip", "body": "hi", "created_at": "2026-10-01T10:00:00Z",
+            "actor_kind": "user", "token_name": null, "kind": null, "edited_at": null,
+            "parent_token": long
+        }]);
+        let error = read(&document).expect_err("too long");
+        assert!(
+            error.to_string().contains("a comment parent token name"),
+            "{error}"
+        );
+
+        // So is an event parent name
+        let mut document = base();
+        let mut event = description_event(None);
+        event["parent_token"] = json!({"id": "t1", "name": "p".repeat(5000)});
+        document["tasks"][0]["history"] = json!([event]);
+        let error = read(&document).expect_err("too long");
+        assert!(
+            error.to_string().contains("an event parent token name"),
+            "{error}"
+        );
+
+        // So is an attachment parent name
+        let mut document = base();
+        document["tasks"][0]["attachments"] = json!([{
+            "id": "a1", "name": "notes.txt", "mime": "text/plain", "size": 3,
+            "uploaded_by": "chip", "created_at": "2026-10-01T10:00:00Z",
+            "file": "attachments/a1/notes.txt",
+            "parent_token": {"id": "t1", "name": "p".repeat(5000)}
+        }]);
+        let files: [(&str, &[u8]); 1] = [("attachments/a1/notes.txt", b"abc")];
+        let base_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(base_dir.path()).expect("spool");
+        let error = read_in(&document, &files, &[], &spool).expect_err("too long");
+        assert!(
+            error
+                .to_string()
+                .contains("an attachment parent token name"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn read_board_should_read_an_old_document_without_a_parent_token() {
+        // Seed a document whose rows carry no parent token
+        let mut document = base();
+        document["tasks"][0]["time_entries"] = json!([entry("n1", "2026-10-01T10:00:00Z")]);
+        document["tasks"][0]["comments"] = json!([{
+            "id": "c1", "author": "chip", "body": "hi", "created_at": "2026-10-01T10:00:00Z",
+            "actor_kind": "user", "token_name": null, "kind": null, "edited_at": null
+        }]);
+        document["tasks"][0]["history"] = json!([description_event(None)]);
+        document["tasks"][0]["attachments"] = json!([{
+            "id": "a1", "name": "notes.txt", "mime": "text/plain", "size": 3,
+            "uploaded_by": "chip", "created_at": "2026-10-01T10:00:00Z",
+            "file": "attachments/a1/notes.txt"
+        }]);
+
+        // Read it
+        let files: [(&str, &[u8]); 1] = [("attachments/a1/notes.txt", b"abc")];
+        let base_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(base_dir.path()).expect("spool");
+        let (import, _) = read_in(&document, &files, &[], &spool).expect("a board");
+
+        // Check that every row has no parent
+        let task = &import.tasks[0];
+        assert_eq!(task.row.comments[0].parent_token, None);
+        assert_eq!(task.row.history[0].parent_token, None);
+        assert_eq!(task.row.attachments[0].parent_token, None);
+        assert_eq!(task.entries[0].parent_token, None);
+    }
+
+    #[test]
     fn read_board_should_refuse_a_comment_only_the_server_writes() {
         for (author, kind) in [
             ("Pomb AI", json!(null)),
@@ -4039,6 +4156,105 @@ mod tests {
             }
         }
         assert_eq!(checked, 2);
+    }
+
+    #[test]
+    fn board_round_trip_should_keep_the_parent_token_of_a_child_token() {
+        // Write a comment, an attachment and a time entry as a child token
+        let seeded = seed();
+        let db = &seeded.world.db;
+        let parent = ParentToken {
+            id: "lead-id".to_string(),
+            name: "lead".to_string(),
+        };
+        let child = Actor {
+            name: API_TOKEN_ACTOR,
+            token_name: Some("child"),
+            kind: ActorKind::ApiToken,
+            parent_token: Some(&parent),
+            stamp: None,
+        };
+        let find = |board: &str| -> TaskRow {
+            db.board_tasks(board)
+                .expect("tasks")
+                .into_iter()
+                .find(|task| task.name == "Write import")
+                .expect("task")
+        };
+        let task = find(&seeded.board).id;
+        let comment = NewComment {
+            author: "child",
+            body: "from a child",
+            actor_kind: ActorKind::ApiToken,
+            token_name: Some("child"),
+            token_id: None,
+            kind: None,
+            proposal: None,
+        };
+        db.add_comment(&task, comment, child, None)
+            .expect("comment");
+        db.add_attachment(&task, "child.txt", "text/plain", b"child bytes", child)
+            .expect("attachment")
+            .expect("task");
+        let entry = NewTimeEntry {
+            task_id: Some(&task),
+            started_at: "2026-10-29T10:00:00+00:00",
+            minutes: 5,
+            seconds: 300,
+            note: "child entry",
+            kind: EntryKind::Manual,
+            interrupted: false,
+            interrupt_reason: None,
+            labels: &[],
+            created_by: "child",
+            activity_id: None,
+            role: None,
+            token_name: Some("child"),
+            parent_token: Some(&parent),
+            role_id: None,
+            role_name: None,
+            cost_micros: None,
+            input_tokens: None,
+            output_tokens: None,
+        };
+        db.log_task_time(&seeded.account, entry, "Logged 5m", child)
+            .expect("entry")
+            .expect("task");
+
+        // Export the board and import it again
+        let original = export(db, &seeded.account, &seeded.board);
+        let (id, _) = import_into(db, &seeded.account, "chip", &original).expect("import");
+
+        // Collect the parent tokens of each row kind
+        let parents = |board: &str| {
+            let task = find(board);
+            let entries = db.list_entries(&task.id).expect("entries");
+            [
+                task.history
+                    .iter()
+                    .filter_map(|event| event.parent_token.clone())
+                    .collect::<Vec<_>>(),
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.parent_token.clone())
+                    .collect(),
+                task.attachments
+                    .iter()
+                    .filter_map(|attachment| attachment.parent_token.clone())
+                    .collect(),
+                task.comments
+                    .iter()
+                    .filter_map(|comment| comment.parent_token.clone())
+                    .collect(),
+            ]
+        };
+
+        // Check that the copy holds the same parents as the original
+        let before = parents(&seeded.board);
+        for kept in &before {
+            assert!(!kept.is_empty() && kept.iter().all(|token| *token == parent));
+        }
+        assert_eq!(parents(&id), before);
     }
 
     #[test]
