@@ -2,7 +2,7 @@ const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const prelude = require('./support/report_prelude.js');
 const driver = require('./support/report_page_driver.js');
 const { block, fn } = prelude.extractors(src);
-const { ColumnHistory, LocalTime, ReportChart, ReportLanes, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
+const { LocalTime, ReportChart, ReportLanes, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
 LocalTime.use(prelude.accountPrefs(1));
 eval(fn('  function daysIntoWeek(d) {'));
 eval(fn('  function refusalMessage(res) {'));

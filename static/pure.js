@@ -147,7 +147,7 @@ var LocalTime = (function () {
   }
 
   return {
-    use: use, write: write, writeSpan: writeSpan, apply: apply, watch: watch, span: span, clockOf: clockOf,
+    use: use, write: write, watch: watch, span: span, clockOf: clockOf,
     dayOf: dayOf, textOf: textOf, dueToLocal: dueToLocal, dueToServer: dueToServer,
   };
 })();
@@ -767,7 +767,7 @@ function boardEventPlan(events, cardColumns) {
       return out;
     }
 
-    return { xlsxBytes: xlsxBytes, pdfBytes: pdfBytes, pdfImageBytes: pdfImageBytes, crc32: crc32, XLSX_MIME: XLSX_MIME };
+    return { xlsxBytes: xlsxBytes, pdfBytes: pdfBytes, pdfImageBytes: pdfImageBytes, XLSX_MIME: XLSX_MIME };
   })();
 
   var ReportChart = (function () {
@@ -904,8 +904,7 @@ function boardEventPlan(events, cardColumns) {
 
     return {
       shortDate: shortDate, longDate: longDate, dayStart: dayStart, pointX: pointX,
-      pointIndex: pointIndex, crosshairLine: crosshairLine, tipHtml: tipHtml,
-      attachCrosshair: attachCrosshair, dotTip: dotTip, attachDots: attachDots,
+      crosshairLine: crosshairLine, attachCrosshair: attachCrosshair, attachDots: attachDots,
     };
   })();
 

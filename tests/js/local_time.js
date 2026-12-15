@@ -65,26 +65,81 @@ check('dueToServer reads an ambiguous fall time as the first one', LocalTime.due
 const nearMidnight = Date.parse('2026-01-15T23:30:00Z');
 check('dueToLocal takes the server date near midnight', LocalTime.dueToLocal('09:00', 7200, nearMidnight, chicago), '01:00');
 check('dueToServer takes the zone date near midnight', LocalTime.dueToServer('09:00', 0, nearMidnight, 'Asia/Tokyo'), '00:00');
-check('span', LocalTime.writeSpan(due, due + 25 * 60000, now, chicago, true), '3:30 PM - 3:55 PM');
+process.env.TZ = chicago;
+const START = '2026-10-01T20:30:00Z';
+const END = '2026-10-01T20:55:00Z';
+check('local time: span writes the clock range in the local zone', LocalTime.span(START, END, 'fallback'), '3:30 PM - 3:55 PM');
+check('local time: span follows the 24h clock', (() => {
+  LocalTime.use({ hour12: false });
+  const text = LocalTime.span(START, END, 'fallback');
+  LocalTime.use({ hour12: true });
+  return text;
+})(), '15:30 - 15:55');
+check('local time: span falls back on a bad start or end', [LocalTime.span('nope', END, 'fallback'), LocalTime.span(START, 'nope', 'fallback')],
+  ['fallback', 'fallback']);
 
-function element(attrs) {
-  var el = { attrs: attrs, textContent: 'Today 8:30 PM UTC' };
-  el.getAttribute = function (name) { return name in this.attrs ? this.attrs[name] : null; };
-  el.setAttribute = function (name, value) { this.attrs[name] = value; };
-  el.matches = function () { return !('data-local' in this.attrs); };
-  el.querySelectorAll = function () { return []; };
+const marked = (el) => 'data-at' in el.attrs && !('data-local' in el.attrs);
+const element = (attrs, children = []) => {
+  const el = { attrs, nodeType: 1, textContent: 'Today 8:30 PM UTC' };
+  el.getAttribute = (name) => (name in el.attrs ? el.attrs[name] : null);
+  el.setAttribute = (name, value) => { el.attrs[name] = value; };
+  el.matches = () => marked(el);
+  el.querySelectorAll = () => children.filter(marked);
   return el;
-}
-var el = element({ 'data-at': '2026-10-01T20:30:00Z', 'data-fmt': 'datetime', 'data-clock': '24h' });
-LocalTime.apply(el);
-check('apply marks the element', 'data-local' in el.attrs, true);
-var bad = element({ 'data-at': 'nope', 'data-fmt': 'datetime' });
-LocalTime.apply(bad);
-check('apply leaves a bad instant', bad.textContent, 'Today 8:30 PM UTC');
-check('apply marks a bad instant so it shows', 'data-local' in bad.attrs, true);
-var titled = element({ 'data-at': '2026-10-01T20:30:00Z', 'data-fmt': 'datetime', 'data-attr': 'title', 'data-clock': '12h' });
-LocalTime.apply(titled);
-check('apply sets an attribute', /^[A-Z][a-z]{2} \d\d, 2026 /.test(titled.attrs.title), true);
-check('apply keeps the text for an attribute', titled.textContent, 'Today 8:30 PM UTC');
+};
+const observers = [];
+globalThis.MutationObserver = function (callback) {
+  this.observe = (target, options) => { observers.push({ callback, target, options }); };
+};
+const watchOver = (...elements) => {
+  observers.length = 0;
+  globalThis.document = { documentElement: { name: 'html' }, querySelectorAll: () => elements.filter(marked) };
+  LocalTime.watch();
+  return observers[0];
+};
 
+const clocked = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-clock': '24h' });
+const twelve = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-clock': '12h' });
+const bad = element({ 'data-at': 'nope', 'data-fmt': 'datetime' });
+const titled = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-attr': 'title', 'data-clock': '12h' });
+const range = element({ 'data-at': START, 'data-fmt': 'range', 'data-end': END, 'data-clock': '12h' });
+const badRange = element({ 'data-at': START, 'data-fmt': 'range', 'data-end': 'nope' });
+const done = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-local': '' });
+const unmarked = element({});
+const watcher = watchOver(clocked, twelve, bad, titled, range, badRange, done, unmarked);
+check('local time: watch writes a 24h clock into a marked element', [clocked.textContent, 'data-local' in clocked.attrs],
+  ['Oct 01, 2026 15:30', true]);
+check('local time: watch writes a 12h clock when the element asks for it', twelve.textContent, 'Oct 01, 2026 3:30 PM');
+check('local time: watch follows the account clock when the element names none', (() => {
+  LocalTime.use({ hour12: false });
+  const plain = element({ 'data-at': START, 'data-fmt': 'datetime' });
+  watchOver(plain);
+  LocalTime.use({ hour12: true });
+  return plain.textContent;
+})(), 'Oct 01, 2026 15:30');
+check('local time: watch leaves a bad instant and marks it so it shows', [bad.textContent, 'data-local' in bad.attrs],
+  ['Today 8:30 PM UTC', true]);
+check('local time: watch writes an attribute target and keeps the text', [titled.attrs.title, titled.textContent],
+  ['Oct 01, 2026 3:30 PM', 'Today 8:30 PM UTC']);
+check('local time: watch writes a range from the start and end', range.textContent, '3:30 PM - 3:55 PM');
+check('local time: watch leaves a range with a bad end', [badRange.textContent, 'data-local' in badRange.attrs],
+  ['Today 8:30 PM UTC', true]);
+check('local time: watch skips an element it already wrote', done.textContent, 'Today 8:30 PM UTC');
+check('local time: watch skips an element with no instant', ['data-local' in unmarked.attrs, unmarked.textContent],
+  [false, 'Today 8:30 PM UTC']);
+check('local time: watch observes the whole page for added nodes', [observers.length, watcher.target.name, watcher.options],
+  [1, 'html', { childList: true, subtree: true }]);
+
+const added = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-clock': '24h' });
+const inner = element({ 'data-at': START, 'data-fmt': 'datetime', 'data-clock': '12h' });
+const holder = element({}, [inner]);
+const textNode = { nodeType: 3, textContent: 'text' };
+watcher.callback([{ addedNodes: [added, textNode, holder] }, { addedNodes: [] }]);
+check('local time: watch writes a node added later and the marked elements inside it',
+  [added.textContent, inner.textContent], ['Oct 01, 2026 15:30', 'Oct 01, 2026 3:30 PM']);
+check('local time: watch ignores an added text node', textNode.textContent, 'text');
+
+delete globalThis.document;
+delete globalThis.MutationObserver;
+if (savedZone === undefined) delete process.env.TZ; else process.env.TZ = savedZone;
 finish();
