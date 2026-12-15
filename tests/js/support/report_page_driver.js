@@ -36,7 +36,7 @@ const controlIds = (html) => {
 
 const element = () => {
   const listeners = {};
-  return {
+  const el = {
     textContent: '',
     innerHTML: '',
     hidden: false,
@@ -44,10 +44,19 @@ const element = () => {
     offsetWidth: 100,
     listeners,
     addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
-    fire: (type, event) => (listeners[type] || []).forEach((fn) => fn(event)),
+    fire: (type, event) => (listeners[type] || []).forEach((fn) => fn.call(el, event)),
     querySelector: () => null,
     querySelectorAll: () => [],
   };
+  return el;
+};
+
+const selectElement = () => {
+  const select = element();
+  select.value = '';
+  select.options = [];
+  select.appendChild = (option) => { select.options.push(option); };
+  return select;
 };
 
 const svgOf = (markup) => {
@@ -169,20 +178,22 @@ const createButton = (key) => {
   return button;
 };
 
-const createWorld = ({ data, series = [] }) => {
+const createWorld = ({ data, series = [], selects = [] }) => {
   const elements = {};
   const requests = [];
   const signals = [];
+  const saved = [];
   const buttons = series.map(createButton);
   const elementById = (id) => {
     if (!elements[id]) {
       if (id === 'report-filter') elements[id] = filterHost();
       else if (id.endsWith('-chart')) elements[id] = chartHost();
+      else if (selects.includes(id)) elements[id] = selectElement();
       else elements[id] = element();
     }
     return elements[id];
   };
-  const world = { elements, requests, signals, element: elementById, exportData: reply(200, data), report: reply(200), tools: null };
+  const world = { elements, requests, signals, saved, element: elementById, exportData: reply(200, data), report: reply(200), tools: null };
   world.document = {
     getElementById: elementById,
     createElement: element,
@@ -196,7 +207,7 @@ const createWorld = ({ data, series = [] }) => {
     requests.push(url);
     signals.push(init.signal);
     const answer = url.endsWith('/export-data') ? world.exportData : world.report;
-    return typeof answer === 'function' ? answer(init.signal) : Promise.resolve(answer);
+    return typeof answer === 'function' ? answer(init.signal, url) : Promise.resolve(answer);
   };
   world.apiJson = loadApiJson(world.fetch);
   world.ReportTools = { mount: (options) => { world.tools = options; } };
@@ -204,6 +215,7 @@ const createWorld = ({ data, series = [] }) => {
     globalThis.document = world.document;
     globalThis.apiJson = world.apiJson;
     globalThis.ReportTools = world.ReportTools;
+    globalThis.saveBlob = (name, blob) => { saved.push({ name, blob }); };
   };
   world.reportUrls = () => requests.filter((url) => url.includes('/reports/'));
   world.queries = () => world.reportUrls().map(queryOf);
@@ -228,5 +240,5 @@ const tipOf = (html) => ({
 });
 
 module.exports = {
-  flush, reply, hangingReply, queryOf, controlIds, element, createWorld, ticks, titles, count, tipOf,
+  flush, reply, hangingReply, queryOf, controlIds, element, selectElement, createWorld, ticks, titles, count, tipOf,
 };

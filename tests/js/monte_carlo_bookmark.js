@@ -1,121 +1,82 @@
-const { ColumnHistory, LocalTime, ReportChart, ReportFile, ReportLanes, ReportRange, escapeHtml, isoDate } = require('../../static/pure.js');
-LocalTime.use({ hour12: true });
-const { check, finish } = require('./support/check.js');
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const prelude = require('./support/report_prelude.js');
+const driver = require('./support/report_page_driver.js');
+const { block, fn } = prelude.extractors(src);
+const { LocalTime, ReportChart, ReportFile, ReportLanes, ReportRange, ReportValue, escapeHtml, isoDate } = require('../../static/pure.js');
+LocalTime.use(prelude.accountPrefs(1));
+eval(fn('  function daysIntoWeek(d) {'));
+eval(fn('  function refusalMessage(res) {'));
+eval(block('  var ReportBreakdown = (function () {'));
+eval(block('  var ReportFilter = (function () {'));
+eval(block('  var ReportFetch = (function () {'));
+const pageSource = block('  var MonteCarloPage = (function () {');
 
-const shared = require('./support/slice.js');
-const block = (start) => shared.block(start, '\n  })();');
+const { check, finish } = require('./support/check.js');
+const { reply, flush, createWorld, queryOf } = driver;
 
 const SELECTS = ['mc-period', 'mc-target-column', 'mc-user', 'mc-color', 'mc-label',
   'mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'];
 
-function setup() {
-  const els = {};
-  const runs = { n: 0 };
-  const makeEl = (id) => {
-    const el = {
-      id, hidden: false, checked: false, type: 'text', textContent: '', innerHTML: '',
-      selectedIndex: 0, listeners: {}, parentNode: { contains: () => false }, contains: () => false,
-      addEventListener(name, fn) { this.listeners[name] = fn; },
-      appendChild(opt) { this.options.push(opt); },
-    };
-    let value = '';
-    if (SELECTS.indexOf(id) >= 0) {
-      el.options = [];
-      Object.defineProperty(el, 'value', {
-        get: () => value,
-        set: (v) => {
-          value = v;
-          el.selectedIndex = Math.max(0, el.options.findIndex((o) => o.value === v));
-        },
-      });
-      if (id !== 'mc-period' && id !== 'mc-target-column') el.options.push({ value: '', text: 'Any' });
-    } else {
-      el.value = '';
-    }
-    if (id === 'mc-basis-title') {
-      let hidden = true;
-      Object.defineProperty(el, 'hidden', {
-        get: () => hidden,
-        set: (v) => {
-          hidden = v;
-          if (!v) runs.n++;
-        },
-      });
-    }
-    return el;
-  };
-  const document = {
-    getElementById(id) {
-      if (id.endsWith('swimlane')) return null;
-      if (!els[id]) els[id] = makeEl(id);
-      return els[id];
-    },
-    createElement: () => {
-      const opt = { value: '' };
-      Object.defineProperty(opt, 'textContent', { get: () => opt.text, set: (v) => { opt.text = v; } });
-      return opt;
-    },
-    addEventListener() {},
-  };
-  ['30', '60', '90', '6m', '12m', 'custom'].forEach((v) => document.getElementById('mc-period').options.push({ value: v, text: v }));
-  document.getElementById('mc-period').value = '30';
-  document.getElementById('mc-count-mode-fixed').checked = true;
-  document.getElementById('mc-custom').hidden = true;
-  document.getElementById('mc-more-wrap').hidden = true;
+const board = {
+  columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
+  users: [{ id: 'u1', username: 'ann' }],
+  colors: [{ id: 'red', label: 'Red', value: '#f00' }],
+  tasks: [
+    { id: 'g', column_id: 'todo', color_id: 'red', labels: ['bug'] },
+    { id: 'e', kind: 'epic', column_id: 'todo', labels: ['only-epic'] },
+  ],
+};
 
-  let config = null;
-  const ReportTools = { mount: (c) => { config = c; } };
-  let deliver = null;
+const reportFor = (query) => {
+  const tasks = query.tasks;
+  const count = tasks === 'board' ? 1 : Number(tasks);
+  return {
+    board_tasks: 7, matched: 7, board_count: 1, total: 6, basis: { from: '2026-10-01', counts: [0, 1, 1, 1, 1, 1, 1] },
+    forecast: tasks === undefined ? null : {
+      tasks: count, start: query.start || '2026-11-15', runs: 10000, seed: 0,
+      percentiles: [95, 85, 70, 50].map((probability) => ({ probability, date: '2026-12-0' + (probability / 20 | 0) })),
+      histogram: { first: '2026-12-01', buckets: [1, 2, 3, 4] },
+    },
+  };
+};
+
+const setup = () => {
+  const world = createWorld({ data: board, selects: SELECTS });
+  world.document.addEventListener = () => {};
   const held = { on: false, release: null };
-  const requests = [];
-  const reportFor = (query) => {
-    const tasks = query.get('tasks');
-    const count = tasks === 'board' ? 1 : Number(tasks);
-    const counts = [0, 1, 1, 1, 1, 1, 1];
-    return {
-      board_tasks: 7, matched: 7, board_count: 1, total: 6, basis: { from: '2026-10-01', counts },
-      forecast: tasks === null ? null : {
-        tasks: count, start: query.get('start') || '2026-11-15', runs: 10000, seed: 0,
-        percentiles: [95, 85, 70, 50].map((probability) => ({ probability, date: '2026-12-0' + (probability / 20 | 0) })),
-        histogram: { first: '2026-12-01', buckets: [1, 2, 3, 4] },
-      },
-    };
-  };
-  const apiJson = (url) => {
-    requests.push(url);
-    if (url.indexOf('/export-data') >= 0) {
+  const gate = { deliver: null };
+  world.exportData = () => new Promise((resolve) => {
+    gate.deliver = () => resolve(reply(200, board));
+  });
+  world.report = (signal, url) => {
+    const query = queryOf(url);
+    const answer = reply(200, reportFor(query));
+    if (held.on && 'tasks' in query) {
       return new Promise((resolve) => {
-        deliver = () => resolve({ ok: true, json: () => Promise.resolve(board) });
+        held.release = () => resolve(answer);
       });
     }
-    const query = new URL(url, 'http://pomb.test').searchParams;
-    const reply = { ok: true, json: () => Promise.resolve(reportFor(query)) };
-    if (held.on && query.get('tasks') !== null) {
-      return new Promise((resolve) => {
-        held.release = () => resolve(reply);
-      });
-    }
-    return Promise.resolve(reply);
+    return Promise.resolve(answer);
   };
-  const board = {
-    columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
-    users: [{ id: 'u1', username: 'ann' }],
-    colors: [{ id: 'red', label: 'Red', value: '#f00' }],
-    tasks: [
-      { id: 'g', column_id: 'todo', color_id: 'red', labels: ['bug'] },
-      { id: 'e', kind: 'epic', column_id: 'todo', labels: ['only-epic'] },
-    ],
+  ['30', '60', '90', '6m', '12m', 'custom'].forEach((value) => world.element('mc-period').options.push({ value, text: value }));
+  world.element('mc-period').value = '30';
+  SELECTS.filter((id) => id !== 'mc-period' && id !== 'mc-target-column')
+    .forEach((id) => world.element(id).options.push({ value: '', text: 'Any' }));
+  world.element('mc-count-mode-fixed').checked = true;
+  world.element('mc-custom').hidden = true;
+  world.element('mc-more-wrap').hidden = true;
+  world.install();
+  eval(pageSource + '\nMonteCarloPage;').init('b1', 'done');
+  return {
+    held,
+    deliver: () => gate.deliver(),
+    config: () => world.tools,
+    el: world.element,
+    runs: () => world.queries().filter((query) => 'tasks' in query).length,
+    lastQuery: world.lastQuery,
   };
-  eval(block('  var ReportBreakdown = (function () {'));
-  eval(block('  var ReportFilter = (function () {'));
-  eval(block('  var ReportFetch = (function () {'));
-  eval(block('  var MonteCarloPage = (function () {'));
-  MonteCarloPage.init('b1', 'done');
-  return { els, runs, requests, held, config: () => config, deliver: () => deliver(), el: (id) => document.getElementById(id) };
-}
-
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-const asked = (url) => Object.fromEntries(new URL(url, 'http://pomb.test').searchParams.entries());
+};
 
 const saved = {
   period: '90', from: '2026-01-01', to: '2026-02-01', target: 'done', user: 'u1', color: 'red', label: 'bug',
@@ -137,11 +98,9 @@ const saved = {
   check('bookmark restores the form: the board count mode is checked', [a.el('mc-count-mode-board').checked, a.el('mc-count-mode-fixed').checked], [true, false]);
   check('bookmark restores the form: the start date turns into a date input', a.el('mc-start-date').type, 'date');
   check('bookmark restores the form: a basis filter opens the more options', [a.el('mc-more').checked, a.el('mc-more-wrap').hidden], [true, false]);
-  check('bookmark restores the form: the forecast runs once', a.runs.n, 1);
+  check('bookmark restores the form: the forecast runs once', a.runs(), 1);
   check('bookmark restores the form: the forecast is shown', /Forecast to complete 1 task/.test(a.el('mc-headline').textContent), true);
-  const sent = asked(a.requests[a.requests.length - 1]);
-  delete sent.tz;
-  check('bookmark restores the form: the server is asked for the forecast', sent, {
+  check('bookmark restores the form: the server is asked for the forecast', a.lastQuery(), {
     period: '90', target: 'done', user: 'u1', color: 'red', label: 'bug', count_column: 'todo', count_user: 'u1',
     count_color: 'red', count_label: 'bug', start: '2026-12-01', tasks: 'board',
   });
@@ -157,11 +116,11 @@ const saved = {
 
   const b = setup();
   b.config().applyFilters(saved);
-  check('values applied before the data wait: nothing runs', [b.runs.n, b.el('mc-period').value], [0, '30']);
+  check('values applied before the data wait: nothing runs', [b.runs(), b.el('mc-period').value], [0, '30']);
   b.deliver();
   await flush();
   check('values applied before the data arrive are applied once it does', b.config().getFilters(), saved);
-  check('values applied before the data arrive run the forecast once', b.runs.n, 1);
+  check('values applied before the data arrive run the forecast once', b.runs(), 1);
 
   const c = setup();
   c.deliver();
@@ -169,7 +128,7 @@ const saved = {
   c.held.on = true;
   c.config().applyFilters({ mode: 'fixed', count: '3' });
   await flush();
-  c.el('mc-target-column').listeners.change();
+  c.el('mc-target-column').fire('change');
   await flush();
   c.held.on = false;
   c.held.release();

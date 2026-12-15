@@ -18824,11 +18824,7 @@
       });
     }
 
-    return {
-      init: init, startParam: startParam, bindStartDate: bindStartDate, reportParams: reportParams,
-      forecastRows: forecastRows, forecastLines: forecastLines, notEnoughMessage: notEnoughMessage,
-      PCTS: PCTS, PCT_COLORS: PCT_COLORS,
-    };
+    return { init: init };
   })();
 
   // Time estimate report page — estimated workload by color and
