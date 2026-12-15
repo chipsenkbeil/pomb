@@ -36390,12 +36390,10 @@ mod tests {
 
     #[test]
     fn record_timer_session_should_discard_a_session_one_second_under_the_minimum() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("timer.redb");
-        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
-        let account = db.account(&AccountId::ownerless());
-        let now = Utc::now().timestamp();
-        let pomodoro = |elapsed: i64| ActiveTimer {
+        const MAX_CLOCK_ATTEMPTS: usize = 5;
+
+        // A pomodoro timer that started `elapsed` seconds before `now`
+        let pomodoro = |now: i64, elapsed: i64| ActiveTimer {
             task_id: None,
             mode: TimerMode::Pomodoro,
             started_at: now - elapsed,
@@ -36409,14 +36407,40 @@ mod tests {
             actor: test_actor(),
         };
 
-        let under = log_timer_session(&account, &pomodoro(MIN_SESSION_SECS - 1), session);
+        // Retry until an attempt finishes inside one clock second
+        let mut clean_attempt = false;
+        for _ in 0..MAX_CLOCK_ATTEMPTS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("timer.redb");
+            let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+            let account = db.account(&AccountId::ownerless());
+            let before = Utc::now().timestamp();
+            let under =
+                log_timer_session(&account, &pomodoro(before, MIN_SESSION_SECS - 1), session);
+            let after = Utc::now().timestamp();
+            if after != before {
+                continue;
+            }
+            assert!(
+                under.is_ok_and(|logged| logged.is_none()),
+                "a session one second under the minimum logs nothing"
+            );
+            assert!(account.all_entries().expect("entries").is_empty());
+            clean_attempt = true;
+            break;
+        }
         assert!(
-            under.is_ok_and(|logged| logged.is_none()),
-            "a session one second under the minimum logs nothing"
+            clean_attempt,
+            "no attempt finished inside one clock second in {MAX_CLOCK_ATTEMPTS} tries"
         );
-        assert!(account.all_entries().expect("entries").is_empty());
 
-        let at = log_timer_session(&account, &pomodoro(MIN_SESSION_SECS), session);
+        // A session at the minimum logs an entry
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("timer.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let account = db.account(&AccountId::ownerless());
+        let now = Utc::now().timestamp();
+        let at = log_timer_session(&account, &pomodoro(now, MIN_SESSION_SECS), session);
         assert!(
             at.is_ok_and(|logged| logged.is_some()),
             "a session at the minimum logs an entry"
