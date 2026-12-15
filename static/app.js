@@ -12956,7 +12956,7 @@
     }
 
     return {
-      init: init, reload: loadLog, openModal: openLogModal, closeModal: closeLogModal, escape: escapeTop,
+      init: init, reload: loadLog, openModal: openLogModal, escape: escapeTop,
     };
   })();
 
@@ -13137,7 +13137,7 @@
       load();
     }
 
-    return { init: init, reload: load };
+    return { init: init };
   })();
 
   // Export report page — download the board's tasks as a file.
@@ -23714,7 +23714,6 @@
   })();
 
   // Exposed for data-call handlers and debugging.
-  window.closeModal = closeModal;
   window.TimerUI = TimerUI;
   window.WipGuard = { run: withWip, withForce: withForce };
   // the timer popup's footer Settings button calls
@@ -23723,7 +23722,6 @@
   window.TimerSettings = TimerSettings;
   window.ManualTime = ManualTime;
   window.EditEntry = EditEntry;
-  window.TimerLogPage = TimerLogPage;
   window.TimerStatsPage = TimerStatsPage;
   window.ExportPage = ExportPage;
   window.TaskCountPage = TaskCountPage;
@@ -23735,7 +23733,6 @@
   window.TimelinePage = TimelinePage;
   window.DashboardBoardWidget = DashboardBoardWidget;
   window.BoardHistoryPage = BoardHistoryPage;
-  window.CalendarPage = CalendarPage;
   window.MonteCarloPage = MonteCarloPage;
   window.TimeEstimatePage = TimeEstimatePage;
   window.TimeInColumnPage = TimeInColumnPage;
