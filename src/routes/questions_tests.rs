@@ -503,6 +503,49 @@ async fn a_question_into_a_full_blocked_column_should_write_nothing() {
 }
 
 #[tokio::test]
+async fn an_ask_into_a_full_blocked_column_should_move_the_card_on_a_warn_board() {
+    let fx = fixture();
+
+    // Point the Blocked column at a limited column on a warn board
+    let limited = fx
+        .db
+        .create_column(&fx.board_id, "Held", Some(1))
+        .expect("column");
+    let (status, view) = send(
+        &fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{}/config", fx.board_id),
+        Some(json!({"blocked_column_id": limited})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+
+    // Fill the column to its limit
+    let (status, filler) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": limited, "name": "Filler"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{filler}");
+
+    // Ask on a fresh card
+    let task = card(&fx, json!({})).await;
+    let (status, body) = ask(&fx, &task, question(&fx)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kind"], "question", "{body}");
+
+    // Read the card back in the full column
+    let moved = detail(&fx, &task).await;
+    assert_eq!(moved["column_id"], json!(limited), "{moved}");
+    assert_eq!(moved["labels"], json!([NEEDS_HUMAN_LABEL]), "{moved}");
+    assert_eq!(fx.db.count_tasks_in_column(&limited).expect("count"), 2);
+}
+
+#[tokio::test]
 async fn an_epic_with_an_open_child_should_refuse_a_limited_blocked_column() {
     let fx = fixture();
     let limited = fx
