@@ -169,6 +169,21 @@ test('spent_bookmark_migrate_should_keep_a_bookmark_another_tab_added', () => {
   });
 });
 
+test('spent_bookmark_migrate_should_render_the_refetched_list_when_nothing_is_saved', () => {
+  const ls = store();
+  ls.setItem(KEY, JSON.stringify([entry('Week', 'b2')]));
+  const server = [entry('Sprint', 'b1'), entry('Other', 'b8'), entry('Week', 'b2')];
+  const page = load(ls, [entry('Sprint', 'b1')], 0);
+  page.state.server = server;
+  page.spent.migrate();
+  return flush().then(() => {
+    verify('no request is made', page.calls, []);
+    verify('the list is the refetched one', page.spent.list, server);
+    verify('the page renders once', page.state.renders, 1);
+    verify('the key is removed', ls.getItem(KEY), null);
+  });
+});
+
 test('spent_bookmark_save_should_post_the_bookmark', () => {
   const page = load(store(), [entry('Sprint', 'b1')], 0);
   page.state.server = [entry('Sprint', 'b1'), entry('Other', 'b8')];

@@ -12725,6 +12725,7 @@
           try { window.localStorage.removeItem(this.key); } catch (e) {}
         };
         if (merged.length === this.list.length) {
+          this.render();
           forget();
           return;
         }
