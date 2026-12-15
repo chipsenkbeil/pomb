@@ -1,14 +1,14 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local devos = require("@dev/os")
+--!strict
 local fs = require("@dev/fs")
-local t = require("@dev/testing")
-local testenv = require("@dev/testenv")
 local gitenv = require("@lib/pomb/gitenv")
 local jjenv = require("@lib/pomb/jjenv")
+local os = require("@dev/os")
+local testenv = require("@dev/testenv")
+local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
-devos.defaults.env = gitenv.env
+os.defaults.env = gitenv.env
 
 local case = jjenv.case
 local Kind = jjenv.Kind
@@ -27,24 +27,34 @@ if [ -e '@dir@/fail' ]; then exit 1; fi
 exit 0
 ]]
 
+type Fixture = {
+    --- the temporary folder that holds the remote and the work tree
+    dir: string,
+    --- the work tree on the card branch
+    work: string,
+    --- the commit the card branched from
+    base: string,
+    --- the commit main moved to
+    moved: string,
+}
+
 local git = gitenv.git
 
-local function commit(work, body)
-    assert(fs.write(work .. "/marker", body .. "\n"))
+local function commit(work: string, body: string): string
+    assert(fs.write(`{work}/marker`, `{body}\n`))
     git(work, "add", "marker")
     git(work, "commit", "-q", "-m", body)
     return git(work, "rev-parse", "HEAD")
 end
 
-local function fixture(kind)
+local function fixture(kind: jjenv.Kind): Fixture
     local dir = assert(fs.realpath(testenv.tempdir()))
-    local work = dir .. "/work"
+    local work = `{dir}/work`
     git(dir, "init", "-q", "--bare", "remote.git")
     git(dir, "clone", "-q", "remote.git", "work")
     git(work, "remote", "rename", "origin", "gerrit")
     git(work, "checkout", "-q", "-b", "main")
-    assert(fs.symlink(testkit.root .. "/.dev", work .. "/.dev"))
-    assert(fs.symlink(testkit.root .. "/.luaurc", work .. "/.luaurc"))
+    testkit.project(work)
     local base = commit(work, "base")
     git(work, "push", "-q", "gerrit", "main")
     git(work, "checkout", "-q", "-b", "card")
@@ -53,148 +63,152 @@ local function fixture(kind)
     local moved = commit(work, "moved")
     git(work, "push", "-q", "gerrit", "main")
     git(work, "checkout", "-q", "card")
-    assert(fs.write(work .. "/.gitignore", "ignored\n"))
-    assert(fs.write(work .. "/ignored", "x\n"))
-    assert(fs.write(work .. "/extra", "extra\n"))
-    assert(fs.mkdir(work .. "/bin"))
+    assert(fs.write(`{work}/.gitignore`, "ignored\n"))
+    assert(fs.write(`{work}/ignored`, "x\n"))
+    assert(fs.write(`{work}/extra`, "extra\n"))
+    assert(fs.mkdir(`{work}/bin`))
     local body = STUB_CI:gsub("@dir@", dir):gsub("@work@", work)
-    testkit.stub(work .. "/bin/ci", body)
+    testkit.stub(`{work}/bin/ci`, body)
     if kind == Kind.JJ then
         jjenv.install(work)
     end
     return { dir = dir, work = work, base = base, moved = moved }
 end
 
-local function seen(fix)
-    return fs.read(fix.dir .. "/seen")
+local function seen(fix: Fixture): string?
+    return (fs.read(`{fix.dir}/seen`))
 end
 
-case("regress exports the merge-base when the candidate is behind main", function(kind)
+local function slurp(path: string): string
+    return assert(fs.read(path))
+end
+
+case("regress exports the merge-base when the candidate is behind main", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "base\n")
+    eq(code, 0, err)
+    eq(seen(fix), "base\n")
 end)
 
-case("regress prints the full baseline sha for the default", function(kind)
+case("regress prints the full baseline sha for the default", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.ok(err:find("baseline: " .. fix.base .. "\n", 1, true), err)
+    eq(code, 0, err)
+    ok(err:find(`baseline: {fix.base}\n`, 1, true), err)
 end)
 
-case("regress prints the full baseline sha for an explicit REV", function(kind)
+case("regress prints the full baseline sha for an explicit REV", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress", "gerrit/main" }, { env = {} })
-    t.eq(code, 0, err)
-    t.ok(err:find("baseline: " .. fix.moved .. "\n", 1, true), err)
+    eq(code, 0, err)
+    ok(err:find(`baseline: {fix.moved}\n`, 1, true), err)
 end)
 
-case("regress uses an explicit REV unchanged", function(kind)
+case("regress uses an explicit REV unchanged", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress", "gerrit/main" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "moved\n")
+    eq(code, 0, err)
+    eq(seen(fix), "moved\n")
 end)
 
-case("regress leaves the working tree untouched", function(kind)
+case("regress leaves the working tree untouched", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local before = git(fix.work, "status", "--porcelain")
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq((fs.read(fix.dir .. "/status_during"):gsub("%s+$", "")), before)
-    t.eq(git(fix.work, "status", "--porcelain"), before)
-    t.ok(not fs.exists(fix.work .. "/.ci-baseline"))
+    eq(code, 0, err)
+    eq((slurp(`{fix.dir}/status_during`):gsub("%s+$", "")), before)
+    eq(git(fix.work, "status", "--porcelain"), before)
+    ok(not fs.exists(`{fix.work}/.ci-baseline`))
 end)
 
-case("regress ships the baseline inside the staged tree", function(kind)
+case("regress ships the baseline inside the staged tree", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.ok(fs.read(fix.dir .. "/where") ~= fix.work)
-    t.eq(seen(fix), "base\n")
-    t.eq(fs.read(fix.dir .. "/staged_marker"), "card\n")
-    t.eq(fs.read(fix.dir .. "/staged_extra"), "extra\n")
-    t.ok(not fs.exists(fix.dir .. "/staged_ignored"))
+    eq(code, 0, err)
+    ok(fs.read(`{fix.dir}/where`) ~= fix.work)
+    eq(seen(fix), "base\n")
+    eq(fs.read(`{fix.dir}/staged_marker`), "card\n")
+    eq(fs.read(`{fix.dir}/staged_extra`), "extra\n")
+    ok(not fs.exists(`{fix.dir}/staged_ignored`))
 end)
 
-case("regress should hand ci the staged tree", function(kind)
+case("regress should hand ci the staged tree", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local card = git(fix.work, "rev-parse", "HEAD")
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "base\n")
-    t.eq((fs.read(fix.dir .. "/staged_head"):gsub("%s+$", "")), card)
-    t.eq(fs.read(fix.dir .. "/staged_status"), "")
-    t.eq(fs.read(fix.dir .. "/staged_extra"), "extra\n")
+    eq(code, 0, err)
+    eq(seen(fix), "base\n")
+    eq((slurp(`{fix.dir}/staged_head`):gsub("%s+$", "")), card)
+    eq(fs.read(`{fix.dir}/staged_status`), "")
+    eq(fs.read(`{fix.dir}/staged_extra`), "extra\n")
 end)
 
-case("regress removes the staged tree after a passing run", function(kind)
+case("regress removes the staged tree after a passing run", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.ok(not fs.exists((fs.read(fix.dir .. "/where"):gsub("%s+$", ""))))
+    eq(code, 0, err)
+    ok(not fs.exists((slurp(`{fix.dir}/where`):gsub("%s+$", ""))))
 end)
 
-case("regress removes the staged tree after a failing run", function(kind)
+case("regress removes the staged tree after a failing run", function(kind: jjenv.Kind)
     local fix = fixture(kind)
-    assert(fs.write(fix.dir .. "/fail", ""))
+    assert(fs.write(`{fix.dir}/fail`, ""))
     local _, code = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.ok(code ~= 0)
-    t.ok(not fs.exists((fs.read(fix.dir .. "/where"):gsub("%s+$", ""))))
+    ok(code ~= 0)
+    ok(not fs.exists((slurp(`{fix.dir}/where`):gsub("%s+$", ""))))
 end)
 
-local function git_calls(fix)
+local function git_calls(fix: Fixture): string
     return table.concat(jjenv.calls(fix.work, "git"), "\n")
 end
 
-case("regress fetches the baseline through its checkout kind", function(kind)
+case("regress fetches the baseline through its checkout kind", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
+    eq(code, 0, err)
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
-    t.eq(jj:find("git fetch --remote gerrit", 1, true) ~= nil, kind == Kind.JJ)
-    t.eq(git_calls(fix):find("fetch", 1, true) ~= nil, false)
+    eq(jj:find("git fetch --remote gerrit", 1, true) ~= nil, kind == Kind.JJ)
+    eq(git_calls(fix):find("fetch", 1, true) ~= nil, false)
 end)
 
-t.test("regress reads the checkout through jj when .jj exists", function()
+test("regress reads the checkout through jj when .jj exists", function()
     local fix = fixture(Kind.JJ)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "base\n")
+    eq(code, 0, err)
+    eq(seen(fix), "base\n")
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
-    t.ok(jj:find("file list", 1, true), jj)
-    t.ok(jj:find("heads(::@- & ::main@gerrit)", 1, true), jj)
+    ok(jj:find("file list", 1, true), jj)
+    ok(jj:find("heads(::@- & ::main@gerrit)", 1, true), jj)
     local gitlog = git_calls(fix)
-    t.ok(not gitlog:find("ls-files", 1, true), gitlog)
-    t.ok(not gitlog:find("merge-base", 1, true), gitlog)
-    t.ok(not gitlog:find("rev-parse HEAD", 1, true), gitlog)
+    ok(not gitlog:find("ls-files", 1, true), gitlog)
+    ok(not gitlog:find("merge-base", 1, true), gitlog)
+    ok(not gitlog:find("rev-parse HEAD", 1, true), gitlog)
 end)
 
-t.test("regress resolves an explicit REV through jj when .jj exists", function()
+test("regress resolves an explicit REV through jj when .jj exists", function()
     local fix = fixture(Kind.JJ)
     local _, code, err = testenv.command(fix.work, { "regress", "gerrit/main" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "moved\n")
+    eq(code, 0, err)
+    eq(seen(fix), "moved\n")
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
-    t.ok(jj:find("-r main@gerrit", 1, true), jj)
-    t.ok(not git_calls(fix):find("--verify", 1, true))
+    ok(jj:find("-r main@gerrit", 1, true), jj)
+    ok(not git_calls(fix):find("--verify", 1, true))
 end)
 
-t.test("regress reads the checkout through git when .jj is absent", function()
+test("regress reads the checkout through git when .jj is absent", function()
     local fix = fixture(Kind.GIT)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.ok(not fs.exists(fix.work .. "/bin/jj.log"))
+    eq(code, 0, err)
+    ok(not fs.exists(`{fix.work}/bin/jj.log`))
 end)
 
-t.test("regress exports the baseline through jj without git archive", function()
+test("regress exports the baseline through jj without git archive", function()
     local fix = fixture(Kind.JJ)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
-    t.eq(code, 0, err)
-    t.eq(seen(fix), "base\n")
+    eq(code, 0, err)
+    eq(seen(fix), "base\n")
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
-    t.ok(jj:find("file show", 1, true), jj)
+    ok(jj:find("file show", 1, true), jj)
     local gitlog = git_calls(fix)
-    t.ok(not gitlog:find("archive", 1, true), gitlog)
+    ok(not gitlog:find("archive", 1, true), gitlog)
 end)
