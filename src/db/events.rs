@@ -368,8 +368,8 @@ mod tests {
     use super::*;
     use crate::db::support::stored_schema_version;
     use crate::db::{
-        BOARD_EVENTS, BulkWrite, ChangeOutcome, Commit, EVENT_WAKEUPS, META, MoveGuards,
-        NewComment, NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event,
+        BOARD_EVENTS, BulkDeleted, BulkWrite, Commit, EVENT_WAKEUPS, META, MoveGuards, NewComment,
+        NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event,
     };
     use crate::models::{
         API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule,
@@ -860,7 +860,7 @@ mod tests {
             .delete_tasks_logged(&[first.clone(), second.clone()], write, TOKEN)
             .expect("delete");
 
-        assert_eq!(outcome, ChangeOutcome::Changed);
+        assert_eq!(outcome, BulkDeleted::Deleted);
         let events = fx.events_after(2, &[EventKind::TaskDeleted]);
         let ids: Vec<&str> = events.iter().map(|(_, e)| e.task_id.as_str()).collect();
         assert_eq!(ids, [first.as_str(), second.as_str()]);
@@ -880,7 +880,7 @@ mod tests {
             .delete_tasks_logged(&[task, "missing".to_string()], write, TOKEN)
             .expect("delete");
 
-        assert_eq!(outcome, ChangeOutcome::NotFound);
+        assert_eq!(outcome, BulkDeleted::NotFound);
         assert_eq!(fx.events_after(1, &EventKind::ALL).len(), 0);
     }
 

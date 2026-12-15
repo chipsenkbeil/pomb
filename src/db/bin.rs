@@ -9,7 +9,7 @@ use super::usage::{
     txn_write_task,
 };
 use super::{
-    BIN, BIN_BY_BOARD, BOARDS, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, ChangeOutcome, Db, DbContext,
+    BIN, BIN_BY_BOARD, BOARDS, BulkDeleted, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Db, DbContext,
     DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
     TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, WriteTxn,
     blocked_before, blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert,
@@ -429,21 +429,21 @@ impl Db {
         ids: &[String],
         write: BulkWrite,
         actor: Actor<'_>,
-    ) -> DbResult<ChangeOutcome<()>> {
+    ) -> DbResult<BulkDeleted> {
         let txn = self.db.begin_write()?;
         for id in ids {
             let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, id)? else {
-                return Ok(ChangeOutcome::NotFound);
+                return Ok(BulkDeleted::NotFound);
             };
             if !task.fence_allows(write.fence) {
-                return Ok(ChangeOutcome::StaleFence);
+                return Ok(BulkDeleted::StaleFence);
             }
             if bin_task_in(&txn, id, actor)?.is_none() {
-                return Ok(ChangeOutcome::NotFound);
+                return Ok(BulkDeleted::NotFound);
             }
         }
         write.commit.finish(txn)?;
-        Ok(ChangeOutcome::Changed)
+        Ok(BulkDeleted::Deleted)
     }
 
     /// Removes a task its own creation takes back, with whatever reached it meanwhile, leaving

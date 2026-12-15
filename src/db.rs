@@ -787,10 +787,8 @@ pub struct CopiedBoard {
 /// How a bulk move runs.
 #[derive(Copy, Clone, Debug)]
 pub struct BulkMove {
-    /// What the move does with its transaction once every task moved.
-    pub commit: Commit,
-    /// The fence each task must still allow when the write runs.
-    pub fence: Option<u64>,
+    /// How the move commits and which fence each task must still allow.
+    pub write: BulkWrite,
     /// Whether a task may enter a column or limit group at its WIP limit.
     pub wip: WipCheck,
 }
@@ -834,6 +832,17 @@ pub enum ChangeOutcome<E> {
     /// When a task is missing, and no task changed.
     NotFound,
     /// When a task's claim or owner fence is no longer the one given, and no task changed.
+    StaleFence,
+}
+
+/// Typed outcome for [`Db::delete_tasks_logged`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BulkDeleted {
+    /// Every task went to the recycle bin and the write committed or, for a discarding write, ended.
+    Deleted,
+    /// When a task is missing, and no task was deleted.
+    NotFound,
+    /// When a task's claim or owner fence is no longer the one given, and no task was deleted.
     StaleFence,
 }
 
@@ -15165,7 +15174,7 @@ impl Db {
                 event: detail.as_deref(),
                 batch: &ids[offset + 1..],
                 enforce_wip: run.wip == WipCheck::Enforce,
-                fence: run.fence,
+                fence: run.write.fence,
                 ..MoveGuards::default()
             };
             let at = position + offset as f64;
@@ -15177,7 +15186,7 @@ impl Db {
                 over.push((id.clone(), limit));
             }
         }
-        run.commit.finish(txn)?;
+        run.write.commit.finish(txn)?;
         Ok(BulkMoved {
             outcome: MoveOutcome::Moved,
             over,

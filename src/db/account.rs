@@ -15,8 +15,8 @@ use tokio::sync::watch;
 
 use super::{
     AccountDeleteOutcome, AccountImport, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER,
-    BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove,
-    BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
+    BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkDeleted,
+    BulkMove, BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
     ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
     ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
     DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd, ExportTemplatePatch,
@@ -2087,7 +2087,7 @@ impl AccountDb {
         tasks: &[OwnedTask],
         write: BulkWrite,
         actor: Actor<'_>,
-    ) -> DbResult<ChangeOutcome<()>> {
+    ) -> DbResult<BulkDeleted> {
         let mut ids = Vec::with_capacity(tasks.len());
         for task in tasks {
             self.check_links_granted(&task.row().id)?;

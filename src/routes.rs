@@ -78,7 +78,7 @@ use crate::csrf::refuse_cross_origin_writes;
 use crate::db::{
     AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary, Addressee,
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
-    BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
+    BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
     ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch, ColumnWatch,
     CommentWrite, Commit, CopyTasks, DbResult, DeviceAuthCreateOutcome, DeviceGrant,
     DeviceGrantApproval, DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead,
@@ -12710,10 +12710,9 @@ fn run_bulk_delete(run: &BulkRun<'_>) -> Result<Vec<BulkTaskPreview>, AppError> 
         .delete_tasks_logged(run.tasks, run.write, run.actor)
         .map_err(AppError::from)?
     {
-        ChangeOutcome::Changed => {}
-        ChangeOutcome::NotFound => return Err(AppError::not_found("task not found")),
-        ChangeOutcome::StaleFence => return Err(stale_fence()),
-        ChangeOutcome::Refused(()) => {}
+        BulkDeleted::Deleted => {}
+        BulkDeleted::NotFound => return Err(AppError::not_found("task not found")),
+        BulkDeleted::StaleFence => return Err(stale_fence()),
     }
     if !run.dry_run {
         for task in run.tasks {
@@ -12782,8 +12781,7 @@ fn run_bulk_move(
             swimlane_id.as_deref(),
             position,
             BulkMove {
-                commit: run.write.commit,
-                fence: run.write.fence,
+                write: run.write,
                 wip: WipCheck::forcing(run.input.force),
             },
             run.actor,

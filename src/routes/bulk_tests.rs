@@ -7,7 +7,8 @@ use super::test_support::{
 };
 use crate::db::support::set_task_due;
 use crate::db::{
-    BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook, WipCheck,
+    BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook,
+    WipCheck,
 };
 use crate::models::{
     Actor, AuthScope, EscalationTier, HistoryKind, LinkKind, NEEDS_HUMAN_LABEL, TaskRow,
@@ -1709,7 +1710,7 @@ async fn delete_tasks_logged_should_refuse_a_stale_fence_and_leave_the_tasks() {
         .delete_tasks_logged(&[a, b], write_with(Some(old)), Actor::SYSTEM)
         .expect("delete");
 
-    assert_eq!(outcome, ChangeOutcome::StaleFence);
+    assert_eq!(outcome, BulkDeleted::StaleFence);
     assert_eq!(fx.cell(&board, &columns[0]), ["a", "b"]);
 }
 
@@ -1721,8 +1722,7 @@ async fn move_tasks_logged_should_refuse_a_stale_fence_and_move_nothing() {
     let b = fx.task(&columns[0], "b").await;
     let old = superseded_fence(&fx, &b).await;
     let run = BulkMove {
-        commit: Commit::Write,
-        fence: Some(old),
+        write: write_with(Some(old)),
         wip: WipCheck::Enforce,
     };
 
