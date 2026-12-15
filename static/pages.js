@@ -1541,6 +1541,24 @@
     },
   };
 
+  const NewRoleMemo = {
+    key: 'pomb-new-role',
+    take: () => {
+      try {
+        const id = sessionStorage.getItem(NewRoleMemo.key);
+        sessionStorage.removeItem(NewRoleMemo.key);
+        return id || null;
+      } catch (e) {
+        return null;
+      }
+    },
+    keep: (id) => {
+      try {
+        sessionStorage.setItem(NewRoleMemo.key, id);
+      } catch (e) {}
+    },
+  };
+
   const PaneTabs = {
     owner: (field) => {
       const panel = field.closest('[data-pane-panel]');
@@ -2242,8 +2260,7 @@
       const roleCards = Array.from(rolesPane.querySelectorAll('.role-card, .role-new-card'));
       const roleIds = roleTabs.map((tab) => tab.dataset.roleTab);
       const freshCard = rolesPane.querySelector('.role-new-card');
-      const madeRole = sessionStorage.getItem('pomb-new-role');
-      sessionStorage.removeItem('pomb-new-role');
+      const madeRole = NewRoleMemo.take();
       if (madeRole && roleIds.includes(madeRole)) RoleTabs.show(roleTabs, roleCards, madeRole);
       roleTabs.forEach((tab) => {
         tab.addEventListener('click', () => RoleTabs.show(roleTabs, roleCards, tab.dataset.roleTab));
@@ -2260,7 +2277,7 @@
         rolesError.hidden = true;
         return jsonRequest(method, url, body)
           .then((made) => {
-            if (select) sessionStorage.setItem('pomb-new-role', made.id);
+            if (select) NewRoleMemo.keep(made.id);
             location.hash = 'agent-roles';
             location.reload();
           })
