@@ -1574,6 +1574,17 @@
     },
   };
 
+  const PaneHash = {
+    sub: (hash, pane, ids) => {
+      const parts = hash.replace(/^#/, '').split('/');
+      return parts.length === 2 && parts[0] === pane && ids.includes(parts[1]) ? parts[1] : null;
+    },
+    hashFor: (pane, tabs) => {
+      const chosen = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
+      return chosen ? `${pane}/${chosen.dataset.paneTab}` : pane;
+    },
+  };
+
   const RoleForm = {
     body: (name, catalog, held) => ({
       name: name.trim(),
@@ -2234,6 +2245,8 @@
       const panePanels = Array.from(pane.querySelectorAll('[data-pane-panel]'));
       const paneIds = paneTabs.map((tab) => tab.dataset.paneTab);
       const paneForm = group.closest('form');
+      const paneStart = PaneHash.sub(location.hash, pane.id, paneIds);
+      if (paneStart !== null) PaneTabs.show(paneTabs, panePanels, paneStart);
       if (paneForm) {
         paneForm.addEventListener('invalid', (e) => {
           const owner = PaneTabs.owner(e.target);
@@ -2405,7 +2418,10 @@
     function failed(element, prefix) {
       return function (ex) { element.textContent = prefix + ex.message; element.hidden = false; };
     }
-    function reloadBackups() { location.hash = 'backups'; location.reload(); }
+    function reloadBackups() {
+      location.hash = PaneHash.hashFor('backups', Array.from(document.querySelectorAll('#backups [data-pane-tab]')));
+      location.reload();
+    }
     var backupForm = document.getElementById('backup-settings-form');
     if (backupForm) {
       var backupError = document.getElementById('backup-error');
