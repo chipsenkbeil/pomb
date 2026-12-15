@@ -336,7 +336,7 @@ return function(lint: lintset.Lint, ctx: Ctx)
         )
     end
     if lint:have("shfmt", "brew install shfmt", "shfmt") then
-        lint:check("shfmt", lintset.with_files({ "shfmt", "-d", "-i", "2", "-ci" }, site_scripts))
+        lint:check("shfmt", lintset.with_files({ "shfmt", "-d", "-i", "4", "-ci" }, site_scripts))
     end
 
     -- Run the checks that read the whole tree
