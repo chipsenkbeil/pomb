@@ -6,7 +6,8 @@ use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits,
+    TEST_BODY_4_MIB_BYTES, TEST_DONE_COLUMN, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, held_disk,
+    refuse_over_limits,
 };
 use super::{question_age, router};
 use crate::AppState;
@@ -22,6 +23,7 @@ use crate::models::{
 
 const REVIEW_COLUMN: &str = "Review";
 const PARKED_COLUMN: &str = "Parked";
+const WAITING_COLUMN: &str = "Waiting";
 const CLOSED_COLUMN: &str = "Closed";
 
 /// Edits a valid question to drop or break one part.
@@ -101,9 +103,11 @@ fn fixture() -> Fixture {
     );
     db.set_board_member(&board_id, "carol", BoardRole::Viewer)
         .expect("viewer");
-    let todo = db.create_column(&board_id, "Todo", None).expect("column");
+    let todo = db
+        .create_column(&board_id, TEST_TODO_COLUMN, None)
+        .expect("column");
     let blocked = db
-        .create_column(&board_id, "Waiting", None)
+        .create_column(&board_id, WAITING_COLUMN, None)
         .expect("column");
     let review = db
         .create_column(&board_id, REVIEW_COLUMN, None)
