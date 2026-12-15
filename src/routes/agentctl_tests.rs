@@ -11029,6 +11029,8 @@ async fn changing_the_umbrella_should_replace_the_parent_link_in_one_call() {
     );
 }
 
+const NOT_EPIC_MESSAGE: &str = "the umbrella must be an epic, so make it one first";
+
 #[tokio::test]
 async fn a_parent_link_to_a_plain_task_should_be_refused_as_not_an_epic() {
     let (_dir, fx) = fixture();
@@ -11053,6 +11055,7 @@ async fn a_parent_link_to_a_plain_task_should_be_refused_as_not_an_epic() {
         let (status, error) = refused("POST", uri, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {error}");
         assert_eq!(error["code"], "not_epic", "{kind}");
+        assert_eq!(error["message"], NOT_EPIC_MESSAGE, "{kind}");
     }
     assert!(links_of(&fx, &kid).await.is_empty());
 
