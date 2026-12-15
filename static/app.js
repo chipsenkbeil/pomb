@@ -19157,10 +19157,9 @@
     }
 
     return {
-      init: init, fromBoardReport: fromBoardReport, fromTaskReport: fromTaskReport,
+      init: init, fromTaskReport: fromTaskReport,
       fmtDuration: fmtDuration,
-      render: render, attachRows: attachRows,
-      boardExportRows: boardExportRows, taskExportRows: taskExportRows, exportFile: exportFile,
+      taskExportRows: taskExportRows, exportFile: exportFile,
       exportStem: exportStem, saveExport: saveExport,
       exportKindOptions: exportKindOptions, exportFormatOptions: exportFormatOptions,
     };
