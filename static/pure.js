@@ -411,9 +411,14 @@ function boardEventPlan(events, cardColumns) {
 
     function roundTenth(n) { return Math.round(n * 10) / 10; }
 
+    const defaultTarget = (columns) => {
+      const pick = columns.find((c) => c.is_done) || columns[columns.length - 1];
+      return pick ? pick.id : '';
+    };
+
     return {
       DAY_MS: DAY_MS, MAX_YEARS: MAX_YEARS, MAX_DAYS: MAX_DAYS,
-      roundTenth: roundTenth,
+      roundTenth: roundTenth, defaultTarget: defaultTarget,
     };
   })();
 

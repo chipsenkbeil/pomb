@@ -14056,7 +14056,6 @@
     var DEFAULT_VALUE_TYPE = 'count';
     var DEFAULT_GROUP = 'week';
     var MAX_TICKS = 12;
-    var HOLDER = { AGENT: 'agent' };
     var VALUE_TYPES = ['count', 'estimate'];
     var GROUPS = {
       day: { text: 'Day', weeks: 0 },
@@ -14066,9 +14065,6 @@
       '4w': { text: '4 weeks', weeks: 4 },
       month: { text: 'Month', weeks: 0 },
     };
-    var UNASSIGNED = 'unassigned';
-    var OWNER_PREFIX_HUMAN = 'u:';
-    var OWNER_PREFIX_AGENT = 'a:';
 
     function qs(id) { return document.getElementById(id); }
 
@@ -14175,26 +14171,6 @@
         current.starts.map(function (start, i) { return [isoDate(start), roundTenth(current.values[i])]; }));
     }
 
-    function ownerControl(data) {
-      var agents = Object.create(null);
-      (data.tasks || []).forEach(function (t) {
-        var holder = t.owner && t.owner.holder;
-        if (holder && holder.kind === HOLDER.AGENT) agents[holder.name] = true;
-      });
-      return {
-        id: 'user', label: 'User', value: '',
-        options: [{ value: '', text: 'Show all' }, { value: UNASSIGNED, text: 'Unassigned' }]
-          .concat((data.users || []).map(function (u) { return { value: OWNER_PREFIX_HUMAN + u.id, text: u.username }; }))
-          .concat(Object.keys(agents).sort().map(function (name) { return { value: OWNER_PREFIX_AGENT + name, text: name }; })),
-      };
-    }
-
-    function defaultTarget(columns) {
-      var done = columns.filter(function (c) { return c.is_done; });
-      var pick = done.length ? done[0] : columns[columns.length - 1];
-      return pick ? pick.id : '';
-    }
-
     function periodControls(now) {
       var today = ReportChart.dayStart(now);
       return [{
@@ -14225,10 +14201,10 @@
         id: 'valueType', label: 'Value type', value: DEFAULT_VALUE_TYPE,
         options: VALUE_TYPES.map(function (key) { return { value: key, text: ReportValue[key].text }; }),
       }, {
-        id: 'target', label: 'Target column', value: defaultTarget(columns),
+        id: 'target', label: 'Target column', value: ReportRange.defaultTarget(columns),
         options: columns.map(function (c) { return { value: c.id, text: c.name }; }),
       }].concat(periodControls(now))
-        .concat([ownerControl(data), ReportFilter.colorControl(data)])
+        .concat([ReportFilter.ownerControl(data), ReportFilter.colorControl(data)])
         .concat(ReportFilter.swimlaneControl(data))
         .concat(ReportFilter.labelControls(data))
         .concat([{
@@ -14659,6 +14635,8 @@
     var UNASSIGNED = 'unassigned';
     var MODE_ALL = 'and';
     var MODE_ANY = 'or';
+    var HOLDER = Object.freeze({ AGENT: 'agent' });
+    var OWNER_PREFIX = Object.freeze({ HUMAN: 'u:', AGENT: 'a:' });
 
     function copyValues(values) {
       var out = {};
@@ -14713,6 +14691,19 @@
           (data.users || []).map(function (u) { return { value: u.id, text: u.username }; })),
       };
     }
+
+    const ownerOptions = (data) => {
+      const agents = new Set();
+      (data.tasks || []).forEach((t) => {
+        const holder = t.owner && t.owner.holder;
+        if (holder && holder.kind === HOLDER.AGENT) agents.add(holder.name);
+      });
+      return [{ value: '', text: 'Show all' }, { value: UNASSIGNED, text: 'Unassigned' }]
+        .concat((data.users || []).map((u) => ({ value: OWNER_PREFIX.HUMAN + u.id, text: u.username })))
+        .concat([...agents].sort().map((name) => ({ value: OWNER_PREFIX.AGENT + name, text: name })));
+    };
+
+    const ownerControl = (data) => ({ id: 'user', label: 'User', value: '', options: ownerOptions(data) });
 
     function colorControl(data) {
       return {
@@ -14852,7 +14843,8 @@
     return {
       create: create, mount: mount, open: open,
       taskControls: taskControls, colorControl: colorControl, labelControls: labelControls, swimlaneControl: swimlaneControl,
-      MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED,
+      ownerOptions: ownerOptions, ownerControl: ownerControl,
+      MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED, HOLDER: HOLDER, OWNER_PREFIX: OWNER_PREFIX,
     };
   })();
 
@@ -15022,11 +15014,6 @@
       if (host) host.innerHTML = '';
     }
 
-    function defaultTarget(columns) {
-      var done = columns.filter(function (c) { return c.is_done; })[0] || columns[columns.length - 1];
-      return done ? done.id : '';
-    }
-
     function controls(data) {
       var columns = data.columns || [];
       var options = columns.map(function (c) { return { value: c.id, text: c.name }; });
@@ -15038,7 +15025,7 @@
           return { value: key, text: VALUE_TYPES[key].text };
         }),
       }, {
-        id: 'target', label: 'Target column', value: defaultTarget(columns), options: options,
+        id: 'target', label: 'Target column', value: ReportRange.defaultTarget(columns), options: options,
       }, {
         id: 'from', label: 'From columns', multi: true,
         value: columns.map(function (c) { return c.id; }), options: options,
@@ -15929,8 +15916,7 @@
     let allBars = [];
 
     const CHOICE = Object.freeze({ ALL: '', UNASSIGNED: 'unassigned', NO_COLOR: 'none' });
-    const OWNER_PREFIX = Object.freeze({ HUMAN: 'u:', AGENT: 'a:' });
-    const HOLDER = Object.freeze({ AGENT: 'agent' });
+    const { HOLDER, OWNER_PREFIX } = ReportFilter;
     const due = () => BoardChrome.DUE_CHOICE;
 
     const emptyFilter = () => ({ column: CHOICE.ALL, user: CHOICE.ALL, color: CHOICE.ALL, due: due().ALL, labels: [] });
@@ -16053,17 +16039,8 @@
     };
 
     const fillFilter = (data) => {
-      const agents = [...new Set((data.tasks || [])
-        .map((task) => task.owner && task.owner.holder)
-        .filter((holder) => holder && holder.kind === HOLDER.AGENT)
-        .map((holder) => holder.name))].sort();
       fillSelect('tlp-f-column', [[CHOICE.ALL, 'Show all'], ...columns.map((column) => [column.id, column.name])]);
-      fillSelect('tlp-f-user', [
-        [CHOICE.ALL, 'Show all'],
-        [CHOICE.UNASSIGNED, 'Unassigned'],
-        ...(data.users || []).map((user) => [OWNER_PREFIX.HUMAN + user.id, user.username]),
-        ...agents.map((name) => [OWNER_PREFIX.AGENT + name, name]),
-      ]);
+      fillSelect('tlp-f-user', ReportFilter.ownerOptions(data).map((option) => [option.value, option.text]));
       fillSelect('tlp-f-color', [
         [CHOICE.ALL, 'Show all'],
         [CHOICE.NO_COLOR, 'No color'],

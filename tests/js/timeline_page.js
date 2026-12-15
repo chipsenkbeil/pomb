@@ -1,6 +1,8 @@
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
-const { fn } = require('./support/report_prelude.js').extractors(src);
+const { block, fn } = require('./support/report_prelude.js').extractors(src);
+const { ReportLanes, escapeHtml } = require('../../static/pure.js');
 eval(fn('  function parseDueAt(s) {'));
+eval(block('  var ReportFilter = (function () {'));
 const dateMatchesFrom = src.indexOf('    DUE_CHOICE: Object.freeze({');
 const dateMatchesEnd = src.indexOf('\n    },\n', src.indexOf('    dateMatches: function (value, dueAt, dueDone, at) {')) + '\n    },\n'.length;
 if (dateMatchesFrom < 0 || dateMatchesEnd < dateMatchesFrom) throw new Error('dateMatches not found');
