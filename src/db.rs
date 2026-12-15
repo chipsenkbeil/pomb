@@ -1483,7 +1483,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
 ];
 
 /// Refusal to open a file stamped by a newer binary.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SchemaTooNew {
     pub path: String,
     pub found: u64,
@@ -1548,13 +1548,21 @@ fn refuse_newer(path: &str, found: Option<u64>, repaired: bool) -> DbResult<()> 
     }
 }
 
+/// Returns the first `T` in the chain that starts at `error`, which a context wrapper leaves
+/// reachable through its source.
+#[must_use]
+pub(crate) fn in_chain<'a, T: Error + 'static>(error: &'a (dyn Error + 'static)) -> Option<&'a T> {
+    std::iter::successors(Some(error), |&link| link.source())
+        .find_map(|link| link.downcast_ref::<T>())
+}
+
 /// Prefixes `err` with the database path, leaving a [`SchemaTooNew`] as it is since it names the
 /// path already.
 fn name_database(path: &str, err: Box<dyn Error>) -> Box<dyn Error> {
-    if err.is::<SchemaTooNew>() {
-        return err;
-    }
     let chain: &(dyn Error + 'static) = &*err;
+    if let Some(refusal) = in_chain::<SchemaTooNew>(chain) {
+        return Box::new(refusal.clone());
+    }
     let detail = std::iter::successors(Some(chain), |&link| link.source())
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -3344,7 +3352,7 @@ fn ensure_schema_version(db: &Store, path: &str, repaired: bool) -> DbResult<Sch
             .context("Failed to begin the read transaction")?,
     )
     .context("Failed to read the schema stamp")?;
-    refuse_newer(path, found, repaired)?;
+    refuse_newer(path, found, repaired).context("Failed to check the schema stamp")?;
     if found == Some(SCHEMA_VERSION) {
         return Ok(SchemaChange::Current);
     }
@@ -15837,8 +15845,7 @@ impl Db {
             Ok(false) => return Ok(None),
             Err(error)
                 if !manual
-                    && error
-                        .downcast_ref::<QuotaExceeded>()
+                    && in_chain::<QuotaExceeded>(&*error)
                         .is_some_and(|refusal| refusal.bound == Bound::TaskRowBytes) => {}
             Err(error) => return Err(error),
         }
@@ -21617,6 +21624,40 @@ mod schema_version_tests {
             assert!(text.contains(needle), "{needle:?} missing from {text:?}");
         }
         assert_eq!(file_hash(&path), before, "a newer file must be left alone");
+    }
+
+    #[test]
+    fn in_chain_should_find_a_type_under_two_contexts_and_not_when_absent() {
+        // Wrap a typed refusal in two contexts
+        let newer = SCHEMA_VERSION + 1;
+        let wrapped = refuse_newer("a.redb", Some(newer), false)
+            .context("Failed to check the schema stamp")
+            .context("Failed to open the database")
+            .expect_err("a newer stamp must be refused");
+
+        // The type is found under both and the top error is no longer it
+        let chain: &(dyn Error + 'static) = &*wrapped;
+        assert!(!chain.is::<SchemaTooNew>());
+        let found = in_chain::<SchemaTooNew>(chain).expect("found under two contexts");
+        assert_eq!(found.found, newer);
+        assert!(in_chain::<QuotaExceeded>(chain).is_none());
+    }
+
+    #[test]
+    fn name_database_should_show_a_schema_too_new_text_alone_when_a_context_wraps_it() {
+        // Wrap a newer-stamp refusal in a context
+        let newer = SCHEMA_VERSION + 1;
+        let bare = refuse_newer("a.redb", Some(newer), false).expect_err("refused");
+        let bare_text = bare.to_string();
+        let wrapped = refuse_newer("a.redb", Some(newer), false)
+            .context("Failed to check the schema stamp")
+            .expect_err("refused");
+
+        // The named error is the refusal itself with its own text and no database prefix
+        let named = name_database("a.redb", wrapped);
+        assert!(named.is::<SchemaTooNew>());
+        assert_eq!(named.to_string(), bare_text);
+        assert!(!bare_text.starts_with("database a.redb:"));
     }
 
     #[test]

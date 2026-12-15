@@ -98,7 +98,7 @@ use crate::db::{
     TokenEdit, TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange, UmbrellaPart, UmbrellaRef,
     WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck,
     WipHeld, WipRefused, board_delete_refusal, carry_fields, clean_labels,
-    first_unarchived_lane_id, labels_event, local_day, merge_metadata, push_change_event,
+    first_unarchived_lane_id, in_chain, labels_event, local_day, merge_metadata, push_change_event,
     push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
@@ -2303,16 +2303,6 @@ impl From<WipRefused> for AppError {
     fn from(refusal: WipRefused) -> Self {
         Self::conflict(refusal.to_string()).with_code(ErrorCode::WipLimitReached)
     }
-}
-
-/// Returns the first `T` in the chain that starts at `error`, which a context wrapper leaves
-/// reachable through its source.
-#[must_use]
-fn in_chain<'a, T: std::error::Error + 'static>(
-    error: &'a (dyn std::error::Error + 'static),
-) -> Option<&'a T> {
-    std::iter::successors(Some(error), |link| link.source())
-        .find_map(|link| link.downcast_ref::<T>())
 }
 
 impl From<Box<dyn std::error::Error>> for AppError {
@@ -7615,7 +7605,7 @@ fn signed_in(
 ) -> Result<Response, AppError> {
     let token = match public.create_session(&AccountId::new(user_id), &device_label(headers)) {
         Ok(token) => token,
-        Err(error) if error.downcast_ref::<SessionRefused>().is_some() => {
+        Err(error) if in_chain::<SessionRefused>(&*error).is_some() => {
             return Ok(auth::account_suspended());
         }
         Err(error) => return Err(AppError::from(error)),
@@ -31182,6 +31172,15 @@ impl DeviceTemplate {
     }
 }
 
+/// Reads a refused board lookup as an unheld board, also when a context wraps the refusal.
+fn board_held(result: DbResult<bool>) -> Result<bool, String> {
+    match result {
+        Ok(held) => Ok(held),
+        Err(error) if in_chain::<BoardDenied>(&*error).is_some() => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Builds what the owner grants from the approval form, refusing permissions above the
 /// request, a role of another account or one that gives a permission the request lacks, a
 /// permission the chosen role gives no, an empty grant, a board outside the account or the request
@@ -31212,12 +31211,7 @@ fn device_grant(
         None => requested.clone(),
         Some(ids) => {
             for id in ids {
-                let held = match db.holds_board(id) {
-                    Ok(held) => held,
-                    Err(error) if error.is::<BoardDenied>() => false,
-                    Err(error) => return Err(error.to_string()),
-                };
-                if !held {
+                if !board_held(db.holds_board(id))? {
                     return Err("Choose boards of your account.".to_string());
                 }
             }

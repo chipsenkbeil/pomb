@@ -13,14 +13,14 @@ use super::test_support::{
     make_epic, make_plain, named_standard_role, refuse_over_limits,
 };
 use super::{
-    ApiDoc, Conversion, DeviceApproveForm, ErrorCode, KindChange, UpdateFieldInput, child_refusal,
-    device_grant, plan_field_update, router,
+    ApiDoc, BoardDenied, Conversion, DeviceApproveForm, ErrorCode, KindChange, UpdateFieldInput,
+    board_held, child_refusal, device_grant, plan_field_update, router,
 };
 use crate::auth::{ROUTE_PERMISSIONS, hash_device_code, new_api_token_record, normalize_user_code};
 use crate::db::support::{list_api_tokens, with_disk, with_limits};
 use crate::db::{
-    BootstrapToken, ChildTokenRefusal, Db, FencedWrite, LinkAddOutcome, MAX_API_TOKENS_PER_ACCOUNT,
-    NewComment,
+    BootstrapToken, ChildTokenRefusal, Db, DbContext as _, DbResult, FencedWrite, LinkAddOutcome,
+    MAX_API_TOKENS_PER_ACCOUNT, NewComment,
 };
 use crate::limit::Limits;
 use crate::models::{
@@ -7486,6 +7486,22 @@ async fn polling_should_deny_a_request_approved_as_a_role_deleted_since() {
             .iter()
             .all(|token| token.name != "agentctl on laptop")
     );
+}
+
+#[test]
+fn board_held_should_read_a_denied_board_under_a_context_as_not_held() {
+    let denied = || BoardDenied {
+        board_id: "b1".to_string(),
+        permission: Permission::EpicsManage,
+    };
+    let bare: DbResult<bool> = Err(Box::new(denied()));
+    let wrapped: DbResult<bool> = Err::<bool, _>(denied()).context("Failed to read the role");
+    let other: DbResult<bool> = Err("the disk failed".into());
+
+    assert_eq!(board_held(Ok(true)), Ok(true));
+    assert_eq!(board_held(bare), Ok(false));
+    assert_eq!(board_held(wrapped), Ok(false));
+    assert_eq!(board_held(other), Err("the disk failed".to_string()));
 }
 
 #[tokio::test]
