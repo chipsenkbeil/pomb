@@ -724,12 +724,14 @@ fn collect_refs(value: &Value, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    use askama::Template;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
     use utoipa::OpenApi;
 
     use super::{
-        LLMS_TXT, METHODS, SKILL, SKILL_FINGERPRINTS, SKILL_VERSION, render_api_reference,
+        LLMS_TXT, METHODS, SCHEMAS_GROUP, SKILL, SKILL_FINGERPRINTS, SKILL_VERSION,
+        render_api_page, render_api_reference,
     };
     use crate::routes::ApiDoc;
 
@@ -901,6 +903,36 @@ mod tests {
                 found,
                 "the prose points to {target:?}, which has no heading"
             );
+        }
+    }
+
+    #[test]
+    fn api_page_should_group_the_referenced_schemas() {
+        // Build the page from the spec
+        let spec = serde_json::to_value(ApiDoc::openapi()).expect("spec");
+        let page = render_api_page(&spec);
+
+        // Check the last group is Schemas
+        let group = page.groups.last().expect("a last group");
+        assert_eq!(group.name, SCHEMAS_GROUP);
+        assert!(!group.entries.is_empty(), "the Schemas group is empty");
+
+        // Find the Settings entry
+        let settings = group
+            .entries
+            .iter()
+            .find(|entry| entry.id == "schema-Settings")
+            .expect("a schema-Settings entry");
+        assert_eq!(settings.label, "Settings");
+
+        // Check the rendered HTML
+        let html = page.render().expect("the page renders");
+        for expected in [
+            "<h2 class=\"api-docs-group\">Schemas</h2>",
+            "<a href=\"#schema-Settings\">Settings</a>",
+            "<section id=\"schema-Settings\"",
+        ] {
+            assert!(html.contains(expected), "the page lacks {expected}");
         }
     }
 
