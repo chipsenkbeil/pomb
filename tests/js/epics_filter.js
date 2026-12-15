@@ -235,15 +235,14 @@ page.cards.push(card('5', 'e4'));
 page.chrome.epics = [];
 page.chrome.setEpicFilter('e1');
 page.chrome.applyFilter();
-global.apiJson = function () {
-  return Promise.resolve({ ok: true, json: function () {
-    return Promise.resolve([
-      { id: 'e1', name: 'One', closed: false, parent_id: null },
-      { id: 'e4', name: 'Four', closed: false, parent_id: 'e1' },
-    ]);
-  } });
-};
-page.chrome.loadEpics().then(function () {
+global.apiJson = () => Promise.resolve({
+  ok: true,
+  json: () => Promise.resolve([
+    { id: 'e1', name: 'One', closed: false, parent_id: null },
+    { id: 'e4', name: 'Four', closed: false, parent_id: 'e1' },
+  ]),
+});
+page.chrome.loadEpics().then(() => {
   check('nested_epic: the epic list arriving after the filter shows the nested cards', shown(page), [1, 0, 0, 1, 1]);
   finish();
 });
