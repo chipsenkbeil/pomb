@@ -1,5 +1,5 @@
 {"entries":[
-{"id":"modal-12-add-task-dialog","golden":"modal/12-add-task-dialog","viewport":{"width":1440,"height":612},
+{"id":"modal-12-add-task-dialog","golden":"modal/12-add-task-dialog","card":"bcb57a3f","viewport":{"width":1440,"height":612},
  "note":"Column header + on the first column of the Visual Test board; default colour Yellow.",
  "setup":[{"goto":"/b/{vt}"},{"click":".columnHeader-add","nth":0},{"waitFor":"#add-task-dialog"}],
  "comparisons":[
@@ -12,7 +12,7 @@
   {"id":"shortcutHint","key":"shortcutHint","sel":".addTaskDialog-hint","nth":0,"props":["x","y","w","h","c","fs","fw"]},
   {"id":"close","key":"close","sel":".addTaskDialog-close","props":["x","y","w","h","br","o"]}
  ]},
-{"id":"modal-13-color-select","golden":"modal/13-color-select-menu-halfscale","viewport":{"width":1440,"height":612},
+{"id":"modal-13-color-select","golden":"modal/13-color-select-menu-halfscale","card":"bcb57a3f","viewport":{"width":1440,"height":612},
  "note":"Colour menu of the add-task dialog with the second option hovered. The golden PNG is half scale; its styles.json is in CSS px.",
  "setup":[{"goto":"/b/{vt}"},{"click":".columnHeader-add","nth":0},{"waitFor":"#add-task-dialog"},{"click":".addTaskDialog-colorSelect"},{"waitFor":".colorSelectMenu"},{"hover":".colorSelectMenu-option","nth":1}],
  "comparisons":[
@@ -24,13 +24,13 @@
   {"id":"optionText","key":"optionText","sel":".colorSelectMenu-option:nth-child(2) span:last-child","props":["x","y","w","h","fs","lh"]},
   {"id":"optionTextSel","key":"optionTextSel","sel":".colorSelectMenu-option--selected span:last-child","props":["x","y","w","h","fs","fw"]}
  ]},
-{"id":"modal-22-subtask-due-date","golden":"modal/22-due-date-dialog-calendar","viewport":{"width":1440,"height":612},
+{"id":"modal-22-subtask-due-date","golden":"modal/22-due-date-dialog-calendar","card":"b541f9f4","viewport":{"width":1440,"height":612},
  "note":"KanbanFlow reaches modal/22 from a subtask's kebab menu (Add due date). Pomb subtasks have no due date, so the menu item is the acceptance check; the calendar styles are compared in modal-23.",
  "setup":[{"goto":"/b/{vt}"},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":"[data-tm-tab=\"subtasks\"], .tm-subtasks-title"},{"click":".tm-subtask-handle","nth":1}],
  "comparisons":[
   {"id":"subtaskAddDueDateItem","sel":".tm-menu button:has-text(\"Add due date\")","props":[]}
  ]},
-{"id":"modal-23-task-due-date","golden":"modal/23-task-due-date-dialog","viewport":{"width":1440,"height":612},
+{"id":"modal-23-task-due-date","golden":"modal/23-task-due-date-dialog","card":"b541f9f4","viewport":{"width":1440,"height":612},
  "note":"Task modal, Add, Due date. The popover box is measured from the golden PNG (no styles for its box); inner elements use the calendar styles of modal/22 and are compared in size and colour only, because modal/22 anchors the popover elsewhere.",
  "setup":[{"goto":"/b/{vt}"},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":".tm-action","nth":0},{"click":".tm-menu button:has-text(\"Due date\")"},{"waitFor":"#duedate-dialog .dlg"}],
  "comparisons":[
@@ -47,7 +47,7 @@
 {"id":"modal-43-due-date-weekly-repeat","noGolden":"Pomb-only state with no KanbanFlow golden; regress mode compares it between builds.","viewport":{"width":1440,"height":612},"note":"Task with a due date, its due date dialog showing the Repeat button and the summary of a weekly schedule on Monday and Wednesday set through the Repeat dialog.","setup":[{"goto":"/b/{vt}"},{"apiTask":["vt","GM long","PATCH","",{"due_at":"2026-10-20 09:00"}]},{"reload":1},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":".tm-due-chip[data-tm-act=\"add-duedate\"]"},{"waitFor":"#duedate-dialog .dlg"},{"click":"#dd-repeat-btn"},{"waitFor":"#repeat-dialog .dlg"},{"click":"[data-repeat-kind=\"weekly\"]"},{"click":".repeat-weekdays label:has-text(\"Mon\")"},{"click":".repeat-weekdays label:has-text(\"Wed\")"},{"click":"#rp-done"},{"waitFor":"#dd-repeat-summary:has-text(\"Every week on Mon, Wed\")"}],"teardown":[{"apiTask":["vt","GM long","PATCH","",{"due_at":null,"due_repeat":null}]}],"comparisons":[]},
 {"id":"modal-44-repeat-dialog-weekly","noGolden":"Pomb-only state with no KanbanFlow golden; regress mode compares it between builds.","viewport":{"width":1440,"height":612},"note":"The Repeat dialog on its Weekly tab with Monday and Wednesday ticked, stacked above the due date dialog of a task with a due date.","setup":[{"goto":"/b/{vt}"},{"apiTask":["vt","GM long","PATCH","",{"due_at":"2026-10-20 09:00"}]},{"reload":1},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":".tm-due-chip[data-tm-act=\"add-duedate\"]"},{"waitFor":"#duedate-dialog .dlg"},{"click":"#dd-repeat-btn"},{"waitFor":"#repeat-dialog .dlg"},{"click":"[data-repeat-kind=\"weekly\"]"},{"click":".repeat-weekdays label:has-text(\"Mon\")"},{"click":".repeat-weekdays label:has-text(\"Wed\")"}],"teardown":[{"apiTask":["vt","GM long","PATCH","",{"due_at":null,"due_repeat":null}]}],"comparisons":[]},
 {"id":"modal-45-repeat-dialog-monthly","noGolden":"Pomb-only state with no KanbanFlow golden; regress mode compares it between builds.","viewport":{"width":1440,"height":612},"note":"The Repeat dialog on its Monthly tab, with the weekday row hidden, stacked above the due date dialog of a task with a due date.","setup":[{"goto":"/b/{vt}"},{"apiTask":["vt","GM long","PATCH","",{"due_at":"2026-10-20 09:00"}]},{"reload":1},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":".tm-due-chip[data-tm-act=\"add-duedate\"]"},{"waitFor":"#duedate-dialog .dlg"},{"click":"#dd-repeat-btn"},{"waitFor":"#repeat-dialog .dlg"},{"click":"[data-repeat-kind=\"monthly\"]"}],"teardown":[{"apiTask":["vt","GM long","PATCH","",{"due_at":null,"due_repeat":null}]}],"comparisons":[]},
-{"id":"modal-27-time-estimate","golden":"modal/27-time-estimate-popover-and-overdue-due","viewport":{"width":1440,"height":612},
+{"id":"modal-27-time-estimate","golden":"modal/27-time-estimate-popover-and-overdue-due","card":"cb978a66","viewport":{"width":1440,"height":612},
  "note":"Task due 14 Oct 9:00 (overdue), then Add, Time estimate. Popover box measured from the golden PNG; the overdue due-date colour comes from the golden note.",
  "setup":[{"goto":"/b/{vt}"},{"apiTask":["vt","GM long","PATCH","",{"due_at":"2026-10-14 09:00"}]},{"reload":1},{"click":".task-card[data-task-name^=\"GM long\"] .card-title"},{"waitFor":".task-modal"},{"click":".tm-action","nth":0},{"click":".tm-menu button:has-text(\"Time estimate\")"},{"waitFor":"#estimate-dialog .dlg"}],
  "teardown":[{"apiTask":["vt","GM long","PATCH","",{"due_at":null}]}],

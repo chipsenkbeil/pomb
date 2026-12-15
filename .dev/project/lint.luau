@@ -271,6 +271,42 @@ return function(lint: lintset.Lint, ctx: Ctx)
         end
     end
 
+    -- Require a card id on every parity entry that has a golden
+    local function check_parity_cards()
+        local name = "parity entry cards"
+        lint:step(name)
+        local manifest = json.decode(fs.read(fs.join(root, ".dev/parity/manifest.json")) or "")
+        if not manifest then
+            lint:fail(name, "Parity manifest.json is missing or does not decode.")
+            return
+        end
+        local golden_entries = 0
+        for _, file in ipairs(manifest.include or {}) do
+            local doc = json.decode(fs.read(fs.join(root, ".dev/parity", file :: string)) or "")
+            if not doc then
+                lint:fail(name, `Parity entries file {file} is missing or does not decode.`)
+                continue
+            end
+            for _, entry in ipairs(doc.entries or {}) do
+                local item = entry :: { id: string, golden: string?, card: string? }
+                local card = item.card
+                if item.golden == nil then
+                    continue
+                end
+                golden_entries += 1
+                if not (type(card) == "string" and card:find("^[0-9a-f]+$") and #card == 8) then
+                    lint:fail(
+                        name,
+                        `Parity entry {item.id} has a golden and no card of 8 hex characters.`
+                    )
+                end
+            end
+        end
+        if golden_entries == 0 then
+            lint:fail(name, "No parity entry with a golden was found.")
+        end
+    end
+
     -- Refuse inline scripts and C build tools
     check_inline_scripts()
     check_c_build_tools()
@@ -306,4 +342,5 @@ return function(lint: lintset.Lint, ctx: Ctx)
     -- Run the checks that read the whole tree
     check_private_details()
     check_parity_history()
+    check_parity_cards()
 end

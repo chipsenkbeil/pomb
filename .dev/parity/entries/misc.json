@@ -1,5 +1,5 @@
 {"entries":[
-{"id":"settings-02-general","golden":"settings/02-settings-general","viewport":{"width":1440,"height":612},
+{"id":"settings-02-general","golden":"settings/02-settings-general","card":"231e98d7","viewport":{"width":1440,"height":612},
  "note":"Board settings, General tab, on the Golden Master board. Shell geometry matches; the page content does not (name edit, owner, Actions).",
  "setup":[{"goto":"/b/{gm}/settings"}],
  "comparisons":[
@@ -20,7 +20,7 @@
   {"id":"btnDanger","key":"btnDanger","sel":".bshell-content button:has-text(\"Delete board\")","props":["w","h","c","bg","b","br"]}
  ]},
 
-{"id":"account-09-help-dialog","golden":"account/09-help-quick-help-dialog","viewport":{"width":1440,"height":612},
+{"id":"account-09-help-dialog","golden":"account/09-help-quick-help-dialog","card":"e72f6a71","viewport":{"width":1440,"height":612},
  "setup":[{"goto":"/b/{vt}"},{"click":"#help-btn"},{"waitFor":"#help-dialog"}],
  "comparisons":[
   {"id":"dialog","key":"dialog","sel":".help-dlg","props":["x","y","w","h","bg","br"]},
@@ -32,7 +32,7 @@
   {"id":"subjectHeader","key":"subjectHeader","sel":".help-dlg summary","nth":0,"props":["x","y","h"]}
  ]},
 
-{"id":"board-dark-02-golden-board","golden":"dark/board/02-golden-board-default","viewport":{"width":1440,"height":612},
+{"id":"board-dark-02-golden-board","golden":"dark/board/02-golden-board-default","card":"df03a065","viewport":{"width":1440,"height":612},
  "note":"Dark mode (localStorage pomb-dark) on the Golden Master board. Chrome values come from dark/board/01, which has the same top bar and column headers.",
  "setup":[{"goto":"/b/{gm}"},{"localStorage":["pomb-dark","1"]},{"reload":1},
   {"click":".task-card[data-task-name=\"Set up CI/CD pipeline for staging\"] .card-ico[data-sec=\"subtasks\"]"},

@@ -1,5 +1,5 @@
 {"entries":[
-{"id":"timer-14-idle-panel","golden":"timer/14-idle-panel-styles","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-14-idle-panel","golden":"timer/14-idle-panel-styles","card":"4e8c2156","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Idle Pomodoro panel opened from the header clock on the Visual Test board, no task selected.",
  "setup":[{"goto":"/b/{vt}"},{"click":"#timer-pill"},{"waitFor":"#timer-popup"}],
  "comparisons":[
@@ -18,7 +18,7 @@
   {"id":"toolbarItem","key":"toolbarItem","sel":"#timer-foot-mode","props":["x","y","w","h","c","fs"]}
  ]},
 
-{"id":"timer-20-log","golden":"timer/20-timer-log-styles","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-20-log","golden":"timer/20-timer-log-styles","card":"6c5898bf","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Timer log with one manual entry on Task Beta today. The golden dialog sits at x 385 because KanbanFlow's page had a 10 px scrollbar, so it centres 5 px left of where a Pomb dialog centres; the entry offset adds 5 to every expected x.",
  "offset":{"x":5},
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/time/manual",{"task_id":"{task:vt:Task Beta}","date":"2026-10-16","from":"17:43","to":"17:44"}]},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"click":"#timer-popup .timer-foot-btn","nth":2},{"waitFor":"#timer-log-overlay .timer-log-modal"},{"wait":300}],
@@ -44,7 +44,7 @@
  "setup":[{"goto":"/b/{vt}"},{"localStorage":["pomb-dark","1"]},{"reload":1},{"api":["POST","/api/time/manual",{"task_id":"{task:vt:Task Beta}","date":"2026-10-16","from":"17:43","to":"17:44"}]},{"reload":1},{"click":".task-card[data-task-name^=\"Task Beta\"] .card-title"},{"waitFor":".task-modal"},{"click":"[data-tm-menu=\"tm-timer-menu\"]"},{"click":"#tm-timer-menu [data-tm-act=\"time-log\"]"},{"waitFor":".tm-subview"},{"wait":300}],
  "comparisons":[]},
 
-{"id":"timer-22-stopwatch-chip","golden":"timer/22-stopwatch-running-header-chip","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-22-stopwatch-chip","golden":"timer/22-stopwatch-running-header-chip","card":"61ae0293","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Stopwatch started on Task Beta, 3 seconds elapsed, panel closed.",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"stopwatch"}]},{"reload":1},{"advance":3}],
  "comparisons":[
@@ -56,7 +56,7 @@
   {"id":"avatarBadge","key":"avatarBadge","sel":".task-card[data-task-name=\"Task Beta\"] .card-avatar","props":["x","w","h","b","br"]}
  ]},
 
-{"id":"timer-25-pomodoro-running","golden":"timer/25-pomodoro-running-panel-styles","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-25-pomodoro-running","golden":"timer/25-pomodoro-running-panel-styles","card":"4e8c2156","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Pomodoro started on Task Beta, panel open, 3 seconds elapsed (TODAY holds the pending entry only).",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"pomodoro"}]},{"reload":1},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"advance":3}],
  "comparisons":[
@@ -71,7 +71,7 @@
   {"id":"entryMore","key":"entryMore","sel":".today-kebab","props":["w","h"]}
  ]},
 
-{"id":"timer-26-finished-take-break","golden":"timer/26-pomodoro-finished-take-break","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-26-finished-take-break","golden":"timer/26-pomodoro-finished-take-break","card":"f38796e6","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Pomodoro run to 00:00 (both clocks moved 1501 s).",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"pomodoro"}]},{"reload":1},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"advance":1501}],
  "comparisons":[
@@ -80,7 +80,7 @@
   {"id":"cardAddedTime","key":"cardAddedTime","sel":".task-card[data-task-name=\"Task Beta\"] .card-ico-time","props":["x","w","c","fs"]}
  ]},
 
-{"id":"timer-27-short-break","golden":"timer/27-short-break-running","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-27-short-break","golden":"timer/27-short-break-running","card":"f38796e6","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Pomodoro finished, Take break clicked, 2 seconds into the break with the panel still open (KanbanFlow keeps it open after Take break).",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"pomodoro"}]},{"reload":1},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"advance":1501},{"click":"#tp-take-break"},{"waitFor":"#tp-break-start"},{"advance":2}],
  "comparisons":[
@@ -91,14 +91,14 @@
   {"id":"card","key":"card","sel":".task-card[data-task-name=\"Task Beta\"]","props":["x","y","w","h"]}
  ]},
 
-{"id":"timer-27-panel-stays-open","golden":"timer/27-short-break-running","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-27-panel-stays-open","golden":"timer/27-short-break-running","card":"f38796e6","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"KanbanFlow keeps the panel open after Take break; this is the acceptance check for that.",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"pomodoro"}]},{"reload":1},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"advance":1501},{"click":"#tp-take-break"},{"advance":2}],
  "comparisons":[
   {"id":"panelVisible","sel":"#timer-popup","props":[]}
  ]},
 
-{"id":"timer-28-break-chip","golden":"timer/28-break-header-chip-zoom","viewport":{"width":1440,"height":612},"clock":"controlled",
+{"id":"timer-28-break-chip","golden":"timer/28-break-header-chip-zoom","card":"f38796e6","viewport":{"width":1440,"height":612},"clock":"controlled",
  "note":"Break running, panel collapsed with its close button and the mouse moved off the header, 25 seconds in (04:35 left).",
  "setup":[{"goto":"/b/{vt}"},{"api":["POST","/api/timer/start",{"task_id":"{task:vt:Task Beta}","mode":"pomodoro"}]},{"reload":1},{"click":"#timer-pill"},{"waitFor":"#timer-popup"},{"advance":1501},{"click":"#tp-take-break"},{"click":"#timer-popup .timer-popup-close"},{"mouse":[1430,600]},{"advance":25}],
  "comparisons":[

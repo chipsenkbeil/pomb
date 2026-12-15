@@ -1,5 +1,5 @@
 {"entries":[
-{"id":"board-01-test-board","golden":"board/01-test-board-default","viewport":{"width":1440,"height":612},
+{"id":"board-01-test-board","golden":"board/01-test-board-default","card":"01413b86","viewport":{"width":1440,"height":612},
  "note":"Pomb Visual Test board seeded by dev parity seedvisualtest; Task Alpha carries the due date.",
  "setup":[{"goto":"/b/{vt}"}],
  "comparisons":[
@@ -32,7 +32,7 @@
   {"id":"taskName","key":"taskName","sel":".task-card[data-task-name=\"Task Alpha\"] .card-title","props":["x","y","w","h","c","fs","lh"]}
  ]},
 
-{"id":"board-02-golden-board","golden":"board/02-golden-board-default","viewport":{"width":1440,"height":612},
+{"id":"board-02-golden-board","golden":"board/02-golden-board-default","card":"01413b86","viewport":{"width":1440,"height":612},
  "note":"Golden Master board at 2026-10-16 18:00 (server and browser clocks frozen); the Backlog CI/CD card and the Dark mode card have their subtasks collapsed as in the golden. Due-line text is not compared: KanbanFlow's account time zone is unknown.",
  "setup":[{"goto":"/b/{gm}"},
   {"click":".task-card[data-task-name=\"Set up CI/CD pipeline for staging\"] .card-ico[data-sec=\"subtasks\"]"},
@@ -61,7 +61,7 @@
   {"id":"legendItem","key":"legendItem","sel":".color-legend-segment","props":["x","y","w","h","bg","b"]}
  ]},
 
-{"id":"board-03-menu-panel","golden":"board/03-board-menu-panel","viewport":{"width":1440,"height":612},
+{"id":"board-03-menu-panel","golden":"board/03-board-menu-panel","card":"d3a7de3a","viewport":{"width":1440,"height":612},
  "setup":[{"goto":"/b/{gm}"},{"click":"#board-menu-btn"},{"waitFor":"#board-menu"}],
  "comparisons":[
   {"id":"menu","key":"menu","sel":"#board-menu","props":["x","y","w","h","bg"]},
@@ -76,7 +76,7 @@
   {"id":"switchTrackOnColor","sel":"[data-bm=\"legend\"] .menu-switch","props":["bg","br"],"expect":{"bg":"#f9c243","br":"8px"}}
  ]},
 
-{"id":"board-09-boards-dropdown","golden":"board/09-boards-dropdown","viewport":{"width":1440,"height":612},
+{"id":"board-09-boards-dropdown","golden":"board/09-boards-dropdown","card":"023c5079","viewport":{"width":1440,"height":612},
   "note":"The server lists boards in random-id order, so the setup sorts the rows by name to keep the state repeatable.",
  "setup":[{"goto":"/b/{gm}"},{"click":"#boards-dropdown-btn"},{"waitFor":"#boards-dropdown"},{"eval":"(() => { const ul = document.getElementById('bs-all'); [...ul.children].sort((a, b) => a.dataset.boardName.localeCompare(b.dataset.boardName)).forEach((li) => ul.appendChild(li)); })()"}],
  "comparisons":[
@@ -90,7 +90,7 @@
   {"id":"createBtn","key":"createBtn","sel":".bs-create-btn","props":["x","y","w","h","c","bg","br","fs","fw"]}
  ]},
 
-{"id":"board-11-filter-panel","golden":"board/11-filter-panel","viewport":{"width":1440,"height":612},
+{"id":"board-11-filter-panel","golden":"board/11-filter-panel","card":"fda33e63","viewport":{"width":1440,"height":612},
  "setup":[{"goto":"/b/{gm}"},{"click":"#filter-btn"},{"waitFor":"#filter-panel"}],
  "comparisons":[
   {"id":"panel","key":"panel","sel":"#filter-panel","expect":{"x":1190,"y":34,"w":250,"h":578},"props":["x","y","w","h"]},
