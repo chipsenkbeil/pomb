@@ -109,15 +109,17 @@ touch '@dir@/runs.jsonl'
 jq -s '{runs: .}' '@dir@/runs.jsonl'
 ]]
 
-local STUB_JJ = [[
-[ "$1" != root ] || exit 1
-case " $* " in *" git remote list "*) echo "origin x"; exit 0;; *" git root "*) echo "@dir@/work/.git"; exit 0;; esac
-echo "$*" >>'@dir@/jjcalls'
-[ "$1" = --no-pager ] && shift
-if [ "$1 $2" = 'workspace list' ]; then cat '@dir@/workspaces' 2>/dev/null; fi
-if [ "$1 $2" = 'bookmark list' ]; then cat '@dir@/bookmarks' 2>/dev/null; fi
-exit 0
-]]
+local STUB_JJ = table.concat({
+    [[[ "$1" != root ] || exit 1]],
+    [[case " $* " in *" git remote list "*) cat '@dir@/jj-remotes' 2>/dev/null || echo "origin x"; exit 0;; *" git root "*) echo "@dir@/work/.git"; exit 0;; esac]],
+    [[echo "$*" >>'@dir@/jjcalls']],
+    [[[ "$1" = --no-pager ] && shift]],
+    [[case " $* " in *" log "*) cat '@dir@/jj-trailer' 2>/dev/null || exit 1; exit 0;; esac]],
+    [[if [ "$1 $2" = 'workspace list' ]; then cat '@dir@/workspaces' 2>/dev/null; fi]],
+    [[if [ "$1 $2" = 'bookmark list' ]; then cat '@dir@/bookmarks' 2>/dev/null; fi]],
+    "exit 0",
+    "",
+}, "\n")
 
 local STUB_GUARD = [[
 echo "$*" >>'@dir@/pushes'
@@ -1755,6 +1757,65 @@ end)
 
 t.test("land should keep an existing change id on gerrit", function()
     local fix = gerrit_fixture()
+    local id = "I0123456789abcdef0123456789abcdef01234567"
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature\n\nChange-Id: " .. id)
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    eq_list(change_ids(fix), { id })
+    done(fix)
+end)
+
+local JJ_ID = "I89abcdef0123456789abcdef0123456789abcdef"
+
+local function jj_gerrit_fixture(trailer)
+    local fix = gerrit_fixture()
+    jj_repo(fix, {}, {})
+    assert(fs.write(fix.dir .. "/jj-remotes", "gerrit x\n"))
+    if trailer then
+        assert(fs.write(fix.dir .. "/jj-trailer", trailer))
+    end
+    return fix
+end
+
+t.test("land should derive the change id from the jj change on gerrit", function()
+    local fix = jj_gerrit_fixture("Change-Id: " .. JJ_ID .. "\n")
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local _, code, err = land(fix, cand)
+    t.ok(code == 0, err)
+    eq_list(change_ids(fix), { JJ_ID })
+    local body = git(fix.remote, "log", "-1", "--format=%B", "refs/heads/main")
+    t.eq(body:match("[^\n]+$"), "Change-Id: " .. JJ_ID)
+    local call = table.concat(lines(fix, "jjcalls"), "\n")
+    t.ok(call:find("format_gerrit_change_id_trailer(self)", 1, true), call)
+    t.ok(call:find(cand, 1, true), call)
+    done(fix)
+end)
+
+t.test("land should fall back to the hashed change id when jj cannot name the change", function()
+    local unnamed = {
+        { name = "no output", trailer = nil },
+        {
+            name = "two lines",
+            trailer = "Change-Id: " .. JJ_ID .. "\nChange-Id: " .. JJ_ID .. "\n",
+        },
+        { name = "another line", trailer = "Reviewed-by: someone\n" },
+        { name = "a short id", trailer = "Change-Id: I0123\n" },
+    }
+    for _, case in ipairs(unnamed) do
+        local fix = jj_gerrit_fixture(case.trailer)
+        local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+        local _, code, err = land(fix, cand)
+        t.ok(code == 0, case.name .. ": " .. err)
+        local ids = change_ids(fix)
+        t.eq(#ids, 1, case.name)
+        t.ok(ids[1] ~= JJ_ID, case.name)
+        t.ok(#lines(fix, "jjcalls") > 0, case.name)
+        done(fix)
+    end
+end)
+
+t.test("land should keep an existing change id in a jj repo", function()
+    local fix = jj_gerrit_fixture("Change-Id: " .. JJ_ID .. "\n")
     local id = "I0123456789abcdef0123456789abcdef01234567"
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature\n\nChange-Id: " .. id)
     local _, code, err = land(fix, cand)
