@@ -1,8 +1,7 @@
 const { CARD_KIND } = require('../../static/pure.js');
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var BoardChrome = {');
-var end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 function store() {
   var m = {};
@@ -109,7 +108,7 @@ function load(sessionStorage, localStorage) {
     now = until;
   }
   var boardId = function () { return 'b1'; };
-  var chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
+  var chrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
   chrome.syncLegendFilter = function () {};
   function label() {
     return { dataset: { taskId: 'L' }, style: {}, hidden: false, classList: classSet(['done-group-label']), get nextElementSibling() { return siblingOf(this); } };

@@ -1,15 +1,9 @@
-const fs = require('fs');
-const src = fs.readFileSync(process.argv[2], 'utf8');
 const { ColumnHistory, LocalTime, ReportChart, ReportFile, ReportLanes, ReportRange, escapeHtml, isoDate } = require('../../static/pure.js');
 LocalTime.use({ hour12: true });
 const { check, finish } = require('./support/check.js');
 
-const block = (start) => {
-  const from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  const to = src.indexOf('\n  })();', from) + '\n  })();'.length;
-  return src.slice(from, to);
-};
+const shared = require('./support/slice.js');
+const block = (start) => shared.block(start, '\n  })();');
 
 const SELECTS = ['mc-period', 'mc-target-column', 'mc-user', 'mc-color', 'mc-label',
   'mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'];

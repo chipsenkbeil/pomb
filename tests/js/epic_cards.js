@@ -1,6 +1,5 @@
 const { CARD_KIND } = require('../../static/pure.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const { slice } = require('./support/slice.js');
+const { block, slice } = require('./support/slice.js');
 
 const classSet = () => {
   const names = new Set();
@@ -60,8 +59,7 @@ window.BoardChrome = { refold: () => { refolds++; } };
 const BoardChrome = window.BoardChrome;
 const refuse = eval('(function () {' + slice('  const putCardBack', '  // Note: htmx inserts') + '\n return refuseMove; })()');
 
-const start = src.indexOf('  var BoardChrome = {');
-const end = src.indexOf('\n  };', start) + '\n  };'.length;
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 const toastsShown = [];
 const toast = (message, detail) => { toastsShown.push([message, detail]); };
 const cards = [];
@@ -78,7 +76,7 @@ const document = {
 };
 const timers = [];
 const winLocal = { setTimeout: (fn) => { timers.push(fn); } };
-const chrome = eval('(function () { const window = winLocal;' + src.slice(start, end) + '\n return BoardChrome; })()');
+const chrome = eval('(function () { const window = winLocal;' + chromeSrc + '\n return BoardChrome; })()');
 
 (async () => {
   const a = makeCard('a');

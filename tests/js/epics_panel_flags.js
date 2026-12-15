@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  var BoardChrome = {');
-const end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 const { check, finish } = require('./support/check.js');
 
@@ -28,7 +26,7 @@ const all = (el, cls) => {
 };
 
 const document = { createElement: node, getElementById: () => null, querySelectorAll: () => [] };
-const chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
+const chrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
 
 const epic = (flags) => ({ id: 'e1', name: 'One', closed: false, flags });
 

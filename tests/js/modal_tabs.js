@@ -1,8 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const from = src.indexOf('  var modalSubviewOpen = false;');
-const to = src.indexOf('\n  var LINK_PICKER_DEBOUNCE_MS');
-if (from < 0 || to < from) throw new Error('modal tab code not found');
-const tabCode = src.slice(from, to);
+const { slice } = require('./support/slice.js');
+const tabCode = slice('  var modalSubviewOpen = false;', '\n  var LINK_PICKER_DEBOUNCE_MS');
 
 const TAB_NAMES = ['description', 'children', 'subtasks', 'comments', 'relations', 'attachments', 'history'];
 let document = null;

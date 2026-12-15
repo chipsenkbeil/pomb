@@ -1,8 +1,6 @@
 process.env.TZ = 'UTC';
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var CalendarPage = (function () {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('CalendarPage not found');
+const { block } = require('./support/slice.js');
+const calendarSource = block('  var CalendarPage = (function () {', '\n  })();');
 const elements = {};
 function element(id) {
   if (!elements[id]) elements[id] = {
@@ -65,7 +63,7 @@ const REPEAT_KIND = Object.freeze({
 var accountPrefs = { hour12: true, weekStart: 0 };
 function escapeHtml(s) { return String(s); }
 function parseDueAt(s) { return new Date(s); }
-eval(src.slice(start, end));
+eval(calendarSource);
 
 const RealDate = Date;
 Date = class extends RealDate {

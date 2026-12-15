@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  const refreshGroupCounts = ');
-const end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('refreshGroupCounts not found');
+const { block } = require('./support/slice.js');
+const refreshSrc = block('  const refreshGroupCounts = ', '\n  };');
 
 const header = (groupId, limit, taskCount) => {
   const classes = new Set();
@@ -34,7 +32,7 @@ const load = (headers, bands) => {
       return [];
     },
   };
-  return eval('(function () {' + src.slice(start, end) + '\n return refreshGroupCounts; })()');
+  return eval('(function () {' + refreshSrc + '\n return refreshGroupCounts; })()');
 };
 
 const { check, finish } = require('./support/check.js');

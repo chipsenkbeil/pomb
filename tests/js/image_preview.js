@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  const IMAGE_PREVIEW_MAX');
-const end = src.indexOf('  function openDocument(', start);
-if (start < 0 || end < start) { console.log('FAIL not found: image preview'); process.exit(1); }
+const { slice } = require('./support/slice.js');
+const previewSrc = slice('  const IMAGE_PREVIEW_MAX', '  function openDocument(');
 
 const makeNode = (tag) => {
   const node = {
@@ -37,7 +35,7 @@ const document = {
     if (at >= 0) listeners.splice(at, 1);
   },
 };
-eval(src.slice(start, end) + '\nglobalThis.openImagePreview = openImagePreview;\nglobalThis.imagePreviewTrigger = imagePreviewTrigger;');
+eval(previewSrc + '\nglobalThis.openImagePreview = openImagePreview;\nglobalThis.imagePreviewTrigger = imagePreviewTrigger;');
 
 const { check, finish } = require('./support/check.js');
 

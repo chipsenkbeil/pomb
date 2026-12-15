@@ -1,7 +1,5 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var from = src.indexOf('  var BoardHistoryPage = (function () {');
-var to = src.indexOf('  // Calendar report: tasks laid out by due date', from);
-if (from < 0 || to < 0) throw new Error('page scripts not found');
+const { slice } = require('./support/slice.js');
+const pageScripts = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
 var BoardHistoryPage, PrintBoard;
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -15,7 +13,7 @@ var document = {
     getAttribute: (name) => (name === 'data-relation-phrases' ? JSON.stringify(phrases) : null),
   }),
 };
-eval(src.slice(from, to));
+eval(pageScripts);
 
 const { check, finish } = require('./support/check.js');
 

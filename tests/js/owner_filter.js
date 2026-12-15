@@ -1,8 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
-let src = require('fs').readFileSync(process.argv[2], 'utf8');
-let start = src.indexOf('  var BoardChrome = {');
-let end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block } = require('./support/slice.js');
+const boardChromeSrc = block('  var BoardChrome = {', '\n  };');
 
 function select(value) {
   return { tagName: 'SELECT', value: value, options: [], dataset: {} };
@@ -57,7 +55,7 @@ function load(sessionStorage) {
   let boardId = function () { return 'b1'; };
   let preamble = 'let cssEscape = function (s) { return s; }; let cardEstimateMinutes = function () { return 0; };' +
     'let setSumBadge = function () {}; let syncWarningLine = function () {}; let toast = function () {};';
-  let chrome = eval('(function () {' + preamble + src.slice(start, end) + '\n return BoardChrome; })()');
+  let chrome = eval('(function () {' + preamble + boardChromeSrc + '\n return BoardChrome; })()');
   return { chrome: chrome, cards: cards, input: input };
 }
 

@@ -1,7 +1,5 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var from = src.indexOf('  var BoardHistoryPage = (function () {');
-var to = src.indexOf('  // Calendar report: tasks laid out by due date', from);
-if (from < 0 || to < 0) throw new Error('BoardHistoryPage not found');
+const { slice } = require('./support/slice.js');
+const historySource = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
 var BoardHistoryPage;
 function escapeHtml(s) { return String(s); }
 var document = {};
@@ -29,7 +27,7 @@ document.getElementById = (id) => {
   return elements[id];
 };
 document.querySelectorAll = () => [];
-eval(src.slice(from, to));
+eval(historySource);
 
 const { check, finish } = require('./support/check.js');
 function day(d) { return d && [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-'); }

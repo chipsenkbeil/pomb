@@ -1,9 +1,4 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-function fn(start) {
-  var from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  return src.slice(from, src.indexOf('\n  }\n', from) + '\n  }\n'.length);
-}
+const { block: fn } = require('./support/slice.js');
 
 var modal = null;
 var pageBoard = null;

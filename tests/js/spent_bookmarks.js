@@ -1,10 +1,6 @@
 const { check, finish } = require('./support/check.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const from = src.indexOf('    const MAX_SPENT_BOOKMARKS = 50;');
-const objectAt = src.indexOf('    var SpentBookmarks = {', from);
-const to = src.indexOf('\n    };', objectAt) + '\n    };'.length;
-if (from < 0 || objectAt < 0 || to < objectAt) throw new Error('SpentBookmarks not found');
-const code = src.slice(from, to);
+const { block, slice } = require('./support/slice.js');
+const code = block('    const MAX_SPENT_BOOKMARKS = 50;', '\n    };');
 
 const KEY = 'pomb-spent-bookmarks';
 const LIMIT_TOAST = 'Some old bookmarks were over the limit and were dropped.';
@@ -55,7 +51,7 @@ const load = (localStorage, saved, status, shared) => {
       json: () => Promise.resolve(init.method === 'PUT' ? { spent_bookmarks: state.server } : state.server),
     });
   };
-  const apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
+  const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
   const SpentBookmarks = eval('(function () {' + code + '\n return SpentBookmarks; })()');
   SpentBookmarks.list = saved;
   SpentBookmarks.ready = true;

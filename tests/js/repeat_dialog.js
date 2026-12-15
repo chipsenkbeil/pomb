@@ -1,15 +1,12 @@
 const { check, finish } = require('./support/check.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const helpersFrom = src.indexOf('  const REPEAT_KIND = Object.freeze(');
-const helpersTo = src.indexOf('\n  function mdContinueList', helpersFrom);
-const dialogFrom = src.indexOf('  var DueDateDialog = {');
-const dialogTo = src.indexOf('\n  };\n', dialogFrom) + '\n  };\n'.length;
-if (helpersFrom < 0 || helpersTo < 0 || dialogFrom < 0) throw new Error('repeat code not found');
+const { block, slice } = require('./support/slice.js');
+const helpersSrc = slice('  const REPEAT_KIND = Object.freeze(', '\n  function mdContinueList');
+const dialogSrc = block('  var DueDateDialog = {', '\n  };\n');
 
 let REPEAT_KIND;
 let REPEAT_WEEKDAYS;
-eval(src.slice(helpersFrom, helpersTo).replace(/^ {2}const (\w+) =/gm, '  $1 ='));
-eval(src.slice(dialogFrom, dialogTo));
+eval(helpersSrc.replace(/^ {2}const (\w+) =/gm, '  $1 ='));
+eval(dialogSrc);
 const { DAILY, WEEKLY, MONTHLY, YEARLY } = REPEAT_KIND;
 const [MON, TUE, WED, THU, FRI, SAT, SUN] = REPEAT_WEEKDAYS;
 

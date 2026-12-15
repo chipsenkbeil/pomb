@@ -1,11 +1,7 @@
 const { CARD_KIND } = require('../../static/pure.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  var BoardChrome = {');
-const end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
-const historyStart = src.indexOf('  var BoardHistoryPage = (function () {');
-const historyEnd = src.indexOf('  // Calendar report: tasks laid out by due date', historyStart);
-if (historyStart < 0 || historyEnd < historyStart) throw new Error('BoardHistoryPage not found');
+const { block, slice } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
+const historySrc = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
 
 const select = (value, values = ['', 'e1']) => ({
   tagName: 'SELECT', value, options: values.map((v) => ({ value: v })), dataset: {}, appendChild: () => {},
@@ -117,8 +113,7 @@ const load = (localStorage, server = fakeServer()) => {
   const preamble = 'let cssEscape = function (s) { return s; }; let cardEstimateMinutes = function () { return 0; };' +
     'let setSumBadge = function () {}; let syncWarningLine = function () {}; let toast = function (m) { toasts.push(m); };' +
     'var escapeHtml = String; var BoardHistoryPage;';
-  const history = src.slice(historyStart, historyEnd);
-  const chrome = eval('(function () {' + preamble + history + src.slice(start, end) + '\n return BoardChrome; })()');
+  const chrome = eval('(function () {' + preamble + historySrc + chromeSrc + '\n return BoardChrome; })()');
   chrome.epics = [{ id: 'e1', name: 'One' }, { id: 'e2', name: 'Two' }];
   chrome.epicsLoaded = true;
   chrome.initFilterBookmarks();

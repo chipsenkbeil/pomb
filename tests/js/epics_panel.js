@@ -1,8 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var BoardChrome = {');
-var end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block, slice } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 function element(tag) {
   var el = {
@@ -74,7 +72,7 @@ function load(role) {
     state.fetches.push({ url: url, d: d });
     return d.promise;
   };
-  var apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
+  var apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
   var api = function (path, method) {
     var d = deferred();
     state.posts.push({ path: path, method: method, d: d });
@@ -82,7 +80,7 @@ function load(role) {
   };
   var EPICS_REFRESH_DEBOUNCE_MS = 150;
   var window = { setTimeout: setTimeout, clearTimeout: clearTimeout };
-  var chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
+  var chrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
   state.chrome = chrome;
   state.body = body;
   return state;

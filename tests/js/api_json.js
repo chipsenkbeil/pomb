@@ -23,11 +23,7 @@ apiJson('/api/tasks', 'POST', { a: 1 }, { 'X-Extra': 'yes' });
 check(suite + 'extra headers are added', calls[2].init.headers['X-Extra'], 'yes');
 check(suite + 'extra headers keep Accept', calls[2].init.headers.Accept, 'application/json');
 
-const bodyOf = (name) => {
-  const start = src.indexOf('  function ' + name + '(');
-  const end = src.indexOf('\n  }\n', start);
-  return src.slice(start, end);
-};
+const bodyOf = (name) => slice('  function ' + name + '(', '\n  }\n');
 ['createNewChild', 'postEpic', 'epicRequest'].forEach((name) => {
   const text = bodyOf(name);
   check(suite + name + ' calls apiJson', /\bapiJson\(/.test(text), true);

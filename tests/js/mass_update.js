@@ -1,5 +1,6 @@
 const { check, finish } = require('./support/check.js');
 const { isoDate, previewCell } = require('../../static/pure.js');
+const { block } = require('./support/slice.js');
 const prelude = require('./support/report_prelude.js');
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const { fn } = prelude.extractors(src);
@@ -14,9 +15,7 @@ if (dateMatchesFrom < 0 || dateMatchesEnd < dateMatchesFrom) throw new Error('da
 const BoardChrome = eval('({' + src.slice(dateMatchesFrom, dateMatchesEnd) + '})');
 const withForceFrom = src.indexOf('  const withForce = ') + '  const withForce = '.length;
 const withForce = eval(src.slice(withForceFrom, src.indexOf(';\n', withForceFrom)));
-const start = src.indexOf('  var MassUpdate = (function () {');
-const end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('MassUpdate not found');
+const massUpdateSrc = block('  var MassUpdate = (function () {', '\n  })();');
 
 const dayOffset = (days) => {
   const d = new Date();
@@ -103,7 +102,7 @@ const load = (withWip = (send) => send(false)) => {
   const showConfirmDialog = (...args) => { confirms.push(args); };
   const window = { location: { reload() {} } };
   eval(fn('  function cssEscape(s) {'));
-  const mu = eval('(function () {' + src.slice(start, end) + '\n return MassUpdate; })()');
+  const mu = eval('(function () {' + massUpdateSrc + '\n return MassUpdate; })()');
   const byId = (id) => document.getElementById(id);
   const click = (id) => byId(id).handlers.click();
   const rows = () => byId('mu-list').children.map((row) => row.children[0]);

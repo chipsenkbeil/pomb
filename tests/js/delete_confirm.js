@@ -1,8 +1,5 @@
 const { check, finish } = require('./support/check.js');
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  function deleteConfirmMessage(');
-var end = src.indexOf('\n  }\n', start) + '\n  }\n'.length;
-if (start < 0 || end < start) throw new Error('deleteConfirmMessage not found');
+const { block } = require('./support/slice.js');
 var headers = {
   todo: { dataset: { isDone: '0' } },
   finished: { dataset: { isDone: '1' } },
@@ -15,7 +12,7 @@ var document = {
   },
 };
 function cssEscape(s) { return String(s); }
-eval(src.slice(start, end));
+eval(block('  function deleteConfirmMessage('));
 
 function cardIn(columnId) {
   return { closest: function () { return { dataset: { columnId: columnId } }; } };

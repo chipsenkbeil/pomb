@@ -1,7 +1,5 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var DueDatePage = (function () {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('DueDatePage not found');
+const { block } = require('./support/slice.js');
+const dueDateSource = block('  var DueDatePage = (function () {', '\n  })();');
 var DueDatePage;
 var LocalTime = { clockOf: () => '10:00' };
 var ReportRange = { roundTenth: (n) => Math.round(n * 10) / 10 };
@@ -51,7 +49,7 @@ var ReportFetch = {
   user: (value) => (value ? { user: value } : {}),
   filters: () => ({ label_mode: 'and' }),
 };
-eval(src.slice(start, end));
+eval(dueDateSource);
 
 const { check, finish } = require('./support/check.js');
 

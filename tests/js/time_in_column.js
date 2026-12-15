@@ -1,15 +1,10 @@
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var TimeInColumnPage = (function () {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('TimeInColumnPage not found');
+const { block, slice } = require('./support/slice.js');
 var document = { getElementById: function () { return null; } };
 function escapeHtml(s) { return String(s); }
-var csvStart = src.indexOf('  function csvText(value) {');
-var csvEnd = src.indexOf('  function downloadCsv(', csvStart);
-if (csvStart < 0 || csvEnd < csvStart) throw new Error('csvText not found');
-eval(src.slice(csvStart, csvEnd));
+eval(slice('  function csvText(value) {', '  function downloadCsv('));
 const { ColumnHistory, ReportFile } = require('../../static/pure.js');
-eval(src.slice(start, end));
+eval(block('  var TimeInColumnPage = (function () {', '\n  })();'));
 
 var MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 var NOW = Date.parse('2026-02-01T00:00:00Z');

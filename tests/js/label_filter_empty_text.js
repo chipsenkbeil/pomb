@@ -1,10 +1,7 @@
 const { check, finish } = require('./support/check.js');
 const { labelSuggestionsMatching } = require('../../static/pure.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const from = src.indexOf('  var LabelsDialog = {');
-const to = src.indexOf('\n  };', from) + '\n  };'.length;
-if (from < 0 || to < from) throw new Error('LabelsDialog not found');
-const code = src.slice(from, to);
+const { block } = require('./support/slice.js');
+const code = block('  var LabelsDialog = {', '\n  };');
 
 const RECENT = 'No recently used labels exist';
 

@@ -2,11 +2,9 @@
 // checked by the Rust report tests. Run with node against static/app.js; exits 1 on any failure:
 //   node tests/js/spent_swimlane.js static/app.js
 const { check, finish } = require('./support/check.js');
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const { block } = require('./support/slice.js');
 const { ReportLanes } = require('../../static/pure.js');
-const from = src.indexOf('  var TimerLogPage = (function () {');
-const to = src.indexOf('\n  })();', from) + '\n  })();'.length;
-if (from < 0 || to < from) throw new Error('TimerLogPage not found');
+const timerLogSrc = block('  var TimerLogPage = (function () {', '\n  })();');
 
 const elements = {};
 const make = (id) => new Proxy({
@@ -64,7 +62,7 @@ const fetchJson = (url) => {
 };
 const apiJson = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ spent_bookmarks: [] }) });
 
-const TimerLogPage = eval('(function () {' + src.slice(from, to) + '\nreturn TimerLogPage; })()');
+const TimerLogPage = eval('(function () {' + timerLogSrc + '\nreturn TimerLogPage; })()');
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const lastParams = () => new URLSearchParams(requested[requested.length - 1].split('?')[1]);
 const pick = (board) => {

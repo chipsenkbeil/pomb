@@ -1,8 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  const LEGACY_PREF_KEY');
-const end = src.indexOf('  importLocalPrefs();\n', start);
-if (start < 0 || end < start) { console.log('FAIL not found: importLocalPrefs'); process.exit(1); }
-const body = src.slice(start, end) + '\nimportLocalPrefs();';
+const { slice } = require('./support/slice.js');
+const body = slice('  const LEGACY_PREF_KEY', '  importLocalPrefs();\n') + '\nimportLocalPrefs();';
 const importer = new Function('accountButton', 'accountPrefs', 'window', 'document', 'fetch', body);
 
 const { check, finish } = require('./support/check.js');

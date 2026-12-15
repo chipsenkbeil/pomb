@@ -1,9 +1,7 @@
 var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var TimelineDialog = (function () {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('TimelineDialog not found');
+const { block } = require('./support/slice.js');
 var document = { getElementById: function () { return null; } };
-eval(src.slice(start, end));
+eval(block('  var TimelineDialog = (function () {', '\n  })();'));
 
 const { check, finish } = require('./support/check.js');
 

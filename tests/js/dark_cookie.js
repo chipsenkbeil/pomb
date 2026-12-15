@@ -1,10 +1,8 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  const syncDarkCookie = ');
-const end = src.indexOf('\n  };\n', start) + '\n  };\n'.length;
-if (start < 0 || end < start) throw new Error('syncDarkCookie not found');
+const { block } = require('./support/slice.js');
+const cookieSource = block('  const syncDarkCookie = ', '\n  };\n');
 
 const document = { cookie: '' };
-new Function('document', 'DARK_COOKIE_MAX_AGE_SECS', `${src.slice(start, end)}\n  this.syncDarkCookie = syncDarkCookie;`).call(document, document, 31536000);
+new Function('document', 'DARK_COOKIE_MAX_AGE_SECS', `${cookieSource}\n  this.syncDarkCookie = syncDarkCookie;`).call(document, document, 31536000);
 
 const { check, finish } = require('./support/check.js');
 

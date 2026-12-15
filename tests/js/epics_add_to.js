@@ -1,15 +1,8 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-const apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
+const { block, slice } = require('./support/slice.js');
+const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
 const { CARD_KIND, CARD_SUBMENU, CARD_ACT } = require('../../static/pure.js');
-function fn(start, indent) {
-  var pad = indent || '  ';
-  var from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  return src.slice(from, src.indexOf('\n' + pad + '}\n', from) + ('\n' + pad + '}\n').length);
-}
-var chromeStart = src.indexOf('  var BoardChrome = {');
-var chromeEnd = src.indexOf('\n  };', chromeStart) + '\n  };'.length;
-if (chromeStart < 0 || chromeEnd < chromeStart) throw new Error('BoardChrome not found');
+const fn = (start, indent) => block(start, '\n' + (indent || '  ') + '}\n');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 const { check, finish } = require('./support/check.js');
 function flush() {
@@ -131,10 +124,8 @@ eval(fn('  function epicLinkCall(taskId, epicId, hasParent) {'));
 eval(fn('  function addToEpic(taskId, epicId, hasParent, refresh) {'));
 const arrowConst = (name) => {
   const head = '  const ' + name + ' = ';
-  const from = src.indexOf(head);
-  if (from < 0) throw new Error(name + ' not found');
-  const end = src.indexOf('\n  };\n', from) + '\n  };\n'.length;
-  return eval('(' + src.slice(from + head.length, end).trim().replace(/;$/, '') + ')');
+  const text = block(head, '\n  };\n');
+  return eval('(' + text.slice(head.length).trim().replace(/;$/, '') + ')');
 };
 const fetchBoardEpics = arrowConst('fetchBoardEpics');
 const epicChoiceList = arrowConst('epicChoiceList');
@@ -150,7 +141,7 @@ eval(fn('    function cardSubmenuButton(label, subAct, extra) {', '    '));
 eval(fn('    function openEpicSubmenu(btn, task) {', '    '));
 eval(fn('    function hoverCardMenuItem(item) {', '    '));
 var realCloseAllTmMenus = eval('(' + fn('  function closeAllTmMenus() {').replace('function closeAllTmMenus', 'function') + ')');
-BoardChrome = eval('(function () {' + src.slice(chromeStart, chromeEnd) + '\n return BoardChrome; })()');
+BoardChrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
 const realEpicChoices = BoardChrome.epicChoices;
 const realLoadEpics = BoardChrome.loadEpics;
 

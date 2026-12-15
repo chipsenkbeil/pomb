@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  function initBoardGeneralActions(');
-const end = src.indexOf('\n  }\n', start) + '\n  }\n'.length;
-if (start < 0 || end < start) throw new Error('initBoardGeneralActions not found');
+const { block } = require('./support/slice.js');
+const generalActionsSource = block('  function initBoardGeneralActions(');
 
 const listeners = {};
 const elements = {};
@@ -31,7 +29,7 @@ const api = (path, method, data) => {
 };
 const initChangeBoardOwner = () => {};
 let boardGeneralInitialized = false;
-eval(src.slice(start, end));
+eval(generalActionsSource);
 initBoardGeneralActions();
 
 const { check, finish } = require('./support/check.js');

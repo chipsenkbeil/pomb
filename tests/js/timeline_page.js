@@ -7,11 +7,9 @@ const dateMatchesFrom = src.indexOf('    DUE_CHOICE: Object.freeze({');
 const dateMatchesEnd = src.indexOf('\n    },\n', src.indexOf('    dateMatches: function (value, dueAt, dueDone, at) {')) + '\n    },\n'.length;
 if (dateMatchesFrom < 0 || dateMatchesEnd < dateMatchesFrom) throw new Error('dateMatches not found');
 const BoardChrome = eval('({' + src.slice(dateMatchesFrom, dateMatchesEnd) + '})');
-var start = src.indexOf('  const TimelinePage = (() => {');
-var end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('TimelinePage not found');
+const timelinePageSrc = require('./support/slice.js').block('  const TimelinePage = (() => {', '\n  })();');
 var TimelinePage;
-eval(src.slice(start, end).replace('const TimelinePage', 'TimelinePage'));
+eval(timelinePageSrc.replace('const TimelinePage', 'TimelinePage'));
 
 const { check, finish } = require('./support/check.js');
 

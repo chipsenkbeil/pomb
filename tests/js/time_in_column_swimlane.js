@@ -1,18 +1,12 @@
 // The Swimlane control of the Time in column page and the parameter it sends. The lane rule itself
 // is checked by the Rust report tests. Run with node against static/app.js; exits 1 on any failure:
 //   node tests/js/time_in_column_swimlane.js static/app.js
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const { block } = require('./support/slice.js');
 const { check, finish } = require('./support/check.js');
 const { ReportLanes, escapeHtml } = require('../../static/pure.js');
 
-const start = src.indexOf('  var TimeInColumnPage = (function () {');
-const end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('TimeInColumnPage not found');
-
-const filterStart = src.indexOf('  var ReportFilter = (function () {');
-const filterEnd = src.indexOf('\n  })();', filterStart) + '\n  })();'.length;
-if (filterStart < 0 || filterEnd < filterStart) throw new Error('ReportFilter not found');
-eval(src.slice(filterStart, filterEnd));
+const pageSrc = block('  var TimeInColumnPage = (function () {', '\n  })();');
+eval(block('  var ReportFilter = (function () {', '\n  })();'));
 
 const lane = (id, name, archived) => ({ id, name, archived: Boolean(archived) });
 const columns = [{ id: 'todo', name: 'To do' }];
@@ -52,7 +46,7 @@ const mount = async (data) => {
   };
   const openModal = () => {};
   const ReportBreakdown = { zoneName: () => 'UTC' };
-  const TimeInColumnPage = eval(src.slice(start, end).replace('var TimeInColumnPage =', 'const page =') + '; page');
+  const TimeInColumnPage = eval(pageSrc.replace('var TimeInColumnPage =', 'const page =') + '; page');
   TimeInColumnPage.init('b');
   await flush();
   return { elements, listeners, urls };

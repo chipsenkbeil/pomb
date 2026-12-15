@@ -10,4 +10,12 @@ const slice = (from, to) => {
   return src.slice(start, end);
 };
 
-module.exports = { slice };
+const block = (start, close = '\n  }\n') => {
+  const from = src.indexOf(start);
+  if (from < 0) throw new Error(start + ' not found');
+  const to = src.indexOf(close, from);
+  if (to < 0) throw new Error(close + ' not found');
+  return src.slice(from, to + close.length);
+};
+
+module.exports = { slice, block };

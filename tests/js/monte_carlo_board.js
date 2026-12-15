@@ -3,14 +3,11 @@
 // static/app.js; exits 1 on any failure:
 //   node tests/js/monte_carlo_board.js static/app.js
 var fs = require('fs');
-var src = fs.readFileSync(process.argv[2], 'utf8');
 const { LocalTime, ReportChart, ReportFile, ReportRange, escapeHtml, isoDate } = require('../../static/pure.js');
 LocalTime.use({ hour12: true });
+const shared = require('./support/slice.js');
 function block(start) {
-  var from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  var to = src.indexOf('\n  })();', from) + '\n  })();'.length;
-  return src.slice(from, to);
+  return shared.block(start, '\n  })();');
 }
 var document = { getElementById: function () { return null; } };
 eval(block('  var ReportBreakdown = (function () {'));

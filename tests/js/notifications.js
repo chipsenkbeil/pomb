@@ -1,7 +1,5 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var Notifications = {');
-var end = src.indexOf('  function initNotificationsPanel() {', start);
-if (start < 0 || end < start) throw new Error('notifications object not found');
+const { slice } = require('./support/slice.js');
+const notificationsSrc = slice('  var Notifications = {', '  function initNotificationsPanel() {');
 const LocalTime = require('../../static/pure.js').LocalTime;
 const accountPrefs = { hour12: true };
 LocalTime.use(accountPrefs);
@@ -10,8 +8,8 @@ var TimerUI = { syncBell: function () { synced++; } };
 var replies = {};
 function jsonIfJson(res) { return res; }
 function fetch(url) { return Promise.resolve(replies[url]); }
-const apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
-var Notifications = eval('(' + src.slice(start, end).trim().replace(/^var Notifications = /, '').replace(/;\s*$/, '') + ')');
+const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+var Notifications = eval('(' + notificationsSrc.trim().replace(/^var Notifications = /, '').replace(/;\s*$/, '') + ')');
 
 const { check, finish } = require('./support/check.js');
 

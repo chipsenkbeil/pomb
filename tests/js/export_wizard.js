@@ -1,11 +1,5 @@
-const fs = require('fs');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const block = (start, close = '\n  })();') => {
-  const from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  const to = src.indexOf(close, from) + close.length;
-  return src.slice(from, to);
-};
+const shared = require('./support/slice.js');
+const block = (start, close = '\n  })();') => shared.block(start, close);
 
 let elements = {};
 let formatButtons = [];

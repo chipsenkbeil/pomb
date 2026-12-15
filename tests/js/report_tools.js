@@ -1,15 +1,12 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
+const shared = require('./support/slice.js');
 function block(start) {
-  var from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  var to = src.indexOf('\n  })();', from) + '\n  })();'.length;
-  return src.slice(from, to);
+  return shared.block(start, '\n  })();');
 }
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 const { ReportFile } = require('../../static/pure.js');
-const apiJson = eval('(() => {' + src.slice(src.indexOf('  function api(path'), src.indexOf('  // read the response body')) + '\nreturn apiJson; })()');
+const apiJson = eval('(() => {' + shared.slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
 var saveBlob = function () {};
 const toasts = [];
 const toast = (message) => { toasts.push(message); };

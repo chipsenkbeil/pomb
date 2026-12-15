@@ -1,9 +1,4 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const fn = (start) => {
-  const from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  return src.slice(from, src.indexOf('\n  }\n', from) + '\n  }\n'.length);
-};
+const { block: fn } = require('./support/slice.js');
 
 let adds = 0;
 const doAddEstimate = () => { adds++; };

@@ -1,8 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('  var BoardChrome = {');
-var end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 function store() {
   var m = {};
@@ -111,7 +109,7 @@ function load(sessionStorage, account) {
     if (sent.filter) account.setItem(sent.board_id, sent.filter); else account.removeItem(sent.board_id);
     return Promise.resolve({ ok: true });
   };
-  var chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
+  var chrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
   chrome.syncLegendFilter = function () {};
   chrome.loadFilterLabels = function () {};
   chrome.addDateOptions = function () {};

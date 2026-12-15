@@ -1,9 +1,4 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-function fn(start) {
-  var from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  return src.slice(from, src.indexOf('\n  }\n', from) + '\n  }\n'.length);
-}
+const { block: fn, slice } = require('./support/slice.js');
 
 var listeners = {};
 var reportPage = true;
@@ -67,8 +62,7 @@ present = {};
 initReportModal();
 check('a report page without the dialogs is skipped', count('mt-move-btn:click'), 0);
 
-var boardMenus = src.slice(src.indexOf('  function initBoardMenus() {'));
-boardMenus = boardMenus.slice(0, boardMenus.indexOf('\n  }\n'));
+const boardMenus = slice('  function initBoardMenus() {', '\n  }\n');
 check('the board wiring goes through initTaskDialogs', boardMenus.indexOf('initTaskDialogs();') >= 0, true);
 check('the board wiring does not bind the move button itself', boardMenus.indexOf("'mt-move-btn'"), -1);
 

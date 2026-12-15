@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  var BoardChrome = {');
-const end = src.indexOf('\n  };', start) + '\n  };'.length;
-if (start < 0 || end < start) throw new Error('BoardChrome not found');
+const { block } = require('./support/slice.js');
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 const store = () => {
   const m = {};
@@ -96,7 +94,7 @@ const load = (epics) => {
   const window = { sessionStorage: store(), localStorage: store(), addEventListener: () => {} };
   const boardId = () => 'b1';
   const openModal = (id) => { opened.push(id); };
-  const chrome = eval('(function () {' + src.slice(start, end) + '\n return BoardChrome; })()');
+  const chrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
   chrome.syncLegendFilter = () => {};
   chrome.loadFilterLabels = () => {};
   chrome.addDateOptions = () => {};

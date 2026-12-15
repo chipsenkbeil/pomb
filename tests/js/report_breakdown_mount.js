@@ -1,13 +1,7 @@
-const fs = require('fs');
 const { check, finish } = require('./support/check.js');
 
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const block = (start) => {
-  const from = src.indexOf(start);
-  if (from < 0) throw new Error(start + ' not found');
-  const to = src.indexOf('\n  })();', from) + '\n  })();'.length;
-  return src.slice(from, to);
-};
+const shared = require('./support/slice.js');
+const block = (start) => shared.block(start, '\n  })();');
 
 const ids = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
 const elements = {};

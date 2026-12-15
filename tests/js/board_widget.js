@@ -1,7 +1,5 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('  const DashboardBoardWidget = (() => {');
-const end = src.indexOf('\n  })();', start) + '\n  })();'.length;
-if (start < 0 || end < start) throw new Error('DashboardBoardWidget not found');
+const { block } = require('./support/slice.js');
+const widgetSource = block('  const DashboardBoardWidget = (() => {', '\n  })();');
 let DashboardBoardWidget;
 
 const descendants = (node) => node.children.flatMap((child) => [child, ...descendants(child)]);
@@ -77,7 +75,7 @@ const fetch = (url, options = {}) => {
   });
 };
 const apiJson = (url) => fetch(url);
-eval(src.slice(start, end).replace('const DashboardBoardWidget', 'DashboardBoardWidget'));
+eval(widgetSource.replace('const DashboardBoardWidget', 'DashboardBoardWidget'));
 
 const { check, finish } = require('./support/check.js');
 

@@ -1,11 +1,4 @@
-const src = require('fs').readFileSync(process.argv[2], 'utf8');
-const sliceTo = (from, to) => {
-  const a = src.indexOf(from);
-  if (a < 0) throw new Error(from + ' not found');
-  const b = src.indexOf(to, a);
-  if (b < 0) throw new Error(to + ' not found');
-  return src.slice(a, b);
-};
+const { slice: sliceTo } = require('./support/slice.js');
 const refusalSrc = sliceTo('  function refusalMessage(res) {', '  function reloadWithRefusal');
 const finishSrc = sliceTo('  const finishRestore = (res) => {', '\n  };\n') + '\n  };\n';
 const openBinSrc = sliceTo('    openBin: function () {', '\n    },\n') + '\n    }';

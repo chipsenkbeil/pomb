@@ -1,7 +1,5 @@
-var src = require('fs').readFileSync(process.argv[2], 'utf8');
-var start = src.indexOf('    recent: function () {');
-var end = src.indexOf('    activate: function (highlight) {', start);
-if (start < 0 || end < start) throw new Error('finder recent methods not found');
+const { slice } = require('./support/slice.js');
+const recentSrc = slice('    recent: function () {', '    activate: function (highlight) {');
 
 var store = {};
 var failWrites = false;
@@ -15,7 +13,7 @@ var window = {
   },
 };
 var Finder = eval('({ RECENT_KEY: "k", RECENT_MAX_ENTRIES: 2, MATCH: { TITLE: "title" },\n' +
-  src.slice(start, end).replace(/,\s*$/, '') + '\n})');
+  recentSrc.replace(/,\s*$/, '') + '\n})');
 
 const { check, finish } = require('./support/check.js');
 function ids() { return JSON.parse(store.k).map(function (e) { return e.task_id; }); }
@@ -39,7 +37,6 @@ Finder.forget('c');
 failWrites = false;
 check('a failed write leaves the stored list as it was', ids(), ['c']);
 
-const { slice } = require('./support/slice.js');
 eval(slice('  const cycleIndex', '\n\n') + 'var Keys = ({\n' + slice('    onKey: function (e) {', '\n    query: function () {').replace(/,\s*$/, '') + '\n});');
 const pressArrow = (key, index) => {
   const picked = [];
