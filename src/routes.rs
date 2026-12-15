@@ -35744,7 +35744,8 @@ mod tests {
     use super::local_time::{LocalTime, Shape};
     use super::server::{passkey_mode, unthrottled_limits};
     use super::test_support::{
-        TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES, held_disk,
+        TEST_ATTACHMENT_3_MIB_BYTES, TEST_BODY_4_MIB_BYTES, TEST_BODY_16_MIB_BYTES,
+        TEST_SHIPPED_COLUMN, held_disk,
     };
     use super::{
         ApiDoc, ApiTokenView, AvatarView, BandView, BoardDeleteTemplate, BoardLayout,
@@ -41727,7 +41728,7 @@ mod tests {
         let id = task["id"].as_str().expect("id").to_string();
         let uri = format!("/api/tasks/{id}");
         let card_uri = format!("/api/tasks/{id}/card");
-        let rename = serde_json::json!({"name": "Shipped"});
+        let rename = serde_json::json!({"name": TEST_SHIPPED_COLUMN});
         send(
             &fx,
             "PATCH",
@@ -41854,7 +41855,7 @@ mod tests {
         let uri = format!("/api/tasks/{id}");
         let modal_uri = format!("/api/tasks/{id}/modal");
         let card_uri = format!("/api/tasks/{id}/card");
-        let rename = serde_json::json!({"name": "Shipped"});
+        let rename = serde_json::json!({"name": TEST_SHIPPED_COLUMN});
         let column_uri = format!("/api/columns/{}", fx.col_done);
         send(&fx, "PATCH", &column_uri, Some(rename)).await;
         let target = serde_json::json!({ "due_target_column_id": fx.col_done });

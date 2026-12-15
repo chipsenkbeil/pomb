@@ -23,13 +23,12 @@ use crate::db::support::with_disk;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits, Owner, OwnerHolder};
-use crate::routes::test_support::{held_disk, refuse_over_limits};
+use crate::routes::test_support::{TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 
 const BOARD: &str = "Pomb";
 const BACKLOG: &str = "Backlog";
 const DOING: &str = "Doing";
-const SHIPPED: &str = "Shipped";
 
 struct Server {
     _dir: tempfile::TempDir,
@@ -85,7 +84,9 @@ async fn start() -> Server {
     }
     let backlog = db.create_column(&board_id, BACKLOG, None).expect("column");
     let doing = db.create_column(&board_id, DOING, None).expect("column");
-    let shipped = db.create_column(&board_id, SHIPPED, None).expect("column");
+    let shipped = db
+        .create_column(&board_id, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
     db.set_column_done(&shipped, true).expect("done column");
     let sign_in = SignIn::new(AuthChoice::Default, "127.0.0.1", None).expect("sign in");
     let state = with_disk(AppState::new(db.clone(), None, sign_in), held_disk(&db));
@@ -434,7 +435,7 @@ async fn board_ls_should_leave_out_a_done_column_unless_it_is_named() {
     let ship = short(&ids.ship);
     assert_eq!(
         server.output(ls(Some("shipped"), None, None)).await,
-        format!("{ship}  {SHIPPED}  1 Pomodoro  -  Ship the thing")
+        format!("{ship}  {TEST_SHIPPED_COLUMN}  1 Pomodoro  -  Ship the thing")
     );
     let all = server.output(ls(None, None, None)).await;
     assert!(!all.contains(ship), "{all}");
@@ -653,7 +654,9 @@ async fn board_ls_should_refuse_an_unknown_column_or_size_as_a_usage_error() {
         failure(server.run(ls(Some("nope"), None, None), Utc::now()).await),
         (
             2,
-            format!("unknown column nope, the columns are {BACKLOG}, {DOING}, {SHIPPED}")
+            format!(
+                "unknown column nope, the columns are {BACKLOG}, {DOING}, {TEST_SHIPPED_COLUMN}"
+            )
         )
     );
     assert_eq!(
@@ -1233,7 +1236,11 @@ async fn board_move_should_print_the_servers_reason_when_it_refuses() {
         .set_column_wip(&server.shipped, Some(1))
         .expect("wip");
     refuse_over_limits(&server.db, &server.board_id);
-    let (code, text) = failure(server.write(move_to(short(&ids.docs), "Shipped")).await);
+    let (code, text) = failure(
+        server
+            .write(move_to(short(&ids.docs), TEST_SHIPPED_COLUMN))
+            .await,
+    );
     assert_eq!(code, 1);
     assert!(text.contains("409") && text.contains("WIP"), "{text}");
 }
@@ -1248,7 +1255,7 @@ async fn failed_request_should_print_its_context_and_cause() {
         .expect("wip");
     refuse_over_limits(&server.db, &server.board_id);
     let error = server
-        .write(move_to(short(&ids.docs), "Shipped"))
+        .write(move_to(short(&ids.docs), TEST_SHIPPED_COLUMN))
         .await
         .expect_err("refused");
     let line = report(&error);
