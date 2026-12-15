@@ -2902,6 +2902,39 @@ async fn replace_attachment_file_should_count_the_old_file_as_freed_against_both
 }
 
 #[tokio::test]
+async fn replace_attachment_file_should_refuse_a_declared_length_past_the_quota_before_reading_the_body()
+ {
+    const LIMIT_MIB: u32 = 1;
+    const FILE_BYTES: usize = 1000 * 1024;
+    const BODY_BYTES: usize = 10;
+    let fx = Fixture::multi();
+    fx.set_quotas(Quotas {
+        stored_mib_per_account: LIMIT_MIB,
+        stored_mib_per_board: LIMIT_MIB,
+        ..Quotas::default()
+    })
+    .await;
+    let (_, task) = fx.member_task();
+    let stored = fx.upload(&task, "a.bin", vec![1; FILE_BYTES]).await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+    let id = stored.body["id"].as_str().expect("id");
+    let uri = format!("/api/tasks/{task}/attachments/{id}/file");
+    let declared = (FILE_BYTES + 30 * 1024).to_string();
+    let auth = [
+        ("authorization", fx.member_bearer.as_str()),
+        ("content-type", "application/octet-stream"),
+        ("content-length", declared.as_str()),
+    ];
+
+    let refused = send_bytes(&fx.app, "PUT", &uri, &auth, None, vec![3; BODY_BYTES]).await;
+
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code.as_deref(), Some("quota_exceeded"));
+    let (_, len) = fx.db.open_attachment(id).expect("open").expect("file");
+    assert_eq!(len, FILE_BYTES as u64);
+}
+
+#[tokio::test]
 async fn quota_should_refuse_bytes_past_the_stored_limit_and_free_them_on_delete() {
     const LIMIT_MIB: u32 = 1;
     const FILE_BYTES: usize = 1000 * 1024;

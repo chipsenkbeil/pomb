@@ -13964,12 +13964,56 @@ impl Db {
             txn_count_usage(&txn, owner, size, freed)
                 .context("Failed to count the replaced attachment bytes")?;
         }
-        self.files
+        let swapped = self
+            .files
             .replace_with_incoming(attachment_id, upload)
             .context("Failed to replace the attachment file")?;
         txn.commit()
             .context("Failed to commit the attachment replacement")?;
+        swapped.keep();
         Ok(Some(replaced))
+    }
+
+    /// Refuses, with [`QuotaExceeded`], a replacement of attachment `attachment_id` of task
+    /// `task_id` by a file of `declared` bytes that would leave the board or the owner past the
+    /// stored-bytes quota, counting the old file as freed, before any byte is received. It reads
+    /// only, so a concurrent write can still be refused after the upload.
+    pub fn check_replace_room(
+        &self,
+        task_id: &str,
+        attachment_id: &str,
+        declared: u64,
+    ) -> DbResult<()> {
+        let txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin the attachment room check")?;
+
+        // Find the owner whose quota applies
+        let Some(owner) = task_owner_in(&txn, task_id).context("Failed to read the task owner")?
+        else {
+            return Ok(());
+        };
+
+        // Count the old file's bytes as freed
+        let freed = read_in::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the task")?
+            .and_then(|task| {
+                task.attachments
+                    .iter()
+                    .find(|a| a.id == attachment_id)
+                    .map(TaskAttachment::stored_bytes)
+            })
+            .unwrap_or(0);
+        let added = declared.saturating_sub(freed);
+
+        // Check the board quota, then the owner's
+        if let Some(board) =
+            task_board_in(&txn, task_id).context("Failed to read the task board")?
+        {
+            txn_refuse_board_over_bytes(&txn, &board, added)?;
+        }
+        read_refuse_over_bytes(&txn, &owner, added)
     }
 
     /// Refuses, with [`QuotaExceeded`], an upload of `bytes` to task `task_id` that would leave

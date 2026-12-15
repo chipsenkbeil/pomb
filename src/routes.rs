@@ -17607,6 +17607,9 @@ async fn replace_attachment_file(
         }
         let asked = query.mime.as_deref().filter(|mime| !mime.trim().is_empty());
         let (_, mime) = upload_identity(&held.name, asked.or(Some(&held.mime)))?;
+        if let Some(declared) = declared {
+            account.check_replace_room(&task, &attachment_id, declared)?;
+        }
         (receive_raw_file(&account, body, limit).await?, mime)
     } else {
         let input: ReplaceAttachmentInput = parse_json_upload(&headers, body).await?;

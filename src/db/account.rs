@@ -2798,6 +2798,19 @@ impl AccountDb {
         self.db.check_attachment_room(&task.row().id, name, bytes)
     }
 
+    /// Refuses a replacement of `attachment_id` of `task` by a file of `declared` bytes that
+    /// would leave the board or the owner past the stored-bytes quota, counting the old file as
+    /// freed.
+    pub fn check_replace_room(
+        &self,
+        task: &OwnedTask,
+        attachment_id: &str,
+        declared: u64,
+    ) -> DbResult<()> {
+        self.db
+            .check_replace_room(&task.row().id, attachment_id, declared)
+    }
+
     /// Starts receiving the bytes of an attachment into a file.
     pub fn receive_attachment(&self) -> DbResult<Incoming> {
         self.db.receive_attachment()

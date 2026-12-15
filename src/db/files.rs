@@ -76,6 +76,35 @@ impl Drop for Incoming {
     }
 }
 
+/// An attachment file replaced by a new one, whose old bytes wait in a `.old.part` file until the
+/// replace is kept. Dropping it without [`Replaced::keep`] puts the old file back.
+#[derive(Debug)]
+#[must_use = "dropping a Replaced puts the old file back"]
+pub(crate) struct Replaced {
+    /// The path of the attachment file.
+    target: PathBuf,
+    /// The `.old.part` file that holds the old bytes, or [`None`] when no old file existed.
+    aside: Option<PathBuf>,
+}
+
+impl Replaced {
+    /// Deletes the old bytes, once the replace is committed.
+    pub(crate) fn keep(mut self) {
+        if let Some(aside) = self.aside.take() {
+            drop(fs::remove_file(aside));
+        }
+    }
+}
+
+impl Drop for Replaced {
+    fn drop(&mut self) {
+        if let Some(aside) = self.aside.take() {
+            drop(fs::rename(&aside, &self.target));
+            drop(fs::remove_file(aside));
+        }
+    }
+}
+
 /// The directory beside the database file that holds the bytes of every attachment, one file per
 /// attachment named by its id.
 #[derive(Clone, Debug)]
@@ -231,11 +260,31 @@ impl AttachmentFiles {
         Ok(placed?)
     }
 
-    /// Moves the finished `upload` over the file of attachment `id`, so its old bytes are gone
-    /// once this returns.
-    pub(crate) fn replace_with_incoming(&self, id: &str, upload: &Incoming) -> DbResult<()> {
+    /// Moves the finished `upload` over the file of attachment `id`, after linking the old file
+    /// aside as `{id}.old.part`, so readers never find the file missing. The returned guard puts
+    /// the old file back when it is dropped without [`Replaced::keep`], and a `.old.part` file a
+    /// crash leaves behind is deleted by [`Self::sweep_parts`].
+    pub(crate) fn replace_with_incoming(&self, id: &str, upload: &Incoming) -> DbResult<Replaced> {
         let target = self.path_of(id)?;
-        Ok(self.settle(&upload.part, &target)?)
+        let aside = self.dir.join(format!("{id}.old{PART_SUFFIX}"));
+
+        // Clear an aside file an earlier replace left behind
+        match fs::remove_file(&aside) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+
+        // Link the old file aside so readers never find it missing
+        let aside = match fs::hard_link(&target, &aside) {
+            Ok(()) => Some(aside),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+
+        // Move the upload over the target
+        let replaced = Replaced { target, aside };
+        self.settle(&upload.part, &replaced.target)?;
+        Ok(replaced)
     }
 
     /// Opens attachment `id` for reading and returns it with its length, or [`None`] when no file
@@ -614,6 +663,74 @@ mod tests {
         drop(held);
         let removed = files.remove_unnamed(&HashSet::new()).expect("remove");
         assert_eq!(removed, UnnamedFiles { count: 1, bytes: 3 });
+    }
+
+    async fn received(files: &AttachmentFiles, bytes: &[u8]) -> Incoming {
+        let mut upload = files.receive().expect("receive");
+        upload.push(bytes).await.expect("push");
+        upload.finish().await.expect("finish");
+        upload
+    }
+
+    #[tokio::test]
+    async fn replace_with_incoming_should_restore_the_old_bytes_when_dropped_unkept() {
+        let (_dir, files) = store();
+        let id = Uuid::new_v4().to_string();
+        files.write(&id, b"old").expect("write");
+        let upload = received(&files, b"new").await;
+
+        let replaced = files.replace_with_incoming(&id, &upload).expect("replace");
+        assert_eq!(files.read(&id).expect("read"), Some(b"new".to_vec()));
+        drop(replaced);
+
+        assert_eq!(files.read(&id).expect("read"), Some(b"old".to_vec()));
+        assert_eq!(files.bytes().expect("bytes"), 3);
+        assert_eq!(files.sweep_parts().expect("sweep"), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_with_incoming_should_drop_the_old_bytes_when_kept() {
+        let (_dir, files) = store();
+        let id = Uuid::new_v4().to_string();
+        files.write(&id, b"old").expect("write");
+        let upload = received(&files, b"new").await;
+
+        files
+            .replace_with_incoming(&id, &upload)
+            .expect("replace")
+            .keep();
+
+        assert_eq!(files.read(&id).expect("read"), Some(b"new".to_vec()));
+        assert_eq!(count(&files), 1);
+        assert_eq!(files.sweep_parts().expect("sweep"), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_with_incoming_should_leave_the_old_file_and_no_aside_file_when_the_move_fails()
+    {
+        let (_dir, files) = store();
+        let id = Uuid::new_v4().to_string();
+        files.write(&id, b"old").expect("write");
+        let upload = received(&files, b"new").await;
+        fs::remove_file(&upload.part).expect("remove part");
+
+        assert!(files.replace_with_incoming(&id, &upload).is_err());
+
+        assert_eq!(files.read(&id).expect("read"), Some(b"old".to_vec()));
+        assert_eq!(files.sweep_parts().expect("sweep"), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_with_incoming_should_place_the_new_bytes_when_no_old_file_exists() {
+        let (_dir, files) = store();
+        let id = Uuid::new_v4().to_string();
+        let upload = received(&files, b"new").await;
+
+        let replaced = files.replace_with_incoming(&id, &upload).expect("replace");
+        drop(replaced);
+
+        assert_eq!(files.read(&id).expect("read"), Some(b"new".to_vec()));
+        assert_eq!(files.sweep_parts().expect("sweep"), 0);
     }
 
     #[test]
