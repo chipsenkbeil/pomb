@@ -13652,7 +13652,7 @@
         columns.forEach((col) => addCheckbox(list, col.id, col.name));
         const groups = groupsFor(loaded.tableFields);
         groups.forEach((group) => addCheckbox(qs('ex-fields'), group.id, group.label));
-        ReportBreakdown.fillFilters(data, 'ex-');
+        ReportBreakdown.fillFilters(data, 'ex-', data.tasks || []);
         wizard = createWizard({
           columns: columns.map((c) => c.id),
           fields: defaultFields(groups),
@@ -13846,9 +13846,9 @@
       });
     }
 
-    function fillFilters(data, prefix) {
+    function fillFilters(data, prefix, tasks) {
       var labels = Object.create(null);
-      (data.tasks || []).forEach(function (t) {
+      tasks.forEach(function (t) {
         (t.labels || []).forEach(function (l) { labels[l] = true; });
       });
       const userSelect = document.getElementById(prefix + 'user');
@@ -13928,7 +13928,7 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (data) {
-        fillFilters(data, 'rb-');
+        fillFilters(data, 'rb-', ReportFilter.workTasks(data));
         loaded = true;
         load();
       }).catch(function (err) {
@@ -14692,9 +14692,11 @@
       };
     }
 
+    const workTasks = (data) => (data.tasks || []).filter((t) => t.kind !== 'epic');
+
     const ownerOptions = (data) => {
       const agents = new Set();
-      (data.tasks || []).forEach((t) => {
+      workTasks(data).forEach((t) => {
         const holder = t.owner && t.owner.holder;
         if (holder && holder.kind === HOLDER.AGENT) agents.add(holder.name);
       });
@@ -14720,7 +14722,7 @@
 
     function labelControls(data) {
       var seen = Object.create(null);
-      (data.tasks || []).forEach(function (t) {
+      workTasks(data).forEach(function (t) {
         (t.labels || []).forEach(function (l) { seen[l] = true; });
       });
       return [{
@@ -14843,7 +14845,7 @@
     return {
       create: create, mount: mount, open: open,
       taskControls: taskControls, colorControl: colorControl, labelControls: labelControls, swimlaneControl: swimlaneControl,
-      ownerOptions: ownerOptions, ownerControl: ownerControl,
+      ownerOptions: ownerOptions, ownerControl: ownerControl, workTasks: workTasks,
       MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED, HOLDER: HOLDER, OWNER_PREFIX: OWNER_PREFIX,
     };
   })();
@@ -16026,7 +16028,7 @@
     };
 
     const fillLabels = (data) => {
-      const names = [...new Set((data.tasks || []).flatMap((task) => task.labels || []))].sort();
+      const names = [...new Set(ReportFilter.workTasks(data).flatMap((task) => task.labels || []))].sort();
       qs('tlp-f-labels').replaceChildren(...names.map((name) => {
         const row = make('label', 'tlp-f-label');
         const box = make('input');
@@ -18841,8 +18843,8 @@
         fillColumns(sel, cols);
         var defId = doneColumnId || (cols.length ? cols[cols.length - 1].id : '');
         if (defId) sel.value = defId;
-        ReportBreakdown.fillFilters(data, 'mc-');
-        ReportBreakdown.fillFilters(data, 'mc-count-');
+        ReportBreakdown.fillFilters(data, 'mc-', ReportFilter.workTasks(data));
+        ReportBreakdown.fillFilters(data, 'mc-count-', ReportFilter.workTasks(data));
         fillColumns(qs('mc-count-column'), cols);
         refresh();
         if (pending) {
@@ -19138,7 +19140,7 @@
             return { value: c.id, text: c.label || c.value };
           })));
         var labels = {};
-        (data.tasks || []).forEach(function (t) {
+        ReportFilter.workTasks(data).forEach(function (t) {
           (t.labels || []).forEach(function (l) { labels[l] = true; });
         });
         fill(qs('tic-label'), Object.keys(labels).sort().map(function (l) {

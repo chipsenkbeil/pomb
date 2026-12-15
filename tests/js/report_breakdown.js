@@ -45,7 +45,7 @@ const fakeGroup = () => {
 const fillWith = (data, prefix, extra) => {
   const els = Object.assign({ user: fakeSelect(), color: fakeSelect(), label: fakeSelect(), swimlane: fakeSelect(), group: fakeGroup() }, extra);
   document.getElementById = (id) => (id.indexOf(prefix) === 0 ? els[id.slice(prefix.length)] || null : null);
-  ReportBreakdown.fillFilters(data, prefix);
+  ReportBreakdown.fillFilters(data, prefix, data.tasks || []);
   document.getElementById = () => null;
   return els;
 };

@@ -178,7 +178,11 @@ const todayDay = TimelinePage.isoDay([
 const FRAME_RADIUS_DAYS = 20;
 const exportData = {
   columns: [{ id: 'todo', name: 'To do' }],
-  tasks: [{ id: 'a', name: 'Has a bar', column_id: 'todo' }, { id: 'b', name: 'Has no bar', column_id: 'todo' }],
+  tasks: [
+    { id: 'a', name: 'Has a bar', column_id: 'todo', labels: ['ship'] },
+    { id: 'b', name: 'Has no bar', column_id: 'todo' },
+    { id: 'e', name: 'An epic', kind: 'epic', column_id: 'todo', labels: ['only-epic', 'ship'] },
+  ],
 };
 const timelineReport = {
   first: TimelinePage.isoOf(todayDay - FRAME_RADIUS_DAYS),
@@ -243,6 +247,8 @@ const bookmarkTests = async () => {
   await tick();
   const panelRows = nodes['tlp-list'].children[0].children[1].children.map((item) => item.children[0]);
   check('the Tasks list shows every task', panelRows.map((row) => row.textContent), ['Has a bar', 'Has no bar']);
+  check('report_filter_should_leave_epics_out: the Timeline label list holds no label only an epic holds',
+    nodes['tlp-f-labels'].children.map((row) => row.children[0].value), ['ship']);
   check('pale_with_bar: a list row for a task with a bar is pale', panelRows[0].classes.has('tlp-row-pale'), true);
   check('not_pale_without_dates: a list row for a task with no bar is not pale', panelRows[1].classes.has('tlp-row-pale'), false);
   check('rows_not_draggable: every list row is not draggable', panelRows.map((row) => row.draggable), [false, false]);

@@ -9,6 +9,11 @@ const start = src.indexOf('  var TimeInColumnPage = (function () {');
 const end = src.indexOf('\n  })();', start) + '\n  })();'.length;
 if (start < 0 || end < start) throw new Error('TimeInColumnPage not found');
 
+const filterStart = src.indexOf('  var ReportFilter = (function () {');
+const filterEnd = src.indexOf('\n  })();', filterStart) + '\n  })();'.length;
+if (filterStart < 0 || filterEnd < filterStart) throw new Error('ReportFilter not found');
+eval(src.slice(filterStart, filterEnd));
+
 const lane = (id, name, archived) => ({ id, name, archived: Boolean(archived) });
 const columns = [{ id: 'todo', name: 'To do' }];
 const twoLanes = { columns, users: [], colors: [], tasks: [], swimlanes: [lane('m', 'Main'), lane('s', 'Second')] };
@@ -68,6 +73,13 @@ const run = async () => {
   const single = await mount(oneLane);
   check('one non-archived lane leaves the label hidden', single.elements['tic-swimlane'].parentNode.hidden, true);
   check('one non-archived lane lists no lane', single.elements['tic-swimlane'].options.length, 0);
+
+  const withEpic = Object.assign({}, oneLane, {
+    tasks: [{ id: 'w', labels: ['work'] }, { id: 'e', kind: 'epic', labels: ['only-epic', 'work'] }],
+  });
+  const labelled = await mount(withEpic);
+  check('report_breakdown_should_leave_epics_out: the Time in column label list holds no label only an epic holds',
+    labelled.elements['tic-label'].options.map((o) => o.value), ['work']);
 };
 
 run().then(finish);

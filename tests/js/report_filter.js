@@ -111,4 +111,26 @@ var before = host4.innerHTML;
 drawn.apply({ user: 'u1' });
 check('apply redraws the panel with the new value', host4.innerHTML !== before && /value="u1" selected/.test(host4.innerHTML), true);
 
+const agentOwner = (name) => ({ holder: { kind: 'agent', name } });
+const withEpic = {
+  users: [{ id: 'u1', username: 'ann' }],
+  colors: [],
+  tasks: [
+    { id: 'w', labels: ['work'], owner: agentOwner('worker') },
+    { id: 'e', kind: 'epic', labels: ['only-epic', 'work'], owner: agentOwner('epic-agent') },
+    { id: 'n', kind: 'task', labels: ['plain'] },
+  ],
+};
+const optionValues = (options) => options.map((o) => o.value);
+check('report_filter_should_leave_epics_out: workTasks drops the epic and keeps the rest in order',
+  ReportFilter.workTasks(withEpic).map((t) => t.id), ['w', 'n']);
+check('report_filter_should_leave_epics_out: no tasks gives an empty list', ReportFilter.workTasks({}), []);
+check('report_filter_should_leave_epics_out: the label list holds no label only an epic holds',
+  optionValues(ReportFilter.labelControls(withEpic)[0].options), ['plain', 'work']);
+check('report_filter_should_leave_epics_out: the user list holds no agent only an epic holds',
+  optionValues(ReportFilter.ownerOptions(withEpic)), ['', 'unassigned', 'u:u1', 'a:worker']);
+check('report_filter_should_leave_epics_out: the task controls list neither',
+  [optionValues(ReportFilter.taskControls(withEpic)[2].options), optionValues(ReportFilter.ownerControl(withEpic).options)],
+  [['plain', 'work'], ['', 'unassigned', 'u:u1', 'a:worker']]);
+
 finish();

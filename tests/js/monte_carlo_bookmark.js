@@ -107,7 +107,10 @@ function setup() {
     columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
     users: [{ id: 'u1', username: 'ann' }],
     colors: [{ id: 'red', label: 'Red', value: '#f00' }],
-    tasks: [{ id: 'g', column_id: 'todo', color_id: 'red', labels: ['bug'] }],
+    tasks: [
+      { id: 'g', column_id: 'todo', color_id: 'red', labels: ['bug'] },
+      { id: 'e', kind: 'epic', column_id: 'todo', labels: ['only-epic'] },
+    ],
   };
   eval(block('  var ReportBreakdown = (function () {'));
   eval(block('  var ReportFilter = (function () {'));
@@ -129,6 +132,9 @@ const saved = {
   const a = setup();
   a.deliver();
   await flush();
+  check('report_breakdown_should_leave_epics_out: the Monte Carlo label lists hold no label only an epic holds',
+    [a.el('mc-label').options.map((o) => o.value), a.el('mc-count-label').options.map((o) => o.value)],
+    [['', 'bug'], ['', 'bug']]);
   a.config().applyFilters(saved);
   await flush();
   const got = a.config().getFilters();

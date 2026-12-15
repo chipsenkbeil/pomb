@@ -137,6 +137,16 @@ const filterChecks = async () => {
   applyFilters({});
 };
 
+const epicLabelChecks = async () => {
+  element('calendar-label-filter').added = [];
+  await openCalendar([
+    task('w', { labels: ['work'] }),
+    task('e', { kind: 'epic', labels: ['only-epic', 'work'] }),
+  ]);
+  check('report_breakdown_should_leave_epics_out: the Calendar label list holds no label only an epic holds',
+    element('calendar-label-filter').added.map((option) => option.value), ['work']);
+};
+
 const schedule = (kind, extra) =>
   Object.assign({ kind, interval: 1, weekdays: [], end_date: null, start_column_id: null }, extra);
 
@@ -410,7 +420,7 @@ const feedChecks = async () => {
 };
 
 settingsSaves.length = 0;
-filterChecks().then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(gridChecks).then(chipChecks).then(moveChecks).then(mergeChecks).then(exportChecks).then(feedChecks).then(() => {
+filterChecks().then(epicLabelChecks).then(repeatChecks).then(monthEndChecks).then(scheduleChecks).then(copiedChecks).then(offsetChecks).then(weekdayChecks).then(gridChecks).then(chipChecks).then(moveChecks).then(mergeChecks).then(exportChecks).then(feedChecks).then(() => {
   settingsSaves.length = 0;
   return openCalendar([]);
 }).then(() => {

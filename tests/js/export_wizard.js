@@ -291,6 +291,13 @@ const runFormat = async (format, columns, label, fields) => {
 };
 
 (async () => {
+  const epic = { id: 't6', number: 'A-6', name: 'Epic', kind: 'epic', column_id: 'todo', labels: ['only-epic'] };
+  dataset = Object.assign({}, dataset, { tasks: baseTasks().concat([epic]) });
+  await session('json');
+  check('export_page_should_keep_epic_labels: the Export page lists a label only an epic holds',
+    el('ex-label').children.map((option) => option.value), ['api', 'only-epic', 'ui']);
+  dataset = Object.assign({}, dataset, { tasks: baseTasks() });
+
   await session('json');
   check('the columns step lists every column ticked at first',
     [boxes().map((b) => b.value), boxes().map((b) => b.checked)], [ALL, [true, true, true]]);

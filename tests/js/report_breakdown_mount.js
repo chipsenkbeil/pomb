@@ -17,9 +17,22 @@ ids.forEach((id) => {
     value: '',
     hidden: false,
     addEventListener: (type, fn) => { listeners[id] = fn; },
-    appendChild: () => {},
+    options: [],
+    appendChild: (option) => { elements[id].options.push(option.value); },
   };
 });
+['ex-color', 'ex-label', 'mc-color', 'mc-label', 'mc-count-color', 'mc-count-label'].forEach((id) => {
+  elements[id] = { options: [], appendChild: (option) => { elements[id].options.push(option.value); } };
+});
+const mixedData = {
+  tasks: [
+    { id: 'w', labels: ['work'] },
+    { id: 'e', kind: 'epic', labels: ['only-epic', 'work'] },
+    { id: 'n', kind: 'task', labels: ['plain'] },
+  ],
+  users: [],
+  colors: [],
+};
 elements['rb-group'].value = 'color';
 elements['rb-period'].value = '7';
 elements['rb-group'].querySelector = () => null;
@@ -43,12 +56,13 @@ let reply = null;
 const apiJson = (url, method, body, extra, signal) => {
   calls.push({ url, signal });
   if (url.endsWith('/export-data')) {
-    return Promise.resolve({ ok: true, json: () => Promise.resolve({ tasks: [], users: [], colors: [] }) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(mixedData) });
   }
   return reply(signal);
 };
 const refusalMessage = (res) => res.text().then((text) => JSON.parse(text).message);
 
+eval(block('  var ReportFilter = (function () {'));
 eval(block('  var ReportBreakdown = (function () {'));
 
 const seen = { render: [], invalid: [], error: [] };
@@ -68,6 +82,18 @@ const run = async () => {
   check('the url carries the zone and the group', [params.get('group'), params.get('period'), params.get('tz').length > 0], ['color', '7', true]);
   check('the url carries the swimlane', params.get('swimlane'), 'lane-1');
   check('the first load renders the server table', seen.render, [{ rows: [] }]);
+  check('report_breakdown_should_leave_epics_out: the breakdown label list holds no label only an epic holds',
+    elements['rb-label'].options, ['plain', 'work']);
+
+  const mixedTasks = ReportFilter.workTasks(mixedData);
+  ReportBreakdown.fillFilters(mixedData, 'mc-', mixedTasks);
+  ReportBreakdown.fillFilters(mixedData, 'mc-count-', mixedTasks);
+  check('report_breakdown_should_leave_epics_out: the Monte Carlo label lists hold no label only an epic holds',
+    [elements['mc-label'].options, elements['mc-count-label'].options], [['plain', 'work'], ['plain', 'work']]);
+
+  ReportBreakdown.fillFilters(mixedData, 'ex-', mixedData.tasks);
+  check('export_page_should_keep_epic_labels: the Export label list keeps a label only an epic holds',
+    elements['ex-label'].options, ['only-epic', 'plain', 'work']);
 
   listeners['rb-group']();
   listeners['rb-group']();
