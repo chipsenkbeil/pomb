@@ -1,9 +1,10 @@
 --!strict
 local fs = require("@dev/fs")
 local goldens = require("@lib/pomb/goldens")
-local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
+local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
 local DEV_STUB = table.concat({
     'echo "$*" >> %s/dev.log',
@@ -30,10 +31,7 @@ type Fixture = {
 }
 
 local function fixture(manifest: string): Fixture
-    local root = assert(fs.realpath(testenv.tempdir()))
-    local source = assert(testkit.root)
-    assert(fs.symlink(source .. "/.dev", root .. "/.dev"))
-    assert(fs.symlink(source .. "/.luaurc", root .. "/.luaurc"))
+    local root = testkit.project()
     assert(fs.mkdir(root .. "/bin"))
     testkit.stub(root .. "/bin/dev", DEV_STUB:format(root))
     assert(fs.mkdir(root .. "/folder/board", { parents = true }))
@@ -68,21 +66,21 @@ local function downloads(fix: Fixture): { string }
     return lines
 end
 
-t.test("goldens fetch should take a styles file from the card attachment", function()
+test("goldens fetch should take a styles file from the card attachment", function()
     local fix = with_entries('[{"id":"a","golden":"board/01-a","card":"held"}]')
     keep(fix, "01-a", "folder")
     local out, code, err = fetch(fix)
     local path = `{fix.out}/board/01-a.styles.json`
-    t.eq(code, 0, err)
-    t.eq(out, `attachment {path}\n`)
-    t.eq(fs.read(path), "attached")
+    eq(code, 0, err)
+    eq(out, `attachment {path}\n`)
+    eq(fs.read(path), "attached")
     local calls = downloads(fix)
-    t.eq(#calls, 1)
-    t.ok(calls[1]:find("^board download held board%-01%-a%.styles%.json %-%-out "), calls[1])
+    eq(#calls, 1)
+    ok(calls[1]:find("^board download held board%-01%-a%.styles%.json %-%-out "), calls[1])
     fs.remove(fix.root, { recursive = true })
 end)
 
-t.test("goldens fetch should fall back to the folder when the card holds no file", function()
+test("goldens fetch should fall back to the folder when the card holds no file", function()
     local fix = with_entries(
         '[{"id":"b","golden":"board/02-b","card":"empty"},{"id":"c","golden":"board/03-c"}]'
     )
@@ -91,28 +89,28 @@ t.test("goldens fetch should fall back to the folder when the card holds no file
     local out, code, err = fetch(fix)
     local first = `{fix.out}/board/02-b.styles.json`
     local second = `{fix.out}/board/03-c.styles.json`
-    t.eq(code, 0, err)
-    t.eq(out, `folder {first}\nfolder {second}\n`)
-    t.eq(fs.read(first), "folder b")
-    t.eq(fs.read(second), "folder c")
-    t.eq(#downloads(fix), 1)
+    eq(code, 0, err)
+    eq(out, `folder {first}\nfolder {second}\n`)
+    eq(fs.read(first), "folder b")
+    eq(fs.read(second), "folder c")
+    eq(#downloads(fix), 1)
     fs.remove(fix.root, { recursive = true })
 end)
 
-t.test("goldens fetch should report a golden found nowhere as missing", function()
+test("goldens fetch should report a golden found nowhere as missing", function()
     local fix = with_entries(
         '[{"id":"d","golden":"board/04-d","card":"empty"},'
             .. '{"id":"e","golden":"board/05-e","skip":"later"}]'
     )
     local out, code = fetch(fix)
     local path = `{fix.out}/board/04-d.styles.json`
-    t.eq(code, 1)
-    t.eq(out, `missing {path}\n`)
-    t.ok(not fs.exists(path))
+    eq(code, 1)
+    eq(out, `missing {path}\n`)
+    ok(not fs.exists(path))
     fs.remove(fix.root, { recursive = true })
 end)
 
-t.test("goldens fetch should list each golden of an included file and a borrow once", function()
+test("goldens fetch should list each golden of an included file and a borrow once", function()
     local fix = fixture('{"entries":[],"include":["entries/one.json"]}')
     assert(fs.mkdir(`{fix.root}/entries`))
     assert(
@@ -127,42 +125,42 @@ t.test("goldens fetch should list each golden of an included file and a borrow o
     local out, code, err = fetch(fix)
     local first = `{fix.out}/board/06-f.styles.json`
     local second = `{fix.out}/board/07-g.styles.json`
-    t.eq(code, 0, err)
-    t.eq(out, `attachment {first}\nfolder {second}\n`)
+    eq(code, 0, err)
+    eq(out, `attachment {first}\nfolder {second}\n`)
     fs.remove(fix.root, { recursive = true })
 end)
 
-t.test("goldens fetch should name the attachment after the whole golden path", function()
-    t.eq(goldens.attachment_name("dark/board/02-x"), "dark-board-02-x.styles.json")
+test("goldens fetch should name the attachment after the whole golden path", function()
+    eq(goldens.attachment_name("dark/board/02-x"), "dark-board-02-x.styles.json")
 end)
 
-t.test("goldens wanted should skip an entry marked noGolden and keep the first card", function()
+test("goldens wanted should skip an entry marked noGolden and keep the first card", function()
     local wanted = goldens.wanted({
         { golden = "board/08-h", noGolden = "no capture" },
         { golden = "board/09-i", comparisons = { { from = "board/10-j" } } },
         { golden = "board/10-j", card = "held" },
         { golden = "board/10-j", card = "other" },
     })
-    t.eq(#wanted, 2)
-    t.eq(wanted[1].golden, "board/09-i")
-    t.eq(wanted[2].golden, "board/10-j")
-    t.eq(wanted[2].card, "held")
+    eq(#wanted, 2)
+    eq(wanted[1].golden, "board/09-i")
+    eq(wanted[2].golden, "board/10-j")
+    eq(wanted[2].card, "held")
 end)
 
-t.test("goldens fetch should fail with the reason when the download fails otherwise", function()
+test("goldens fetch should fail with the reason when the download fails otherwise", function()
     local fix = with_entries('[{"id":"k","golden":"board/11-k","card":"broken"}]')
     keep(fix, "11-k", "folder k")
     local out, code, err = fetch(fix)
-    t.ok(code ~= 0, err)
-    t.eq(out, "")
-    t.ok(err:find("The board is unreachable.", 1, true), err)
+    ok(code ~= 0, err)
+    eq(out, "")
+    ok(err:find("The board is unreachable.", 1, true), err)
     fs.remove(fix.root, { recursive = true })
 end)
 
-t.test("goldens fetch should exit one when the manifest cannot be read", function()
+test("goldens fetch should exit one when the manifest cannot be read", function()
     local fix = with_entries("[]")
     local _, code, err = fetch(fix, `{fix.root}/absent.json`)
-    t.eq(code, 1)
-    t.ok(err:find("Cannot read", 1, true), err)
+    eq(code, 1)
+    ok(err:find("Cannot read", 1, true), err)
     fs.remove(fix.root, { recursive = true })
 end)

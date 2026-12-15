@@ -1,11 +1,11 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local devos = require("@dev/os")
+--!strict
 local fs = require("@dev/fs")
-local t = require("@dev/testing")
-local testenv = require("@dev/testenv")
 local jjenv = require("@lib/pomb/jjenv")
+local os = require("@dev/os")
+local testenv = require("@dev/testenv")
+local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
 local WORKTREE = "release-1"
 local REPO = "pomb"
@@ -14,7 +14,7 @@ local HEAD = "0123456789abcdef0123456789abcdef01234567"
 local OTHER = "89abcdef0123456789abcdef0123456789abcdef"
 local SOURCE = "local@" .. HEAD:sub(1, 12)
 
-local function row(id, status, source, by)
+local function row(id: string, status: string, source: string?, by: string?): string
     return ('{"run":"%s","repo":"%s","source":"%s","kind":"run","created_by":"%s","status":"%s"}'):format(
         id,
         REPO,
@@ -24,8 +24,8 @@ local function row(id, status, source, by)
     )
 end
 
-local function doc(rows)
-    return '{"protocol":48,"runs":[' .. table.concat(rows, ",") .. "]}"
+local function doc(rows: { string }): string
+    return `\{"protocol":48,"runs":[{table.concat(rows, ",")}]}`
 end
 
 type Opts = {
@@ -41,17 +41,16 @@ type Opts = {
     kind: string?,
 }
 
-local function gate(opts: Opts)
+local function gate(opts: Opts): (string, number?, string)
     local before, after, dev_exit, kind = opts.before, opts.after, opts.dev_exit, opts.kind
-    local root = assert(fs.realpath(testenv.tempdir()))
+    local root = testkit.project()
     assert(fs.mkdir(root .. "/bin"))
-    assert(fs.mkdir(root .. "/" .. WORKTREE))
-    assert(fs.symlink(testkit.root .. "/.dev", root .. "/.dev"))
-    assert(fs.symlink(testkit.root .. "/.luaurc", root .. "/.luaurc"))
+    assert(fs.mkdir(`{root}/{WORKTREE}`))
     assert(fs.write(root .. "/runs.json", doc(before)))
     assert(fs.write(root .. "/next.json", doc(after)))
-    local real_git = (assert(devos.capture({ "sh", "-c", "command -v git" }))):gsub("%s+$", "")
-    local wt = root .. "/" .. WORKTREE
+    local found = os.capture({ "sh", "-c", "command -v git" })
+    local real_git = found:gsub("%s+$", "")
+    local wt = `{root}/{WORKTREE}`
     local git_head = HEAD
     if kind == jjenv.Kind.JJ then
         git_head = OTHER
@@ -82,7 +81,7 @@ exec '%s' "$@"]]):format(wt, git_head, real_git)
     local words = {
         "-l",
         root .. "/.dev/helpers/gate.luau",
-        root .. "/" .. WORKTREE,
+        `{root}/{WORKTREE}`,
         "lint",
         root .. "/gate.log",
     }
@@ -91,135 +90,135 @@ exec '%s' "$@"]]):format(wt, git_head, real_git)
     return out, code, err
 end
 
-local function line(id, source)
-    return id .. " " .. REPO .. " " .. (source or SOURCE) .. "\n"
+local function line(id: string, source: string?): string
+    return `{id} {REPO} {source or SOURCE}\n`
 end
 
-t.test("gate accepts one new passed run of the worktree head", function()
+test("gate accepts one new passed run of the worktree head", function()
     local old = row("aaaaaa", "passed")
     local out, code, err =
         gate({ before = { old }, after = { old, row("bbbbbb", "passed") }, dev_exit = 0 })
-    t.eq(code, 0, err)
-    t.eq(out, line("bbbbbb"))
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
 end)
 
-t.test("gate ignores new runs of other commits", function()
+test("gate ignores new runs of other commits", function()
     local after = {
         row("aaaaaa", "running", "local@" .. OTHER:sub(1, 12)),
         row("bbbbbb", "passed"),
         row("cccccc", "passed", "local@" .. OTHER:sub(1, 12)),
     }
     local out, code, err = gate({ before = {}, after = after, dev_exit = 0 })
-    t.eq(code, 0, err)
-    t.eq(out, line("bbbbbb"))
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
 end)
 
-t.test("gate ignores a run under another created_by", function()
+test("gate ignores a run under another created_by", function()
     local after = { row("aaaaaa", "failed", SOURCE, "pomb/land/ffffffff"), row("bbbbbb", "passed") }
     local out, code, err = gate({ before = {}, after = after, dev_exit = 0 })
-    t.eq(code, 0, err)
-    t.eq(out, line("bbbbbb"))
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
 end)
 
-t.test("gate does not count a run of the same commit from another agent", function()
+test("gate does not count a run of the same commit from another agent", function()
     local after = { row("aaaaaa", "passed", SOURCE, "pomb/land/ffffffff") }
     local _, code, err = gate({ before = {}, after = after, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate refuses when no new run appears for the worktree head", function()
+test("gate refuses when no new run appears for the worktree head", function()
     local runs = { row("aaaaaa", "passed") }
     local _, code, err = gate({ before = runs, after = runs, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate refuses two new runs", function()
+test("gate refuses two new runs", function()
     local after = { row("aaaaaa", "passed"), row("bbbbbb", "passed") }
     local _, code = gate({ before = {}, after = after, dev_exit = 0 })
-    t.ok(code ~= 0)
+    ok(code ~= 0)
 end)
 
-t.test("gate finds a run past the newest 200", function()
+test("gate finds a run past the newest 200", function()
     local after = { row("bbbbbb", "passed") }
     local out, code, err = gate({ before = {}, after = after, dev_exit = 0, narrow = {} })
-    t.eq(code, 0, err)
-    t.eq(out, line("bbbbbb"))
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
 end)
 
-t.test("gate refuses a run that did not pass", function()
+test("gate refuses a run that did not pass", function()
     local _, code, err = gate({ before = {}, after = { row("aaaaaa", "failed") }, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("only a passed run counts.", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("only a passed run counts.", 1, true), err)
 end)
 
-t.test("gate refuses a dirty source", function()
+test("gate refuses a dirty source", function()
     local source = "local(dirty)@" .. HEAD:sub(1, 12)
     local _, code, err =
         gate({ before = {}, after = { row("aaaaaa", "passed", source) }, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate refuses a source with no commit", function()
+test("gate refuses a source with no commit", function()
     local _, code, err =
         gate({ before = {}, after = { row("aaaaaa", "passed", "local") }, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate refuses a local source naming another commit", function()
+test("gate refuses a local source naming another commit", function()
     local _, code, err = gate({
         before = {},
         after = { row("bbbbbb", "passed", "local@" .. OTHER:sub(1, 12)) },
         dev_exit = 0,
     })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate refuses when dev fails", function()
+test("gate refuses when dev fails", function()
     local _, code, err = gate({ before = {}, after = { row("aaaaaa", "passed") }, dev_exit = 1 })
-    t.ok(code ~= 0)
-    t.ok(err:find("The command dev --remote lint failed in", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("The command dev --remote lint failed in", 1, true), err)
 end)
 
-t.test("gate names the dev --remote command when it leaves two new runs", function()
+test("gate names the dev --remote command when it leaves two new runs", function()
     local after = { row("aaaaaa", "passed"), row("bbbbbb", "passed") }
     local _, code, err = gate({ before = {}, after = after, dev_exit = 0 })
-    t.ok(code ~= 0)
-    t.ok(err:find("The command dev --remote lint left 2 new ci runs from", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("The command dev --remote lint left 2 new ci runs from", 1, true), err)
 end)
 
-t.test("gate reads head through jj when the worktree has a jj directory", function()
+test("gate reads head through jj when the worktree has a jj directory", function()
     local out, code, err = gate({
         before = {},
         after = { row("bbbbbb", "passed") },
         dev_exit = 0,
         kind = jjenv.Kind.JJ,
     })
-    t.eq(code, 0, err)
-    t.eq(out, line("bbbbbb"))
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
 end)
 
-t.test("gate refuses a source naming the git head in a jj worktree", function()
+test("gate refuses a source naming the git head in a jj worktree", function()
     local _, code, err = gate({
         before = {},
         after = { row("bbbbbb", "passed", "local@" .. OTHER:sub(1, 12)) },
         dev_exit = 0,
         kind = jjenv.Kind.JJ,
     })
-    t.ok(code ~= 0)
-    t.ok(err:find("did not test this worktree", 1, true), err)
+    ok(code ~= 0)
+    ok(err:find("did not test this worktree", 1, true), err)
 end)
 
-t.test("gate reads head through git without a jj directory", function()
+test("gate reads head through git without a jj directory", function()
     local _, code, err = gate({
         before = {},
         after = { row("bbbbbb", "passed") },
         dev_exit = 0,
         kind = jjenv.Kind.GIT,
     })
-    t.eq(code, 0, err)
+    eq(code, 0, err)
 end)

@@ -3,7 +3,7 @@ local os = require("@dev/os")
 
 local M = {}
 
-M.env = {
+local env: { [string]: number | string } = {
     GIT_CONFIG_GLOBAL = "/dev/null",
     GIT_CONFIG_NOSYSTEM = "1",
     GIT_AUTHOR_NAME = "Test",
@@ -11,6 +11,8 @@ M.env = {
     GIT_COMMITTER_NAME = "Test",
     GIT_COMMITTER_EMAIL = "test@example.com",
 }
+
+M.env = env
 
 ---Run git in `dir` and return its output with trailing whitespace trimmed.
 ---@param dir absolute path of the repository

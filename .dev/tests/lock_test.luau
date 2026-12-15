@@ -1,16 +1,16 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local devos = require("@dev/os")
+--!strict
 local fs = require("@dev/fs")
-local t = require("@dev/testing")
-local testenv = require("@dev/testenv")
-local lock = require("@lib/pomb/lock")
 local gitenv = require("@lib/pomb/gitenv")
 local jjenv = require("@lib/pomb/jjenv")
+local lock = require("@lib/pomb/lock")
+local os = require("@dev/os")
+local testenv = require("@dev/testenv")
+local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
-devos.defaults.env = gitenv.env
-devos.defaults.unset = { "DEV_AGENT" }
+os.defaults.env = gitenv.env
+os.defaults.unset = { "DEV_AGENT" }
 
 local case = jjenv.case
 local Kind = jjenv.Kind
@@ -41,13 +41,19 @@ esac
 exit 3
 ]]
 
-local function fixture(kind)
+type Fixture = {
+    --- the temporary folder that holds the work tree
+    dir: string,
+    --- the git work tree that runs this checkout's `.dev`
+    work: string,
+}
+
+local function fixture(kind: jjenv.Kind): Fixture
     local dir = assert(fs.realpath(testenv.tempdir()))
     local work = dir .. "/work"
     assert(fs.mkdir(work))
     git(work, "init", "-q")
-    assert(fs.symlink(testkit.root .. "/.dev", work .. "/.dev"))
-    assert(fs.symlink(testkit.root .. "/.luaurc", work .. "/.luaurc"))
+    testkit.project(work)
     assert(fs.write(work .. "/Cargo.lock", "original\n"))
     assert(fs.write(work .. "/other", "other\n"))
     git(work, "add", "Cargo.lock", "other")
@@ -64,9 +70,9 @@ end
 case("lock refuses a missing package", function(kind)
     local fix = fixture(kind)
     local _, code = testenv.command(fix.work, { "lock" })
-    t.eq(code, 2)
-    t.ok(not fs.exists(fix.dir .. "/where"))
-    t.eq(fs.read(fix.work .. "/Cargo.lock"), "original\n")
+    eq(code, 2)
+    ok(not fs.exists(fix.dir .. "/where"))
+    eq(fs.read(fix.work .. "/Cargo.lock"), "original\n")
 end)
 
 case("lock writes the fetched lock file", function(kind)
@@ -74,124 +80,128 @@ case("lock writes the fetched lock file", function(kind)
     local before = git(fix.work, "status", "--porcelain")
     local words = { "lock", "webauthn-rs", "--precise", "0.6.2" }
     local _, code, err = testenv.command(fix.work, words)
-    t.eq(code, 0, err)
-    t.eq(fs.read(fix.work .. "/Cargo.lock"), "fetched\n")
-    t.eq(fs.read(fix.work .. "/other"), "other\n")
+    eq(code, 0, err)
+    eq(fs.read(fix.work .. "/Cargo.lock"), "fetched\n")
+    eq(fs.read(fix.work .. "/other"), "other\n")
     local expected = " M Cargo.lock\n" .. before
-    t.eq(git(fix.work, "status", "--porcelain"), expected)
-    t.ok(err:find("run: 7\n", 1, true), err)
-    t.ok(fs.read(fix.dir .. "/args"):find("webauthn-rs 0.6.2", 1, true))
+    eq(git(fix.work, "status", "--porcelain"), expected)
+    ok(err:find("run: 7\n", 1, true), err)
+    ok((assert(fs.read(fix.dir .. "/args")):find("webauthn-rs 0.6.2", 1, true)))
 end)
 
 case("lock removes the temp dir after a passing run", function(kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "lock", "webauthn-rs" })
-    t.eq(code, 0, err)
-    t.ok(not fs.exists((fs.read(fix.dir .. "/where"):gsub("%s+$", ""))))
+    eq(code, 0, err)
+    ok(not fs.exists((assert(fs.read(fix.dir .. "/where")):gsub("%s+$", ""))))
 end)
 
 case("lock removes the temp dir after a failing run", function(kind)
     local fix = fixture(kind)
     assert(fs.write(fix.dir .. "/fail", ""))
     local _, code = testenv.command(fix.work, { "lock", "webauthn-rs" })
-    t.ok(code ~= 0)
-    t.ok(not fs.exists((fs.read(fix.dir .. "/where"):gsub("%s+$", ""))))
-    t.eq(fs.read(fix.work .. "/Cargo.lock"), "original\n")
+    ok(code ~= 0)
+    ok(not fs.exists((assert(fs.read(fix.dir .. "/where")):gsub("%s+$", ""))))
+    eq(fs.read(fix.work .. "/Cargo.lock"), "original\n")
 end)
 
-t.test("lock stages the working copy through jj when .jj exists", function()
+test("lock stages the working copy through jj when .jj exists", function()
     local fix = fixture(Kind.JJ)
     local _, code, err = testenv.command(fix.work, { "lock", "webauthn-rs" })
-    t.eq(code, 0, err)
+    eq(code, 0, err)
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
-    t.ok(jj:find("file list", 1, true), jj)
-    t.ok(not table.concat(jjenv.calls(fix.work, "git"), "\n"):find("ls-files", 1, true))
+    ok(jj:find("file list", 1, true), jj)
+    ok(not table.concat(jjenv.calls(fix.work, "git"), "\n"):find("ls-files", 1, true))
 end)
 
-t.test("lock stages the working copy through git when .jj is absent", function()
+test("lock stages the working copy through git when .jj is absent", function()
     local fix = fixture(Kind.GIT)
     local _, code, err = testenv.command(fix.work, { "lock", "webauthn-rs" })
-    t.eq(code, 0, err)
-    t.ok(not fs.exists(fix.work .. "/bin/jj.log"))
+    eq(code, 0, err)
+    ok(not fs.exists(fix.work .. "/bin/jj.log"))
 end)
 
-local function lock_repo()
+local function lock_repo(): string
     local dir = assert(fs.realpath(testenv.tempdir()))
     assert(fs.mkdir(dir .. "/.dev"))
     return dir
 end
 
-local function exited_pid()
-    local out = devos.capture({ "sh", "-c", "echo $$" })
-    return tonumber(out)
+local function exited_pid(): number
+    local out = os.capture({ "sh", "-c", "echo $$" })
+    return assert(tonumber(out))
 end
 
-t.test("the land lock should name the card and pid of its taker", function()
+local function holder_of(repo: string): lock.LandHolder
+    return assert(lock.land.holder(repo))
+end
+
+test("the land lock should name the card and pid of its taker", function()
     local repo = lock_repo()
-    t.eq(lock.land.holder(repo), nil)
-    t.ok(lock.land.take(repo, "abc123"))
-    t.eq(lock.land.path(repo), repo .. "/.dev/land.lock")
-    local holder = lock.land.holder(repo)
-    t.eq(holder.card, "abc123")
-    t.eq(holder.pid, devos.getpid())
-    t.ok(lock.land.alive(holder))
+    eq(lock.land.holder(repo), nil)
+    ok(lock.land.take(repo, "abc123"))
+    eq(lock.land.path(repo), repo .. "/.dev/land.lock")
+    local holder = holder_of(repo)
+    eq(holder.card, "abc123")
+    eq(holder.pid, os.getpid())
+    ok(lock.land.alive(holder))
     fs.remove(repo, { recursive = true })
 end)
 
-t.test("the land lock should record the gate of its holder", function()
+test("the land lock should record the gate of its holder", function()
     local repo = lock_repo()
-    t.ok(lock.land.take(repo, "abc123"))
-    t.eq(lock.land.holder(repo).gate, nil)
+    ok(lock.land.take(repo, "abc123"))
+    eq(holder_of(repo).gate, nil)
     lock.land.note_gate(repo, "lint")
-    local holder = lock.land.holder(repo)
-    t.eq(holder.gate, "lint")
-    t.eq(holder.card, "abc123")
-    t.eq(holder.pid, devos.getpid())
+    local holder = holder_of(repo)
+    eq(holder.gate, "lint")
+    eq(holder.card, "abc123")
+    eq(holder.pid, os.getpid())
     lock.land.note_gate(repo, "test")
-    t.eq(lock.land.holder(repo).gate, "test")
+    eq(holder_of(repo).gate, "test")
     assert(fs.write(lock.land.path(repo), "card=first pid=1\n"))
     lock.land.note_gate(repo, "lint")
-    t.eq(fs.read(lock.land.path(repo)), "card=first pid=1\n")
+    eq(fs.read(lock.land.path(repo)), "card=first pid=1\n")
     fs.remove(repo, { recursive = true })
 end)
 
-t.test("the land lock should refuse a second take and keep the first holder", function()
+test("the land lock should refuse a second take and keep the first holder", function()
     local repo = lock_repo()
     assert(fs.write(lock.land.path(repo), "card=first pid=1\n"))
-    t.ok(not lock.land.take(repo, "second"))
-    t.eq(lock.land.holder(repo).card, "first")
-    t.ok(not fs.exists(("%s.%d"):format(lock.land.path(repo), devos.getpid())))
+    ok(not lock.land.take(repo, "second"))
+    eq(holder_of(repo).card, "first")
+    ok(not fs.exists(("%s.%d"):format(lock.land.path(repo), os.getpid())))
     fs.remove(repo, { recursive = true })
 end)
 
-t.test("the land lock should call a dead or unparsable holder not alive", function()
+test("the land lock should call a dead or unparsable holder not alive", function()
     local repo = lock_repo()
     assert(fs.write(lock.land.path(repo), ("card=old pid=%d\n"):format(exited_pid())))
-    t.ok(not lock.land.alive(lock.land.holder(repo)))
+    ok(not lock.land.alive(holder_of(repo)))
     assert(fs.write(lock.land.path(repo), "garbage\n"))
-    local holder = lock.land.holder(repo)
-    t.eq(holder.card, "?")
-    t.ok(not lock.land.alive(holder))
+    local holder = holder_of(repo)
+    eq(holder.card, "?")
+    ok(not lock.land.alive(holder))
     fs.remove(repo, { recursive = true })
 end)
 
-t.test("the land lock should drop only a lock this process holds", function()
+test("the land lock should drop only a lock this process holds", function()
     local repo = lock_repo()
     assert(fs.write(lock.land.path(repo), "card=other pid=1\n"))
     lock.land.drop(repo)
-    t.eq(lock.land.holder(repo).card, "other")
+    eq(holder_of(repo).card, "other")
     lock.land.clear(repo, { card = "mismatch", pid = 1 })
-    t.eq(lock.land.holder(repo).card, "other")
-    lock.land.clear(repo, lock.land.holder(repo))
-    t.ok(not fs.exists(lock.land.path(repo)))
-    t.ok(lock.land.take(repo, "mine"))
+    eq(holder_of(repo).card, "other")
+    lock.land.clear(repo, holder_of(repo))
+    ok(not fs.exists(lock.land.path(repo)))
+    ok(lock.land.take(repo, "mine"))
     lock.land.drop(repo)
-    t.ok(not fs.exists(lock.land.path(repo)))
+    ok(not fs.exists(lock.land.path(repo)))
     fs.remove(repo, { recursive = true })
 end)
 
-t.test("gitignore should ignore the land lock and its staged files", function()
+test("gitignore should ignore the land lock and its staged files", function()
     local text = assert(fs.read(testkit.root .. "/.gitignore"))
-    t.ok(text:find("\n.dev/land.lock\n", 1, true))
-    t.ok(text:find("\n.dev/land.lock.*\n", 1, true))
+    ok((text:find("\n.dev/land.lock\n", 1, true)))
+    ok((text:find("\n.dev/land.lock.*\n", 1, true)))
 end)

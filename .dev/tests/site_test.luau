@@ -1,18 +1,18 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
+--!strict
 local fs = require("@dev/fs")
 local site = require("@lib/pomb/site")
-local t = require("@dev/testing")
+local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
 for _, name in ipairs({ "decoys", "firewall", "restage", "setupcode", "status" }) do
-    t.test("site.read_script returns the " .. name .. " script text", function()
-        local text = site.read_script({ root = testkit.root }, name)
-        t.eq(text:sub(1, 2), "#!")
+    test(`site.read_script returns the {name} script text`, function()
+        local text = site.read_script(testkit.context(testkit.root, {}), name)
+        eq(text:sub(1, 2), "#!")
     end)
 end
 
-t.test("the site, provision, verify and start-server messages carry no program prefix", function()
+test("the site, provision, verify and start-server messages carry no program prefix", function()
     local files = {
         "firewall.luau",
         "provision.luau",
@@ -25,9 +25,9 @@ t.test("the site, provision, verify and start-server messages carry no program p
     end
     table.insert(paths, ".dev/commands/parity/startserver.luau")
     for _, path in ipairs(paths) do
-        local text = assert(fs.read(testkit.root .. "/" .. path))
+        local text = assert(fs.read(`{testkit.root}/{path}`))
         for _, prefix in ipairs(banned) do
-            t.ok(text:find(prefix, 1, true) == nil, path .. " holds " .. prefix)
+            ok(text:find(prefix, 1, true) == nil, `{path} holds {prefix}`)
         end
     end
 end)
