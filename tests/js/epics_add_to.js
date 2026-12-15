@@ -1,5 +1,6 @@
-const { block, slice } = require('./support/slice.js');
-const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+const { block } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
+const apiJson = loadApiJson((...args) => fetch(...args));
 const { CARD_KIND, CARD_SUBMENU, CARD_ACT } = require('../../static/pure.js');
 const fn = (start, indent) => block(start, '\n' + (indent || '  ') + '}\n');
 const chromeSrc = block('  var BoardChrome = {', '\n  };');

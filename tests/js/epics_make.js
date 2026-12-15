@@ -1,5 +1,6 @@
-const { block: fn, slice } = require('./support/slice.js');
-const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+const { block: fn } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
+const apiJson = loadApiJson((...args) => fetch(...args));
 
 const { check, finish } = require('./support/check.js');
 

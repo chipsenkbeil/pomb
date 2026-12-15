@@ -1,5 +1,6 @@
 const { check, finish } = require('./support/check.js');
-const { block, slice } = require('./support/slice.js');
+const { block } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 const code = block('    const MAX_SPENT_BOOKMARKS = 50;', '\n    };');
 
 const KEY = 'pomb-spent-bookmarks';
@@ -51,7 +52,7 @@ const load = (localStorage, saved, status, shared) => {
       json: () => Promise.resolve(init.method === 'PUT' ? { spent_bookmarks: state.server } : state.server),
     });
   };
-  const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+  const apiJson = loadApiJson((...args) => fetch(...args));
   const SpentBookmarks = eval('(function () {' + code + '\n return SpentBookmarks; })()');
   SpentBookmarks.list = saved;
   SpentBookmarks.ready = true;

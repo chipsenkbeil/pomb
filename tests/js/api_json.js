@@ -1,9 +1,10 @@
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const { slice } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 
 const calls = [];
 const fetch = (path, init) => { calls.push({ path, init }); return Promise.resolve({ ok: true }); };
-const apiJson = eval(slice("  function api(path", "  // read the response body") + "\napiJson;");
+const apiJson = loadApiJson((...args) => fetch(...args));
 
 const { check, finish } = require('./support/check.js');
 const suite = 'api_json: ';

@@ -1,5 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
-const { block, slice } = require('./support/slice.js');
+const { block } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 const chromeSrc = block('  var BoardChrome = {', '\n  };');
 const postSrc = block('  function postEpic(name) {');
 
@@ -87,7 +88,7 @@ function load() {
     state.fetches.push({ url: url, opts: opts || {}, d: d });
     return d.promise;
   };
-  var apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+  var apiJson = loadApiJson((...args) => fetch(...args));
   var EPICS_REFRESH_DEBOUNCE_MS = 150;
   var window = { setTimeout: function () { return 0; }, clearTimeout: clearTimeout };
   eval(postSrc);

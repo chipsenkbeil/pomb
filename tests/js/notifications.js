@@ -1,4 +1,5 @@
 const { slice } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 const notificationsSrc = slice('  var Notifications = {', '  function initNotificationsPanel() {');
 const LocalTime = require('../../static/pure.js').LocalTime;
 const accountPrefs = { hour12: true };
@@ -8,7 +9,7 @@ var TimerUI = { syncBell: function () { synced++; } };
 var replies = {};
 function jsonIfJson(res) { return res; }
 function fetch(url) { return Promise.resolve(replies[url]); }
-const apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+const apiJson = loadApiJson((...args) => fetch(...args));
 var Notifications = eval('(' + notificationsSrc.trim().replace(/^var Notifications = /, '').replace(/;\s*$/, '') + ')');
 
 const { check, finish } = require('./support/check.js');

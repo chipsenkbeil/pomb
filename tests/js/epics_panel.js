@@ -1,5 +1,6 @@
 const { CARD_KIND } = require('../../static/pure.js');
-const { block, slice } = require('./support/slice.js');
+const { block } = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
 function element(tag) {
@@ -72,7 +73,7 @@ function load(role) {
     state.fetches.push({ url: url, d: d });
     return d.promise;
   };
-  var apiJson = eval('(() => {' + slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+  var apiJson = loadApiJson((...args) => fetch(...args));
   var api = function (path, method) {
     var d = deferred();
     state.posts.push({ path: path, method: method, d: d });

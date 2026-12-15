@@ -1,4 +1,5 @@
 const shared = require('./support/slice.js');
+const { loadApiJson } = require('./support/api_json.js');
 function block(start) {
   return shared.block(start, '\n  })();');
 }
@@ -6,7 +7,7 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 const { ReportFile } = require('../../static/pure.js');
-const apiJson = eval('(() => {' + shared.slice('  function api(path', '  // read the response body') + '\nreturn apiJson; })()');
+const apiJson = loadApiJson();
 var saveBlob = function () {};
 const toasts = [];
 const toast = (message) => { toasts.push(message); };
