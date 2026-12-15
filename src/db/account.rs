@@ -458,6 +458,38 @@ impl LinkReads {
             && role_in(&self.txn, &self.account, &column.board_id)?.is_some())
     }
 
+    /// Returns how many children of task `id` sit on boards of the account that lie outside the
+    /// token's set. It names none of them, and a related or blocking link never counts.
+    pub fn hidden_children(&mut self, id: &str) -> DbResult<usize> {
+        let mut hidden = 0;
+        let holders = index_in(&self.txn, LINKS_BY_TARGET, id)
+            .context("Failed to list the tasks that link to the task")?;
+        for holder_id in holders {
+            let Some(holder) = read_in::<TaskHead>(&self.txn, TASKS, &holder_id)
+                .context("Failed to read a task that links to the task")?
+            else {
+                continue;
+            };
+            let links = holder
+                .links
+                .iter()
+                .filter(|link| {
+                    link.target_id == id && link.kind.seen_by_target() == LinkKind::Child
+                })
+                .count();
+            if links == 0 {
+                continue;
+            }
+            let outside = self
+                .column_outside_set(&holder.column_id)
+                .context("Failed to check the board of a child")?;
+            if outside {
+                hidden += links;
+            }
+        }
+        Ok(hidden)
+    }
+
     /// Returns the children named by the `child` links among `links`, in link order. A child the
     /// account does not own is left out.
     pub fn children(&mut self, links: &[TaskLink]) -> DbResult<Vec<ChildRef>> {

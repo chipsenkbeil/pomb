@@ -13659,6 +13659,9 @@ struct TaskDetail {
     children_done: usize,
     /// How many tasks `children` lists.
     children_total: usize,
+    /// How many `child` links name a task on a board the caller's token cannot reach. Those tasks
+    /// are in neither `children` nor the counts above, and none of their fields is shown.
+    hidden_children: usize,
     /// True when a `blocked_by` target sits in a column that is not Done.
     blocked: bool,
     /// The owner with its lease state and fence, or null when the task never had one. A lapsed or
@@ -13823,7 +13826,9 @@ impl TaskDetail {
         let mut reads = db.link_reads().map_err(AppError::from)?;
         let parent = reads.umbrella(&links).map_err(AppError::from)?;
         let children = reads.children(&links).map_err(AppError::from)?;
+        let hidden_children = reads.hidden_children(&task.id).map_err(AppError::from)?;
         Ok(Self {
+            hidden_children,
             children_done: done_children(&children),
             children_total: children.len(),
             children: children.into_iter().map(ChildDetail::from).collect(),
@@ -23264,6 +23269,9 @@ struct EpicProgress {
     children_total: usize,
     /// How many of those children sit in a done column right now.
     children_done: usize,
+    /// How many `child` links name a task on a board the caller's token cannot reach. Those tasks
+    /// are in neither count above, and none of their fields is shown.
+    hidden_children: usize,
     /// True when the epic sits in a done column, is not closed and has a child that is not done.
     open_work: bool,
     /// The children on other boards that the caller can reach, in link order, each with the name
@@ -23285,7 +23293,8 @@ struct EpicFlag {
 /// Lists the epics on a board with their progress: open epics by name, then closed ones by name.
 /// Only direct children count, wherever they sit, and a child is done when its column is a done
 /// column at the time of the request. Children on boards the caller cannot reach are left out of
-/// both counts. Each epic also lists its children on other boards by name.
+/// both counts and counted in `hidden_children`, which names none of them. Each epic also lists
+/// its children on other boards by name.
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/epics",
@@ -23315,6 +23324,7 @@ async fn list_board_epics(
     for head in heads {
         let links = reads.task_links(&head.id).map_err(AppError::from)?;
         let children = reads.children(&links).map_err(AppError::from)?;
+        let hidden_children = reads.hidden_children(&head.id).map_err(AppError::from)?;
         let parent_id = match head.links.iter().find(|link| link.kind == LinkKind::Parent) {
             Some(link) => reads
                 .head(&link.target_id)
@@ -23354,6 +23364,7 @@ async fn list_board_epics(
             column_name,
             children_total,
             children_done,
+            hidden_children,
             open_work: !head.closed && column_done && children_done < children_total,
             other_board_children,
             flags,

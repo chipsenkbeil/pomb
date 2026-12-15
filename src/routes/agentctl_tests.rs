@@ -832,6 +832,7 @@ fn openapi_should_list_agentctl_paths_and_schemas() {
         "children",
         "children_done",
         "children_total",
+        "hidden_children",
         "blocked",
         "owner",
         "fields",
@@ -15337,6 +15338,99 @@ async fn board_epics_should_leave_out_children_on_boards_a_restricted_token_cann
     let uri = format!("/api/boards/{other_board}/epics");
     let (status, text) = request(&fx, As::Bearer(&raw), "GET", &uri, None, true).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+}
+
+async fn epic_with_a_hidden_child(fx: &Fixture) -> (String, String, String, String) {
+    let (_, board) = call(fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let other_board = board["id"].as_str().expect("board id").to_string();
+    let other_column = column_ids_of(fx, &other_board).await.remove(0);
+    let (epic, _) = epic_with_children(fx, 1).await;
+    let remote = create(fx, json!({"column_id": other_column, "name": "Remote"})).await;
+    let (status, linked) = link(fx, &remote, "parent", &epic).await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    let (_, raw) = assigned_token(fx, AuthScope::Read, &[&fx.board_id]);
+    (epic, remote, raw, other_column)
+}
+
+async fn detail_as(fx: &Fixture, raw: &str, task: &str) -> Value {
+    let uri = format!("/api/tasks/{task}");
+    let (status, text) = request(fx, As::Bearer(raw), "GET", &uri, None, true).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str(&text).expect("json")
+}
+
+#[tokio::test]
+async fn epic_detail_should_count_children_hidden_from_a_restricted_token() {
+    let (_dir, fx) = fixture();
+
+    // Link a related task on the hidden board, which must not count
+    let (epic, remote, raw, other_column) = epic_with_a_hidden_child(&fx).await;
+    let related = create(&fx, json!({"column_id": other_column, "name": "Near"})).await;
+    let (status, linked) = link(&fx, &related, "related", &epic).await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+
+    // Read the epic as the restricted token
+    let held = detail_as(&fx, &raw, &epic).await;
+
+    // The count is 1 and nothing of the hidden child shows
+    assert_eq!(held["hidden_children"], 1, "{held}");
+    assert_eq!(held["children_total"], 1, "{held}");
+    assert!(!held.to_string().contains(&remote), "{held}");
+    assert!(!held.to_string().contains("Remote"), "{held}");
+    assert!(!held.to_string().contains("Ops"), "{held}");
+}
+
+#[tokio::test]
+async fn epic_detail_should_sum_every_child_hidden_from_a_restricted_token() {
+    let (_dir, fx) = fixture();
+
+    // Hide a second child on the other board
+    let (epic, _remote, raw, other_column) = epic_with_a_hidden_child(&fx).await;
+    let second = create(&fx, json!({"column_id": other_column, "name": "Second"})).await;
+    let (status, linked) = link(&fx, &second, "parent", &epic).await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+
+    // Read the epic as the restricted token
+    let held = detail_as(&fx, &raw, &epic).await;
+
+    // Both hidden children count
+    assert_eq!(held["hidden_children"], 2, "{held}");
+    assert_eq!(held["children_total"], 1, "{held}");
+}
+
+#[tokio::test]
+async fn epic_detail_should_show_no_hidden_children_for_a_token_that_reaches_every_child() {
+    let (_dir, fx) = fixture();
+
+    // Hide a child from a restricted token
+    let (epic, _remote, _raw, _column) = epic_with_a_hidden_child(&fx).await;
+
+    // Read the epic as the owner, who reaches every board
+    let owner = detail(&fx, &epic).await;
+
+    // Nothing is hidden from the owner
+    assert_eq!(owner["hidden_children"], 0, "{owner}");
+    assert_eq!(owner["children_total"], 2, "{owner}");
+}
+
+#[tokio::test]
+async fn board_epics_should_count_children_hidden_from_a_restricted_token() {
+    let (_dir, fx) = fixture();
+
+    // Hide a child from a restricted token
+    let (epic, remote, raw, _column) = epic_with_a_hidden_child(&fx).await;
+
+    // List the board's epics as the restricted token
+    let uri = format!("/api/boards/{}/epics", fx.board_id);
+    let (status, text) = request(&fx, As::Bearer(&raw), "GET", &uri, None, true).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let held: Value = serde_json::from_str(&text).expect("json");
+
+    // The restricted token sees the count and the owner sees none hidden
+    assert_eq!(epic_entry(&held, &epic)["hidden_children"], 1, "{held}");
+    assert!(!text.contains(&remote), "{text}");
+    let owner = board_epics(&fx, &fx.board_id).await;
+    assert_eq!(epic_entry(&owner, &epic)["hidden_children"], 0, "{owner}");
 }
 
 #[tokio::test]
