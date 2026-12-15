@@ -1,8 +1,7 @@
---!nonstrict
--- Strict typing is adopted folder by folder.
+--!strict
 local remote = require("@dev/remote")
 
-local PIPELINES = { nixbuild = "nixbuild" }
+local PIPELINES: { [string]: string } = { nixbuild = "nixbuild" }
 
 type Run = {
     ---the command words

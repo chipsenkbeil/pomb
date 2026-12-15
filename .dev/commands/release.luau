@@ -1,49 +1,62 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local os = require("@dev/os")
 local fs = require("@dev/fs")
+local shape = require("@dev/shape")
 local forge = require("@lib/pomb/forge")
 local lock = require("@lib/pomb/lock")
 local syncgate = require("@lib/pomb/syncgate")
 local vcs = require("@lib/pomb/vcs")
 
-local QUIET = { stderr = "null" }
+local QUIET: os.RunOpts = { stderr = "null" }
 local GATES = { "lint", "test", "nixcheck", "build" }
 
-local lock_repo
+local lock_repo: string?
 
-local function say(...)
-    devos.stdout:write(...)
-    devos.stdout:flush()
+type Found = {
+    ---the pomb.service env changes as KEY=VALUE
+    envs: { string },
+    ---whether to skip the push, the tags and the hash
+    dry_run: boolean,
+    ---the batch number
+    batch: string,
+    ---the release commit's summary
+    summary: string,
+    ---the pushed sha to print the request block for
+    hash_only: string,
+}
+
+local function say(...: string)
+    os.stdout:write(...)
+    os.stdout:flush()
 end
 
-local function die(message)
+local function die(message: string): never
     if lock_repo then
         lock.drop(lock_repo)
     end
-    dev_command.note(message)
-    devos.exit(1)
+    command.note(message)
+    return os.exit(1)
 end
 
-local function trim(text)
+local function trim(text: string): string
     return (text:gsub("%s+$", ""))
 end
 
-local function git(dir, ...)
+local function git(dir: string, ...: string): { string }
     return { "git", "-C", dir, ... }
 end
 
-local function read_git(dir, ...)
-    local out, code = devos.capture(git(dir, ...), QUIET)
+local function read_git(dir: string, ...: string): (string, number)
+    local out, code = os.capture(git(dir, ...), QUIET)
     return trim(out), code
 end
 
-local function helper(ctx, name)
-    return ctx.root .. "/.dev/helpers/" .. name .. ".luau"
+local function helper(ctx: command.Ctx, name: string): string
+    return `{ctx.root}/.dev/helpers/{name}.luau`
 end
 
-local function tag_taken(repo, remote, tag)
+local function tag_taken(repo: string, remote: string, tag: string): boolean
     local _, local_code = read_git(repo, "rev-parse", "-q", "--verify", "refs/tags/" .. tag)
     if local_code == 0 then
         return true
@@ -55,20 +68,20 @@ local function tag_taken(repo, remote, tag)
     return listed ~= ""
 end
 
-local function parse(opts, ctx)
-    local found = {
-        envs = opts.env or {},
-        dry_run = opts.dry_run or false,
-        batch = opts.batch or "",
-        summary = opts.summary or "",
-        hash_only = opts.hash_only or "",
+local function parse(opts: command.Opts, ctx: command.Ctx): Found
+    local found: Found = {
+        envs = shape.words(opts.env),
+        dry_run = opts.dry_run == true,
+        batch = shape.text(opts.batch) or "",
+        summary = shape.text(opts.summary) or "",
+        hash_only = shape.text(opts.hash_only) or "",
     }
     if found.hash_only ~= "" then
         if found.summary ~= "" then
-            dev_command.usage_error(ctx, "The --hash-only option takes no --summary.")
+            command.usage_error(ctx, "The --hash-only option takes no --summary.")
         end
     elseif found.batch == "" or found.summary == "" then
-        dev_command.usage_error(ctx, "Give --batch and --summary, or --hash-only.")
+        command.usage_error(ctx, "Give --batch and --summary, or --hash-only.")
     end
     if found.batch:find("%D") then
         die(("The --batch value must be a number, got '%s'."):format(found.batch))
@@ -81,20 +94,20 @@ local function parse(opts, ctx)
     return found
 end
 
-local function nix_hash(repo, sha)
+local function nix_hash(repo: string, sha: string): string?
     local dir = assert(fs.mktemp({ prefix = "release-hash", dir = true }))
     local out = ""
-    local archive = devos.run({
+    local archive = os.run({
         "bash",
         "-c",
         ("set -o pipefail; git -C %s archive %s | tar -x -C %s"):format(
-            devos.quote(repo),
-            devos.quote(sha),
-            devos.quote(dir)
+            os.quote(repo),
+            os.quote(sha),
+            os.quote(dir)
         ),
     })
     if archive == 0 then
-        local hashed, code = devos.capture(
+        local hashed, code = os.capture(
             { "nix", "--extra-experimental-features", "nix-command", "hash", "path", dir },
             QUIET
         )
@@ -106,9 +119,10 @@ local function nix_hash(repo, sha)
     if out ~= "" then
         return out
     end
+    return nil
 end
 
-local function request_block(found, sha, hash)
+local function request_block(found: Found, sha: string, hash: string)
     say("\n===== homelab request =====\n")
     say(("Pomb sha: %s\n"):format(sha))
     say(("nix hash:     %s\n"):format(hash))
@@ -125,7 +139,7 @@ local function request_block(found, sha, hash)
     say("===========================\n")
 end
 
-return dev_command({
+return command({
     summary = "Cut a release from the remote's main as it stands and print the homelab request.",
     remote = false,
     positional = true,
@@ -158,12 +172,12 @@ The --hash-only <sha> flag fetches main from the remote of record and prints the
 The --dry-run flag does everything except the push, the tags and the hash. The release worktree stays behind. dev verify --cleanup removes it once the release is live.
 Repeat --env to list pomb.service environment changes in the request.
 ]],
-    run = function(opts, _, ctx)
+    run = function(opts: command.Opts, _: command.Args, ctx: command.Ctx): number
         -- Read the options
         local found = parse(opts, ctx)
         local repo = vcs.repo_root(ctx.root)
         if not repo then
-            devos.exit(1)
+            return os.exit(1)
         end
 
         -- Reprint the request block for a pushed sha
@@ -173,7 +187,7 @@ Repeat --env to list pomb.service environment changes in the request.
             end
             local remote, err = forge.remote(repo)
             if not remote then
-                dev_command.note(err)
+                command.note(assert(err))
                 return 1
             end
             if vcs.fetch(repo, remote) ~= 0 then
@@ -181,7 +195,7 @@ Repeat --env to list pomb.service environment changes in the request.
             end
             local hash = nix_hash(repo, found.hash_only)
             if not hash then
-                die(
+                return die(
                     ("The nix hash failed for %s. Rerun: dev release --hash-only %s."):format(
                         found.hash_only,
                         found.hash_only
@@ -201,7 +215,7 @@ Repeat --env to list pomb.service environment changes in the request.
         -- Fetch the remote of record and find main
         local remote, rerr = forge.remote(repo)
         if not remote then
-            dev_command.note(rerr)
+            command.note(assert(rerr))
             return 1
         end
         local fetched = vcs.fetch(repo, remote)
@@ -210,17 +224,17 @@ Repeat --env to list pomb.service environment changes in the request.
         end
         local base = vcs.resolve(repo, remote .. "/main")
         if not base then
-            die(("Cannot resolve %s/main."):format(remote))
+            return die(("Cannot resolve %s/main."):format(remote))
         end
 
         -- Refuse when main has no commit since the last tag
         local last_tag = vcs.last_tag(repo, base, "v*")
         if not last_tag then
-            die(("No v* tag is in the history of %s/main."):format(remote))
+            return die(("No v* tag is in the history of %s/main."):format(remote))
         end
         local ahead = vcs.count_between(repo, last_tag, base)
         if not ahead then
-            die(("Cannot count the commits of %s/main since %s."):format(remote, last_tag))
+            return die(("Cannot count the commits of %s/main since %s."):format(remote, last_tag))
         end
         if ahead == 0 then
             die(
@@ -234,26 +248,28 @@ Repeat --env to list pomb.service environment changes in the request.
 
         -- Make the release worktree and commit the version bump
         local rel = ".dev/worktrees/release-" .. found.batch
-        local wt = repo .. "/" .. rel
+        local wt = `{repo}/{rel}`
         if fs.exists(wt) then
             die(("The path %s already exists. Remove it first."):format(rel))
         end
         if
-            devos.run(git(repo, "worktree", "add", "-q", "--detach", rel, base), { cwd = repo })
+            os.run(git(repo, "worktree", "add", "-q", "--detach", rel, base), { cwd = repo })
             ~= 0
         then
             die(("The git worktree add failed for %s."):format(rel))
         end
-        local bumped, code
-        bumped, code = devos.capture({ "dev", "-l", helper(ctx, "bump_version"), wt }, { cwd = wt })
+        local bumped, code = os.capture(
+            { "dev", "-l", helper(ctx, "bump_version"), wt },
+            { cwd = wt }
+        )
         if code ~= 0 then
             die(("The version bump failed. The worktree is left at %s."):format(wt))
         end
         local new_version = trim(bumped)
         local message = ("Release batch-%s: %s"):format(found.batch, found.summary)
         if
-            devos.run(git(wt, "add", "Cargo.toml", "Cargo.lock")) ~= 0
-            or devos.run(git(wt, "commit", "-q", "-m", message)) ~= 0
+            os.run(git(wt, "add", "Cargo.toml", "Cargo.lock")) ~= 0
+            or os.run(git(wt, "commit", "-q", "-m", message)) ~= 0
         then
             die(("The commit of the version bump failed. The worktree is left at %s."):format(wt))
         end
@@ -264,14 +280,13 @@ Repeat --env to list pomb.service environment changes in the request.
 
         -- Check the new version against the last tag
         local tag_toml = assert(fs.mktemp({ prefix = "release-tag" }))
-        local tagged
-        tagged, code = devos.capture(git(wt, "show", last_tag .. ":Cargo.toml"), QUIET)
-        if code ~= 0 then
+        local tagged, tagged_code = os.capture(git(wt, "show", last_tag .. ":Cargo.toml"), QUIET)
+        if tagged_code ~= 0 then
             fs.remove(tag_toml)
             die(("Cannot read Cargo.toml at %s."):format(last_tag))
         end
         assert(fs.write(tag_toml, tagged))
-        local guard = devos.run(
+        local guard = os.run(
             { "dev", "-l", helper(ctx, "version_guard"), tag_toml, "Cargo.toml", "Cargo.lock" },
             { cwd = wt }
         )
@@ -307,14 +322,14 @@ Repeat --env to list pomb.service environment changes in the request.
             die(
                 ("Release batch %s (pid %s) already holds the release lock. The worktree is left at %s."):format(
                     holder.batch,
-                    holder.pid,
+                    tostring(holder.pid),
                     wt
                 )
             )
         end
         lock.take(repo, found.batch)
         lock_repo = repo
-        local gate_trees = {}
+        local gate_trees: { [string]: string } = {}
         for _, gate in ipairs(GATES) do
             gate_trees[gate] = ("%s/.dev/worktrees/gate-%s-%s"):format(repo, found.batch, gate)
         end
@@ -322,7 +337,7 @@ Repeat --env to list pomb.service environment changes in the request.
         -- Remove every gate worktree
         local function drop_gate_trees()
             for _, gate in ipairs(GATES) do
-                devos.run(git(repo, "worktree", "remove", "--force", gate_trees[gate]), QUIET)
+                os.run(git(repo, "worktree", "remove", "--force", gate_trees[gate]), QUIET)
             end
         end
 
@@ -330,7 +345,7 @@ Repeat --env to list pomb.service environment changes in the request.
         drop_gate_trees()
         for _, gate in ipairs(GATES) do
             if
-                devos.run(
+                os.run(
                     git(repo, "worktree", "add", "-q", "--detach", gate_trees[gate], sha),
                     { cwd = repo }
                 ) ~= 0
@@ -346,29 +361,29 @@ Repeat --env to list pomb.service environment changes in the request.
         end
 
         -- Run the gates on ci in parallel
-        local jobs = {}
+        local jobs: { string } = {}
         for _, gate in ipairs(GATES) do
             say(("Running dev --remote %s.\n"):format(gate))
             jobs[#jobs + 1] = ("( cd %s && DEV_AGENT=%s dev -l %s %s %s %s; echo $? >%s ) &"):format(
-                devos.quote(gate_trees[gate]),
-                devos.quote("pomb/release/" .. found.batch .. "/" .. gate),
-                devos.quote(helper(ctx, "release_gate")),
-                devos.quote(gate_trees[gate]),
+                os.quote(gate_trees[gate]),
+                os.quote(`pomb/release/{found.batch}/{gate}`),
+                os.quote(helper(ctx, "release_gate")),
+                os.quote(gate_trees[gate]),
                 gate,
-                devos.quote(logs),
-                devos.quote(logs .. "/" .. gate .. ".code")
+                os.quote(logs),
+                os.quote(`{logs}/{gate}.code`)
             )
         end
-        devos.run({ "bash", "-c", table.concat(jobs, "\n") .. "\nwait" }, { cwd = repo })
+        os.run({ "bash", "-c", table.concat(jobs, "\n") .. "\nwait" }, { cwd = repo })
         drop_gate_trees()
 
         -- Read one of a gate's result files
-        local function gate_file(gate, ext)
+        local function gate_file(gate: string, ext: string): string
             return trim(fs.read(("%s/%s.%s"):format(logs, gate, ext)) or "")
         end
 
         -- Stop on a failed gate and report the passing ones
-        local ran = {}
+        local ran: { [string]: string } = {}
         for _, gate in ipairs(GATES) do
             local gate_code = gate_file(gate, "code")
             if gate_code == "3" then
@@ -408,9 +423,7 @@ Repeat --env to list pomb.service environment changes in the request.
         say(passed .. "\n")
 
         -- Check attribution and that main has not moved, then push
-        if
-            devos.run({ "dev", "-l", helper(ctx, "push_main"), wt, "--check" }, { cwd = wt }) ~= 0
-        then
+        if os.run({ "dev", "-l", helper(ctx, "push_main"), wt, "--check" }, { cwd = wt }) ~= 0 then
             die(("The attribution check failed. The worktree is left at %s."):format(wt))
         end
         if vcs.fetch(repo, remote) ~= 0 then
@@ -430,15 +443,15 @@ Repeat --env to list pomb.service environment changes in the request.
             say(("Dry run, not pushed. The release commit %s is in %s.\n"):format(sha, wt))
             return 0
         end
-        if devos.run({ "dev", "-l", helper(ctx, "push_main"), wt }, { cwd = wt }) ~= 0 then
+        if os.run({ "dev", "-l", helper(ctx, "push_main"), wt }, { cwd = wt }) ~= 0 then
             die(("The push failed. The worktree is left at %s."):format(wt))
         end
         lock.drop(repo)
 
         -- Push the tags and print the request block
-        local reruns = {}
+        local reruns: { string } = {}
         for _, tag in ipairs({ "batch-" .. found.batch, "v" .. new_version }) do
-            if devos.run({ "dev", "-l", helper(ctx, "push_tag"), tag, sha }, { cwd = wt }) ~= 0 then
+            if os.run({ "dev", "-l", helper(ctx, "push_tag"), tag, sha }, { cwd = wt }) ~= 0 then
                 reruns[#reruns + 1] = ("dev -l .dev/helpers/push_tag.luau %s %s"):format(tag, sha)
             end
         end
@@ -453,7 +466,7 @@ Repeat --env to list pomb.service environment changes in the request.
         end
         local hash = nix_hash(repo, sha)
         if not hash then
-            die(
+            return die(
                 ("Pushed %s but the nix hash failed. Run: dev release --hash-only %s."):format(
                     sha,
                     sha
