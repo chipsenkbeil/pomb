@@ -149,11 +149,10 @@ pub(crate) fn provenance<'a>(
     if comment.kind.as_deref().is_some_and(is_ai_comment_kind) {
         return Provenance::PombAi;
     }
-    match (comment.actor_kind, comment.account_id.as_deref()) {
-        (ActorKind::User, Some(account)) if account == owner_id => Provenance::Owner,
-        (ActorKind::User, None) if single_mode => Provenance::Owner,
-        (ActorKind::User, _) => Provenance::Member,
-        (ActorKind::ApiToken | ActorKind::System, _) => Provenance::Server,
+    match comment.actor_kind {
+        ActorKind::User if comment.session_by_owner(single_mode, owner_id) => Provenance::Owner,
+        ActorKind::User => Provenance::Member,
+        ActorKind::ApiToken | ActorKind::System => Provenance::Server,
     }
 }
 

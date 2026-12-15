@@ -1032,8 +1032,12 @@ pub struct QuestionGuard {
     /// write.
     pub fence: Option<u64>,
     /// Whether the write refuses with [`QuestionWrite::Locked`] unless the task's newest comment is
-    /// the owner's.
+    /// the board owner's, as [`TaskComment::session_by_owner`] decides. A board with no owner
+    /// refuses.
     pub owner_last: bool,
+    /// Whether the instance runs single mode, where a session comment with no account is the
+    /// owner's.
+    pub single_mode: bool,
 }
 
 /// Typed outcome for [`Db::post_question`] and [`Db::answer_question`].
@@ -12244,9 +12248,13 @@ impl Db {
                 return Ok(QuestionWrite::StaleFence);
             }
             if guard.owner_last
-                && !task.comments.last().is_some_and(|newest| {
-                    newest.actor_kind == ActorKind::User && newest.token_id.is_none()
-                })
+                && !task
+                    .comments
+                    .last()
+                    .zip(owner.as_deref())
+                    .is_some_and(|(newest, owner_id)| {
+                        newest.session_by_owner(guard.single_mode, owner_id)
+                    })
             {
                 return Ok(QuestionWrite::Locked);
             }

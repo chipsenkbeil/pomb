@@ -2374,6 +2374,7 @@ async fn a_question_holding_another_fence_should_leave_the_owner_and_labels() {
     let guard = QuestionGuard {
         fence: Some(before.claim_fence + 1),
         owner_last: false,
+        single_mode: false,
     };
 
     // Post the question

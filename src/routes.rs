@@ -16281,7 +16281,7 @@ async fn list_comments(
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
         (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to the username of any account on the instance or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question"),
-        (status = 403, description = "A proposal from any API token: only the browser session posts one, and it is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
+        (status = 403, description = "A proposal from any API token: only the browser session posts one, and it is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the board owner's, meaning one written from the board owner's own browser session (a board member's session comment does not count). A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -16304,10 +16304,13 @@ async fn create_comment(
         ));
     }
     ensure_lane_open(&account, task.row())?;
-    let newest_by_owner =
-        task.row().comments.last().is_some_and(|comment| {
-            comment.actor_kind == ActorKind::User && comment.token_id.is_none()
-        });
+    let board = found(account.board(task.board_id()), "board not found")?;
+    let single_mode = state.mode == InstanceMode::Single;
+    let newest_by_owner = task
+        .row()
+        .comments
+        .last()
+        .is_some_and(|comment| comment.session_by_owner(single_mode, &board.row().owner_id));
     let kind = input
         .kind
         .as_deref()
@@ -16335,20 +16338,12 @@ async fn create_comment(
         ));
     }
     let question = match &input.question {
-        Some(question) => {
-            let board = found(account.board(task.board_id()), "board not found")?;
-            Some(question_from_input(&account, &board, question)?)
-        }
+        Some(question) => Some(question_from_input(&account, &board, question)?),
         None => None,
     };
     let proposal = match &input.proposal {
         Some(proposal) => {
-            let board = found(account.board(task.board_id()), "board not found")?;
-            let untrusted = untrusted_inputs(
-                task.row(),
-                state.mode == InstanceMode::Single,
-                &board.row().owner_id,
-            );
+            let untrusted = untrusted_inputs(task.row(), single_mode, &board.row().owner_id);
             Some(proposal_from_input(
                 &account,
                 task.board_id(),
@@ -16446,6 +16441,7 @@ async fn create_comment(
             let guard = QuestionGuard {
                 fence,
                 owner_last: false,
+                single_mode,
             };
             let written = account
                 .post_question(&task, new, question, None, guard, user.actor())
@@ -16458,6 +16454,7 @@ async fn create_comment(
             let guard = QuestionGuard {
                 fence,
                 owner_last: true,
+                single_mode,
             };
             let written = account
                 .post_question(&task, new, question, None, guard, user.actor())
@@ -16471,6 +16468,7 @@ async fn create_comment(
         let guard = QuestionGuard {
             fence,
             owner_last: false,
+            single_mode,
         };
         let to = QuestionMove {
             column_id: &blocked.row().id,

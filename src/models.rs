@@ -3402,6 +3402,24 @@ pub struct TaskComment {
     pub proposal: Option<ReviewProposal>,
 }
 
+impl TaskComment {
+    /// Returns whether the board owner `owner_id` wrote this comment from a browser session.
+    ///
+    /// A comment with any token trace or a kind other than User is not. A session comment is the
+    /// owner's when its account is `owner_id`, and a comment with no account is the owner's only
+    /// when `single_mode` is set, where only the owner holds a session.
+    #[must_use]
+    pub fn session_by_owner(&self, single_mode: bool, owner_id: &str) -> bool {
+        if self.actor_kind != ActorKind::User || self.token_id.is_some() {
+            return false;
+        }
+        match self.account_id.as_deref() {
+            Some(account) => account == owner_id,
+            None => single_mode,
+        }
+    }
+}
+
 /// A brief and the actions an AI review proposes for a card, and how the owner settled them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ReviewProposal {

@@ -16,7 +16,8 @@ use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
 use crate::db::{
-    BootstrapToken, ColumnKind, ColumnPatch, Db, NewComment, QuestionGuard, QuestionWrite,
+    BootstrapToken, ColumnKind, ColumnPatch, Db, FencedWrite, NewComment, QuestionGuard,
+    QuestionWrite,
 };
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, ColumnStage, CommentQuestion,
@@ -1747,7 +1748,7 @@ mod locked {
         }
     }
 
-    fn post_owner_last_question(fx: &Fixture, task: &str) -> QuestionWrite {
+    fn post_owner_last_question(fx: &Fixture, task: &str, single_mode: bool) -> QuestionWrite {
         let new = NewComment {
             author: "agent",
             body: "Ship it?",
@@ -1768,6 +1769,7 @@ mod locked {
         let guard = QuestionGuard {
             fence: None,
             owner_last: true,
+            single_mode,
         };
         fx.db
             .post_question(task, new, ship_question(fx), None, guard, actor)
@@ -1785,7 +1787,7 @@ mod locked {
             assert_eq!(status, StatusCode::OK, "{text}");
         }
         let before = fx.db.task(&task).expect("read").expect("task");
-        let written = post_owner_last_question(&fx, &task);
+        let written = post_owner_last_question(&fx, &task, true);
         assert!(matches!(written, QuestionWrite::Locked), "{written:?}");
         let after = fx.db.task(&task).expect("read").expect("task");
         assert_eq!(after.comments.len(), before.comments.len());
@@ -1806,11 +1808,61 @@ mod locked {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{text}");
-        let written = post_owner_last_question(&fx, &task);
+        let written = post_owner_last_question(&fx, &task, true);
         assert!(matches!(written, QuestionWrite::Done(_)), "{written:?}");
         let after = fx.db.task(&task).expect("read").expect("task");
         assert_eq!(after.comments.len(), 2);
         assert_eq!(after.column_id, fx.backlog);
+    }
+
+    fn add_session_comment(fx: &Fixture, task: &str, account: Option<&str>) {
+        let new = NewComment {
+            author: "someone",
+            body: "Partial answer",
+            actor_kind: ActorKind::User,
+            token_name: None,
+            token_id: None,
+            account_id: account,
+            kind: None,
+            proposal: None,
+        };
+        let written = fx
+            .db
+            .add_comment(task, new, Actor::SYSTEM, None)
+            .expect("comment");
+        assert!(matches!(written, FencedWrite::Written(_)));
+    }
+
+    #[tokio::test]
+    async fn post_question_should_refuse_a_question_when_the_newest_comment_is_a_members_in_multi_mode()
+     {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+
+        // A member's comment is not the owner's
+        add_session_comment(&fx, &task, Some("member-id"));
+        let written = post_owner_last_question(&fx, &task, false);
+        assert!(matches!(written, QuestionWrite::Locked), "{written:?}");
+
+        // A comment with no account is not the owner's in multi mode
+        add_session_comment(&fx, &task, None);
+        let written = post_owner_last_question(&fx, &task, false);
+        assert!(matches!(written, QuestionWrite::Locked), "{written:?}");
+
+        // A comment with no account is the owner's in single mode
+        add_session_comment(&fx, &task, None);
+        let written = post_owner_last_question(&fx, &task, true);
+        assert!(matches!(written, QuestionWrite::Done(_)), "{written:?}");
+    }
+
+    #[tokio::test]
+    async fn post_question_should_accept_a_question_when_the_newest_comment_is_the_owners_in_multi_mode()
+     {
+        let fx = Fixture::new();
+        let task = fx.locked_task().await;
+        add_session_comment(&fx, &task, Some(fx.owner.as_str()));
+        let written = post_owner_last_question(&fx, &task, false);
+        assert!(matches!(written, QuestionWrite::Done(_)), "{written:?}");
     }
 
     #[tokio::test]

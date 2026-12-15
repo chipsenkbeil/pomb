@@ -19,7 +19,8 @@ use crate::db::{
 };
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, AuthScope, BoardAccess, BoardRole, EntryKind, Hours,
-    InstanceSettings, InviteRow, ParentToken, Quotas, SECONDS_PER_DAY, Settings, TimerMode,
+    InstanceSettings, InviteRow, NEEDS_HUMAN_LABEL, ParentToken, Quotas, SECONDS_PER_DAY, Settings,
+    TimerMode,
 };
 
 /// Days since its last use for a board well past the default inactivity limit.
@@ -2745,4 +2746,62 @@ async fn comment_author_naming_another_account_should_be_refused() {
     assert_eq!(free.status, StatusCode::OK, "{}", free.body);
     assert_eq!(free.body["author"], "reviewer");
     assert_eq!(count(), before + 1);
+}
+
+#[tokio::test]
+async fn question_for_owner_should_be_refused_when_a_member_wrote_the_newest_comment() {
+    let fx = pair(None).await;
+    let db = &fx.instance.db;
+    let admin = fx.instance.account("admin");
+    let ids = seed(db, &admin, "Admin", String::new(), String::new());
+    db.set_board_member(&ids.board, "bob", BoardRole::Member)
+        .expect("member");
+    assert!(
+        db.set_task_labels(&ids.task, &[NEEDS_HUMAN_LABEL.to_string()])
+            .expect("labels")
+    );
+    let bearer = format!("Bearer {}", mint_token(&fx.instance.app, &fx.admin).await);
+    let uri = format!("/api/tasks/{}/comments", ids.task);
+    let ask = || async {
+        call(
+            &fx.instance.app,
+            "POST",
+            &uri,
+            &[("authorization", bearer.as_str())],
+            Some(json!({"question": {
+                "text": "Ship it?",
+                "choices": [{"label": "Ship"}, {"label": "Hold"}],
+                "recommended": 1,
+                "why": "Because",
+            }})),
+        )
+        .await
+    };
+
+    // A member's session comment is the newest, so the token's question is refused
+    let member = call(
+        &fx.instance.app,
+        "POST",
+        &uri,
+        &[("cookie", fx.member.as_str())],
+        Some(json!({"body": "Looks fine to me"})),
+    )
+    .await;
+    assert_eq!(member.status, StatusCode::OK, "{}", member.body);
+    let refused = ask().await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["code"], "card_locked", "{}", refused.body);
+
+    // The owner's own session comment lets the same question through
+    let owner = call(
+        &fx.instance.app,
+        "POST",
+        &uri,
+        &[("cookie", fx.admin.as_str())],
+        Some(json!({"body": "Go ahead and ask"})),
+    )
+    .await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+    let accepted = ask().await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
 }
