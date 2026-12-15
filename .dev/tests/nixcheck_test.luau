@@ -15,7 +15,10 @@ local function stub(root, name, body)
     assert(devos.run({ "chmod", "755", path }) == 0, "chmod failed")
 end
 
-local function nixcheck(target, unshare_body)
+local LOGS_ARGUMENTS = [[echo "$*" >>"${0%/*}/../unshare.log"
+exit 0]]
+
+local function nixcheck(target, unshare_body, words)
     local root = assert(fs.realpath(testenv.tempdir()))
     assert(fs.mkdir(root .. "/bin", { parents = true }))
     assert(fs.symlink(testkit.root .. "/.dev", root .. "/.dev"))
@@ -23,7 +26,9 @@ local function nixcheck(target, unshare_body)
     stub(root, "unshare", unshare_body)
     stub(root, "cargo", "exit 0")
     stub(root, "cargo-nextest", "exit 0")
-    return testenv.command(root, { "nixcheck" }, { env = { CARGO_TARGET_DIR = target } })
+    local out, code, err =
+        testenv.command(root, words or { "nixcheck" }, { env = { CARGO_TARGET_DIR = target } })
+    return out, code, err, root
 end
 
 t.test("dev nixcheck refuses a target directory under /var/tmp", function()
@@ -47,4 +52,12 @@ end)
 t.test("dev nixcheck runs the sandbox for a target directory outside /var/tmp", function()
     local _, code, err = nixcheck("/tmp/pomb-nixcheck-target", SANDBOX_FAILS)
     t.eq(code, 5, err)
+end)
+
+t.test("dev nixcheck passes a flag after the archive to the sandbox", function()
+    local _, code, err, root =
+        nixcheck("/tmp/pomb-nixcheck-target", LOGS_ARGUMENTS, { "nixcheck", "-j", "1" })
+    t.eq(code, 0, err)
+    local log = assert(fs.read(root .. "/unshare.log"))
+    t.ok(log:find(" -j 1\n$"), log)
 end)

@@ -34,6 +34,7 @@ local COMMANDS = {
 
 local STUB_DEV = [[
 case "$1" in -l) exec '@dev@' "$@";; esac
+case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
 [ "$1" != --remote ] || shift
 [ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
 if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
@@ -573,8 +574,10 @@ t.test("land runs lint before test and stops at the first failure", function()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     mark(fix, "fail-lint")
     local before = remote_main(fix)
-    local _, code = land(fix, cand)
+    local out, code, err = land(fix, cand)
     t.ok(code ~= 0)
+    t.ok(out:find("Running dev --remote lint.", 1, true), out)
+    t.ok(err:find("The dev --remote lint gate did not pass on this worktree", 1, true), err)
     eq_list(lines(fix, "calls"), { "lint" })
     t.eq(remote_main(fix), before)
     done(fix)
@@ -1761,7 +1764,7 @@ t.test("land should retry a gate refused by a drain", function()
     t.ok(code == 0, err)
     t.ok(
         out:find(
-            "The dev lint --remote run waits 1 seconds because the ci hub is draining.",
+            "The dev --remote lint run waits 1 seconds because the ci hub is draining.",
             1,
             true
         ),
@@ -1789,7 +1792,7 @@ t.test("land should retry a gate refused by a target drain", function()
     t.ok(code == 0, err)
     t.ok(
         out:find(
-            "The dev lint --remote run waits 1 seconds because the ci hub is draining.",
+            "The dev --remote lint run waits 1 seconds because the ci hub is draining.",
             1,
             true
         ),
@@ -1809,7 +1812,7 @@ t.test("land should abort naming the drain when it outlasts the bound", function
     local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "2" }
     local _, code, err = land(fix, cand, env)
     t.ok(code ~= 0)
-    t.ok(err:find("still draining after 2 seconds", 1, true), err)
+    t.ok(err:find("still draining after 2 seconds, so dev --remote lint did not run", 1, true), err)
     eq_list(lines(fix, "calls"), { "lint", "lint", "lint" })
     t.eq(#lines(fix, "pushes"), 0)
     t.eq(remote_main(fix), before)

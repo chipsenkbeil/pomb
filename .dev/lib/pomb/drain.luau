@@ -49,7 +49,7 @@ function M.run(opts: Opts)
             return nil, bound
         end
         opts.say(
-            ("The dev %s --remote run waits %s seconds because the ci hub is draining.\n"):format(
+            ("The dev --remote %s run waits %s seconds because the ci hub is draining.\n"):format(
                 opts.gate,
                 interval
             )

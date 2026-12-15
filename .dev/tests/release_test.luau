@@ -34,6 +34,7 @@ local FILES = {
 
 local STUB_DEV = [[
 case "$1" in -l) case "$2" in */release_gate.luau) echo "$PWD" >>'@dir@/gate_cwd.log';; esac; exec '@dev@' "$@";; esac
+case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
 [ "$1" != --remote ] || shift
 echo "$1" >>'@dir@/gates.log'
 [ ! -e '@dir@/repo/.dev/release.lock' ] || cat '@dir@/repo/.dev/release.lock' >>'@dir@/locked.log'
@@ -242,7 +243,7 @@ t.test("release should stop before the push when a gate fails", function()
     local before = remote_ref(fix, "main")
     local _, code, err = release(fix, RELEASE, { FAIL_GATE = "test" })
     t.ok(code ~= 0)
-    t.ok(err:find("dev test --remote", 1, true), err)
+    t.ok(err:find("dev --remote test", 1, true), err)
     t.eq(gates(fix), ALL_GATES)
     t.eq(remote_ref(fix, "main"), before)
     done(fix)
@@ -257,9 +258,10 @@ t.test("release should retry a gate refused by a drain", function()
     )
     t.eq(code, 0, err)
     t.eq(gates(fix), "build,lint,nixcheck,test,test")
+    t.ok(out:find("Running dev --remote test.", 1, true), out)
     t.ok(
         out:find(
-            "The dev test --remote run waits 1 seconds because the ci hub is draining.",
+            "The dev --remote test run waits 1 seconds because the ci hub is draining.",
             1,
             true
         ),
@@ -276,7 +278,7 @@ t.test("release should abort on a plain gate failure without retry", function()
         { FAIL_GATE = "test", POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
     )
     t.ok(code ~= 0)
-    t.ok(err:find("dev test --remote did not pass", 1, true), err)
+    t.ok(err:find("dev --remote test did not pass", 1, true), err)
     t.eq(gates(fix), ALL_GATES)
     done(fix)
 end)
@@ -291,7 +293,7 @@ t.test("release should abort naming the drain when it outlasts the wait bound", 
         POMB_DRAIN_BOUND = "2",
     })
     t.ok(code ~= 0)
-    t.ok(err:find("still draining after 2 seconds", 1, true), err)
+    t.ok(err:find("still draining after 2 seconds, so dev --remote test did not run", 1, true), err)
     t.eq(gates(fix), "build,lint,nixcheck,test,test,test")
     t.eq(remote_ref(fix, "main"), before)
     done(fix)
@@ -579,7 +581,7 @@ t.test("release should wait out the other gates when one fails", function()
     local before = remote_ref(fix, "main")
     local _, code, err = release(fix, RELEASE, { FAIL_GATE = "lint", SLOW = "1" })
     t.ok(code ~= 0)
-    t.ok(err:find("dev lint --remote did not pass", 1, true), err)
+    t.ok(err:find("dev --remote lint did not pass", 1, true), err)
     t.eq(#events(fix), 8)
     t.eq(remote_ref(fix, "main"), before)
     done(fix)

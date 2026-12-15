@@ -52,7 +52,7 @@ local status = dev_os.run(
     { cwd = wt, stdout = log, stderr = "stdout" }
 )
 if status ~= 0 then
-    return fail("The command dev ", command, " --remote failed in ", wt, ".")
+    return fail("The command dev --remote ", command, " failed in ", wt, ".")
 end
 
 local fresh = {}
@@ -63,9 +63,9 @@ for _, row in ipairs(runs(wt, source, agent)) do
 end
 if #fresh ~= 1 then
     return fail(
-        "The command dev ",
+        "The command dev --remote ",
         command,
-        " --remote left ",
+        " left ",
         #fresh,
         " new ci runs from ",
         source,

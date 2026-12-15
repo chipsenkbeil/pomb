@@ -149,7 +149,7 @@ return dev_command({
 Each card lands on main through dev land after its own verification, so a release adds only the version bump. Steps, any failure aborts before the push:
 1. Refuse unless <remote>/main has a commit since its last v* tag.
 2. Bump the version with the bump_version helper in .dev/worktrees/release-<N> on <remote>/main and commit "Release batch-<N>: <summary>" with only Cargo.toml and Cargo.lock. Then refuse unless the new version differs from the last v* tag's and Cargo.lock's pomb entry matches it, and refuse when batch-<N> or v<version> already exists locally or on the remote.
-3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. Refuse when a live release holds it. Run dev lint --remote, dev test --remote, dev nixcheck --remote and dev build --remote through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
+3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. Refuse when a live release holds it. Run dev --remote lint, dev --remote test, dev --remote nixcheck and dev --remote build through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
 4. Refuse attribution trailers in the new commit and refuse when <remote>/main moved since step 1, then push to main on the remote of record.
 5. Tag batch-<N> and v<version> at the pushed commit with the push_tag helper, then compute the nix hash of the commit's tree and print the request block. A failed tag prints the `dev -l .dev/helpers/push_tag.luau` command to rerun for it.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. On gerrit the release commit carries a Change-Id trailer.
@@ -341,7 +341,7 @@ Repeat --env to list pomb.service environment changes in the request.
         -- Run the gates on ci in parallel
         local jobs = {}
         for _, gate in ipairs(GATES) do
-            say(("Running dev %s --remote.\n"):format(gate))
+            say(("Running dev --remote %s.\n"):format(gate))
             jobs[#jobs + 1] = ("( cd %s && DEV_AGENT=%s dev -l %s %s %s %s; echo $? >%s ) &"):format(
                 devos.quote(gate_trees[gate]),
                 devos.quote("pomb/release/" .. found.batch .. "/" .. gate),
@@ -366,7 +366,7 @@ Repeat --env to list pomb.service environment changes in the request.
             local gate_code = gate_file(gate, "code")
             if gate_code == "3" then
                 die(
-                    ("The ci hub was still draining after %s seconds, so dev %s --remote did not run. See %s/%s.log. The worktree is left at %s."):format(
+                    ("The ci hub was still draining after %s seconds, so dev --remote %s did not run. See %s/%s.log. The worktree is left at %s."):format(
                         gate_file(gate, "ran"),
                         gate,
                         logs,
@@ -376,7 +376,7 @@ Repeat --env to list pomb.service environment changes in the request.
                 )
             elseif gate_code ~= "0" then
                 die(
-                    ("The command dev %s --remote did not pass on this worktree: %s. See %s/%s.log. The worktree is left at %s."):format(
+                    ("The command dev --remote %s did not pass on this worktree: %s. See %s/%s.log. The worktree is left at %s."):format(
                         gate,
                         gate_file(gate, "err"),
                         logs,

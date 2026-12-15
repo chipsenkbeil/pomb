@@ -78,7 +78,7 @@ exec '%s' "$@"]]):format(wt, git_head, real_git)
         root,
         dev_exit
     )
-    testkit.stub(root .. "/bin/dev", copy)
+    testkit.stub(root .. "/bin/dev", '[ "$1 $2" = "--remote lint" ] || exit 64\n' .. copy)
     local words = {
         "-l",
         root .. "/.dev/helpers/gate.luau",
@@ -180,8 +180,16 @@ t.test("gate refuses a local source naming another commit", function()
 end)
 
 t.test("gate refuses when dev fails", function()
-    local _, code = gate({ before = {}, after = { row("aaaaaa", "passed") }, dev_exit = 1 })
+    local _, code, err = gate({ before = {}, after = { row("aaaaaa", "passed") }, dev_exit = 1 })
     t.ok(code ~= 0)
+    t.ok(err:find("The command dev --remote lint failed in", 1, true), err)
+end)
+
+t.test("gate names the dev --remote command when it leaves two new runs", function()
+    local after = { row("aaaaaa", "passed"), row("bbbbbb", "passed") }
+    local _, code, err = gate({ before = {}, after = after, dev_exit = 0 })
+    t.ok(code ~= 0)
+    t.ok(err:find("The command dev --remote lint left 2 new ci runs from", 1, true), err)
 end)
 
 t.test("gate reads head through jj when the worktree has a jj directory", function()
