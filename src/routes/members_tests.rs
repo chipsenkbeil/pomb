@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
+use askama::Template;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call_bearer, held_disk};
+use super::{TimeEntriesTemplate, fetch_entries, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
@@ -398,6 +399,21 @@ impl Fixture {
         assert!(logged.status.is_success(), "{}", logged.body);
     }
 
+    async fn entry_id(&self, token: &str, task: &str, minutes: i64) -> String {
+        let uri = format!("/api/tasks/{task}/time");
+        let listed = self.send(token, "GET", &uri, None).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        listed
+            .body
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|entry| entry["minutes"].as_i64() == Some(minutes))
+            .and_then(|entry| entry["id"].as_str())
+            .expect("entry id")
+            .to_string()
+    }
+
     async fn listed_minutes(&self, token: &str, task: &str) -> Vec<i64> {
         let uri = format!("/api/tasks/{task}/time");
         let listed = self.send(token, "GET", &uri, None).await;
@@ -467,6 +483,68 @@ async fn owner_should_see_every_members_time_on_a_shared_board() {
     assert_eq!(cards.iter().map(|card| card.total_minutes).sum::<i64>(), 12);
     assert_eq!(fx.visited_total(&fx.owner_id), 12);
     assert_eq!(fx.modal_total(&fx.owner_id, &task), 12);
+}
+
+#[tokio::test]
+async fn time_log_should_hide_edit_and_delete_on_a_members_entry() {
+    let fx = Fixture::new();
+    assert_eq!(fx.add("bob", "member").await.status, StatusCode::OK);
+    let task = fx.task_with_time_from_both();
+    fx.log(&fx.owner, &task, 7).await;
+    fx.log(&fx.friend, &task, 5).await;
+    let own = fx.entry_id(&fx.owner, &task, 7).await;
+    let members = fx.entry_id(&fx.owner, &task, 5).await;
+
+    let uri = format!("/api/tasks/{task}/time-log-view");
+    let owner_view = fx.send(&fx.owner, "GET", &uri, None).await;
+    assert_eq!(owner_view.status, StatusCode::OK, "{}", owner_view.body);
+    let html = owner_view.body.as_str().expect("html");
+    assert_eq!(html.matches("data-delete-entry=").count(), 1, "{html}");
+    assert_eq!(html.matches("data-entry-id=").count(), 1, "{html}");
+    assert!(
+        html.contains(&format!("data-delete-entry=\"{own}\"")),
+        "{html}"
+    );
+    assert!(html.contains(&format!("data-entry-id=\"{own}\"")), "{html}");
+    assert!(!html.contains(&members), "{html}");
+
+    let member_view = fx.send(&fx.friend, "GET", &uri, None).await;
+    assert_eq!(member_view.status, StatusCode::OK, "{}", member_view.body);
+    let html = member_view.body.as_str().expect("html");
+    assert!(
+        html.contains(&format!("data-delete-entry=\"{members}\"")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("data-entry-id=\"{members}\"")),
+        "{html}"
+    );
+    assert!(!html.contains(&own), "{html}");
+}
+
+#[tokio::test]
+async fn time_fragment_should_hide_edit_on_a_members_entry() {
+    let fx = Fixture::new();
+    assert_eq!(fx.add("bob", "member").await.status, StatusCode::OK);
+    let task = fx.task_with_time_from_both();
+    fx.log(&fx.owner, &task, 7).await;
+    fx.log(&fx.friend, &task, 5).await;
+    let own = fx.entry_id(&fx.owner, &task, 7).await;
+    let members = fx.entry_id(&fx.owner, &task, 5).await;
+
+    let Ok(entries) = fetch_entries(&fx.db.account(&fx.owner_id), &task, "alice") else {
+        panic!("owner entries");
+    };
+    assert_eq!(entries.len(), 2);
+    let html = TimeEntriesTemplate {
+        entries,
+        cost_total_label: None,
+    }
+    .render()
+    .expect("render");
+    assert_eq!(html.matches("data-entry-id=").count(), 1, "{html}");
+    assert!(html.contains(&format!("data-entry-id=\"{own}\"")), "{html}");
+    assert!(!html.contains(&members), "{html}");
 }
 
 #[tokio::test]

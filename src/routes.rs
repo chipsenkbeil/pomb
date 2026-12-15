@@ -6105,6 +6105,8 @@ struct TimeEntryView {
     cost_micros: Option<u64>,
     /// The cost as "$0.42", absent when none was reported.
     cost_label: Option<String>,
+    /// Whether the signed-in account logged the entry.
+    own: bool,
 }
 
 /// One day group in the dedicated time-log sub-view: "Today 2m", "Yesterday 40m", or "Sep 27"
@@ -6617,6 +6619,7 @@ fn fetch_entries(
                     .map(|name| delegation_label(name, row.parent_token.as_ref())),
                 cost_micros: row.cost_micros,
                 cost_label: row.cost_micros.map(format_dollars),
+                own: row.account_id == db.account_id().as_str(),
             }
         })
         .collect())

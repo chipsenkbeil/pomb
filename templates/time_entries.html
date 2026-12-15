@@ -13,7 +13,7 @@
     {% if let Some(t) = e.token_name %}<span class="entry-token">{{ t }}</span>{% endif %}
     {% if let Some(c) = e.cost_label %}<span class="entry-cost">{{ c }}</span>{% endif %}
     <span class="entry-date">{{ e.started_display|safe }}</span>
-    <button type="button" class="entry-edit" data-entry-id="{{ e.id }}" title="Edit entry">Edit</button>
+    {% if e.own %}<button type="button" class="entry-edit" data-entry-id="{{ e.id }}" title="Edit entry">Edit</button>{% endif %}
   </li>
   {% endfor %}
 </ul>
