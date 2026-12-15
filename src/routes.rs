@@ -33659,8 +33659,9 @@ fn check_timer_stop_room(
     Ok(())
 }
 
-/// Stores the time entry of `timer`'s finished session, or nothing for one under 20 seconds,
-/// which returns [`None`]. With [`Commit::Discard`] it runs the same store and keeps nothing.
+/// Stores the time entry of `timer`'s finished session, or nothing for one under
+/// [`MIN_SESSION_SECS`], which returns [`None`]. With [`Commit::Discard`] it runs the same store
+/// and keeps nothing.
 fn record_timer_session(
     db: &AccountDb,
     timer: &ActiveTimer,
@@ -36030,6 +36031,18 @@ mod tests {
         let stop = path_description(&doc, "/api/timer/stop", "post");
         let minimum = format!("under {MIN_SESSION_SECS} seconds");
         assert!(stop.contains(&minimum), "{stop}");
+    }
+
+    #[test]
+    fn timer_start_docs_should_state_the_minimum_session_seconds() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("openapi json");
+        let summary = one_line(
+            doc["paths"]["/api/timer/start"]["post"]["summary"]
+                .as_str()
+                .expect("post /api/timer/start summary"),
+        );
+        let minimum = format!("{MIN_SESSION_SECS}+ seconds");
+        assert!(summary.contains(&minimum), "{summary}");
     }
 
     /// OpenAPI summaries describe the read-only GETs as they are.
