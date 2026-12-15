@@ -53,9 +53,9 @@ const { check, finish } = require('./support/check.js');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const boards = [
-  { id: 'a', name: 'Alpha', archived: true },
-  { id: 'b', name: 'Beta', archived: false },
-  { id: 'c', name: 'alpine Garden', archived: true },
+  { id: 'a', name: 'Alpha', archived: true, role: 'owner' },
+  { id: 'b', name: 'Beta', archived: false, role: 'owner' },
+  { id: 'c', name: 'alpine Garden', archived: true, role: 'owner' },
   { id: 'd', name: 'Delta' },
 ];
 const names = (list) => list.map((b) => b.id);
@@ -137,5 +137,18 @@ flush().then(() => {
   return flush();
 }).then(() => {
   check('a load that finishes after the panel closed draws nothing', rowNames(), []);
-  finish();
+
+  const mixed = [
+    { id: 'm', name: 'Joined', archived: true, role: 'member' },
+    { id: 'o', name: 'Mine', archived: true, role: 'owner' },
+  ];
+  reply = (url, method) => (method === 'GET' ? { ok: true, body: mixed } : { ok: true });
+  clickLink();
+  return flush().then(() => {
+    const rows = els['bs-archived-list'].children;
+    check('archived_panel_should_hide_unarchive_for_a_joined_board: every archived board is listed', rowNames(), ['Joined', 'Mine']);
+    check('archived_panel_should_hide_unarchive_for_a_joined_board: a member row has only its link', rows[0].children.length, 1);
+    check('archived_panel_should_hide_unarchive_for_a_joined_board: an owner row has the Unarchive button', [rows[1].children.length, rows[1].children[1].text], [2, 'Unarchive']);
+    finish();
+  });
 });

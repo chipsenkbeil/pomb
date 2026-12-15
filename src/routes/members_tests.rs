@@ -161,6 +161,35 @@ async fn members_api_should_add_list_change_and_remove_members() {
 }
 
 #[tokio::test]
+async fn archived_boards_page_should_list_a_joined_archived_board_without_unarchive() {
+    let fx = Fixture::new();
+
+    // Archive the board the member joined
+    assert_eq!(fx.add("bob", "member").await.status, StatusCode::OK);
+    let uri = format!("/api/boards/{}/config", fx.board);
+    let archived = fx
+        .send(&fx.owner, "PUT", &uri, Some(json!({"archived": true})))
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{}", archived.body);
+
+    // The member sees the link and no Unarchive control
+    let link = format!("href=\"/b/{}\"", fx.board);
+    let unarchive = format!("data-unarchive=\"{}\"", fx.board);
+    let member = fx.send(&fx.friend, "GET", "/boards/archived", None).await;
+    assert_eq!(member.status, StatusCode::OK, "{}", member.body);
+    let member_page = member.body.as_str().expect("html");
+    assert!(member_page.contains(&link), "{member_page}");
+    assert!(!member_page.contains(&unarchive), "{member_page}");
+
+    // The owner sees both
+    let owner = fx.send(&fx.owner, "GET", "/boards/archived", None).await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+    let owner_page = owner.body.as_str().expect("html");
+    assert!(owner_page.contains(&link), "{owner_page}");
+    assert!(owner_page.contains(&unarchive), "{owner_page}");
+}
+
+#[tokio::test]
 async fn board_list_should_include_joined_boards_with_their_role() {
     let fx = Fixture::new();
     let before = fx.send(&fx.friend, "GET", "/api/boards", None).await;

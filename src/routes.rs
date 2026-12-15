@@ -26706,7 +26706,7 @@ async fn new_board_page(
     })
 }
 
-/// Lists archived boards with unarchive actions.
+/// Lists every archived board the account can reach, with unarchive actions on the ones it owns.
 async fn archived_boards_page(
     State(state): State<AppState>,
     account: AccountDb,
@@ -26714,15 +26714,15 @@ async fn archived_boards_page(
 ) -> Result<ArchivedBoardsTemplate, AppError> {
     let db = &account;
     let archived_boards = db
-        .list_boards()
+        .list_reachable_boards()
         .map_err(AppError::from)?
         .into_iter()
-        .filter(|board| board.config_bool("archived"))
-        .map(|board| BoardListItem {
+        .filter(|(board, _)| board.config_bool("archived"))
+        .map(|(board, role)| BoardListItem {
             id: board.id.clone(),
             name: board.name.clone(),
             archived: true,
-            role: BoardRole::Owner,
+            role,
         })
         .collect();
     let chrome = shell_chrome(&state, &account, &user.username)?;

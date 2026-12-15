@@ -22023,13 +22023,15 @@
         const a = document.createElement('a');
         a.href = '/b/' + encodeURIComponent(b.id);
         a.textContent = b.name;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'bs-unarchive';
-        btn.textContent = 'Unarchive';
-        btn.addEventListener('click', () => unarchive(b, btn));
         li.appendChild(a);
-        li.appendChild(btn);
+        if (b.role === 'owner') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'bs-unarchive';
+          btn.textContent = 'Unarchive';
+          btn.addEventListener('click', () => unarchive(b, btn));
+          li.appendChild(btn);
+        }
         list.appendChild(li);
       });
       empty.hidden = shown.length !== 0;

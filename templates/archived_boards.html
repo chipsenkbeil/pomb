@@ -11,7 +11,7 @@
 <thead><tr><th>Board</th><th class="num"></th></tr></thead>
 <tbody>{% for b in archived_boards %}
 <tr class="archived-board-row" data-board-id="{{ b.id }}"><td><a href="/b/{{ b.id }}">{{ b.name }}</a></td>
-<td class="num"><button type="button" class="kf-btn unarchive-btn" data-unarchive="{{ b.id }}">Unarchive</button></td></tr>
+<td class="num">{% if b.role.is_owner() %}<button type="button" class="kf-btn unarchive-btn" data-unarchive="{{ b.id }}">Unarchive</button>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% endif %}
 <p class="form-error" id="archived-error" hidden></p>
