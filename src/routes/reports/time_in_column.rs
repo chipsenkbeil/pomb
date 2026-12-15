@@ -219,6 +219,39 @@ pub(crate) fn recorded_destination(event: &TaskEvent) -> Option<&str> {
     }
 }
 
+/// Returns the name of the column `event` recorded the task arriving in, preferring a split of
+/// the move text that `known` accepts, or [`None`] for another event.
+///
+/// A column name can hold " to ", so the text splits more than one way. The earliest split whose
+/// destination and origin are both known wins, then the earliest whose destination is known, then
+/// the last split.
+#[must_use]
+pub(crate) fn destination(event: &TaskEvent, known: impl Fn(&str) -> bool) -> Option<&str> {
+    if event.kind != HistoryKind::Moved {
+        return recorded_destination(event);
+    }
+    let body = event.detail.strip_prefix("Moved from ")?;
+    let splits: Vec<(&str, &str)> = body
+        .match_indices(" to ")
+        .map(|(at, sep)| (&body[..at], &body[at + sep.len()..]))
+        .collect();
+    splits
+        .iter()
+        .find(|(origin, dest)| known(dest) && known(origin))
+        .or_else(|| splits.iter().find(|(_, dest)| known(dest)))
+        .or_else(|| splits.last())
+        .map(|&(_, dest)| dest)
+}
+
+impl Names<'_> {
+    /// Returns the name of the column `event` recorded the task arriving in, preferring the
+    /// split that names columns of the board.
+    #[must_use]
+    fn destination<'e>(&self, event: &'e TaskEvent) -> Option<&'e str> {
+        destination(event, |name| self.by_name.contains_key(name))
+    }
+}
+
 /// Returns the columns `task` arrived in, oldest first, the last of them its current column.
 #[must_use]
 fn timeline(task: &TaskRow, names: &Names<'_>) -> Vec<Arrival> {
@@ -227,7 +260,7 @@ fn timeline(task: &TaskRow, names: &Names<'_>) -> Vec<Arrival> {
         .history
         .iter()
         .filter_map(|event| {
-            let name = recorded_destination(event)?;
+            let name = names.destination(event)?;
             let at = parse_ms(&event.created_at)?;
             let col = event
                 .column_id

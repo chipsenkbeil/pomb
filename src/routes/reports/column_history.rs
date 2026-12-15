@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::time_in_column::recorded_destination;
+use super::time_in_column::destination;
 use super::{ReportRows, parse_ms};
 use crate::models::{TaskEvent, TaskRow};
 
@@ -57,7 +57,7 @@ impl Bands {
             let Some(id) = event.column_id.as_deref().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            let Some(name) = recorded_destination(event) else {
+            let Some(name) = destination(event, |name| by_name.contains_key(name)) else {
                 continue;
             };
             let Some(at) = parse_ms(&event.created_at) else {
@@ -98,7 +98,7 @@ impl Bands {
     /// Returns the key of the band `event` put the task in, or [`None`] for an event that put it
     /// in none.
     pub(crate) fn event_key(&mut self, event: &TaskEvent) -> Option<String> {
-        let name = recorded_destination(event)?;
+        let name = destination(event, |name| self.by_name.contains_key(name))?;
         if let Some(id) = event.column_id.as_deref().filter(|id| !id.is_empty())
             && self.label.contains_key(id)
         {

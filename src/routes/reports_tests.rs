@@ -24,7 +24,7 @@ use crate::auth::new_api_token_record;
 use crate::db::Db;
 use crate::db::support::{with_disk, with_limits};
 use crate::models::{
-    AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskRow, WeekStart,
+    AccountId, AuthScope, ColorRow, ColumnRow, MAIN_SWIMLANE_KEY, TaskEvent, TaskRow, WeekStart,
 };
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -1870,6 +1870,124 @@ fn cumulative_flow_should_join_a_name_only_event_to_a_deleted_column_by_its_reco
         built["bands"][4]["counts"],
         json!([0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0])
     );
+}
+
+fn to_columns_rows() -> ReportRows {
+    // Build the board's columns, one named with " to "
+    let columns = [
+        ("todo", "To-do"),
+        ("back", "Back to work"),
+        ("done", "Done"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(position, (id, name))| {
+        serde_json::from_value::<ColumnRow>(json!({
+            "id": id, "board_id": "board", "name": name, "position": position,
+            "wip_limit": null, "is_done": *id == "done", "former_names": [],
+        }))
+        .expect("column")
+    })
+    .collect();
+
+    // Record a name-only move into that column and one out of it
+    let task = json!({"id": "named", "column_id": "done", "created_at": "2026-11-01T12:00:00Z",
+    "history": [
+        {"kind": "created", "detail": "Task created in To-do",
+            "created_at": "2026-11-01T12:00:00Z"},
+        {"kind": "moved", "detail": "Moved from To-do to Back to work",
+            "created_at": "2026-11-02T12:00:00Z"},
+        {"kind": "moved", "detail": "Moved from Back to work to Done",
+            "created_at": "2026-11-03T12:00:00Z"},
+    ]});
+
+    // Wrap them in report rows
+    ReportRows {
+        columns,
+        colors: Vec::new(),
+        tasks: vec![history_task(&task)],
+        swimlanes: Vec::new(),
+    }
+}
+
+#[test]
+fn time_in_column_should_credit_a_name_only_move_into_a_column_named_with_to() {
+    // Build the task's time table
+    let rows = to_columns_rows();
+    let query = time_query(&json!({}), at_ms("2026-11-03T18:00:00Z"));
+    let table = time_in_column::task_table(&rows.columns, &rows.tasks[0], &query);
+    let seen: SeenTaskRows =
+        serde_json::from_value(serde_json::to_value(&table).expect("serialize")).expect("rows");
+
+    // Expect the stay in Back to work and none in a column named work
+    let hour = 3_600_000;
+    let rows: Vec<(String, String, i64)> = seen
+        .rows
+        .into_iter()
+        .map(|row| (row.id, row.name, row.ms))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("todo".to_string(), "To-do".to_string(), 24 * hour),
+            ("back".to_string(), "Back to work".to_string(), 24 * hour),
+            ("done".to_string(), "Done".to_string(), 6 * hour),
+        ]
+    );
+}
+
+#[test]
+fn cumulative_flow_should_join_a_name_only_move_into_a_column_named_with_to() {
+    // Build the flow over the week
+    let rows = to_columns_rows();
+    let query = FlowQuery::new(
+        &query_params(json!({"tz": "America/Chicago", "period": "7"})),
+        instant("2026-11-03T18:00:00Z"),
+    )
+    .expect("query");
+    let built = serde_json::to_value(cumulative_flow::build(&rows, &query).expect("build"))
+        .expect("serialize");
+    let keys: Vec<&str> = built["bands"]
+        .as_array()
+        .expect("bands")
+        .iter()
+        .filter_map(|band| band["key"].as_str())
+        .collect();
+
+    // Expect the board's columns as the only bands, with the count on Back to work
+    assert_eq!(keys, ["todo", "back", "done"]);
+    assert_eq!(built["bands"][1]["name"], "Back to work");
+    assert_eq!(
+        built["bands"][1]["counts"],
+        json!([0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    );
+}
+
+#[test]
+fn destination_should_prefer_known_column_names_over_the_last_split() {
+    let moved = |detail: &str| -> TaskEvent {
+        serde_json::from_value(json!({
+            "id": "event", "kind": "moved", "detail": detail, "actor": "test",
+            "created_at": "2026-11-02T12:00:00Z",
+        }))
+        .expect("event")
+    };
+    let known = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+
+    // Take the earliest split whose destination alone is known
+    let event = moved("Moved from Gone to Back to work");
+    let got = time_in_column::destination(&event, known(&["Back to work"]));
+    assert_eq!(got, Some("Back to work"));
+
+    // Take a split with both names known over an earlier one with an unknown origin
+    let event = moved("Moved from Gone to A to Done");
+    let got = time_in_column::destination(&event, known(&["Gone to A", "Done", "A to Done"]));
+    assert_eq!(got, Some("Done"));
+
+    // Fall back to the last split when no name is known
+    let event = moved("Moved from Gone to Back to Lost");
+    let got = time_in_column::destination(&event, known(&[]));
+    assert_eq!(got, Some("Lost"));
 }
 
 #[test]
