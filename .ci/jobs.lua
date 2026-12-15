@@ -90,8 +90,10 @@ return {
     name = "jobs",
     on = { change = true },
     jobs = {
+        -- Set reuse on pass or fail jobs only (the rest return a patch or an artifact)
         lint = {
             name = "Lint Rust",
+            reuse = true,
             matrix = { RUNNER },
             run = function()
                 check_rust()
@@ -100,6 +102,7 @@ return {
         },
         test = {
             name = "Test Rust",
+            reuse = true,
             matrix = { RUNNER },
             run = function()
                 check_rust()
@@ -126,6 +129,7 @@ return {
         },
         nixcheck = {
             name = "Nix check",
+            reuse = true,
             matrix = { RUNNER },
             run = function()
                 check_rust()
