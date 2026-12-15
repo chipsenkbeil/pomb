@@ -18,7 +18,7 @@ use super::reports::time_in_column::{self, TimeQuery};
 use super::reports::timeline::{self, TimelineQuery};
 use super::reports::{LocalCalendar, ReportName, ReportParams, ReportQuery, ReportRows, build};
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_TODO_COLUMN, held_disk};
+use super::test_support::{TEST_TODO_COLUMN, held_disk, make_epic};
 use super::{ApiDoc, ROUTE_ACCESS, RouteClass, router};
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -2546,6 +2546,85 @@ async fn burndown_and_monte_carlo_reports_should_answer_over_the_api() {
         let (status, text) = get(&fx, &bearer, &format!("{base}/{refused}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {text}");
     }
+}
+
+#[tokio::test]
+async fn board_reports_should_leave_epics_out_of_every_count() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    let base = format!("/api/boards/{}/reports", fx.board_id);
+    let start = (Utc::now().date_naive() - chrono::Days::new(2)).format("%Y-%m-%d");
+    make_epic(&fx.db, &[&fx.task_id]);
+
+    // Match only the plain task in the task count
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/task-count?tz=UTC&group=color&period=30"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["matched"], 1);
+
+    // Count only the plain task in throughput
+    let (status, text) = get(&fx, &bearer, &format!("{base}/throughput?group=week")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 1);
+
+    // Put only the plain task in the cumulative flow band
+    let (status, text) = get(&fx, &bearer, &format!("{base}/cumulative-flow?period=7")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 1);
+    assert_eq!(json["bands"][0]["counts"][6], 1.0);
+
+    // Chart only the plain task in the burndown
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/burndown?tz=UTC&start={start}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 1);
+    assert_eq!(json["matched"], 1);
+
+    // Forecast from only the plain task in the Monte Carlo report
+    let (status, text) = get(
+        &fx,
+        &bearer,
+        &format!("{base}/monte-carlo?tz=UTC&period=7&tasks=board"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["board_tasks"], 1);
+    assert_eq!(json["board_count"], 1);
+}
+
+#[tokio::test]
+async fn time_in_column_should_still_answer_for_an_epic() {
+    let (_dir, fx) = fixture();
+    let (record, raw) = new_api_token_record(&fx.user_id, "reader", AuthScope::Read, None);
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = format!("Bearer {raw}");
+    make_epic(&fx.db, &[&fx.task_id]);
+
+    let uri = format!(
+        "/api/boards/{}/reports/time-in-column?task={}",
+        fx.board_id, fx.task_id
+    );
+    let (status, text) = get(&fx, &bearer, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let json: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(json["id"], fx.task_id.as_str());
+    assert_eq!(json["rows"][0]["name"], TEST_TODO_COLUMN);
+    assert_eq!(json["rows"][0]["intervals"][0]["open"], true);
 }
 
 const DUE_GOLDEN: &str = include_str!("../../tests/golden/reports/due_date_golden.json");

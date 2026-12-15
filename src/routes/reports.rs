@@ -43,7 +43,7 @@ use super::{AppError, found};
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::db::AccountDb;
-use crate::models::{ColorRow, ColumnRow, SwimlaneRow, TaskRow, WeekStart};
+use crate::models::{ColorRow, ColumnRow, SwimlaneRow, TaskKind, TaskRow, WeekStart};
 
 /// Days a period for archived columns may reach back.
 const MAX_PERIOD_DAYS: u64 = 36_500;
@@ -658,7 +658,7 @@ pub(crate) struct ReportRows {
 
 impl ReportRows {
     /// Reads the rows of board `board_id` through `account`, the tasks as the board export reads
-    /// them.
+    /// them, with every epic left out.
     fn load(account: &AccountDb, board_id: &str) -> Result<Self, String> {
         let columns = account.list_columns(board_id).map_err(|e| e.to_string())?;
         let colors = account.list_colors(board_id).map_err(|e| e.to_string())?;
@@ -667,7 +667,9 @@ impl ReportRows {
             .board_task_ids(board_id)
             .map_err(|e| e.to_string())?
         {
-            if let Some(task) = account.board_task(&id).map_err(|e| e.to_string())? {
+            if let Some(task) = account.board_task(&id).map_err(|e| e.to_string())?
+                && task.kind != TaskKind::Epic
+            {
                 tasks.push(task);
             }
         }
