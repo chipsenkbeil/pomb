@@ -7855,8 +7855,6 @@
     whyEntryId: null,
     whyMode: null,
     whyTaskId: null,
-    whySeconds: 0,
-    whyStartWall: null,
     whyTaskName: 'Pomodoro',
     // true while the why-stop menu is up for a session that has not
     // been finalized yet; dismissing the menu then still stops the timer.
