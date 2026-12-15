@@ -1754,6 +1754,7 @@ mod locked {
             actor_kind: ActorKind::ApiToken,
             token_name: Some("agent"),
             token_id: Some("token-1"),
+            account_id: None,
             kind: Some("question"),
             proposal: None,
         };

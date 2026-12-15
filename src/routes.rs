@@ -16280,7 +16280,7 @@ async fn list_comments(
     request_body = CreateCommentInput,
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
-        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to your username or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question"),
+        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to the username of any account on the instance or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question"),
         (status = 403, description = "A proposal from any API token: only the browser session posts one, and it is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the owner's, meaning one written from the browser session. A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
@@ -16290,6 +16290,7 @@ async fn list_comments(
 async fn create_comment(
     State(state): State<AppState>,
     account: AccountDb,
+    public: PublicDb,
     Extension(user): Extension<AuthUser>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -16341,12 +16342,20 @@ async fn create_comment(
         None => None,
     };
     let proposal = match &input.proposal {
-        Some(proposal) => Some(proposal_from_input(
-            &account,
-            task.board_id(),
-            proposal,
-            untrusted_inputs(task.row(), state.mode == InstanceMode::Single),
-        )?),
+        Some(proposal) => {
+            let board = found(account.board(task.board_id()), "board not found")?;
+            let untrusted = untrusted_inputs(
+                task.row(),
+                state.mode == InstanceMode::Single,
+                &board.row().owner_id,
+            );
+            Some(proposal_from_input(
+                &account,
+                task.board_id(),
+                proposal,
+                untrusted,
+            )?)
+        }
         None => None,
     };
     if question.as_ref().is_some_and(CommentQuestion::for_owner) && !newest_by_owner {
@@ -16399,6 +16408,13 @@ async fn create_comment(
             "comment author must not match your username",
         ));
     }
+    if let Some(name) = label
+        && public.handle_taken(name).map_err(AppError::from)?
+    {
+        return Err(AppError::bad_request(
+            "comment author must not name another account",
+        ));
+    }
     if label.is_some_and(is_ai_author) {
         return Err(AppError::bad_request("comment author must not be Pomb AI"));
     }
@@ -16416,6 +16432,7 @@ async fn create_comment(
         },
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
+        account_id: Some(user.account_id().as_str()),
         kind: if proposal.is_some() {
             Some(PROPOSAL_KIND)
         } else {
@@ -16980,12 +16997,12 @@ fn proposal_view(
 
 /// Counts the inputs of `row` that an AI review reads and the owner did not write: each comment
 /// whose provenance is not the owner's, and the description of a card that came by mail.
-fn untrusted_inputs(row: &TaskRow, single_mode: bool) -> u32 {
+fn untrusted_inputs(row: &TaskRow, single_mode: bool, owner_id: &str) -> u32 {
     let comments = row
         .comments
         .iter()
         .filter(|comment| {
-            ai_review::provenance(comment, single_mode) != ai_review::Provenance::Owner
+            ai_review::provenance(comment, single_mode, owner_id) != ai_review::Provenance::Owner
         })
         .count();
     u32::try_from(comments)
@@ -17073,6 +17090,7 @@ async fn escalate_task(
         },
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
+        account_id: Some(user.account_id().as_str()),
         kind: Some(BLOCKED_KIND),
         proposal: None,
     };

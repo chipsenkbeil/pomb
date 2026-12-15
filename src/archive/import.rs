@@ -1505,6 +1505,7 @@ impl Builder<'_> {
                     actor_kind: comment.actor_kind,
                     token_name: comment.token_name,
                     token_id: None,
+                    account_id: None,
                     kind: comment.kind,
                     edited_at: comment.edited_at,
                     reactions: Vec::new(),
@@ -3453,6 +3454,21 @@ mod tests {
         assert_eq!((&entry.role_id, &entry.role_name), (&None, &None));
     }
 
+    #[test]
+    fn read_board_should_store_no_account_on_an_imported_comment() {
+        let mut document = base();
+        document["tasks"][0]["comments"] = json!([{
+            "id": "c1", "author": "chip", "body": "hi", "created_at": "2026-10-01T10:00:00Z",
+            "actor_kind": "user", "token_name": null, "kind": null, "edited_at": null
+        }]);
+        let (import, _) = read(&document).expect("a board");
+        assert_eq!(import.tasks[0].row.comments[0].account_id, None);
+
+        document["tasks"][0]["comments"][0]["account_id"] = json!("acct-owner");
+        let error = read(&document).expect_err("an account id");
+        assert!(error.to_string().contains("account_id"), "{error}");
+    }
+
     #[must_use]
     fn description_event(previous: Option<&str>) -> Value {
         let mut event = json!({
@@ -3891,6 +3907,7 @@ mod tests {
             actor_kind: ActorKind::User,
             token_name: None,
             token_id: Some("tok-secret-id"),
+            account_id: None,
             kind: None,
             proposal: None,
         };
@@ -4188,6 +4205,7 @@ mod tests {
             actor_kind: ActorKind::ApiToken,
             token_name: Some("child"),
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         };

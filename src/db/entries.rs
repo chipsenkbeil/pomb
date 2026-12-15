@@ -586,6 +586,7 @@ mod tests {
             actor_kind: ActorKind::User,
             token_name: None,
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         }

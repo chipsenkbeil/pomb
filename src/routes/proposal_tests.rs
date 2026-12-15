@@ -532,6 +532,7 @@ async fn ai_comment_should_refuse_an_edit() {
             actor_kind: ActorKind::System,
             token_name: None,
             token_id: None,
+            account_id: None,
             kind: Some(kind),
             proposal: None,
         };
@@ -659,6 +660,7 @@ fn server_comment(fx: &Fixture, task: &str, kind: &str, body: &str) {
         actor_kind: ActorKind::System,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: Some(kind),
         proposal: None,
     };
@@ -894,18 +896,41 @@ async fn proposal_should_show_the_count_of_untrusted_inputs() {
 }
 
 #[tokio::test]
-async fn proposal_count_should_treat_a_browser_comment_as_untrusted_in_multi_mode() {
+async fn proposal_count_should_treat_only_the_owners_browser_comment_as_trusted_in_multi_mode() {
     let fx = fixture_in(InstanceMode::Multi);
     let task = card(&fx).await;
-    let (status, comment) = post(&fx, Caller::Browser, &task, json!({"body": "A member"})).await;
+    let (status, comment) = post(&fx, Caller::Browser, &task, json!({"body": "The owner"})).await;
     assert_eq!(status, StatusCode::OK, "{comment}");
 
-    post_note_proposal(&fx, &task).await;
+    // Add a member's comment and one that records no account
+    let member = NewComment {
+        author: "Bob",
+        body: "A member",
+        actor_kind: ActorKind::User,
+        token_name: None,
+        token_id: None,
+        account_id: Some("acct-member"),
+        kind: None,
+        proposal: None,
+    };
+    fx.db
+        .add_comment(&task, member, Actor::SYSTEM, None)
+        .expect("member comment");
+    let legacy = NewComment {
+        account_id: None,
+        body: "Before accounts were stored",
+        ..member
+    };
+    fx.db
+        .add_comment(&task, legacy, Actor::SYSTEM, None)
+        .expect("legacy comment");
 
+    // Only those two count as untrusted
+    post_note_proposal(&fx, &task).await;
     assert!(
         modal(&fx, &task)
             .await
-            .contains("Read 1 untrusted input</p>")
+            .contains("Read 2 untrusted inputs</p>")
     );
 }
 
@@ -1036,6 +1061,7 @@ async fn proposal_without_a_stored_count_should_say_it_was_not_recorded() {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: Some(PROPOSAL_KIND),
         proposal: Some(&old),
     };
@@ -1078,6 +1104,7 @@ async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: None,
         proposal: None,
     };
@@ -1092,6 +1119,7 @@ async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: Some("ai_note"),
         proposal: None,
     };

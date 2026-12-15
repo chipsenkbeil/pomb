@@ -3373,6 +3373,11 @@ pub struct TaskComment {
     /// comment without the `admin` scope.
     #[serde(default)]
     pub token_id: Option<String>,
+    /// Id of the account that posted the comment, or null for a comment the server wrote, one
+    /// imported from a board archive, one written before Pomb stored it, or one another account
+    /// edited.
+    #[serde(default)]
+    pub account_id: Option<String>,
     /// Free-form tag such as "agent", "oracle", "review", or "system";
     /// null when untagged.
     #[serde(default)]

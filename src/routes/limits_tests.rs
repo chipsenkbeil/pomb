@@ -533,12 +533,12 @@ async fn quota_should_refuse_comments_over_limit() {
 }
 
 #[tokio::test]
-async fn comment_author_should_refuse_only_the_accounts_own_username() {
+async fn comment_author_should_refuse_the_username_of_any_account() {
     let fx = Fixture::multi();
     let (_, task) = fx.member_task();
     let uri = format!("/api/tasks/{task}/comments");
 
-    for label in ["Bob", " bob "] {
+    for label in ["Bob", " bob ", "admin", "ADMIN"] {
         let body = json!({"body": "x", "author": label});
         let refused = fx.member("POST", &uri, Some(body)).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
@@ -546,7 +546,7 @@ async fn comment_author_should_refuse_only_the_accounts_own_username() {
     let stored = fx.db.task(&task).expect("read").expect("task");
     assert!(stored.comments.is_empty());
 
-    let body = json!({"body": "x", "author": "admin"});
+    let body = json!({"body": "x", "author": "reviewer"});
     let made = fx.member("POST", &uri, Some(body)).await;
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let stored = fx.db.task(&task).expect("read").expect("task");
@@ -926,6 +926,7 @@ async fn disk_guard_should_refuse_writes_to_parameterised_routes() {
                 actor_kind: ActorKind::User,
                 token_name: None,
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             },
@@ -3089,6 +3090,7 @@ async fn rename_should_stop_at_the_task_row_cap_with_a_409() {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: None,
         proposal: None,
     };
@@ -4255,6 +4257,7 @@ async fn timer_stop_should_record_its_entry_when_the_task_row_is_at_its_cap() {
             actor_kind: ActorKind::User,
             token_name: None,
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         };
@@ -5210,6 +5213,7 @@ async fn task_rows_should_stop_growing_at_one_mib_with_a_409() {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: None,
         proposal: None,
     };

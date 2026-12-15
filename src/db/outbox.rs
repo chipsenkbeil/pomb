@@ -612,6 +612,7 @@ mod tests {
                 actor_kind: ActorKind::User,
                 token_name: None,
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             };
@@ -859,7 +860,7 @@ mod tests {
         let task = fx.task("Talk");
         let comment = fx.comment(&task, "hello");
         fx.db
-            .edit_comment(&task, &comment, "hello again", None, USER)
+            .edit_comment(&task, &comment, "hello again", None, "", USER)
             .expect("edit");
         assert_eq!(
             fx.events(&hook),
@@ -1075,7 +1076,7 @@ mod tests {
         fx.rename(&task, "Renamed");
         let comment = fx.comment(&task, "hello");
         fx.db
-            .edit_comment(&task, &comment, "edited", None, USER)
+            .edit_comment(&task, &comment, "edited", None, "", USER)
             .expect("edit");
         fx.db.delete_task(&task, USER).expect("delete");
         let rows = fx.db.webhook_outbox(&hook.id).expect("outbox");

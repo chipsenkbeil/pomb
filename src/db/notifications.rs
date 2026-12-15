@@ -463,6 +463,7 @@ mod tests {
                 actor_kind: actor.kind,
                 token_name: actor.token_name,
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             };

@@ -10084,6 +10084,7 @@ async fn a_token_should_get_403_on_a_comment_written_before_comments_recorded_to
                 actor_kind: ActorKind::ApiToken,
                 token_name: Some("agent"),
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             },

@@ -2366,6 +2366,7 @@ async fn a_question_holding_another_fence_should_leave_the_owner_and_labels() {
         actor_kind: ActorKind::ApiToken,
         token_name: Some("agent-7"),
         token_id: None,
+        account_id: None,
         kind: Some("question"),
         proposal: None,
     };
@@ -2769,4 +2770,16 @@ async fn the_task_modal_should_list_question_addressees() {
         html.contains("<option value=\"\">Moves no card</option>"),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn question_should_store_the_posting_account() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+
+    let (status, asked) = ask(&fx, &task, question(&fx)).await;
+
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["account_id"], fx.user_id.as_str());
 }

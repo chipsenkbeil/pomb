@@ -723,6 +723,8 @@ pub struct NewComment<'a> {
     pub token_name: Option<&'a str>,
     /// Id of the API token writing the comment, or none.
     pub token_id: Option<&'a str>,
+    /// Id of the account posting the comment, or none for a comment the server writes.
+    pub account_id: Option<&'a str>,
     pub kind: Option<&'a str>,
     /// The review proposal the comment carries, or none.
     pub proposal: Option<&'a ReviewProposal>,
@@ -1335,7 +1337,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 138;
+pub const SCHEMA_VERSION: u64 = 139;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1480,6 +1482,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "551f049361290f07acee2f02186829a7d5eda0c3804dc000ff991a57330651b0",
     "187369e8cb865a68bb92bedb067b7aeaa38e157c2776809efb984340909499ec",
     "7543af5ea54d99f8dda819b8eeb65061e8a488608324bbec9adf43f136c49138",
+    "3263e1cb6016b58296761346c06bb7b838e5dba1dce2fdc808bbf3a7c0264344",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -12148,6 +12151,7 @@ impl Db {
             actor_kind: new.actor_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
+            account_id: new.account_id.map(str::to_string),
             edited_at: None,
             kind: new.kind.map(str::to_string),
             reactions: Vec::new(),
@@ -12215,6 +12219,7 @@ impl Db {
             actor_kind: new.actor_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
+            account_id: new.account_id.map(str::to_string),
             edited_at: None,
             kind: Some(QUESTION_KIND.to_string()),
             reactions: Vec::new(),
@@ -12300,6 +12305,7 @@ impl Db {
             actor_kind: new.actor_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
+            account_id: new.account_id.map(str::to_string),
             edited_at: None,
             kind: Some(BLOCKED_KIND.to_string()),
             reactions: Vec::new(),
@@ -12483,14 +12489,16 @@ impl Db {
     }
 
     /// Replaces the body of a comment and stamps `edited_at`, logging the edit in
-    /// the same write. Every other field of the comment stays as written. With
-    /// an `owner`, only a comment that API token wrote may change.
+    /// the same write. Every other field of the comment stays as written, except that the
+    /// account the comment records is dropped when `editor` is another account or the edit comes
+    /// from an API token, whose words the comment now holds. With an `owner`, only a comment that API token wrote may change.
     pub fn edit_comment(
         &self,
         task_id: &str,
         comment_id: &str,
         body: &str,
         owner: Option<&str>,
+        editor: &str,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
         let outcome = self.apply_task_change(task_id, actor, |task| {
@@ -12502,6 +12510,10 @@ impl Db {
             }
             comment.body = body.to_string();
             comment.edited_at = Some(Utc::now().to_rfc3339());
+            let by_token = actor.kind == ActorKind::ApiToken;
+            if by_token || comment.account_id.as_deref().is_some_and(|id| id != editor) {
+                comment.account_id = None;
+            }
             let edited = comment.clone();
             push_event(
                 task,
@@ -20785,6 +20797,7 @@ mod schema_version_tests {
                 actor_kind: ActorKind::User,
                 token_name: None,
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             };
@@ -22081,8 +22094,8 @@ mod schema_fingerprint_tests {
             edited_at, versions,
         }
         TaskComment {
-            id, author, body, created_at, actor_kind, token_name, token_id, kind, edited_at,
-            parent_token, reactions, question, proposal,
+            id, author, body, created_at, actor_kind, token_name, token_id, account_id, kind,
+            edited_at, parent_token, reactions, question, proposal,
         }
         TaskEvent {
             id, kind, detail, actor, created_at, column_id, token_name, from, to, parent_token,

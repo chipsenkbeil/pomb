@@ -1588,6 +1588,7 @@ mod tests {
             actor_kind: ActorKind::User,
             token_name: None,
             token_id: Some("tok-secret-id"),
+            account_id: Some("acct-secret-id"),
             kind: None,
             proposal: None,
         };
@@ -2108,6 +2109,7 @@ mod tests {
             actor_kind: ActorKind::ApiToken,
             token_name: Some("worker"),
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         };
@@ -2560,11 +2562,13 @@ mod tests {
             "feed-secret-value",
             "calendar_feed_secrets",
             "tok-secret-id",
+            "acct-secret-id",
         ] {
             assert!(!json.contains(secret), "{secret} leaked into board.json");
         }
         for key in [
             "token_id",
+            "account_id",
             "created_by_token",
             "password",
             "passkey",

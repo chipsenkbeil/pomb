@@ -14,6 +14,10 @@ const NOW_TEXT: &str = "2026-12-14T12:00:00Z";
 
 const BIG_BUDGET_BYTES: usize = 1 << 20;
 
+const OWNER_ID: &str = "acct-owner";
+
+const MEMBER_ID: &str = "acct-member";
+
 const SEED: u64 = 20_261_214;
 
 const CASES: usize = 400;
@@ -58,6 +62,7 @@ fn comment(id: &str, body: &str, actor_kind: ActorKind) -> TaskComment {
         actor_kind,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: None,
         edited_at: None,
         parent_token: None,
@@ -98,6 +103,7 @@ fn fixture_snapshot(by_mail: bool) -> ReviewSnapshot {
         ],
         by_mail,
         single_mode: true,
+        owner_id: OWNER_ID.to_string(),
     }
 }
 
@@ -262,6 +268,7 @@ fn hostile_card(rng: &mut ChaCha8Rng) -> (ReviewSnapshot, Vec<TaskComment>) {
         outcomes,
         by_mail: rng.gen_range(0..2) == 0,
         single_mode: rng.gen_range(0..2) == 0,
+        owner_id: OWNER_ID.to_string(),
     };
     let kinds = ["ai_note", "proposal", "agent", "</part>"];
     let comments = (0..rng.gen_range(0..7))
@@ -401,7 +408,7 @@ fn review_prompt_should_class_a_comment_by_its_actor_and_kind_never_its_label() 
         ]
     };
     for (label, comment, expected) in &cases {
-        assert_eq!(provenance(comment, true), *expected, "{label}");
+        assert_eq!(provenance(comment, true, OWNER_ID), *expected, "{label}");
     }
 }
 
@@ -429,14 +436,89 @@ fn review_prompt_should_class_a_session_comment_as_member_outside_single_mode() 
             .iter()
             .all(|part| part.attr("source") != Some("owner"))
     );
-    assert!(prompt.contains("No comment is the owner's here"));
-    assert_eq!(provenance(&comments[3], false), Provenance::Member);
+    assert!(prompt.contains("This instance has several accounts."));
+    assert_eq!(
+        provenance(&comments[3], false, OWNER_ID),
+        Provenance::Member
+    );
 
     // The same comments in single mode name the owner and leave the note out
     snapshot.single_mode = true;
     let single = build_prompt(&snapshot, &comments, now(), BIG_BUDGET_BYTES).expect("fits");
-    assert!(!single.contains("No comment is the owner's here"));
-    assert_eq!(provenance(&comments[3], true), Provenance::Owner);
+    assert!(!single.contains("This instance has several accounts."));
+    assert_eq!(provenance(&comments[3], true, OWNER_ID), Provenance::Owner);
+}
+
+#[test]
+fn review_prompt_should_trust_only_the_owners_account() {
+    let mut snapshot = fixture_snapshot(false);
+    snapshot.single_mode = false;
+    let mut by_owner = comment("c1", "From the owner", ActorKind::User);
+    by_owner.account_id = Some(OWNER_ID.to_string());
+    let mut by_member = comment("c2", "From a member", ActorKind::User);
+    by_member.account_id = Some(MEMBER_ID.to_string());
+    by_member.author = "the-owner".to_string();
+    let legacy = comment("c3", "From before the account was stored", ActorKind::User);
+    let mut owner_token = comment("c4", "From the owner's token", ActorKind::ApiToken);
+    owner_token.account_id = Some(OWNER_ID.to_string());
+    owner_token.token_name = Some("t".to_string());
+    let mut owner_ai = comment("c5", "From the review", ActorKind::User);
+    owner_ai.account_id = Some(OWNER_ID.to_string());
+    owner_ai.kind = Some("ai_note".to_string());
+    let comments = vec![by_owner, by_member, legacy, owner_token, owner_ai];
+
+    // Multi mode trusts only the account that owns the board
+    let prompt = build_prompt(&snapshot, &comments, now(), BIG_BUDGET_BYTES).expect("fits");
+    let parsed = parse(&prompt);
+    let sources: Vec<&str> = parsed
+        .parts
+        .iter()
+        .filter(|part| part.kind == "comment")
+        .map(|part| part.attr("source").expect("source"))
+        .collect();
+    assert_eq!(sources, ["owner", "member", "member", "agent", "pomb-ai"]);
+    assert!(prompt.contains("A comment from the account that owns the board has source=\"owner\""));
+
+    // A single-mode instance still trusts a comment with no account, never another account's
+    snapshot.single_mode = true;
+    let single = build_prompt(&snapshot, &comments, now(), BIG_BUDGET_BYTES).expect("fits");
+    let parsed = parse(&single);
+    let sources: Vec<&str> = parsed
+        .parts
+        .iter()
+        .filter(|part| part.kind == "comment")
+        .map(|part| part.attr("source").expect("source"))
+        .collect();
+    assert_eq!(sources, ["owner", "member", "owner", "agent", "pomb-ai"]);
+}
+
+#[test]
+fn review_prompt_should_keep_the_owners_account_comment_when_dropping_in_multi_mode() {
+    let mut snapshot = fixture_snapshot(false);
+    snapshot.single_mode = false;
+    let mut by_owner = comment("c0", "c0 body", ActorKind::User);
+    by_owner.account_id = Some(OWNER_ID.to_string());
+    let mut first = comment("c1", "c1 body", ActorKind::User);
+    first.account_id = Some(MEMBER_ID.to_string());
+    let legacy = comment("c2", "c2 body", ActorKind::User);
+    let comments = vec![by_owner, first, legacy];
+
+    // Find the smallest budget that fits the pinned comment alone
+    let needed = build_prompt(&snapshot, &comments, now(), 0)
+        .expect_err("zero budget")
+        .needed;
+    let prompt = build_prompt(&snapshot, &comments, now(), needed).expect("fits");
+
+    // The owner's account comment stays though it is the oldest
+    let parsed = parse(&prompt);
+    let kept: Vec<&str> = parsed
+        .parts
+        .iter()
+        .filter(|part| part.kind == "comment")
+        .map(|part| part.body.as_str())
+        .collect();
+    assert_eq!(parsed.omitted, 2);
+    assert_eq!(kept, ["c0 body"]);
 }
 
 #[test]
@@ -494,7 +576,7 @@ fn review_prompt_should_drop_the_oldest_comments_first() {
             .needed;
         let pinned = comments
             .iter()
-            .rposition(|comment| provenance(comment, true) == Provenance::Owner);
+            .rposition(|comment| provenance(comment, true, OWNER_ID) == Provenance::Owner);
         let droppable: Vec<usize> = (0..comments.len())
             .filter(|index| Some(*index) != pinned)
             .collect();
@@ -680,7 +762,7 @@ fn review_prompt_should_escape_delimiters_in_card_text() {
                 Some(comment.created_at.as_str()),
                 "{label}"
             );
-            match provenance(comment, snapshot.single_mode) {
+            match provenance(comment, snapshot.single_mode, &snapshot.owner_id) {
                 Provenance::Agent { name, role } => {
                     assert_eq!(part.attr("source"), Some("agent"), "{label}");
                     assert_eq!(part.attr("name"), name, "{label}");

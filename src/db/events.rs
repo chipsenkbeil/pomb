@@ -424,6 +424,7 @@ mod tests {
                 actor_kind: ActorKind::ApiToken,
                 token_name: Some("ci"),
                 token_id: None,
+                account_id: None,
                 kind: None,
                 proposal: None,
             };
@@ -774,6 +775,7 @@ mod tests {
             actor_kind: ActorKind::ApiToken,
             token_name: Some("ci"),
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         };
@@ -820,7 +822,7 @@ mod tests {
 
         // A person edits the comment a token wrote
         fx.db
-            .edit_comment(&task, &comment, "hello again", None, USER)
+            .edit_comment(&task, &comment, "hello again", None, "", USER)
             .expect("edit");
 
         let events = fx.events_after(2, &EventKind::ALL);
@@ -900,6 +902,7 @@ mod tests {
             actor_kind: ActorKind::ApiToken,
             token_name: Some("ci"),
             token_id: None,
+            account_id: None,
             kind: None,
             proposal: None,
         };

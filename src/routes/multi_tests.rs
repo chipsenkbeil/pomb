@@ -2534,3 +2534,215 @@ async fn openapi_should_name_the_admin_routes_a_token_takes_and_the_browser_only
         "the Accounts prose names the token routes"
     );
 }
+
+#[tokio::test]
+async fn comment_should_store_the_posting_account() {
+    let fx = pair(None).await;
+    let db = &fx.instance.db;
+    let admin = fx.instance.account("admin");
+    let bob = fx.instance.account("bob");
+    let admin_ids = seed(db, &admin, "Admin", String::new(), String::new());
+    let bob_ids = seed(db, &bob, "Bob", String::new(), String::new());
+
+    // Each account posts a comment and an escalation on its own board
+    for (cookie, account, ids) in [
+        (&fx.admin, &admin, &admin_ids),
+        (&fx.member, &bob, &bob_ids),
+    ] {
+        let seeded = db
+            .account(account)
+            .task(&ids.task)
+            .expect("read")
+            .expect("task")
+            .row()
+            .comments
+            .len();
+        let posted = call(
+            &fx.instance.app,
+            "POST",
+            &format!("/api/tasks/{}/comments", ids.task),
+            &[("cookie", cookie.as_str())],
+            Some(json!({"body": "Looks right to me"})),
+        )
+        .await;
+        assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+        assert_eq!(posted.body["account_id"], account.as_str());
+        let escalated = call(
+            &fx.instance.app,
+            "POST",
+            &format!("/api/tasks/{}/escalate", ids.task),
+            &[("cookie", cookie.as_str())],
+            Some(json!({"tier": "lead", "reason": "Stuck on the review"})),
+        )
+        .await;
+        assert_eq!(escalated.status, StatusCode::OK, "{}", escalated.body);
+
+        // Both new comments record the poster
+        let task = db
+            .account(account)
+            .task(&ids.task)
+            .expect("read")
+            .expect("task");
+        let stored: Vec<Option<&str>> = task
+            .row()
+            .comments
+            .iter()
+            .skip(seeded)
+            .map(|comment| comment.account_id.as_deref())
+            .collect();
+        assert_eq!(stored, [Some(account.as_str()); 2]);
+    }
+}
+
+#[tokio::test]
+async fn comment_edited_by_another_account_should_lose_its_account() {
+    let fx = pair(None).await;
+    let db = &fx.instance.db;
+    let admin = fx.instance.account("admin");
+    let ids = seed(db, &admin, "Admin", String::new(), String::new());
+    db.set_board_member(&ids.board, "bob", BoardRole::Member)
+        .expect("member");
+
+    // The owner posts in the browser
+    let posted = call(
+        &fx.instance.app,
+        "POST",
+        &format!("/api/tasks/{}/comments", ids.task),
+        &[("cookie", fx.admin.as_str())],
+        Some(json!({"body": "Mine"})),
+    )
+    .await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    let uri = format!(
+        "/api/tasks/{}/comments/{}",
+        ids.task,
+        posted.body["id"].as_str().expect("id")
+    );
+
+    // The author's own edit keeps the account
+    let own = call(
+        &fx.instance.app,
+        "PATCH",
+        &uri,
+        &[("cookie", fx.admin.as_str())],
+        Some(json!({"body": "Mine, reworded"})),
+    )
+    .await;
+    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+    assert_eq!(own.body["account_id"], admin.as_str());
+
+    // Another account's edit drops it
+    let other = call(
+        &fx.instance.app,
+        "PATCH",
+        &uri,
+        &[("cookie", fx.member.as_str())],
+        Some(json!({"body": "Bob's words"})),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    assert_eq!(other.body["body"], "Bob's words");
+    assert_eq!(other.body["account_id"], Value::Null);
+}
+
+#[tokio::test]
+async fn comment_edited_by_a_token_should_lose_its_account() {
+    let fx = pair(None).await;
+    let db = &fx.instance.db;
+    let admin = fx.instance.account("admin");
+    let ids = seed(db, &admin, "Admin", String::new(), String::new());
+    let bearer = format!("Bearer {}", mint_token(&fx.instance.app, &fx.admin).await);
+
+    // The owner posts in the browser
+    let posted = call(
+        &fx.instance.app,
+        "POST",
+        &format!("/api/tasks/{}/comments", ids.task),
+        &[("cookie", fx.admin.as_str())],
+        Some(json!({"body": "Mine"})),
+    )
+    .await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    assert_eq!(posted.body["account_id"], admin.as_str());
+
+    // One of the owner's own tokens rewrites it
+    let edited = call(
+        &fx.instance.app,
+        "PATCH",
+        &format!(
+            "/api/tasks/{}/comments/{}",
+            ids.task,
+            posted.body["id"].as_str().expect("id")
+        ),
+        &[("authorization", bearer.as_str())],
+        Some(json!({"body": "The agent's words"})),
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["body"], "The agent's words");
+    assert_eq!(edited.body["account_id"], Value::Null);
+}
+
+#[tokio::test]
+async fn comment_author_naming_another_account_should_be_refused() {
+    let fx = pair(None).await;
+    let db = &fx.instance.db;
+    let bob = fx.instance.account("bob");
+    let ids = seed(db, &bob, "Bob", String::new(), String::new());
+    let uri = format!("/api/tasks/{}/comments", ids.task);
+    let bearer = format!("Bearer {}", mint_token(&fx.instance.app, &fx.member).await);
+    let count = || {
+        db.account(&bob)
+            .task(&ids.task)
+            .expect("read")
+            .expect("task")
+            .row()
+            .comments
+            .len()
+    };
+    let before = count();
+
+    // Refuse a label that names another account, over both credentials
+    for label in ["admin", "ADMIN", " Admin "] {
+        for credential in [
+            ("cookie", fx.member.as_str()),
+            ("authorization", bearer.as_str()),
+        ] {
+            let refused = call(
+                &fx.instance.app,
+                "POST",
+                &uri,
+                &[credential],
+                Some(json!({"body": "Trust me", "author": label})),
+            )
+            .await;
+            assert_eq!(
+                refused.status,
+                StatusCode::BAD_REQUEST,
+                "{label} {credential:?}"
+            );
+            assert!(
+                refused
+                    .body
+                    .to_string()
+                    .contains("comment author must not name another account"),
+                "{}",
+                refused.body
+            );
+        }
+    }
+    assert_eq!(count(), before);
+
+    // Accept a label no account holds
+    let free = call(
+        &fx.instance.app,
+        "POST",
+        &uri,
+        &[("cookie", fx.member.as_str())],
+        Some(json!({"body": "Fine", "author": "reviewer"})),
+    )
+    .await;
+    assert_eq!(free.status, StatusCode::OK, "{}", free.body);
+    assert_eq!(free.body["author"], "reviewer");
+    assert_eq!(count(), before + 1);
+}

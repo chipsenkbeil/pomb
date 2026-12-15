@@ -2497,8 +2497,9 @@ impl AccountDb {
             .delete_comment(&task.row().id, comment_id, owner, actor)
     }
 
-    /// Replaces the body of a comment, logging the edit in the same write. With an `owner`, only
-    /// a comment that API token wrote may change.
+    /// Replaces the body of a comment, logging the edit in the same write. A comment another
+    /// account posted, or that a token edited, loses the account it records. With an `owner`, only a comment that API
+    /// token wrote may change.
     pub fn edit_comment(
         &self,
         task: &OwnedTask,
@@ -2507,8 +2508,14 @@ impl AccountDb {
         owner: Option<&str>,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
-        self.db
-            .edit_comment(&task.row().id, comment_id, body, owner, actor)
+        self.db.edit_comment(
+            &task.row().id,
+            comment_id,
+            body,
+            owner,
+            self.account.as_str(),
+            actor,
+        )
     }
 
     /// Toggles the `handle` account's `emoji` reaction to a comment.

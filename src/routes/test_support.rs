@@ -1075,6 +1075,7 @@ fn seed_comment(owned: &AccountDb, task: &str, author: &str) -> String {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: None,
         proposal: None,
     };
@@ -1096,6 +1097,7 @@ pub(crate) fn seed_question(owned: &AccountDb, task: &str, text: &str) {
         actor_kind: ActorKind::User,
         token_name: None,
         token_id: None,
+        account_id: None,
         kind: Some("question"),
         proposal: None,
     };
