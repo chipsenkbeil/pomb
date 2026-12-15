@@ -29,11 +29,13 @@ local COMMANDS = {
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
     "lib/pomb/lock.luau",
+    "lib/pomb/syncgate.luau",
     "lib/pomb/vcs.luau",
 }
 
 local STUB_DEV = [[
 case "$1" in -l) exec '@dev@' "$@";; esac
+if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
 case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
 [ "$1" != --remote ] || shift
 [ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
@@ -601,6 +603,27 @@ t.test("land refuses a commit with an attribution trailer before any gate", func
     t.ok(err:find("Claude-Session", 1, true), err)
     t.eq(#lines(fix, "calls"), 0)
     t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
+t.test("land refuses before any gate when the dev commands are behind the templates", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local before = remote_main(fix)
+    local drift = "This project is behind the lint templates"
+    local _, code, err = land(fix, cand, { SYNC_DRIFT = drift })
+    t.ok(code ~= 0)
+    t.ok(err:find("sync-rev", 1, true), err)
+    t.eq(#lines(fix, "calls"), 0)
+    t.eq(remote_main(fix), before)
+    done(fix)
+end)
+
+t.test("land goes on when dev sync cannot run", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local _, code, err = land(fix, cand, { SYNC_DRIFT = "dev: unknown command sync" })
+    t.eq(code, 0, err)
     done(fix)
 end)
 

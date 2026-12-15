@@ -27,6 +27,7 @@ local FILES = {
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
     "lib/pomb/lock.luau",
+    "lib/pomb/syncgate.luau",
     "lib/pomb/vcs.luau",
     "helpers/bump_version.luau",
     "helpers/version_guard.luau",
@@ -34,6 +35,7 @@ local FILES = {
 
 local STUB_DEV = [[
 case "$1" in -l) case "$2" in */release_gate.luau) echo "$PWD" >>'@dir@/gate_cwd.log';; esac; exec '@dev@' "$@";; esac
+if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
 case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
 [ "$1" != --remote ] || shift
 echo "$1" >>'@dir@/gates.log'
@@ -222,6 +224,18 @@ jjenv.case("release should refuse when main has no commit since the last tag", f
     local _, code, err = release(fix, RELEASE)
     t.ok(code ~= 0)
     t.ok(err:find("no commit since v0.5.85", 1, true), err)
+    t.eq(gates(fix), "")
+    t.eq(remote_ref(fix, "main"), before)
+    done(fix)
+end)
+
+jjenv.case("release should refuse before any gate when the dev commands are behind", function(kind)
+    local fix = fixture("0.5.85", "0.5.85", 1, kind)
+    local before = remote_ref(fix, "main")
+    local drift = "This project is behind the lint templates"
+    local _, code, err = release(fix, RELEASE, { SYNC_DRIFT = drift })
+    t.ok(code ~= 0)
+    t.ok(err:find("sync-rev", 1, true), err)
     t.eq(gates(fix), "")
     t.eq(remote_ref(fix, "main"), before)
     done(fix)

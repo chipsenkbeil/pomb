@@ -5,6 +5,7 @@ local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local forge = require("@lib/pomb/forge")
 local lock = require("@lib/pomb/lock")
+local syncgate = require("@lib/pomb/syncgate")
 local vcs = require("@lib/pomb/vcs")
 
 local QUIET = { stderr = "null" }
@@ -147,7 +148,7 @@ return dev_command({
     },
     long = [[
 Each card lands on main through dev land after its own verification, so a release adds only the version bump. Steps, any failure aborts before the push:
-1. Refuse unless <remote>/main has a commit since its last v* tag.
+1. Refuse unless <remote>/main has a commit since its last v* tag. Refuse first when dev sync --check --strict exits non-zero and reports that the dev commands are behind or ahead of the lint templates, naming the found .dev/sync-rev. A dev with no sync command or no template clone refuses nothing.
 2. Bump the version with the bump_version helper in .dev/worktrees/release-<N> on <remote>/main and commit "Release batch-<N>: <summary>" with only Cargo.toml and Cargo.lock. Then refuse unless the new version differs from the last v* tag's and Cargo.lock's pomb entry matches it, and refuse when batch-<N> or v<version> already exists locally or on the remote.
 3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. Refuse when a live release holds it. Run dev --remote lint, dev --remote test, dev --remote nixcheck and dev --remote build through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
 4. Refuse attribution trailers in the new commit and refuse when <remote>/main moved since step 1, then push to main on the remote of record.
@@ -189,6 +190,12 @@ Repeat --env to list pomb.service environment changes in the request.
             end
             request_block(found, found.hash_only, hash)
             return 0
+        end
+
+        -- Refuse when the dev commands drift from the lint templates
+        local drift = syncgate.check(syncgate.runner(repo), repo)
+        if drift then
+            die(drift)
         end
 
         -- Fetch the remote of record and find main
