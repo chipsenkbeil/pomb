@@ -220,7 +220,9 @@ fn push_word_links(text: &str, template: Option<&str>, events: &mut Vec<Event<'_
                 let word = &text[start..at];
                 let dest = if is_card_id(word) {
                     format!("/t/{word}")
-                } else if let Some(template) = template.filter(|_| is_commit_hash(word)) {
+                } else if let Some(template) = template
+                    && is_commit_hash(word)
+                {
                     template.replace("{hash}", word)
                 } else {
                     continue;
@@ -256,11 +258,17 @@ fn is_card_id(word: &str) -> bool {
         && word.bytes().any(|b| b.is_ascii_lowercase())
 }
 
+/// The fewest hex digits a word needs to be taken for a commit hash.
+const MIN_COMMIT_HASH_LEN: usize = 7;
+
+/// The most hex digits a word may have to be taken for a commit hash, the length of a full SHA-1.
+const MAX_COMMIT_HASH_LEN: usize = 40;
+
 /// Returns whether `word` is 7 to 40 hex digits with at least one decimal digit, so a word such as
 /// `defaced` is never taken for a hash.
 #[must_use]
 fn is_commit_hash(word: &str) -> bool {
-    (7..=40).contains(&word.len())
+    (MIN_COMMIT_HASH_LEN..=MAX_COMMIT_HASH_LEN).contains(&word.len())
         && word.bytes().all(|b| b.is_ascii_hexdigit())
         && word.bytes().any(|b| b.is_ascii_digit())
 }
@@ -630,6 +638,7 @@ mod tests {
 
     #[test]
     fn render_should_link_a_commit_hash() {
+        // Link a short hash and a full hash
         let out = render_commits(
             "Landed abc1234 and (0123456789abcdef0123456789abcdef01234567).",
             Some(TEMPLATE),
@@ -642,9 +651,13 @@ mod tests {
             out.contains(">abc1234</a> and (<a href=\"https://git.example.test/commit/0123456789abcdef0123456789abcdef01234567\""),
             "{out}"
         );
+
+        // Leave every word alone when no template is set
         let source =
             "Landed abc1234, 123456 and 41 digits 0123456789abcdef0123456789abcdef012345678";
         assert_eq!(render_commits(source, None), render(source));
+
+        // Link only the hash in range when a template is set
         assert_eq!(
             render_commits(source, Some(TEMPLATE))
                 .matches("<a ")
