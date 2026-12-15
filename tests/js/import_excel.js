@@ -9,9 +9,13 @@ let written = '';
 const download = (filename, content) => {
   written = content;
 };
-eval(slice('  function csvText(value) {', '  function saveBlob(')
+function Blob(parts) { this.text = parts.join(''); }
+const URL = { createObjectURL: (blob) => { written = blob.text; return 'blob:x'; }, revokeObjectURL: () => {} };
+const document = { createElement: () => ({ click: () => {}, remove: () => {} }), body: { appendChild: () => {} } };
+eval(slice('  function csvText(value) {', '  function csvCell(')
   + slice('  function csvCell(v) {', '  function downloadCsv(filename, rows) {')
-  + slice('    function downloadExcel(filename, rows) {\n      // Same HTML-table .xls trick', '    function xmlEscape(')
+  + slice('  function downloadExcel(filename, rows) {', '  var TimerLogPage')
+  + slice('    function downloadCsv(filename, rows) {\n      var out', '    function xmlEscape(')
   + '\nglobalThis.writers = { downloadExcel, downloadCsv };');
 const writers = globalThis.writers;
 eval(slice('  const importSummary = ', '  const IMPORT_PREVIEW_ROWS')

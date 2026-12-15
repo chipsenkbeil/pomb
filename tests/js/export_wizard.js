@@ -91,6 +91,8 @@ const apiJson = (path, method, data) => {
 const { ReportLanes, isoDate } = require('../../static/pure.js');
 eval(block('  var LinkKind = ').replace(/\n[\s\S]*/, ''));
 eval(block('  function parseDueAt(s) {', '\n  }'));
+eval(block('  function saveBlob(filename, blob) {', '\n  }\n'));
+eval(block('  function downloadExcel(filename, rows) {', '\n  }\n'));
 eval(block('  var ExportPage = (function () {'));
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var BoardHistoryPage = (function () {'));

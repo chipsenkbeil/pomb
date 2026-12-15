@@ -3,10 +3,19 @@ const block = (start, close = '\n  })();') => shared.block(start, close);
 
 eval(block('  var LinkKind = ').replace(/\n[\s\S]*/, ''));
 eval(block('  function parseDueAt(s) {', '\n  }'));
-const document = { getElementById: () => null };
+let writtenExcel = '';
+function Blob(parts) { this.text = parts.join(''); }
+const URL = { createObjectURL: (blob) => { writtenExcel = blob.text; return 'blob:x'; }, revokeObjectURL: () => {} };
+const document = {
+  getElementById: () => null,
+  createElement: () => ({ click: () => {}, remove: () => {} }),
+  body: { appendChild: () => {} },
+};
 const apiJson = () => Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
 const escapeHtml = (s) => String(s);
 const { ReportLanes, isoDate } = require('../../static/pure.js');
+eval(block('  function saveBlob(filename, blob) {', '\n  }\n'));
+eval(block('  function downloadExcel(filename, rows) {', '\n  }\n'));
 eval(block('  var ExportPage = (function () {'));
 eval(block('  var ReportBreakdown = (function () {'));
 eval(block('  var BoardHistoryPage = (function () {'));
@@ -88,4 +97,8 @@ check('formats_agree: the record keys are the column keys',
 check('formats_agree: the shared record has the new value formats',
   [full.subtasks, full.relations, full.time_spent_hours, full.due_at, full.grouping_date],
   ['[X] Write\n[  ] Test', 'Blocked by Build', '1.5', '2026-10-30 05:00 PM (Done)', '2026-06-01']);
+downloadExcel('log.xls', [['note', 'a  b\nc']]);
+check('download_excel_should_keep_a_newline_and_doubled_spaces: the cell keeps the nbsp and the same-cell br',
+  writtenExcel.match(/<td>a[\s\S]*?<\/td>/)[0],
+  '<td>a &nbsp;b<br style="mso-data-placement:same-cell">c</td>');
 finish();

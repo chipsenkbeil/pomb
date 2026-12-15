@@ -12093,6 +12093,23 @@
     saveBlob(filename, new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
   }
 
+  function downloadExcel(filename, rows) {
+    let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" ' +
+      'xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+      '<head><meta charset="utf-8"></head><body><table>';
+    rows.forEach((r) => {
+      html += '<tr>';
+      r.forEach((c) => {
+        html += '<td>' + escapeHtml(String(c == null ? '' : c))
+          .replace(/ {2}/g, ' &nbsp;')
+          .replace(/\n/g, '<br style="mso-data-placement:same-cell">') + '</td>';
+      });
+      html += '</tr>';
+    });
+    html += '</table></body></html>';
+    saveBlob(filename, new Blob(['﻿' + html], { type: 'application/vnd.ms-excel;charset=utf-8' }));
+  }
+
   var TimerLogPage = (function () {
     var initialized = false;
     var boardsLoaded = false;
@@ -12364,29 +12381,6 @@
         ]);
       });
       return rows;
-    }
-
-    // Excel export as an HTML-table .xls — Excel opens it natively,
-    // no client library needed.
-    function downloadExcel(filename, rows) {
-      var html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" ' +
-        'xmlns:x="urn:schemas-microsoft-com:office:excel">' +
-        '<head><meta charset="utf-8"></head><body><table>';
-      rows.forEach(function (r) {
-        html += '<tr>';
-        r.forEach(function (c) {
-          html += '<td>' + escapeHtml(String(c == null ? '' : c)) + '</td>';
-        });
-        html += '</tr>';
-      });
-      html += '</table></body></html>';
-      var blob = new Blob(['﻿' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 100);
     }
 
     // KanbanFlow's timer log exports every entry as Excel or CSV.
@@ -13352,25 +13346,6 @@
     function sanitizeFilename(name) {
       var s = String(name || 'board').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
       return s || 'board';
-    }
-
-    function downloadExcel(filename, rows) {
-      // Same HTML-table .xls trick as the timer-log exports: Excel opens
-      // it natively, no client library needed.
-      var html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" ' +
-        'xmlns:x="urn:schemas-microsoft-com:office:excel">' +
-        '<head><meta charset="utf-8"></head><body><table>';
-      rows.forEach(function (r) {
-        html += '<tr>';
-        r.forEach(function (c) {
-          html += '<td>' + escapeHtml(String(c == null ? '' : c))
-            .replace(/ {2}/g, ' &nbsp;')
-            .replace(/\n/g, '<br style="mso-data-placement:same-cell">') + '</td>';
-        });
-        html += '</tr>';
-      });
-      html += '</table></body></html>';
-      download(filename, '﻿' + html, 'application/vnd.ms-excel;charset=utf-8');
     }
 
     function downloadCsv(filename, rows) {
