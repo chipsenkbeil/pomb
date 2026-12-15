@@ -13789,12 +13789,7 @@
       qs('ex-template-delete').addEventListener('click', deleteChosen);
     }
 
-    return {
-      init: init, createWizard: createWizard, selectTasks: selectTasks, recordsFor: recordsFor,
-      projectRecord: projectRecord, recordToRow: recordToRow, FIELD_GROUPS: FIELD_GROUPS, COLUMNS: COLUMNS,
-      templateChoices: templateChoices, applyTemplate: applyTemplate, loadTemplates: loadTemplates,
-      saveTemplate: saveTemplate, renameTemplate: renameTemplate, deleteTemplate: deleteTemplate,
-    };
+    return { init: init };
   })();
 
   var ReportBreakdown = (function () {
@@ -17663,7 +17658,7 @@
       }).catch(function () { toast('Could not load the board to print.'); });
     }
 
-    return { open: open, selectTasks: selectTasks, sheetHtml: sheetHtml, startFilters: startFilters };
+    return { open: open };
   })();
 
   // Calendar report: tasks laid out by due date on a month grid, filterable by
@@ -18918,7 +18913,7 @@
       });
     }
 
-    return { init: init, exportRows: exportRows, fmtEstimate: fmtEstimate };
+    return { init: init };
   })();
 
   var TimeInColumnPage = (function () {

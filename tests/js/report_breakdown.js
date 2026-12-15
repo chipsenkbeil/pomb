@@ -5,28 +5,112 @@ function block(start) {
 }
 var document = { getElementById: function () { return null; }, createElement: function () { return {}; } };
 function escapeHtml(s) { return String(s); }
-const { ReportLanes, isoDate } = require('../../static/pure.js');
+const { ReportLanes, isoDate, ReportFile } = require('../../static/pure.js');
+const { readZip } = require('./support/zip.js');
+let reply = null;
+const apiJson = (url) => Promise.resolve(reply(url));
+eval(shared.block('  function refusalMessage(res) {', '\n  }\n'));
 eval(block('  var ReportBreakdown = (function () {'));
-eval(block('  var TimeEstimatePage = (function () {'));
+eval(block('  var ReportFilter = (function () {'));
+const timeEstimateSource = block('  var TimeEstimatePage = (function () {');
 
 const { check, finish } = require('./support/check.js');
 
 check('the page no longer computes the breakdown', ['build', 'periodRange', 'groupsOf', 'passes'].map(function (n) { return n in ReportBreakdown; }), [false, false, false, false]);
 
-var est = {
+const downloads = [];
+let lastBlob = null;
+const URL = { createObjectURL: (blob) => { lastBlob = blob; return 'blob:x'; }, revokeObjectURL: () => {} };
+function Blob(parts, opts) { this.parts = parts; this.type = opts.type; }
+eval(shared.block('  function saveBlob(filename, blob) {', '\n  }\n'));
+
+const est = {
   group: 'color',
   columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
   rows: [{ label: 'Urgent', value: 'red', sums: [1.5, 2] }, { label: 'No color', value: null, sums: [4.5, 0] }],
+  matched: 3,
+  total: 8,
 };
-check('estimate export, human readable', TimeEstimatePage.exportRows(est, false), [['Color', 'To do', 'Done'], ['Urgent', '1h 30m', '2h 00m'], ['No color', '4h 30m', '0h 00m']]);
-check('estimate export, total seconds', TimeEstimatePage.exportRows(est, true), [['Color', 'To do', 'Done'], ['Urgent', 5400, 7200], ['No color', 16200, 0]]);
+const exportData = { columns: [], colors: [], users: [], tasks: [], swimlanes: [] };
+const jsonOf = (body) => ({ ok: true, status: 200, json: () => Promise.resolve(body) });
+const refused = (message) => ({ ok: false, status: 400, text: () => Promise.resolve(JSON.stringify({ message })) });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+const mountEstimate = async (answer) => {
+  const registry = {};
+  const element = (id) => {
+    if (!registry[id]) {
+      registry[id] = {
+        value: '', hidden: false, innerHTML: '', textContent: '', children: [], listeners: {}, parentNode: { hidden: true },
+        addEventListener(type, fn) { this.listeners[type] = fn; },
+        appendChild(child) { this.children.push(child); },
+        querySelector: () => null,
+      };
+    }
+    return registry[id];
+  };
+  document.getElementById = element;
+  document.createElement = () => ({
+    click() { downloads.push({ name: this.download, blob: lastBlob }); },
+    remove() {},
+  });
+  document.body = { appendChild: () => {} };
+  reply = (url) => (/export-data/.test(url) ? answer.data || jsonOf(exportData) : answer.report);
+  const page = eval(timeEstimateSource + '\nTimeEstimatePage');
+  page.init('b1');
+  await flush();
+  return registry;
+};
+const sheetCells = (blob) => {
+  const zip = readZip(blob.parts[0]);
+  const rows = zip['xl/worksheets/sheet1.xml'].match(/<row [\s\S]*?<\/row>/g);
+  return {
+    sheet: zip['xl/workbook.xml'].match(/<sheet name="([^"]*)"/)[1],
+    rows: rows.map((row) => (row.match(/<c [\s\S]*?<\/c>/g)).map((cell) => cell.replace(/<[^>]*>/g, ''))),
+  };
+};
+
+const estimateChecks = async () => {
+  let page = await mountEstimate({ report: jsonOf(est) });
+  const cellTexts = (page['time-estimate-table'].innerHTML.match(/<(td|th)[^>]*>[\s\S]*?<\/\1>/g) || [])
+    .map((cell) => cell.replace(/<[^>]*>/g, '').trim());
+  check('the table shows each estimate as hours and minutes',
+    [cellTexts, page['time-estimate-status'].textContent],
+    [['Color', 'To do', 'Done', 'Urgent', '1h 30m', '2h 00m', 'No color', '4h 30m', '0h 00m'],
+      'Total estimated workload: 8h 00m across 3 tasks with estimates.']);
+  page['te-export-human'].listeners.click();
+  page['te-export-seconds'].listeners.click();
+  check('estimate export names its two files', downloads.map((d) => d.name),
+    ['time-estimate-human-readable.xlsx', 'time-estimate-total-seconds.xlsx']);
+  check('estimate export, human readable', sheetCells(downloads[0].blob),
+    { sheet: 'Time estimate', rows: [['Color', 'To do', 'Done'], ['Urgent', '1h 30m', '2h 00m'], ['No color', '4h 30m', '0h 00m']] });
+  check('estimate export, total seconds', sheetCells(downloads[1].blob).rows,
+    [['Color', 'To do', 'Done'], ['Urgent', '5400', '7200'], ['No color', '16200', '0']]);
+
+  page = await mountEstimate({ report: jsonOf({ group: 'color', columns: [], rows: [], matched: 1, total: 6 }) });
+  check('estimate prints six hours as 6h 00m', page['time-estimate-status'].textContent,
+    'Total estimated workload: 6h 00m across 1 task with estimates.');
+  page = await mountEstimate({ report: jsonOf({ group: 'color', columns: [], rows: [], matched: 0, total: 0 }) });
+  check('a report with no estimates says so', [page['time-estimate-status'].textContent, page['time-estimate-table'].innerHTML],
+    ['No time estimates match.', '<p class="settings-hint">No tasks match.</p>']);
+
+  downloads.length = 0;
+  page = await mountEstimate({ report: refused('Pick a period.') });
+  page['te-export-human'].listeners.click();
+  check('a refused report shows its message and exports nothing', [page['time-estimate-status'].textContent, downloads.length],
+    ['Pick a period.', 0]);
+  page = await mountEstimate({ data: { ok: false, status: 500, json: () => Promise.resolve({}) }, report: jsonOf(est) });
+  check('a board that fails to load shows the failure', page['time-estimate-status'].textContent,
+    'Could not load time estimate data: HTTP 500');
+  document.getElementById = () => null;
+};
+
 const dotHtml = ReportBreakdown.tableHtml({
   group: 'color',
   columns: [{ id: 'todo', name: 'To do' }],
   rows: [{ label: 'Teal', value: '#14b8a6', sums: [1] }, { label: 'Yellow', value: 'yellow', sums: [1] }],
 }, (n) => n);
 check('report_dot_should_paint_a_custom_colour_from_its_hex', [dotHtml.indexOf('background:#14b8a6') > 0, dotHtml.indexOf('background:yellow') > 0], [true, true]);
-check('estimate prints six hours as 6h 00m', TimeEstimatePage.fmtEstimate(6), '6h 00m');
 
 const fakeSelect = () => {
   const self = { children: [], parentNode: { hidden: true }, appendChild: (o) => { self.children.push(o); } };
@@ -84,4 +168,4 @@ check('report-group-values-are-named-constants', [
   Object.keys(ReportBreakdown.GROUPS),
 ], [false, false, ['total', 'color', 'label', 'swimlane']]);
 
-finish();
+estimateChecks().then(finish);

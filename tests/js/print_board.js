@@ -8,16 +8,65 @@ const phrases = {
   related: 'Relates to', blocked_by: 'Depends on', blocks: 'Required by', parent: 'Part of',
   child: 'Umbrella of',
 };
+const elements = {};
+const bodyClasses = [];
+const element = (id) => {
+  if (elements[id]) return elements[id];
+  const el = {
+    id, hidden: true, html: '', options: [], listeners: {}, chosen: undefined, attributes: {},
+    classList: { add: () => {}, remove: () => {} },
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    appendChild(child) { this.options.push(child); },
+  };
+  Object.defineProperty(el, 'value', {
+    get: () => {
+      if (el.chosen !== undefined) return el.chosen;
+      return el.options.length ? el.options[0].value : '';
+    },
+    set: (v) => { el.chosen = el.options.some((o) => o.value === v) ? v : ''; },
+  });
+  Object.defineProperty(el, 'innerHTML', {
+    get: () => el.html,
+    set: (v) => {
+      el.html = v;
+      el.options = [];
+      el.chosen = undefined;
+    },
+  });
+  elements[id] = el;
+  return el;
+};
 var document = {
   querySelector: () => ({
     getAttribute: (name) => (name === 'data-relation-phrases' ? JSON.stringify(phrases) : null),
   }),
+  getElementById: element,
+  createElement: () => ({ value: '', textContent: '', selected: false }),
+  addEventListener: () => {},
+  body: {
+    appendChild: () => {},
+    classList: { add: (name) => { bodyClasses.push(name); }, remove: () => {} },
+  },
 };
+let board = null;
+let loadStatus = 200;
+const apiJson = () => Promise.resolve({
+  ok: loadStatus === 200, status: loadStatus, json: () => Promise.resolve(board),
+});
+const toasts = [];
+const toast = (message) => { toasts.push(message); };
 eval(pageScripts);
+
+const RealDate = Date;
+Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [2026, 9, 28, 12, 0])); }
+  static now() { return new RealDate(2026, 9, 28, 12, 0).getTime(); }
+};
 
 const { check, finish } = require('./support/check.js');
 
-var board = {
+const boardData = () => ({
   board: { name: 'Work <1>' },
   columns: [
     { id: 'c1', name: 'Todo', is_done: false },
@@ -38,97 +87,108 @@ var board = {
     { id: 't4', name: 'New done', column_id: 'c2', position: 2, labels: [],
       completed_at: '2026-10-27T10:00:00Z' },
   ],
-};
-var now = new Date(2026, 9, 28, 12, 0);
-function names(filters) {
-  var f = { columns: ['c1', 'c2'], props: [], user: '', color: '', label: '', period: 'all' };
-  Object.keys(filters).forEach(function (k) { f[k] = filters[k]; });
-  return PrintBoard.selectTasks(board, f, now).map(function (t) { return t.name; });
-}
-
-check('tasks list by column then position', names({}), ['Second', 'First', 'Old done', 'New done']);
-check('columns narrow the sheet', names({ columns: ['c2'] }), ['Old done', 'New done']);
-check('color narrows', names({ color: 'k1' }), ['First']);
-check('label narrows', names({ label: 'api' }), ['First', 'Old done']);
-check('period keeps open tasks and recent done tasks', names({ period: 'this-month' }), ['Second', 'First', 'New done']);
-
-var sheet = PrintBoard.sheetHtml(board, {
-  columns: ['c1'], props: ['description', 'color', 'members', 'estimate', 'spent', 'labels',
-    'timeline', 'subtasks', 'comments', 'relations'],
-  user: '', color: '', label: '', period: 'all',
-}, now);
-check('one block per task', (sheet.match(/<section class="print-task">/g) || []).length, 2);
-check('the board name is escaped', sheet.indexOf('Work &lt;1&gt;') >= 0, true);
-check('the description is escaped', sheet.indexOf('Write &lt;it&gt;') >= 0, true);
-check('estimate and spent', sheet.indexOf('1h 30m') >= 0 && sheet.indexOf('1h 15m') >= 0, true);
-check('relation names the other task', sheet.indexOf('Depends on Second') >= 0, true);
-check('a child link prints its server phrase', sheet.indexOf('Umbrella of Second') >= 0, true);
-check('a date-only timeline prints as stored', sheet.indexOf('2026-10-01 to 2026-10-03') >= 0, true);
-check('color prints and members do not', [sheet.indexOf('Urgent') >= 0, sheet.indexOf('ann') >= 0], [true, false]);
-
-var bare = PrintBoard.sheetHtml(board, {
-  columns: ['c1'], props: [], user: '', color: '', label: '', period: 'all',
-}, now);
-check('a block holds only the chosen properties', bare.indexOf('<dl>') < 0, true);
-check('an empty result says so', PrintBoard.sheetHtml(board, {
-  columns: ['c3'], props: [], user: '', color: '', label: '', period: 'all',
-}, now).indexOf('No tasks match the filters.') >= 0, true);
-const noColumns = PrintBoard.sheetHtml(board, {
-  columns: [], props: [], user: '', color: '', label: '', period: 'all',
-}, now);
-check('choose_a_column_when_none_is_selected', noColumns.indexOf('Choose at least one column to print.') >= 0, true);
-check('choose_a_column_when_none_is_selected also drops the filter message', noColumns.indexOf('No tasks match the filters.') < 0, true);
-
-check('print_starts_from_board_filter leaves the user out', 'user' in PrintBoard.startFilters(board, {
-  user: 'user:u2', color: 'all', labels: [],
-}), false);
-check('print_starts_from_board_filter color value maps to the id', PrintBoard.startFilters(board, {
-  user: 'all', color: 'blue', labels: [],
-}).color, 'k2');
-check('print_starts_from_board_filter one label', PrintBoard.startFilters(board, {
-  user: 'all', color: 'all', labels: ['api'],
-}).label, 'api');
-check('print_starts_from_board_filter several labels stay at All', PrintBoard.startFilters(board, {
-  user: 'all', color: 'all', labels: ['api', 'web'],
-}).label, '');
-check('print_starts_from_board_filter a label no task holds stays at All', PrintBoard.startFilters(board, {
-  user: 'all', color: 'all', labels: ['web'],
-}).label, '');
-check('print_starts_from_board_filter unknown color stays at All', PrintBoard.startFilters(board, {
-  user: 'all', color: 'green', labels: [],
-}).color, '');
-check('print_starts_unfiltered', PrintBoard.startFilters(board, {
-  user: 'all', color: 'all', labels: [],
-}), { color: '', label: '' });
-check('print_starts_unfiltered without a filter object', PrintBoard.startFilters(board), {
-  color: '', label: '',
 });
 
-const stubs = {};
-const stub = (id) => {
-  if (stubs[id]) return stubs[id];
-  const el = {
-    id, value: '', hidden: true, options: [], children: [],
-    classList: { add: () => {}, remove: () => {} },
-    addEventListener: () => {}, setAttribute: () => {},
-    appendChild(child) { this.options.push(child); },
-  };
-  Object.defineProperty(el, 'innerHTML', {
-    get: () => '', set: () => { el.options = []; },
-  });
-  stubs[id] = el;
-  return el;
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const fire = (id) => { element(id).listeners.change.forEach((fn) => fn()); };
+const openSheet = async (active) => {
+  board = boardData();
+  PrintBoard.open('b1', active);
+  await flush();
 };
-document.getElementById = stub;
-document.createElement = () => ({ value: '', textContent: '', selected: false });
-document.addEventListener = () => {};
-document.body = { appendChild: () => {}, classList: { add: () => {}, remove: () => {} } };
-const apiJson = () => Promise.resolve({ ok: true, json: () => Promise.resolve(board) });
-const toast = (message) => { throw new Error(message); };
-PrintBoard.open('b1', { user: 'user:u2', color: 'blue', labels: ['api'] });
-setTimeout(() => {
+const sheet = () => element('print-board-sheet').innerHTML;
+const names = () => (sheet().match(/<h3>[^<]*<\/h3>/g) || []).map((h) => h.slice(4, -5));
+const pick = (id, wanted) => {
+  element(id).options.forEach((o) => { o.selected = wanted.indexOf(o.value) !== -1; });
+  fire(id);
+};
+const choose = (id, value) => {
+  element(id).value = value;
+  fire(id);
+};
+const startedWith = () => [
+  element('print-board-color').value, element('print-board-label').value, names(),
+];
+
+(async () => {
+  await openSheet();
+  check('the dialog opens with the filters panel shown',
+    [element('print-board-dialog').hidden, element('print-board-filters').hidden, bodyClasses], [false, false, ['print-board-open']]);
+  check('every column and property starts selected',
+    [element('print-board-columns').options.map((o) => o.selected), element('print-board-props').options.every((o) => o.selected)],
+    [[true, true], true]);
+  check('tasks list by column then position', names(), ['Second', 'First', 'Old done', 'New done']);
+  pick('print-board-columns', ['c2']);
+  check('columns narrow the sheet', names(), ['Old done', 'New done']);
+  pick('print-board-columns', ['c1', 'c2']);
+  choose('print-board-color', 'k1');
+  check('color narrows', names(), ['First']);
+  choose('print-board-color', '');
+  choose('print-board-label', 'api');
+  check('label narrows', names(), ['First', 'Old done']);
+  choose('print-board-label', '');
+  choose('print-board-period', 'this-month');
+  check('period keeps open tasks and recent done tasks', names(), ['Second', 'First', 'New done']);
+  choose('print-board-period', 'all');
+
+  pick('print-board-columns', ['c1']);
+  const html = sheet();
+  check('one block per task', (html.match(/<section class="print-task">/g) || []).length, 2);
+  check('the board name is escaped', html.indexOf('Work &lt;1&gt;') >= 0, true);
+  check('the description is escaped', html.indexOf('Write &lt;it&gt;') >= 0, true);
+  check('estimate and spent', html.indexOf('1h 30m') >= 0 && html.indexOf('1h 15m') >= 0, true);
+  check('relation names the other task', html.indexOf('Depends on Second') >= 0, true);
+  check('a child link prints its server phrase', html.indexOf('Umbrella of Second') >= 0, true);
+  check('a date-only timeline prints as stored', html.indexOf('2026-10-01 to 2026-10-03') >= 0, true);
+  check('color prints and members do not', [html.indexOf('Urgent') >= 0, html.indexOf('ann') >= 0], [true, false]);
+
+  pick('print-board-props', []);
+  check('a block holds only the chosen properties', sheet().indexOf('<dl>') < 0, true);
+  pick('print-board-props', ['labels']);
+  check('a chosen property prints its row', sheet().indexOf('<dt>Labels</dt><dd>api</dd>') >= 0, true);
+
+  choose('print-board-color', 'k2');
+  choose('print-board-label', 'api');
+  check('an empty result says so', sheet().indexOf('No tasks match the filters.') >= 0, true);
+  choose('print-board-color', '');
+  choose('print-board-label', '');
+
+  pick('print-board-columns', []);
+  check('choose_a_column_when_none_is_selected', sheet().indexOf('Choose at least one column to print.') >= 0, true);
+  check('choose_a_column_when_none_is_selected also drops the filter message',
+    sheet().indexOf('No tasks match the filters.') < 0, true);
+
+  await openSheet({ user: 'user:u2', color: 'all', labels: [] });
+  check('print_starts_from_board_filter leaves the user out', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet({ user: 'all', color: 'blue', labels: [] });
+  check('print_starts_from_board_filter color value maps to the id', startedWith(), ['k2', '', ['Second']]);
+  await openSheet({ user: 'all', color: 'all', labels: ['api'] });
+  check('print_starts_from_board_filter one label', startedWith(), ['', 'api', ['First', 'Old done']]);
+  await openSheet({ user: 'all', color: 'all', labels: ['api', 'web'] });
+  check('print_starts_from_board_filter several labels stay at All', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet({ user: 'all', color: 'all', labels: ['web'] });
+  check('print_starts_from_board_filter a label no task holds stays at All', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet({ user: 'all', color: 'green', labels: [] });
+  check('print_starts_from_board_filter unknown color stays at All', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet({ user: 'all', color: 'all', labels: [] });
+  check('print_starts_unfiltered', startedWith(), ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet();
+  check('print_starts_unfiltered without a filter object', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
+  await openSheet({ user: 'user:u2', color: 'blue', labels: ['api'] });
   check('print_starts_from_board_filter open sets the selects', [
-    stub('print-board-color').value, stub('print-board-label').value,
+    element('print-board-color').value, element('print-board-label').value,
   ], ['k2', 'api']);
+
+  const before = sheet();
+  loadStatus = 500;
+  await openSheet();
+  check('a board that fails to load toasts and keeps the last sheet', [toasts, sheet() === before],
+    [['Could not load the board to print.'], true]);
+  loadStatus = 200;
   finish();
-}, 20);
+})();

@@ -125,129 +125,37 @@ dataset = {
   tasks: baseTasks(),
 };
 const ALL = ['todo', 'doing', 'done'];
-const GROUP_IDS = ExportPage.FIELD_GROUPS.map((g) => g.id);
 const OPTIONAL_IDS = ['timeline', 'comments', 'attachments', 'created', 'url'];
-const OTHER_IDS = GROUP_IDS.filter((id) => id !== 'fields' && OPTIONAL_IDS.indexOf(id) === -1);
-const choose = (extra) => Object.assign(
-  { columns: ALL, fields: GROUP_IDS, period: '', from: '', to: '', color: '', label: '' }, extra);
-const ids = (choices) => ExportPage.selectTasks(dataset, choices, NOW).map((t) => t.id);
+const OTHER_IDS = ['name', 'column', 'estimate', 'description', 'color', 'spent', 'labels', 'due', 'subtasks', 'relations', 'grouping'];
+const GROUP_KEYS = {
+  name: ['number', 'name'],
+  column: ['column', 'swimlane', 'column_entered_at'],
+  estimate: ['estimate_hours', 'points'],
+  description: ['description'],
+  color: ['color', 'size'],
+  spent: ['time_spent_hours', 'pomodori_completed', 'interruptions'],
+  labels: ['labels'],
+  due: ['due_at'],
+  subtasks: ['subtasks'],
+  relations: ['relations'],
+  grouping: ['grouping_date'],
+  timeline: ['timeline_start', 'timeline_end'],
+  comments: ['comments'],
+  attachments: ['attachments'],
+  created: ['created_at', 'completed_at'],
+  url: ['url'],
+};
+const RECORD_KEYS = [
+  'number', 'name', 'description', 'column', 'swimlane', 'color', 'labels', 'timeline_start', 'timeline_end', 'due_at',
+  'estimate_hours', 'points', 'size', 'time_spent_hours', 'pomodori_completed', 'interruptions', 'created_at',
+  'completed_at', 'column_entered_at', 'subtasks', 'comments', 'attachments', 'relations', 'grouping_date', 'url',
+];
 
-check('selectTasks keeps everything for the defaults', ids(choose({})), ['t1', 't2', 't3', 't4', 't5']);
-check('selectTasks keeps only the ticked columns', ids(choose({ columns: ['todo', 'done'] })), ['t1', 't3', 't4', 't5']);
-check('selectTasks with no column keeps nothing', ids(choose({ columns: [] })), []);
-check('selectTasks this month limits Done tasks and keeps open tasks', ids(choose({ period: 'this-month' })), ['t1', 't2', 't4']);
-check('selectTasks last month', ids(choose({ period: 'last-month' })), ['t1', 't2', 't5']);
-check('selectTasks last 7 days', ids(choose({ period: '7' })), ['t1', 't2', 't4']);
-check('selectTasks last 3 days drops a task done five days ago', ids(choose({ period: '3' })), ['t1', 't2']);
-check('selectTasks custom range includes both end days', ids(choose({ period: 'custom', from: '2026-04-20', to: '2026-06-10' })), ['t1', 't2', 't4', 't5']);
-check('selectTasks custom range stops after the to day', ids(choose({ period: 'custom', from: '2026-04-20', to: '2026-06-09' })), ['t1', 't2', 't5']);
-check('selectTasks by color', ids(choose({ color: 'red' })), ['t1', 't4']);
-check('selectTasks by label', ids(choose({ label: 'ui' })), ['t2', 't4']);
-check('selectTasks combines the filters', ids(choose({ columns: ['done'], period: 'this-month', color: 'red', label: 'ui' })), ['t4']);
-
-const records = ExportPage.recordsFor(dataset, choose({ columns: ['todo', 'doing'], label: 'api' }), []);
-check('recordsFor maps the kept tasks to records',
-  records.map((r) => [r.number, r.name, r.column, r.color, r.labels]),
-  [['A-1', 'Plan', 'To do', 'Urgent', 'api'], ['A-2', 'Build', 'Doing', '', 'ui, api']]);
-check('a record carries no members key', records.map((r) => 'members' in r), [false, false]);
-check('recordsFor on no match is empty', ExportPage.recordsFor(dataset, choose({ columns: [] }), []), []);
-
-const covered = [].concat(...ExportPage.FIELD_GROUPS.map((g) => g.keys)).sort();
-check('every export column belongs to exactly one field group',
-  covered, ExportPage.COLUMNS.map((c) => c.key).concat(['fields']).sort());
-check('the field groups list the step 3 choices in order', ExportPage.FIELD_GROUPS.map((g) => g.label), [
-  'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Time spent', 'Labels',
-  'Timeline', 'Due dates', 'Subtasks', 'Comments', 'Attachments', 'Relations', 'Grouping date',
-  'Created timestamp', 'Task URL', 'Custom fields']);
-
-const rich = ExportPage.recordsFor(dataset, choose({ columns: ['todo', 'doing'] }), [], 'https://pomb.test');
-check('a record carries no responsible key', rich.map((r) => 'responsible' in r), [false, false]);
-check('attachments join their file names', [rich[0].attachments, rich[1].attachments], ['a.png, b.pdf', '']);
-check('relations name the other task, or its id when it is not on the board',
-  [rich[0].relations, rich[1].relations], ['Blocked by Build\nRelated to gone-9', '']);
-check('the grouping date and the task address come through',
-  [rich[0].grouping_date, rich[1].grouping_date, rich[0].url], ['2026-06-01', '', 'https://pomb.test/open/t1']);
-
-const sample = { number: 'A-1', name: 'Plan', column: 'To do', time_spent_hours: '9', pomodori_completed: '1', fields: { t: [] }, url: 'u' };
-check('projectRecord keeps the keys of the chosen groups in record order',
-  Object.keys(ExportPage.projectRecord(sample, ['spent', 'name'])), ['number', 'name', 'time_spent_hours', 'pomodori_completed']);
-check('projectRecord keeps custom fields only for the custom group',
-  [Object.keys(ExportPage.projectRecord(sample, ['fields'])), Object.keys(ExportPage.projectRecord(sample, ['url']))], [['fields'], ['url']]);
-check('projectRecord with no group keeps nothing', ExportPage.projectRecord(sample, []), {});
-check('recordsFor applies the chosen groups',
-  ExportPage.recordsFor(dataset, choose({ columns: ['todo'], fields: ['name', 'url'] }), [], 'https://pomb.test'),
-  [{ number: 'A-1', name: 'Plan', url: 'https://pomb.test/open/t1' }]);
-
-const wizard = ExportPage.createWizard(choose({}));
-check('the wizard starts on the columns step', [wizard.step, wizard.open], ['columns', false]);
-wizard.show();
-wizard.choices.columns = [];
-check('next on step 1 refuses with no column',
-  [wizard.next(), wizard.step], ['Pick at least one column.', 'columns']);
-wizard.choices.columns = ['doing'];
-wizard.choices.label = 'ui';
-check('next moves to the filters step', [wizard.next(), wizard.step], ['', 'filters']);
-check('next moves to the fields step', [wizard.next(), wizard.step], ['', 'fields']);
-check('next moves to the finish step', [wizard.next(), wizard.step], ['', 'finish']);
-check('next on the last step stays there', [wizard.next(), wizard.step], ['', 'finish']);
-wizard.previous();
-check('previous goes back one step', wizard.step, 'fields');
-wizard.previous();
-wizard.previous();
-check('previous keeps the choices', [wizard.step, wizard.choices.columns, wizard.choices.label], ['columns', ['doing'], 'ui']);
-wizard.previous();
-check('previous on the first step stays there', wizard.step, 'columns');
-wizard.next();
-wizard.next();
-check('the fields default to every group', wizard.choices.fields, GROUP_IDS);
-check('finish accepts the default fields', wizard.finish(), '');
-wizard.choices.fields = [];
-check('finish refuses with no field', wizard.finish(), 'Pick at least one field.');
-wizard.choices.fields = ['name'];
-check('finish accepts one field', wizard.finish(), '');
-wizard.cancel();
-check('cancel closes and keeps the choices', [wizard.open, wizard.choices.columns, wizard.choices.label], [false, ['doing'], 'ui']);
-wizard.show();
-check('reopening starts on the columns step with the choices', [wizard.open, wizard.step, wizard.choices.columns], [true, 'columns', ['doing']]);
-const defaults = choose({});
-const fresh = ExportPage.createWizard(defaults);
-fresh.choices.columns.pop();
-fresh.choices.fields.pop();
-check('the wizard does not change the defaults it was given', [defaults.columns, defaults.fields], [ALL, GROUP_IDS]);
-check('default_leaves_optional_out: a wizard given no fields defaults to the groups that are not optional',
-  ExportPage.createWizard({ columns: ALL }).choices.fields, OTHER_IDS.concat('fields'));
-check('the six optional groups are the ones marked optional',
-  ExportPage.FIELD_GROUPS.filter((g) => g.optional).map((g) => g.id), OPTIONAL_IDS);
-
-const shaped = ExportPage.createWizard(choose({
-  columns: ['todo', 'doing'], fields: ['name', 'url'], period: '30', color: 'red', label: 'ui',
-}));
-const stored = ExportPage.templateChoices(shaped);
-check('ExportPage.templateChoices holds the columns, filters and fields the wizard shows', stored, {
-  columns: ['todo', 'doing'],
-  filters: { period: '30', from: '', to: '', color: 'red', label: 'ui' },
-  fields: ['name', 'url'],
-});
-stored.columns.pop();
-stored.fields.pop();
-check('ExportPage.templateChoices hands out copies of the lists', [shaped.choices.columns, shaped.choices.fields], [['todo', 'doing'], ['name', 'url']]);
-
-const target = ExportPage.createWizard(choose({}));
-ExportPage.applyTemplate(target, {
-  columns: ['done', 'gone', 'todo'],
-  filters: { period: 'custom', from: '2026-06-01', to: '2026-06-30', color: 'red', label: 'api' },
-  fields: ['spent', 'name', 'removed'],
-});
-check('ExportPage.applyTemplate sets every choice and drops a column the board no longer has', [
-  target.choices.columns, target.choices.fields, target.choices.period, target.choices.from, target.choices.to,
-  target.choices.color, target.choices.label,
-], [['done', 'todo'], ['spent', 'name'], 'custom', '2026-06-01', '2026-06-30', 'red', 'api']);
-ExportPage.applyTemplate(target, { columns: ['doing'], fields: ['url'] });
-check('ExportPage.applyTemplate clears a filter the template does not hold',
-  [target.choices.columns, target.choices.period, target.choices.label], [['doing'], '', '']);
-ExportPage.applyTemplate(target, null);
-check('ExportPage.applyTemplate on an unreadable template keeps no choice',
-  [target.choices.columns, target.choices.fields, target.choices.period], [[], [], '']);
+const RealDate = Date;
+Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [NOW.getTime()])); }
+  static now() { return NOW.getTime(); }
+};
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const el = (id) => elements[id];
@@ -286,6 +194,20 @@ const runFormat = async (format, columns, label, fields) => {
   return saved.map((s) => ({ name: s.name, text: s.blob.text }));
 };
 
+const exportJson = async (columns, filters, fields) => {
+  await session('json');
+  tick(columns);
+  await press('ex-next');
+  Object.keys(filters || {}).forEach((key) => { el('ex-' + key).value = filters[key]; });
+  await press('ex-next');
+  if (fields) tickFields(fields);
+  await press('ex-next');
+  await press('ex-download');
+  return JSON.parse(saved[0].blob.text).tasks;
+};
+const numbersOf = async (columns, filters) => (await exportJson(columns, filters)).map((t) => t.number);
+const title = () => el('ex-title').textContent;
+
 (async () => {
   const epic = { id: 't6', number: 'A-6', name: 'Epic', kind: 'epic', column_id: 'todo', labels: ['only-epic'] };
   dataset = Object.assign({}, dataset, { tasks: baseTasks().concat([epic]) });
@@ -293,6 +215,75 @@ const runFormat = async (format, columns, label, fields) => {
   check('export_page_should_keep_epic_labels: the Export page lists a label only an epic holds',
     el('ex-label').children.map((option) => option.value), ['api', 'only-epic', 'ui']);
   dataset = Object.assign({}, dataset, { tasks: baseTasks() });
+
+  check('the file keeps everything for the defaults', await numbersOf(ALL), ['A-1', 'A-2', 'A-3', 'A-4', 'A-5']);
+  check('the file keeps only the ticked columns', await numbersOf(['todo', 'done']), ['A-1', 'A-3', 'A-4', 'A-5']);
+  check('this month limits Done tasks and keeps open tasks',
+    await numbersOf(ALL, { period: 'this-month' }), ['A-1', 'A-2', 'A-4']);
+  check('last month', await numbersOf(ALL, { period: 'last-month' }), ['A-1', 'A-2', 'A-5']);
+  check('last 7 days', await numbersOf(ALL, { period: '7' }), ['A-1', 'A-2', 'A-4']);
+  check('last 30 days drops a task done before the window', await numbersOf(ALL, { period: '30' }), ['A-1', 'A-2', 'A-4', 'A-5']);
+  check('a custom range includes both end days',
+    await numbersOf(ALL, { period: 'custom', from: '2026-04-20', to: '2026-06-10' }), ['A-1', 'A-2', 'A-4', 'A-5']);
+  check('a custom range stops after the to day',
+    await numbersOf(ALL, { period: 'custom', from: '2026-04-20', to: '2026-06-09' }), ['A-1', 'A-2', 'A-5']);
+  check('by color', await numbersOf(ALL, { color: 'red' }), ['A-1', 'A-4']);
+  check('by label', await numbersOf(ALL, { label: 'ui' }), ['A-2', 'A-4']);
+  check('the filters combine',
+    await numbersOf(['done'], { period: 'this-month', color: 'red', label: 'ui' }), ['A-4']);
+  check('a filter nothing matches exports an empty file', [await numbersOf(['doing'], { color: 'red' }), el('export-status').textContent],
+    [[], 'Exported 0 tasks.']);
+
+  const kept = await exportJson(['todo', 'doing'], { label: 'api' }, ['name', 'column', 'color', 'labels']);
+  check('the kept tasks map to records',
+    kept.map((r) => [r.number, r.name, r.column, r.color, r.labels]),
+    [['A-1', 'Plan', 'To do', 'Urgent', 'api'], ['A-2', 'Build', 'Doing', '', 'ui, api']]);
+  const rich = await exportJson(['todo', 'doing'], {}, OTHER_IDS.concat(OPTIONAL_IDS));
+  check('a record carries no members or responsible key', rich.map((r) => ['members' in r, 'responsible' in r]), [[false, false], [false, false]]);
+  check('attachments join their file names', [rich[0].attachments, rich[1].attachments], ['a.png, b.pdf', '']);
+  check('relations name the other task, or its id when it is not on the board',
+    [rich[0].relations, rich[1].relations], ['Blocked by Build\nRelated to gone-9', '']);
+  check('the grouping date and the task address come through',
+    [rich[0].grouping_date, rich[1].grouping_date, rich[0].url], ['2026-06-01', '', 'https://pomb.test/open/t1']);
+  check('the chosen groups alone shape the record',
+    await exportJson(['todo'], {}, ['name', 'url']), [{ number: 'A-1', name: 'Plan', url: 'https://pomb.test/open/t1' }]);
+
+  const groupKeys = {};
+  for (const group of OTHER_IDS.concat(OPTIONAL_IDS)) {
+    groupKeys[group] = Object.keys((await exportJson(['todo'], {}, [group]))[0]);
+  }
+  check('each field group keeps its own keys in record order', groupKeys, GROUP_KEYS);
+  check('every export column belongs to exactly one field group',
+    [].concat(...Object.keys(groupKeys).map((group) => groupKeys[group])).sort(), RECORD_KEYS.slice().sort());
+
+  await session('json');
+  check('the wizard opens on the columns step', [title(), el('ex-wizard').hidden], ['Export tasks (columns)', false]);
+  tick([]);
+  await press('ex-next');
+  check('next on the first step refuses with no column', [title(), el('ex-error').textContent], ['Export tasks (columns)', 'Pick at least one column.']);
+  tick(['doing']);
+  await press('ex-next');
+  check('next moves to the filters step', title(), 'Export tasks (filters)');
+  el('ex-label').value = 'ui';
+  await press('ex-next');
+  check('next moves to the fields step', title(), 'Export tasks (fields)');
+  await press('ex-next');
+  check('next moves to the finish step', title(), 'Export tasks (finish)');
+  await press('ex-next');
+  check('next on the last step stays there', title(), 'Export tasks (finish)');
+  await press('ex-back');
+  check('previous goes back one step', title(), 'Export tasks (fields)');
+  await press('ex-back');
+  await press('ex-back');
+  check('previous keeps the choices', [title(), boxes().map((b) => b.checked), el('ex-label').value], ['Export tasks (columns)', [false, true, false], 'ui']);
+  await press('ex-back');
+  check('previous on the first step stays there', title(), 'Export tasks (columns)');
+  await press('ex-cancel');
+  formatButtons[0].handlers.click();
+  await settle();
+  check('reopening starts on the columns step with the choices',
+    [el('ex-wizard').hidden, title(), boxes().map((b) => b.checked), el('ex-label').value],
+    [false, 'Export tasks (columns)', [false, true, false], 'ui']);
 
   await session('json');
   check('the columns step lists every column ticked at first',
@@ -419,6 +410,10 @@ const runFormat = async (format, columns, label, fields) => {
   check('optional_groups_listed: the fields step lists the six optional groups after the others, unticked',
     [fieldBoxes().map((b) => b.value), fieldBoxes().map((b) => b.checked)],
     [OTHER_IDS.concat(OPTIONAL_IDS), OTHER_IDS.map(() => true).concat(OPTIONAL_IDS.map(() => false))]);
+  check('the field groups list the step 3 choices in order, the optional ones last',
+    el('ex-fields').children.map((label) => label.children[1].text.trim()), [
+      'Name', 'Column', 'Time estimate', 'Description', 'Color', 'Time spent', 'Labels', 'Due dates', 'Subtasks',
+      'Relations', 'Grouping date', 'Timeline', 'Comments', 'Attachments', 'Created timestamp', 'Task URL']);
   check('the fields step shows its panel with Previous and Next',
     [el('ex-step-fields').hidden, el('ex-step-filters').hidden, el('ex-back').hidden, el('ex-download').hidden, el('ex-next').hidden],
     [false, true, false, true, false]);
@@ -510,6 +505,88 @@ const runFormat = async (format, columns, label, fields) => {
       wire.xml.includes('<due_at>' + dueCell + '</due_at>')], [true, true, true]);
   dataset.tasks = baseTasks();
 
+  const ALL_GROUPS = OTHER_IDS.concat(OPTIONAL_IDS);
+  const taskOf = (extra) => Object.assign({ id: 't1', number: 'A-1', name: 'Plan', column_id: 'todo' }, extra);
+  const recordOf = async (extra, others) => {
+    const board = dataset;
+    dataset = Object.assign({}, board, { columns: [{ id: 'todo', name: 'To do' }], tasks: [taskOf(extra)].concat(others || []) });
+    const tasks = await exportJson(['todo'], {}, ALL_GROUPS);
+    dataset = board;
+    return tasks[0];
+  };
+  const localIso = (y, m, d, h, min) => new Date(y, m - 1, d, h, min, 0).toISOString();
+  check('subtask_markers: one line per subtask with X for done and two spaces for open',
+    (await recordOf({ subtasks: [{ name: 'Write', done: true }, { name: 'Test', done: false }, { name: 'Ship', done: true }] })).subtasks,
+    '[X] Write\n[  ] Test\n[X] Ship');
+  check('subtask_markers: no subtasks is empty', (await recordOf({})).subtasks, '');
+
+  const build = { id: 't2', number: 'A-2', name: 'Build', column_id: 'todo' };
+  check('relations_and_grouping: one line per link named by the other task, or its id off the board',
+    (await recordOf({
+      links: [
+        { kind: 'blocked_by', target_id: 't2' },
+        { kind: 'related', target_id: 'gone-9' },
+        { kind: 'parent', target_id: 't2' },
+      ],
+    }, [build])).relations,
+    'Blocked by Build\nRelated to gone-9\nParent Build');
+  check('relations_and_grouping: no links is empty', (await recordOf({})).relations, '');
+  check('relations_and_grouping: the grouping date comes through, or is empty',
+    [(await recordOf({ grouping_date: '2026-06-01' })).grouping_date, (await recordOf({})).grouping_date], ['2026-06-01', '']);
+
+  const hours = [];
+  for (const m of [90, 100, 1, 0, undefined]) hours.push((await recordOf({ total_minutes: m })).time_spent_hours);
+  check('time_in_hours: minutes divide by 60 and round to two decimals', hours, ['1.5', '1.67', '0.02', '0', '0']);
+  const withMinutes = await recordOf({ total_minutes: 5 });
+  const hoursCsv = (await runFormat('csv', ['todo'], '', ['spent']))[0].text.replace(/^﻿/, '').split('\r\n')[0];
+  check('time_in_hours: the column is Time spent (h) and total_minutes is gone',
+    [hoursCsv.split(',')[0], 'total_minutes' in withMinutes], ['Time spent (h)', false]);
+
+  const dues = [];
+  for (const due_at of [localIso(2026, 10, 30, 17, 0), localIso(2026, 10, 30, 9, 5), localIso(2026, 10, 30, 0, 30), localIso(2026, 10, 30, 12, 0)]) {
+    dues.push((await recordOf({ due_at })).due_at);
+  }
+  check('due_text: a due date reads as local time with AM or PM', dues,
+    ['2026-10-30 05:00 PM', '2026-10-30 09:05 AM', '2026-10-30 12:30 AM', '2026-10-30 12:00 PM']);
+  check('due_text: a stored date with a space separator reads the same',
+    (await recordOf({ due_at: '2026-10-30 17:00:00', due_done: true })).due_at, '2026-10-30 05:00 PM (Done)');
+  check('due_text: a done due date ends with (Done)',
+    (await recordOf({ due_at: localIso(2026, 10, 30, 17, 0), due_done: true })).due_at, '2026-10-30 05:00 PM (Done)');
+  check('due_text: no due date is empty even when done', (await recordOf({ due_done: true })).due_at, '');
+  const dueCsv = (await runFormat('csv', ['todo'], '', ['due']))[0].text.replace(/^﻿/, '').split('\r\n')[0];
+  check('due_text: the due column is the only Due date column', dueCsv, 'Due date');
+  const fullTask = {
+    due_at: localIso(2026, 10, 30, 17, 0), due_done: true, total_minutes: 90, grouping_date: '2026-06-01',
+    subtasks: [{ name: 'Write', done: true }, { name: 'Test', done: false }],
+    links: [{ kind: 'blocked_by', target_id: 't2' }],
+  };
+  const full = await recordOf(fullTask, [build]);
+  const csvOf = async (fields) => {
+    const board = dataset;
+    dataset = Object.assign({}, board, { columns: [{ id: 'todo', name: 'To do' }], tasks: [taskOf(fullTask), build] });
+    const text = (await runFormat('csv', ['todo'], '', fields))[0].text;
+    dataset = board;
+    return text.replace(/^﻿/, '').split('\r\n');
+  };
+  const wholeCsv = await csvOf(ALL_GROUPS);
+  const csvCellOf = (v) => (/[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+  check('formats_agree: the table row holds the record value for every column in order',
+    wholeCsv[1], RECORD_KEYS.map((key) => csvCellOf(full[key])).join(','));
+  check('formats_agree: the record keys are the column keys', Object.keys(full), RECORD_KEYS);
+  check('due_text: the Due done column and field are gone',
+    [wholeCsv[0].indexOf('Due done'), 'due_done' in full, el('ex-fields').children.some((l) => l.children[0].value === 'due_done')],
+    [-1, false, false]);
+  check('formats_agree: the shared record has the new value formats',
+    [full.subtasks, full.relations, full.time_spent_hours, full.due_at, full.grouping_date],
+    ['[X] Write\n[  ] Test', 'Blocked by Build', '1.5', '2026-10-30 05:00 PM (Done)', '2026-06-01']);
+  const spaced = await recordOf({ description: 'a  b\nc' });
+  dataset.tasks = baseTasks();
+  dataset.tasks[0].description = 'a  b\nc';
+  const excelCells = (await runFormat('excel', ['todo'], '', ['description']))[0].text.match(/<td>a[\s\S]*?<\/td>/)[0];
+  check('download_excel_should_keep_a_newline_and_doubled_spaces: the cell keeps the nbsp and the same-cell br',
+    [spaced.description, excelCells], ['a  b\nc', '<td>a &nbsp;b<br style="mso-data-placement:same-cell">c</td>']);
+  dataset.tasks = baseTasks();
+
   fieldDefs = [{ kind: 'table', key: 'k', label: 'Specs' }, { kind: 'text', key: 'x', label: 'Other' }];
   dataset.tasks = baseTasks();
   dataset.tasks[0].fields = { k: [{ a: '1' }] };
@@ -533,31 +610,6 @@ const runFormat = async (format, columns, label, fields) => {
     [cells(plainExcel[0]), cells(plainExcel[1])], [['Number', 'Task'], ['A-1', 'Plan']]);
   fieldDefs = [];
   dataset.tasks = baseTasks();
-
-  const made = await ExportPage.saveTemplate('b1', 'Weekly', stored);
-  const lastCall = () => templateCalls[templateCalls.length - 1];
-  check('ExportPage.saveTemplate posts the name and choices to the board',
-    [lastCall().method, lastCall().path, lastCall().data], ['POST', '/api/boards/b1/export-templates', { name: 'Weekly', choices: stored }]);
-  check('ExportPage.saveTemplate answers the stored template', [made.id, made.name], ['tpl1', 'Weekly']);
-  const renamed = await ExportPage.renameTemplate('b1', made.id, 'Monthly');
-  check('ExportPage.renameTemplate patches only the name of that template',
-    [lastCall().method, lastCall().path, lastCall().data], ['PATCH', '/api/boards/b1/export-templates/tpl1', { name: 'Monthly' }]);
-  check('ExportPage.renameTemplate answers the renamed template', renamed.name, 'Monthly');
-  check('ExportPage.loadTemplates lists the saved templates', (await ExportPage.loadTemplates('b1')).map((t) => t.name), ['Monthly']);
-  await ExportPage.deleteTemplate('b1', made.id);
-  check('ExportPage.deleteTemplate deletes that template',
-    [lastCall().method, lastCall().path], ['DELETE', '/api/boards/b1/export-templates/tpl1']);
-  check('ExportPage.loadTemplates lists none after the delete', await ExportPage.loadTemplates('b1'), []);
-  templateFailure = 'Name is required';
-  const outcomes = [];
-  for (const call of [
-    () => ExportPage.saveTemplate('b1', '', stored),
-    () => ExportPage.renameTemplate('b1', 'tpl9', ''),
-    () => ExportPage.deleteTemplate('b1', 'tpl9'),
-    () => ExportPage.loadTemplates('b1'),
-  ]) outcomes.push(await call().then(() => 'ok', (err) => err.message));
-  check('ExportPage.saveTemplate and the other calls reject with the server message', outcomes, Array(4).fill('Name is required'));
-  templateFailure = null;
 
   templates = [{ id: 'old', name: 'Old', choices: { columns: ['todo', 'gone'], filters: { period: '7' }, fields: ['name', 'removed'] } }];
   templateCalls = [];
@@ -639,10 +691,58 @@ const runFormat = async (format, columns, label, fields) => {
     [options().length, el('export-status').textContent, el('ex-error').textContent, el('ex-error').hidden],
     [2, 'Template failed: Not yours', 'Not yours', false]);
   templateFailure = null;
-  templates = [{ id: 'x y/z', name: 'Spaced', choices: {} }];
-  await ExportPage.renameTemplate('b1', 'x y/z', 'Spaced 2');
-  await ExportPage.deleteTemplate('b1', 'x y/z');
-  check('ExportPage.renameTemplate and deleteTemplate encode the template id in the path',
-    templateCalls.slice(-2).map((c) => c.path), Array(2).fill('/api/boards/b1/export-templates/x%20y%2Fz'));
+  templates = [
+    { id: 'x y/z', name: 'Spaced', choices: {} },
+    {
+      id: 'full',
+      name: 'Full',
+      choices: {
+        columns: ['done', 'gone', 'todo'],
+        filters: { period: 'custom', from: '2026-06-01', to: '2026-06-30', color: 'red', label: 'api' },
+        fields: ['spent', 'name', 'removed'],
+      },
+    },
+    { id: 'bad', name: 'Bad', choices: null },
+  ];
+  templateFailure = 'Name is required';
+  await session('json');
+  check('a template list that fails to load shows its message and still opens the wizard',
+    [el('export-status').textContent, el('ex-error').textContent, el('ex-error').hidden, el('ex-wizard').hidden],
+    ['Template failed: Name is required', 'Name is required', false, false]);
+  templateFailure = null;
+  await press('ex-cancel');
+  formatButtons[0].handlers.click();
+  await settle();
+  check('the list loads again on the next open', options(), [['', 'No template'], ['x y/z', 'Spaced'], ['full', 'Full'], ['bad', 'Bad']]);
+  el('ex-template').value = 'full';
+  el('ex-template').handlers.change();
+  check('a template sets every choice and drops a column the board no longer has',
+    [boxes().map((b) => b.checked), el('ex-period').value, el('ex-from').value, el('ex-to').value, el('ex-color').value,
+      el('ex-label').value, el('ex-custom').hidden],
+    [[true, false, true], 'custom', '2026-06-01', '2026-06-30', 'red', 'api', false]);
+  await press('ex-next');
+  await press('ex-next');
+  check('a template ticks its fields and drops one that is no longer a group',
+    fieldBoxes().filter((b) => b.checked).map((b) => b.value), ['name', 'spent']);
+  await press('ex-back');
+  await press('ex-back');
+  el('ex-template').value = 'bad';
+  el('ex-template').handlers.change();
+  check('an unreadable template keeps no choice', [boxes().map((b) => b.checked), el('ex-period').value, el('ex-label').value], [[false, false, false], '', '']);
+  check('an unreadable template keeps no field', fieldBoxes().some((b) => b.checked), false);
+  el('ex-template').value = 'x y/z';
+  el('ex-template').handlers.change();
+  templateFailure = 'Name is required';
+  el('ex-template-name').value = '';
+  await press('ex-template-rename');
+  check('a failed rename keeps the name and shows its message',
+    [options()[1], el('export-status').textContent, el('ex-error').textContent], [['x y/z', 'Spaced'], 'Template failed: Name is required', 'Name is required']);
+  templateFailure = null;
+  el('ex-template-name').value = 'Spaced 2';
+  await press('ex-template-rename');
+  await press('ex-template-delete');
+  check('rename and delete encode the template id in the path',
+    templateCalls.slice(-2).map((c) => [c.method, c.path]),
+    [['PATCH', '/api/boards/b1/export-templates/x%20y%2Fz'], ['DELETE', '/api/boards/b1/export-templates/x%20y%2Fz']]);
   finish();
 })();
