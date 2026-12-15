@@ -2,9 +2,13 @@ const src = require('fs').readFileSync(process.argv[2], 'utf8');
 
 const slice = (from, to) => {
   const start = src.indexOf(from);
+  if (start < 0) {
+    console.log('FAIL start anchor not found: ' + from);
+    process.exit(1);
+  }
   const end = src.indexOf(to, start);
-  if (start < 0 || end < start) {
-    console.log('FAIL not found: ' + from);
+  if (end < 0) {
+    console.log('FAIL end anchor not found: ' + to);
     process.exit(1);
   }
   return src.slice(start, end);
