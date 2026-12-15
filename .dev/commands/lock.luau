@@ -7,7 +7,20 @@ local vcs = require("@lib/pomb/vcs")
 
 local USAGE = "Usage: dev lock PKG [--precise VER]"
 
-local function run_job(root, log, tree, package, precise)
+type Opts = {
+    --- absolute path of the project root
+    root: string,
+    --- file the job's output is teed into
+    log: string,
+    --- staged copy of the working copy that the job runs on
+    tree: string,
+    --- the dependency to resolve
+    package: string,
+    --- version to pin the dependency to, nil to leave it open
+    precise: string?,
+}
+
+local function run_job(opts: Opts)
     local argv = {
         "bash",
         "-o",
@@ -15,14 +28,14 @@ local function run_job(root, log, tree, package, precise)
         "-c",
         'ci -C "$2" run --local --job lock -f -- "${@:3}" | tee "$1"',
         "bash",
-        log,
-        tree,
-        package,
+        opts.log,
+        opts.tree,
+        opts.package,
     }
-    if precise then
-        argv[#argv + 1] = precise
+    if opts.precise then
+        argv[#argv + 1] = opts.precise
     end
-    return dev_os.run(argv, { cwd = root, env = { DEV_AGENT = "pomb/lock" } }) or 1
+    return dev_os.run(argv, { cwd = opts.root, env = { DEV_AGENT = "pomb/lock" } }) or 1
 end
 
 local function artifact(root, run)
@@ -109,7 +122,13 @@ A temporary directory holds a copy of the working copy's tracked and unignored f
                 return staged
             end
             local log = dir .. "/log"
-            local status = run_job(root, log, tree, args.pkg, precise)
+            local status = run_job({
+                root = root,
+                log = log,
+                tree = tree,
+                package = args.pkg,
+                precise = precise,
+            })
             local text = fs.read(log) or ""
             local run = text:match("^[^\n]*"):match("^run (.*)$")
             if run ~= nil and run ~= "" then
