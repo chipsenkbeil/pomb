@@ -14237,11 +14237,7 @@
       });
     }
 
-    return {
-      init: init, chartSvg: chartSvg, tipFor: tipFor, fromReport: fromReport,
-      reportParams: reportParams, controls: controls, periodControls: periodControls,
-      GROUPS: GROUPS, PERIOD: PERIOD,
-    };
+    return { init: init, periodControls: periodControls, GROUPS: GROUPS, PERIOD: PERIOD };
   })();
 
   var ReportTools = (function () {
@@ -14607,10 +14603,7 @@
       }).catch(fail);
     }
 
-    return {
-      mount: mount, bookmarkPath: bookmarkPath, bookmarkIdOf: bookmarkIdOf,
-      endpoint: endpoint, send: send, rowHtml: rowHtml, barHtml: barHtml, formHtml: formHtml,
-    };
+    return { mount: mount, bookmarkPath: bookmarkPath, endpoint: endpoint, send: send };
   })();
 
   var ReportFilter = (function () {
@@ -14825,10 +14818,10 @@
     }
 
     return {
-      create: create, mount: mount, open: open,
+      open: open,
       taskControls: taskControls, colorControl: colorControl, labelControls: labelControls, swimlaneControl: swimlaneControl,
       ownerOptions: ownerOptions, ownerControl: ownerControl, workTasks: workTasks,
-      MODE_ALL: MODE_ALL, MODE_ANY: MODE_ANY, UNASSIGNED: UNASSIGNED, HOLDER: HOLDER, OWNER_PREFIX: OWNER_PREFIX,
+      MODE_ALL: MODE_ALL, UNASSIGNED: UNASSIGNED, HOLDER: HOLDER, OWNER_PREFIX: OWNER_PREFIX,
     };
   })();
 
@@ -15062,10 +15055,7 @@
       });
     }
 
-    return {
-      init: init, chartSvg: chartSvg, tipFor: tipFor, fromReport: fromReport, reportParams: reportParams,
-      controls: controls,
-    };
+    return { init: init };
   })();
 
   // Cycle & lead time report page. The average days between two points of
@@ -15362,9 +15352,7 @@
       });
     }
 
-    return {
-      init: init, chartSvg: chartSvg, fromReport: fromReport, controls: controls, reportParams: reportParams,
-    };
+    return { init: init };
   })();
 
   // Cumulative flow report page — tasks in each column over time
@@ -15625,10 +15613,7 @@
       });
     }
 
-    return {
-      init: init, fromReport: fromReport, reportParams: reportParams, chartSvg: chartSvg,
-      tipFor: tipFor, controls: controls, pruneHidden: pruneHidden,
-    };
+    return { init: init };
   })();
 
   // Due date performance report page. How well tasks meet their due
@@ -15869,9 +15854,7 @@
       });
     }
 
-    return {
-      init: init, rowsOf: rowsOf, controls: controls, reportParams: reportParams, groupsOf: groupsOf,
-    };
+    return { init: init };
   })();
 
   const TimelinePage = (() => {

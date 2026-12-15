@@ -1,16 +1,40 @@
 const shared = require('./support/slice.js');
-function block(start) {
-  return shared.block(start, '\n  })();');
-}
-function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-const { ReportLanes } = require('../../static/pure.js');
+const block = (start) => shared.block(start, '\n  })();');
+const { ReportLanes, escapeHtml } = require('../../static/pure.js');
 eval(block('  var ReportFilter = (function () {'));
 
 const { check, finish } = require('./support/check.js');
 
-var data = {
+const fakeHost = () => {
+  const host = {
+    handlers: {},
+    html: '',
+    boxes: [],
+    whens: [],
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    querySelectorAll(selector) { return selector === '[data-when]' ? this.whens : this.boxes; },
+    get innerHTML() { return this.html; },
+    set innerHTML(html) {
+      this.html = html;
+      this.boxes = Array.from(html.matchAll(/<input type="checkbox" data-control="([^"]*)" value="([^"]*)"( checked)?>/g), (m) => ({
+        value: m[2], checked: Boolean(m[3]), getAttribute: () => m[1],
+      }));
+      this.whens = Array.from(html.matchAll(/<label data-when="([^"]*)" data-when-value="([^"]*)"( hidden)?>/g), (m) => ({
+        hidden: Boolean(m[3]), getAttribute: (name) => (name === 'data-when' ? m[1] : m[2]),
+      }));
+    },
+  };
+  return host;
+};
+
+const change = (host, id, value) => host.handlers.change({ target: { getAttribute: () => id, type: 'select-one', value } });
+const tick = (host, box) => host.handlers.change({ target: { getAttribute: () => box.getAttribute(), type: 'checkbox' } });
+const press = (host, attribute, id) => host.handlers.click({
+  target: { hasAttribute: (name) => name === attribute, getAttribute: () => id },
+});
+const ticked = (host) => host.boxes.map((b) => b.checked);
+
+const data = {
   users: [{ id: 'u1', username: 'ann' }, { id: 'u2', username: 'bob' }],
   colors: [{ id: 'c1', value: '#f00', label: 'Red' }, { id: 'c2', value: '#0f0', label: '' }],
   tasks: [
@@ -20,78 +44,79 @@ var data = {
     { id: 'd', labels: ['y'] },
   ],
 };
-var controls = ReportFilter.taskControls(data);
-check('control ids', controls.map(function (c) { return c.id; }), ['user', 'color', 'labels', 'labelMode']);
+const controls = ReportFilter.taskControls(data);
+check('control ids', controls.map((c) => c.id), ['user', 'color', 'labels', 'labelMode']);
 check('color without a label shows its value', controls[1].options[2].text, '#0f0');
-check('labels are listed once, sorted', controls[2].options.map(function (o) { return o.value; }), ['x', 'y']);
+check('labels are listed once, sorted', controls[2].options.map((o) => o.value), ['x', 'y']);
 
-var reloads = [];
-var state = ReportFilter.create(controls, function (values) { reloads.push(values); });
-state.set('user', 'u2');
-state.set('labels', ['x']);
-check('a changed control applies nothing', reloads.length, 0);
-check('the applied values stay at their defaults', state.applied().user, '');
-state.reload();
-check('Reload applies once', reloads.length, 1);
-check('Reload applies the draft', [reloads[0].user, reloads[0].labels], ['u2', ['x']]);
-state.selectAll('labels');
-check('Select all drafts every option', state.draft().labels, ['x', 'y']);
-check('Select all applies nothing', state.applied().labels, ['x']);
-state.clearAll('labels');
-check('Clear all drafts none', state.draft().labels, []);
-
-var handlers = {};
-var host = {
-  innerHTML: '',
-  addEventListener: function (type, fn) { handlers[type] = fn; },
-  querySelectorAll: function () { return []; },
-};
-var seen = [];
-var wired = ReportFilter.create(controls, function (values) { seen.push(values.user); });
-ReportFilter.mount(host, wired);
-check('panel has a Reload button', /data-reload/.test(host.innerHTML), true);
+const reloads = [];
+const host = fakeHost();
+const state = ReportFilter.open(host, controls, (values) => reloads.push(values), () => {});
+check('opening renders once with the default values', reloads.length, 1);
+check('panel has a Reload button', /data-reload/.test(host.html), true);
 check('panel has Select all and Clear all for labels',
-  /data-select-all="labels"/.test(host.innerHTML) && /data-clear-all="labels"/.test(host.innerHTML), true);
-handlers.change({ target: { getAttribute: function () { return 'user'; }, type: 'select-one', value: 'u1' } });
-check('a select change applies nothing', seen.length, 0);
-handlers.click({ target: { hasAttribute: function (a) { return a === 'data-reload'; } } });
-check('the Reload button applies the change', seen, ['u1']);
+  /data-select-all="labels"/.test(host.html) && /data-clear-all="labels"/.test(host.html), true);
 
-var boxes = ['x', 'y'].map(function (v) {
-  return { value: v, checked: false, getAttribute: function () { return 'labels'; } };
-});
-var host2 = {
-  innerHTML: '',
-  addEventListener: function (type, fn) { handlers[type] = fn; },
-  querySelectorAll: function () { return boxes; },
-};
-var s2 = ReportFilter.create(controls, function () {});
-ReportFilter.mount(host2, s2);
-boxes[1].checked = true;
-handlers.change({ target: { getAttribute: function () { return 'labels'; }, type: 'checkbox' } });
-check('a checkbox change drafts the checked values', s2.draft().labels, ['y']);
-handlers.click({ target: { hasAttribute: function (a) { return a === 'data-select-all'; },
-  getAttribute: function () { return 'labels'; } } });
-check('Select all ticks every box', boxes.map(function (b) { return b.checked; }), [true, true]);
-handlers.click({ target: { hasAttribute: function (a) { return a === 'data-clear-all'; },
-  getAttribute: function () { return 'labels'; } } });
-check('Clear all unticks every box', boxes.map(function (b) { return b.checked; }), [false, false]);
+change(host, 'user', 'u2');
+host.boxes[0].checked = true;
+tick(host, host.boxes[0]);
+check('a changed control applies nothing', reloads.length, 1);
+check('the applied values stay at their defaults', state.applied().user, '');
+press(host, 'data-reload');
+check('Reload applies once', reloads.length, 2);
+check('Reload applies the draft', [reloads[1].user, reloads[1].labels], ['u2', ['x']]);
 
-var odd = ReportFilter.taskControls({ users: [], colors: [], tasks: [{ labels: ['a"b<'] }] });
-var host3 = { innerHTML: '', addEventListener: function () {}, querySelectorAll: function () { return []; } };
-ReportFilter.mount(host3, ReportFilter.create(odd, function () {}));
-check('option values are escaped', /value="a&quot;b&lt;"/.test(host3.innerHTML), true);
-var none = { innerHTML: '', addEventListener: function () {}, querySelectorAll: function () { return []; } };
-ReportFilter.mount(none, ReportFilter.create(ReportFilter.taskControls({ tasks: [] }), function () {}));
-check('no labels shows an empty note and no Select all', /rf-empty/.test(none.innerHTML) && !/data-select-all/.test(none.innerHTML), true);
+press(host, 'data-select-all', 'labels');
+check('Select all ticks every box', ticked(host), [true, true]);
+check('Select all applies nothing', [reloads.length, state.applied().labels], [2, ['x']]);
+press(host, 'data-reload');
+check('Reload after Select all applies every option', reloads[2].labels, ['x', 'y']);
+press(host, 'data-clear-all', 'labels');
+check('Clear all unticks every box', ticked(host), [false, false]);
+press(host, 'data-reload');
+check('Reload after Clear all applies none', reloads[3].labels, []);
 
-var failed = [];
-var opened = ReportFilter.open(null, controls, function () { throw new Error('boom'); },
-  function (err) { failed.push(err.message); });
+host.boxes[1].checked = true;
+tick(host, host.boxes[1]);
+press(host, 'data-reload');
+check('a checkbox change drafts the checked values', reloads[4].labels, ['y']);
+
+const seen = [];
+const wired = fakeHost();
+ReportFilter.open(wired, controls, (values) => seen.push(values.user), () => {});
+change(wired, 'user', 'u1');
+check('a select change applies nothing', seen, ['']);
+press(wired, 'data-reload');
+check('the Reload button applies the change', seen, ['', 'u1']);
+
+const conditional = [
+  { id: 'mode', label: 'Mode', value: 'a', options: [{ value: 'a', text: 'A' }, { value: 'b', text: 'B' }] },
+  { id: 'extra', label: 'Extra', type: 'date', value: '', when: { id: 'mode', value: 'b' } },
+];
+const dependent = fakeHost();
+ReportFilter.open(dependent, conditional, () => {}, () => {});
+check('a control that waits for another starts hidden', dependent.whens.map((w) => w.hidden), [true]);
+change(dependent, 'mode', 'b');
+check('picking the awaited value shows the control', dependent.whens.map((w) => w.hidden), [false]);
+change(dependent, 'mode', 'a');
+check('picking another value hides it again', dependent.whens.map((w) => w.hidden), [true]);
+
+const odd = ReportFilter.taskControls({ users: [], colors: [], tasks: [{ labels: ['a"b<'] }] });
+const escaped = fakeHost();
+ReportFilter.open(escaped, odd, () => {}, () => {});
+check('option values are escaped', /value="a&quot;b&lt;"/.test(escaped.html), true);
+const none = fakeHost();
+ReportFilter.open(none, ReportFilter.taskControls({ tasks: [] }), () => {}, () => {});
+check('no labels shows an empty note and no Select all', /rf-empty/.test(none.html) && !/data-select-all/.test(none.html), true);
+
+const failed = [];
+ReportFilter.open(null, controls, () => { throw new Error('boom'); }, (err) => failed.push(err.message));
 check('a render error is reported', failed, ['boom']);
 
-var applied = [];
-var bookmarked = ReportFilter.open(null, controls, function (values) { applied.push(values); }, function () {});
+const applied = [];
+const drawn = fakeHost();
+const bookmarked = ReportFilter.open(drawn, controls, (values) => applied.push(values), () => {});
+const before = drawn.html;
 bookmarked.apply({ user: 'u2', labels: ['x', 'gone'], labelMode: 'nope', color: 5, unknown: 'ignored' });
 check('apply reloads once', applied.length, 2);
 check('apply sets a known option', applied[1].user, 'u2');
@@ -99,14 +124,8 @@ check('apply drops options the board no longer has', applied[1].labels, ['x']);
 check('apply keeps the value of an unknown option out', applied[1].labelMode, 'and');
 check('apply ignores a value of the wrong type', applied[1].color, '');
 check('apply ignores a key no control has', 'unknown' in applied[1], false);
-
-var redraws = 0;
-var host4 = { innerHTML: '', addEventListener: function () {}, querySelectorAll: function () { return []; } };
-var drawn = ReportFilter.create(controls, function () {});
-ReportFilter.mount(host4, drawn);
-var before = host4.innerHTML;
-drawn.apply({ user: 'u1' });
-check('apply redraws the panel with the new value', host4.innerHTML !== before && /value="u1" selected/.test(host4.innerHTML), true);
+check('apply redraws the panel with the new value', drawn.html !== before && /value="u2" selected/.test(drawn.html), true);
+check('apply ticks the boxes of the kept labels', ticked(drawn), [true, false]);
 
 const agentOwner = (name) => ({ holder: { kind: 'agent', name } });
 const withEpic = {
