@@ -13,7 +13,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
-use super::entries::started_instant;
 use super::{
     AccountDeleteOutcome, AccountImport, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER,
     BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkMove,
@@ -870,17 +869,7 @@ impl AccountDb {
 
     /// Returns the time entries the account logged on no task, oldest first.
     pub fn untied_entries(&self) -> DbResult<Vec<TimeEntryRow>> {
-        let mut entries = self
-            .db
-            .account_entries(&self.account)
-            .context("Failed to read the account's time entries")?;
-        entries.retain(|entry| entry.task_id.is_empty());
-        entries.sort_by(|a, b| {
-            started_instant(a)
-                .cmp(&started_instant(b))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(entries)
+        self.db.untied_entries(&self.account)
     }
 
     /// Returns the bytes of the account's uploaded avatar image, absent without one.

@@ -6,15 +6,14 @@ use std::path::Path;
 use redb::{ReadOnlyDatabase, ReadTransaction, ReadableDatabase};
 use serde_json::Value;
 
-use super::entries::started_instant;
 use super::files::AttachmentFiles;
 use super::{
     ACCOUNT_SETTINGS, BIN, BOARDS, BOARDS_BY_OWNER, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD,
-    DbContext, DbResult, ENTRIES_BY_ACCOUNT, ENTRIES_BY_TASK, FIELD_DEFS, FIELDS_BY_BOARD,
-    SCHEMA_VERSION, SWIMLANES, SWIMLANES_BY_BOARD, TASK_COLORS, TASKS, TASKS_BY_COLUMN,
-    TEMPLATE_SNAPSHOTS, TEMPLATES, TEMPLATES_BY_OWNER, TIME_ENTRIES, USERS,
+    DbContext, DbResult, ENTRIES_BY_TASK, FIELD_DEFS, FIELDS_BY_BOARD, SCHEMA_VERSION, SWIMLANES,
+    SWIMLANES_BY_BOARD, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS,
     has_legacy_attachment_table, index_in, link_event_target, named_in, owned_board_in, read_in,
     read_schema_version, redacted_history, refuse_newer, role_in, rows_in, settings_or_default,
+    txn_saved_templates, txn_untied_entries,
 };
 use crate::models::{
     AccountId, BoardAccess, BoardRow, BoardTemplateRow, BreakActivity, ColorRow, ColumnRow,
@@ -380,25 +379,7 @@ impl OfflineDb {
             .database
             .begin_read()
             .context("Failed to open a read transaction for the templates")?;
-        let mut templates = Vec::new();
-        let ids = index_in(&txn, TEMPLATES_BY_OWNER, account.as_str())
-            .context("Failed to list the account's templates")?;
-        for id in ids {
-            let row = read_in::<BoardTemplateRow>(&txn, TEMPLATES, &id)
-                .context("Failed to read a template")?;
-            if let Some(row) = row {
-                let snapshot = read_in::<Value>(&txn, TEMPLATE_SNAPSHOTS, &id)
-                    .context("Failed to read a template's snapshot")?;
-                templates.push(SavedTemplate { row, snapshot });
-            }
-        }
-        templates.sort_by(|a, b| {
-            a.row
-                .name
-                .cmp(&b.row.name)
-                .then_with(|| a.row.id.cmp(&b.row.id))
-        });
-        Ok(templates)
+        txn_saved_templates(&txn, account)
     }
 
     /// Returns the time entries `account` logged on no task, oldest first.
@@ -411,24 +392,7 @@ impl OfflineDb {
             .database
             .begin_read()
             .context("Failed to open a read transaction for the time entries")?;
-        let mut entries = Vec::new();
-        let ids = index_in(&txn, ENTRIES_BY_ACCOUNT, account.as_str())
-            .context("Failed to list the account's time entries")?;
-        for id in ids {
-            let entry = read_in::<TimeEntryRow>(&txn, TIME_ENTRIES, &id)
-                .context("Failed to read a time entry")?;
-            entries.extend(
-                entry.filter(|entry| {
-                    entry.task_id.is_empty() && entry.account_id == account.as_str()
-                }),
-            );
-        }
-        entries.sort_by(|a, b| {
-            started_instant(a)
-                .cmp(&started_instant(b))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(entries)
+        txn_untied_entries(&txn, account)
     }
 
     /// Returns the snapshot of board `board_id`, or [`None`] when `account` does not own it.

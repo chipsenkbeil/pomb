@@ -86,7 +86,7 @@ pub use self::dashboards::{MAX_DASHBOARDS, NewWidget, WidgetAdded, WidgetEdit, W
 pub use self::dispatch::Delivery;
 #[cfg(test)]
 pub use self::entries::MAX_ENTRIES_PER_DAY;
-use self::entries::txn_reindex_entries;
+use self::entries::{started_instant, txn_reindex_entries};
 use self::events::txn_remove_events;
 pub use self::events::{EventRead, MAX_EVENTS_PER_BOARD};
 pub use self::files::{AttachmentFiles, Incoming};
@@ -3006,6 +3006,45 @@ fn txn_templates_of(txn: &impl Reads, owner: &str) -> DbResult<Vec<BoardTemplate
         }
     }
     Ok(out)
+}
+
+/// Returns the templates `owner` saved with their snapshots, ordered by name then id.
+fn txn_saved_templates(txn: &impl Reads, owner: &AccountId) -> DbResult<Vec<SavedTemplate>> {
+    let mut templates = Vec::new();
+    let rows =
+        txn_templates_of(txn, owner.as_str()).context("Failed to list the account's templates")?;
+    for row in rows {
+        let snapshot =
+            txn_template_snapshot(txn, &row.id).context("Failed to read a template's snapshot")?;
+        templates.push(SavedTemplate { row, snapshot });
+    }
+    templates.sort_by(|a, b| {
+        a.row
+            .name
+            .cmp(&b.row.name)
+            .then_with(|| a.row.id.cmp(&b.row.id))
+    });
+    Ok(templates)
+}
+
+/// Returns the time entries `account` logged on no task, oldest first then by id.
+fn txn_untied_entries(txn: &impl Reads, account: &AccountId) -> DbResult<Vec<TimeEntryRow>> {
+    let mut entries = Vec::new();
+    for id in index_in(txn, ENTRIES_BY_ACCOUNT, account.as_str())
+        .context("Failed to list the account's time entries")?
+    {
+        let entry = read_in::<TimeEntryRow>(txn, TIME_ENTRIES, &id)
+            .context("Failed to read a time entry")?;
+        entries.extend(
+            entry.filter(|entry| entry.task_id.is_empty() && entry.account_id == account.as_str()),
+        );
+    }
+    entries.sort_by(|a, b| {
+        started_instant(a)
+            .cmp(&started_instant(b))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(entries)
 }
 
 /// Returns the snapshot of template `id`, read inside `txn`.
@@ -10898,21 +10937,15 @@ impl Db {
         let txn = self
             .read()
             .context("Failed to open a read for the templates")?;
-        let mut templates = Vec::new();
-        let rows = txn_templates_of(&txn, owner.as_str())
-            .context("Failed to list the account's templates")?;
-        for row in rows {
-            let snapshot = txn_template_snapshot(&txn, &row.id)
-                .context("Failed to read a template's snapshot")?;
-            templates.push(SavedTemplate { row, snapshot });
-        }
-        templates.sort_by(|a, b| {
-            a.row
-                .name
-                .cmp(&b.row.name)
-                .then_with(|| a.row.id.cmp(&b.row.id))
-        });
-        Ok(templates)
+        txn_saved_templates(&txn, owner)
+    }
+
+    /// Returns the time entries `account` logged on no task, oldest first.
+    pub fn untied_entries(&self, account: &AccountId) -> DbResult<Vec<TimeEntryRow>> {
+        let txn = self
+            .read()
+            .context("Failed to open a read for the time entries")?;
+        txn_untied_entries(&txn, account)
     }
 
     pub fn template(&self, id: &str) -> DbResult<Option<BoardTemplateRow>> {
