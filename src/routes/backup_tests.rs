@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::router;
-use super::test_support::held_disk;
+use super::test_support::{TEST_TODO_COLUMN, held_disk};
 use crate::auth::{AuthChoice, AuthMode, SignIn, new_api_token_record};
 use crate::csrf::REFUSED_BODY;
 use crate::db::Db;
@@ -428,7 +428,9 @@ async fn removing_unnamed_files_should_delete_only_the_unnamed_ones() {
     let db = open_db(dir.path());
     let account = db.create_user("chip").expect("user");
     let board = db.create_board(&account, "Board").expect("board");
-    let column = db.create_column(&board, "Todo", None).expect("column");
+    let column = db
+        .create_column(&board, TEST_TODO_COLUMN, None)
+        .expect("column");
     let task = db
         .create_task(&column, None, "Task", 1, None)
         .expect("task");

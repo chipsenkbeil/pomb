@@ -2022,7 +2022,7 @@ async fn an_open_question_row_should_name_its_card_board_column_asker_and_age() 
     assert_eq!(item["asked_at"], asked["created_at"]);
     assert!(item["age_seconds"].as_i64().is_some(), "{item}");
     let role = open_questions(&fx, Caller::Header("authorization", &fx.role_lead)).await;
-    assert_eq!(role[0]["column_name"], "Todo", "{role:?}");
+    assert_eq!(role[0]["column_name"], TEST_TODO_COLUMN, "{role:?}");
 }
 
 #[tokio::test]

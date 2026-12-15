@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::held_disk;
+use super::test_support::{TEST_TODO_COLUMN, held_disk};
 use super::{is_slow, router};
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
@@ -32,7 +32,9 @@ async fn fixture() -> Fixture {
     let user = db.create_user("admin").expect("user");
     let session = db.create_session(&user, "").expect("session");
     let board = db.create_board(&user, "Files").expect("board");
-    let column = db.create_column(&board, "Todo", None).expect("column");
+    let column = db
+        .create_column(&board, TEST_TODO_COLUMN, None)
+        .expect("column");
     let state = with_limits(
         with_disk(
             AppState::new(db.clone(), None, passkey_mode()),

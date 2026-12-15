@@ -6,7 +6,7 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::held_disk;
+use super::test_support::{TEST_DOING_COLUMN, TEST_SHIPPED_COLUMN, held_disk};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
@@ -55,7 +55,9 @@ impl Fixture {
             db.create_session(&owner, "").expect("session")
         );
         let board = db.create_board(&owner, "Stage").expect("board");
-        let column = db.create_column(&board, "Doing", None).expect("column");
+        let column = db
+            .create_column(&board, TEST_DOING_COLUMN, None)
+            .expect("column");
         db.set_board_member(&board, "bob", BoardRole::Member)
             .expect("join");
         let app = router(with_limits(
@@ -347,7 +349,7 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     let existing = fx.task(&flow.ready, "Existing");
     let shipped = fx
         .db
-        .create_column(&fx.board, "Shipped", None)
+        .create_column(&fx.board, TEST_SHIPPED_COLUMN, None)
         .expect("column");
     let clears = ColumnPatch {
         clears_blockers: Some(true),

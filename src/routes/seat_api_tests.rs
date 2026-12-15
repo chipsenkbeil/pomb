@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 use utoipa::OpenApi;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, call, held_disk, named_standard_role, unique_token_name};
+use super::test_support::{
+    Reply, TEST_TODO_COLUMN, call, held_disk, named_standard_role, unique_token_name,
+};
 use super::{ApiDoc, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
@@ -37,7 +39,9 @@ impl Fixture {
         let account = db.create_user("admin").expect("user");
         let session = db.create_session(&account, "").expect("session");
         let board = db.create_board(&account, "Seats").expect("board");
-        let column = db.create_column(&board, "Todo", None).expect("column");
+        let column = db
+            .create_column(&board, TEST_TODO_COLUMN, None)
+            .expect("column");
         let review_column = db.create_column(&board, "Review", None).expect("column");
         let slots = vec![
             SeatSlot {

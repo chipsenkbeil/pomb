@@ -11,7 +11,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{call, make_epic};
+use super::test_support::{TEST_TODO_COLUMN, call, make_epic};
 use super::{
     AppError, CancelOnDrop, ImportedBoard, ROUTE_ACCESS, Writes, import_spool, receive_archive,
     router, run_import,
@@ -88,7 +88,9 @@ impl Fixture {
         };
         let board = db.create_board(&admin, "Plans").expect("board");
         db.create_swimlane(&board, "Lane").expect("lane");
-        let todo = db.create_column(&board, "Todo", None).expect("column");
+        let todo = db
+            .create_column(&board, TEST_TODO_COLUMN, None)
+            .expect("column");
         let task = db
             .create_task(&todo, None, "Write it", 1, None)
             .expect("task");

@@ -4,7 +4,7 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{held_disk, move_to};
+use super::test_support::{TEST_TODO_COLUMN, held_disk, move_to};
 use crate::db::Db;
 use crate::db::support::{with_disk, with_limits};
 use crate::models::HistoryKind;
@@ -25,7 +25,9 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let user_id = db.create_user("admin").expect("create user");
     let session = db.create_session(&user_id, "").expect("session");
     let board_id = db.create_board(&user_id, "Units").expect("board");
-    let col_todo = db.create_column(&board_id, "Todo", None).expect("column");
+    let col_todo = db
+        .create_column(&board_id, TEST_TODO_COLUMN, None)
+        .expect("column");
     db.create_swimlane(&board_id, "Main").expect("lane");
     let app = router(with_limits(
         with_disk(

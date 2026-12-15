@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Reply, call, call_bearer, held_disk, refuse_over_limits, warn_over_limits,
+    Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, call_bearer, held_disk, refuse_over_limits,
+    warn_over_limits,
 };
 use crate::AppState;
 use crate::auth::new_api_token_record;
@@ -40,7 +41,7 @@ impl Fixture {
         let board = db.create_board(&admin, "Plans").expect("board");
         refuse_over_limits(&db, &board);
         db.create_swimlane(&board, "Lane").expect("lane");
-        let columns = ["Todo", "Doing", "Review"]
+        let columns = [TEST_TODO_COLUMN, TEST_DOING_COLUMN, "Review"]
             .iter()
             .map(|name| db.create_column(&board, name, None).expect("column"))
             .collect();

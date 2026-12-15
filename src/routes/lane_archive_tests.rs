@@ -1,7 +1,9 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::test_support::{Fixture, Reply, refuse_over_limits};
+use super::test_support::{
+    Fixture, Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, refuse_over_limits,
+};
 use crate::db::{SwimlanePatch, SwimlaneUpdateOutcome};
 
 struct Frozen {
@@ -15,7 +17,7 @@ struct Frozen {
 impl Frozen {
     fn new() -> Self {
         let fx = Fixture::new();
-        let (board, columns) = fx.board("Plans", &["Todo", "Doing"]);
+        let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN, TEST_DOING_COLUMN]);
         fx.db
             .create_swimlane(&board, "Second")
             .expect("second lane");

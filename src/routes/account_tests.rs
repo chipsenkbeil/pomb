@@ -10,7 +10,7 @@ use tokio::runtime::Handle;
 use tower::ServiceExt as _;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, call, held_disk};
+use super::test_support::{Reply, TEST_TODO_COLUMN, call, held_disk};
 use super::{
     MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router, written_without_hidden,
 };
@@ -45,7 +45,9 @@ impl Fixture {
         let (record, token) = new_api_token_record(&admin, "agent-1", AuthScope::Admin, None);
         db.create_api_token(&record).expect("token");
         let board = db.create_board(&admin, "Work").expect("board");
-        let todo = db.create_column(&board, "Todo", None).expect("column");
+        let todo = db
+            .create_column(&board, TEST_TODO_COLUMN, None)
+            .expect("column");
         let state = with_limits(
             with_disk(
                 AppState::new(db.clone(), None, passkey_mode()),
@@ -1442,10 +1444,10 @@ async fn account_import_should_restore_settings_templates_and_time() {
         {"name": "Weekly", "filters": {"spent-board": "x", "spent-color": "c", "spent-period": "week"}}
     ]);
     file["templates"][0]["snapshot"] = json!({
-        "columns": [{"name": "Todo", "position": 0}],
+        "columns": [{"name": TEST_TODO_COLUMN, "position": 0}],
         "tasks": [{
             "name": "Plan",
-            "column": "Todo",
+            "column": TEST_TODO_COLUMN,
             "member_ids": [admin_id],
             "responsible": {"kind": "member", "id": admin_id},
             "subtasks": [{"id": "s1", "name": "Step", "done": false, "member_ids": [admin_id]}],

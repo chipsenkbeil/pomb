@@ -4,7 +4,9 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_BODY_4_MIB_BYTES, call_bearer, held_disk, unique_token_name};
+use super::test_support::{
+    TEST_BODY_4_MIB_BYTES, TEST_TODO_COLUMN, call_bearer, held_disk, unique_token_name,
+};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::Db;
@@ -28,7 +30,9 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     let user_id = db.create_user("admin").expect("create user");
     let session = db.create_session(&user_id, "").expect("session");
     let board_id = db.create_board(&user_id, "Seats").expect("board");
-    let column_id = db.create_column(&board_id, "Todo", None).expect("column");
+    let column_id = db
+        .create_column(&board_id, TEST_TODO_COLUMN, None)
+        .expect("column");
     let app = router(with_limits(
         with_disk(
             AppState::new(db.clone(), None, passkey_mode()),

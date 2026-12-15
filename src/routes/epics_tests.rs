@@ -4,7 +4,8 @@ use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, held_disk, make_plain, move_to, refuse_over_limits,
+    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, held_disk, make_plain, move_to,
+    refuse_over_limits,
 };
 use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_session, router};
 use crate::AppState;
@@ -44,7 +45,9 @@ fn fixture_in(mode: InstanceMode) -> (tempfile::TempDir, Fixture) {
     }
     let session = db.create_session(&user_id, "").expect("session");
     let board_id = db.create_board(&user_id, "Epics").expect("board");
-    let col_todo = db.create_column(&board_id, "Todo", None).expect("column");
+    let col_todo = db
+        .create_column(&board_id, TEST_TODO_COLUMN, None)
+        .expect("column");
     let col_limited = db
         .create_column(&board_id, "Limited", Some(1))
         .expect("column");
