@@ -7,6 +7,7 @@ local config = require("@dev/config")
 local devos = require("@dev/os")
 local fs = require("@dev/fs")
 local scm = require("@dev/scm")
+local text = require("@dev/text")
 local cargo = require("@lib/pomb/cargo")
 local drain = require("@lib/pomb/drain")
 local forge = require("@lib/pomb/forge")
@@ -25,12 +26,12 @@ local RETRY_TRIES = 5
 local RETRY_INTERVAL_SECS = 15
 local RELEASE_COLUMN_UNREAD = "release"
 
-local function say(text)
-    dev_command.say((text:gsub("\n$", "")))
+local function say(message)
+    dev_command.say((message:gsub("\n$", "")))
 end
 
-local function warn(text)
-    dev_command.note((text:gsub("\n$", "")))
+local function warn(message)
+    dev_command.note((message:gsub("\n$", "")))
 end
 
 local land_lock_repo
@@ -51,13 +52,13 @@ local function helper(root, name)
     return root .. "/.dev/helpers/" .. name .. ".luau"
 end
 
-local function trim(text)
-    return (text:gsub("%s+$", ""))
+local function trim(raw)
+    return (raw:gsub("%s+$", ""))
 end
 
-local function lines(text)
+local function lines(raw)
     local found = {}
-    for line in text:gmatch("[^\n]+") do
+    for line in raw:gmatch("[^\n]+") do
         found[#found + 1] = line
     end
     return found
@@ -320,9 +321,9 @@ local function retried(what, attempt)
     return nil, reason
 end
 
-local function note_landed(repo, card, text)
+local function note_landed(repo, card, body)
     return retried("landing note", function()
-        return devos.run({ "dev", "board", "note", card, text }, { cwd = repo, stderr = "null" })
+        return devos.run({ "dev", "board", "note", card, body }, { cwd = repo, stderr = "null" })
             == 0
     end)
 end
@@ -340,14 +341,14 @@ local function move_to_release(repo, card, state)
     return moved, reason, column
 end
 
-local function finish_landing(repo, card, state, text)
-    local noted = note_landed(repo, card, text)
+local function finish_landing(repo, card, state, body)
+    local noted = note_landed(repo, card, body)
     local moved, reason, column = move_to_release(repo, card, state)
     if not noted then
         warn(
             `Landed, but the landing note on card {card} failed after {RETRY_TRIES} tries, so write it yourself:\n`
         )
-        warn(`dev board note {card} "{text}"\n`)
+        warn(`dev board note {card} "{body}"\n`)
     end
     if not moved then
         local why_failed = reason or "no reason given"
@@ -467,9 +468,9 @@ local function patch_id(repo, rev)
     return out:match("^(%x+)")
 end
 
-local function card_checks(text)
+local function card_checks(raw)
     local found, inside = {}, false
-    for _, line in ipairs(lines(text)) do
+    for _, line in ipairs(lines(raw)) do
         if line == "checks:" then
             inside = true
         elseif inside then
@@ -483,9 +484,9 @@ local function card_checks(text)
     return found
 end
 
-local function latest_check(text)
+local function latest_check(raw)
     local latest, latest_run, open
-    for _, line in ipairs(lines(text)) do
+    for _, line in ipairs(lines(raw)) do
         local commit, mode, sum =
             line:match("dev%-check: commit=(%x+) change=%S+ mode=(%S+) rows=%d+ sum=(%x+)")
         if commit then
@@ -543,6 +544,57 @@ local function review_problem(repo, wt, card, sha)
         return nil
     end
     return table.concat(found, " ")
+end
+
+local function carry_problem(wt, card)
+    local found, why = card_in(wt, card)
+    if not found then
+        return why or "The card could not be read."
+    end
+    local state, state_why = board_land.state(wt)
+    if not state then
+        return dev_command.vcs_sentence(state_why or "", wt)
+    end
+    local comments, message = found.board.backend:comments(found.card.id)
+    if not comments then
+        return text.sentence(message or "")
+    end
+    state = board_land.resolved(comments, state, wt)
+    local rows = found.card.checks or {}
+    local waiver = board_land.review_waiver(wt, rows)
+    local carried, carry_why, check_only = board_land.carry({
+        root = wt,
+        comments = comments,
+        state = state,
+        rows = rows,
+        waiver = waiver,
+    })
+    if not carried then
+        if carry_why then
+            return carry_why
+        end
+        local unproven = board_land.checks_problem(comments, state, rows)
+        return unproven or board_land.missing_reviews(comments, state, wt, waiver)[1]
+    end
+    if check_only then
+        return board_land.missing_reviews(comments, state, wt, waiver)[1]
+    end
+    return nil
+end
+
+local function carry_refusal(land, reason)
+    local refetched = run_git(land.repo, "fetch", "-q", land.remote)
+    local current = read_git(land.repo, "rev-parse", land.remote .. "/main")
+    if refetched ~= 0 or current == land.base then
+        die(
+            ("The check and reviews of card %s could not be carried onto commit %s: %s So nothing was pushed, and the worktree is left at %s."):format(
+                land.card,
+                land.sha,
+                reason or "no reason given",
+                land.wt
+            )
+        )
+    end
 end
 
 local function judged(record)
@@ -684,7 +736,7 @@ Steps, any failure aborts before the push:
 1. Fetch the remote of record. Refuse a commit that is not exactly one commit past its merge-base with <remote>/main, or that changes the package version in Cargo.toml or the pomb entry of Cargo.lock: only dev release bumps the version. Refuse a commit that adds a file under .dev/standalone unless the card has the standalone-ok label.
 2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Wait for it while a live land holds it, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it and which gate it runs, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass without a change in the holder's gate, and take over a lock whose pid is gone. Drop it after the push, after a push refused because main moved, after a refusal and on every other exit, so a TERM or INT during a wait or later drops it and ends the land. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none.
 3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed. When board.pomb.reviewer_token is set in the user config, also refuse a commit whose newest code or style review was recorded on the credential that claimed the card, read from the comment's author column and the dev-claim note.
-4. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, carry the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
+4. Before any gate, check read-only with dev's carry rules that the card's check and reviews can carry onto the landed commit, and refuse with nothing run and nothing pushed when they cannot, unless main moved on, which applies the commit again. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, write the carry of the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
 5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why.
 6. A push refused because main moved on (exit 3), or a carry refused because main moved on while the gates ran, removes the worktree, drops the land lock, fetches, and repeats steps 2 to 5 on the new main, 3 attempts in all. It never forces the push.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. A failed land leaves its worktree behind; the next land removes it when it is clean, and a worktree with uncommitted changes is removed by hand. A push refused a third time exits 1 with the worktree left behind, and so does any other push failure, which is not retried.
@@ -783,6 +835,21 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         local verdict
         local attempt = 1
         local lock_wait = 0
+        local function reapply()
+            if attempt >= ATTEMPTS then
+                die(
+                    ("The branch %s/main moved on %s times, so nothing was pushed, the worktree is left at %s, and you should land the card again."):format(
+                        remote,
+                        ATTEMPTS,
+                        wt
+                    )
+                )
+            end
+            say(("The branch %s/main moved on, so the commit is applied again.\n"):format(remote))
+            run_git(repo, "worktree", "remove", "--force", wt)
+            drop_land_lock()
+            attempt = attempt + 1
+        end
         devos.on_exit(drop_land_lock)
         while true do
             lock_wait = lock_wait + take_land_lock(repo, card)
@@ -829,6 +896,15 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                         )
                     )
                 end
+            end
+            local unproven = carry_problem(wt, card)
+            if unproven then
+                carry_refusal(
+                    { repo = repo, remote = remote, base = base, card = card, sha = sha, wt = wt },
+                    unproven
+                )
+                reapply()
+                continue
             end
             if not verdict then
                 verdict = { skip_reason(repo, card, cand) }
@@ -886,18 +962,14 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                     local push = { "dev", "-l", helper(root, "push_main"), wt }
                     status = devos.run(push, { cwd = wt })
                 else
-                    local refetched = run_git(repo, "fetch", "-q", remote)
-                    local current = read_git(repo, "rev-parse", remote .. "/main")
-                    if refetched ~= 0 or current == base then
-                        die(
-                            ("The check and reviews of card %s could not be carried onto commit %s: %s So nothing was pushed, and the worktree is left at %s."):format(
-                                card,
-                                sha,
-                                reason or "no reason given",
-                                wt
-                            )
-                        )
-                    end
+                    carry_refusal({
+                        repo = repo,
+                        remote = remote,
+                        base = base,
+                        card = card,
+                        sha = sha,
+                        wt = wt,
+                    }, reason)
                     status = MAIN_MOVED_STATUS
                 end
                 if status == 0 then
@@ -912,31 +984,15 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                         )
                     )
                 end
-                if attempt >= ATTEMPTS then
-                    die(
-                        ("The branch %s/main moved on %s times, so nothing was pushed, the worktree is left at %s, and you should land the card again."):format(
-                            remote,
-                            ATTEMPTS,
-                            wt
-                        )
-                    )
-                end
-                say(
-                    ("The branch %s/main moved on, so the commit is applied again.\n"):format(
-                        remote
-                    )
-                )
-                run_git(repo, "worktree", "remove", "--force", wt)
-                drop_land_lock()
-                attempt = attempt + 1
+                reapply()
             end
         end
 
         -- Clean up and note the sha on the card
         run_git(repo, "worktree", "remove", "--force", wt)
         say(("Landed %s.\n"):format(sha))
-        local text = `landed {sha} on {remote}/main, waited {lock_wait} s for the land lock`
-        finish_landing(repo, card, state, text)
+        local body = `landed {sha} on {remote}/main, waited {lock_wait} s for the land lock`
+        finish_landing(repo, card, state, body)
         retire_landed_worktrees(repo, cand)
         retire_card_workspace(repo, card)
         return 0

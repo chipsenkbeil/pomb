@@ -38,6 +38,12 @@ case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote bef
 [ "$1" != --remote ] || shift
 [ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
 if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
+if [ "$1" = board ] && [ "$2" = show ] && [ -e '@dir@/move-on-show' ]; then
+g='@dir@/remote.git'
+c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")
+git --git-dir="$g" update-ref refs/heads/main "$c"
+rm '@dir@/move-on-show'
+fi
 if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
 if [ "$1" = board ] && [ "$2" = note ] && [ "$(cat '@dir@/note-fails' 2>/dev/null || echo 0)" -gt 0 ]; then
 echo $(($(cat '@dir@/note-fails') - 1)) >'@dir@/note-fails'
@@ -1127,13 +1133,48 @@ t.test("land_should_print_the_finish_commands_when_pomb_stays_down", function()
     done(fix)
 end)
 
-t.test("land should refuse when the carry fails", function()
+local function uncarryable()
     local fix = fixture()
     fix.mirror = false
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     fix.mirror = true
     candidate(fix, { ["feature.txt"] = "different" }, "add other")
-    local before = remote_main(fix)
+    return fix, cand, remote_main(fix)
+end
+
+t.test(
+    "land should refuse before any gate when no check can carry onto the landed commit",
+    function()
+        local fix, cand, before = uncarryable()
+        local out, code, err = land(fix, cand)
+        t.ok(code ~= 0)
+        t.ok(err:find("could not be carried onto commit", 1, true), err)
+        t.ok(err:find("nothing was pushed", 1, true), err)
+        t.ok(not out:find("Running dev --remote", 1, true), out)
+        t.eq(#lines(fix, "calls"), 0)
+        t.eq(#lines(fix, "pushes"), 0)
+        t.eq(remote_main(fix), before)
+        t.ok(not fs.exists(fix.work .. "/.dev/land.lock"))
+        done(fix)
+    end
+)
+
+t.test("land should apply again when main moved before the carry check", function()
+    local fix, cand = uncarryable()
+    mark(fix, "move-on-show")
+    local out, code, err = land(fix, cand)
+    t.ok(code ~= 0)
+    t.ok(out:find("moved on, so the commit is applied again", 1, true), out)
+    t.ok(err:find("could not be carried onto commit", 1, true), err)
+    t.ok(not out:find("Running dev --remote", 1, true), out)
+    t.eq(#lines(fix, "calls"), 0)
+    t.eq(#lines(fix, "pushes"), 0)
+    t.ok(not fs.exists(fix.work .. "/.dev/land.lock"))
+    done(fix)
+end)
+
+t.test("land should refuse when the carry fails", function()
+    local fix, cand, before = uncarryable()
     local _, code, err = land(fix, cand)
     t.ok(code ~= 0)
     t.ok(err:find("could not be carried onto commit", 1, true), err)
