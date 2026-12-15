@@ -43,6 +43,38 @@ const field = (id) => ({ closest: () => ({ dataset: { panePanel: id } }) });
 check('an invalid field names its panel', PaneTabs.owner(field('b')), 'b');
 check('a field outside the panels names none', PaneTabs.owner({ closest: () => null }), null);
 
+const loopHead = "document.querySelectorAll('[data-pane-tabs]').forEach((group) => {";
+const loopStart = src.indexOf(loopHead);
+const loopEnd = src.indexOf("const rolesPane = document.getElementById('agent-roles');", loopStart);
+if (loopStart < 0 || loopEnd < loopStart) throw new Error('pane tab loop not found');
+const bindPaneTabs = new Function('document', 'location', 'PaneTabs', 'PaneHash', 'TabKeys', src.slice(loopStart, loopEnd));
+
+const formIds = ['a', 'b'];
+const formTabs = formIds.map((id, i) => ({
+  dataset: { paneTab: id },
+  attrs: { 'aria-selected': i === 0 ? 'true' : 'false' },
+  tabIndex: i === 0 ? 0 : -1,
+  setAttribute(name, value) { this.attrs[name] = value; },
+  addEventListener() {},
+}));
+const formPanels = formIds.map((id, i) => ({ dataset: { panePanel: id }, hidden: i !== 0 }));
+const formVisible = () => formPanels.filter((panel) => !panel.hidden).map((panel) => panel.dataset.panePanel);
+const formSelected = () => formTabs.filter((tab) => tab.attrs['aria-selected'] === 'true').map((tab) => tab.dataset.paneTab);
+const listeners = [];
+const fakeForm = { addEventListener: (type, fn, capture) => listeners.push({ type, fn, capture }) };
+const fakePane = { id: 'timer', querySelectorAll: () => formPanels };
+const fakeGroup = {
+  closest: (selector) => (selector === 'form' ? fakeForm : fakePane),
+  querySelectorAll: () => formTabs,
+};
+bindPaneTabs({ querySelectorAll: () => [fakeGroup] }, { hash: '' }, PaneTabs, PaneHash, TabKeys);
+const invalid = listeners.find((entry) => entry.type === 'invalid');
+check('pane_invalid_should_listen_in_the_capture_phase', invalid && invalid.capture, true);
+invalid.fn({ target: { closest: () => null } });
+check('pane_invalid_should_ignore_a_field_outside_the_panels', [formVisible(), formSelected()], [['a'], ['a']]);
+invalid.fn({ target: field('b') });
+check('pane_invalid_should_show_the_panel_holding_the_invalid_field', [formVisible(), formSelected()], [['b'], ['b']]);
+
 const hashSuite = 'pane_hash_should';
 const hashTabs = ['schedule', 'last', 'kept'].map((id, i) => ({
   dataset: { paneTab: id },
