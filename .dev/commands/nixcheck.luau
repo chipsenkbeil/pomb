@@ -1,52 +1,51 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local os = require("@dev/os")
 
-local function trimmed(out)
+type Args = {
+    ---words for cargo nextest
+    args: { string }?,
+}
+
+local function trimmed(out: string): string
     return (out:gsub("\n$", ""))
 end
 
-return dev_command({
+return command({
     summary = "Emulate the Nix build in user, mount and network namespaces, Linux only. The real, sandboxed build is dev nixbuild.",
     positional = true,
     pass_unknown = true,
     args = { { name = "args", list = true, rest = true, help = "words for cargo nextest" } },
-    run = function(_, args, ctx)
+    run = function(_: unknown, args: Args, ctx: command.Ctx): number
         -- Pick the archive path
-        local target = devos.getenv("CARGO_TARGET_DIR")
-        if target == nil or target == "" then
-            target = ctx.root .. "/target"
-        end
-        local archive = target .. "/nixcheck.tar.zst"
+        local configured = os.getenv("CARGO_TARGET_DIR")
+        local target = if configured == nil or configured == ""
+            then `{ctx.root}/target`
+            else configured
+        local archive = `{target}/nixcheck.tar.zst`
 
         -- Refuse an archive under /var/tmp
-        local out, code = devos.capture({ "realpath", "-m", "--", archive }, { cwd = ctx.root })
+        local out, code = os.capture({ "realpath", "-m", "--", archive }, { cwd = ctx.root })
         if code ~= 0 then
-            dev_command.note("Cannot resolve " .. archive .. ".")
+            command.note(`Cannot resolve {archive}.`)
             return 1
         end
         local resolved = trimmed(out)
         if resolved == "/var/tmp" or resolved:sub(1, 9) == "/var/tmp/" then
-            dev_command.note(
-                archive
-                    .. " is under /var/tmp, which the sandbox covers with a private mount. Point CARGO_TARGET_DIR elsewhere."
+            command.note(
+                `{archive} is under /var/tmp, which the sandbox covers with a private mount. Point CARGO_TARGET_DIR elsewhere.`
             )
             return 1
         end
 
         -- Check that user namespaces work here
-        if
-            devos.run({ "unshare", "--user", "--map-root-user", "--mount", "--net", "true" }) ~= 0
-        then
-            dev_command.note(
-                "Unprivileged user, mount and network namespaces are not available here."
-            )
+        if os.run({ "unshare", "--user", "--map-root-user", "--mount", "--net", "true" }) ~= 0 then
+            command.note("Unprivileged user, mount and network namespaces are not available here.")
             return 1
         end
 
         -- Build the nextest archive
-        local status = devos.run(
+        local status = os.run(
             { "cargo", "nextest", "archive", "--all-features", "--archive-file", archive },
             { cwd = ctx.root }
         )
@@ -55,16 +54,16 @@ return dev_command({
         end
 
         -- Find cargo-nextest
-        local nextest = devos.which("cargo-nextest")
+        local nextest = os.which("cargo-nextest")
         if nextest == nil then
-            dev_command.note("cargo-nextest is not on PATH.")
+            command.note("cargo-nextest is not on PATH.")
             return 1
         end
 
         -- Read the user and group ids
-        out = devos.capture({ "id", "-u" })
+        out = os.capture({ "id", "-u" })
         local uid = trimmed(out)
-        out = devos.capture({ "id", "-g" })
+        out = os.capture({ "id", "-g" })
         local gid = trimmed(out)
 
         -- Run the archive inside the sandbox
@@ -74,7 +73,7 @@ return dev_command({
             "--map-root-user",
             "--mount",
             "--net",
-            ctx.root .. "/.dev/standalone/__nixcheck_sandbox.sh",
+            `{ctx.root}/.dev/standalone/__nixcheck_sandbox.sh`,
             archive,
             ctx.root,
             uid,
@@ -84,8 +83,8 @@ return dev_command({
         for _, arg in ipairs(args.args or {}) do
             argv[#argv + 1] = arg
         end
-        local _, message = devos.exec(argv, { cwd = ctx.root })
-        dev_command.note(tostring(message))
-        return devos.EXEC_FAILED
+        local _, message = os.exec(argv, { cwd = ctx.root })
+        command.note(tostring(message))
+        return os.EXEC_FAILED
     end,
 })

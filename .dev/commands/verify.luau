@@ -1,23 +1,47 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
+--!strict
 local backup = require("@lib/pomb/backup")
-local devos = require("@dev/os")
+local command = require("@dev/command")
 local forge = require("@lib/pomb/forge")
 local json = require("@dev/json")
+local os = require("@dev/os")
 local vcs = require("@lib/pomb/vcs")
-local dev_command = require("@dev/command")
 
 local HOST = "green-box"
 local PUBLIC_URL = "https://pomb.chip.network"
 local WORKTREES = ".dev/worktrees/"
 local SHORT = 12
-local QUIET = { stderr = "null" }
+local QUIET: os.RunOpts = { stderr = "null" }
 
-local function trim(text)
+type Flags = {
+    ---a backup file name or a path under the backups folder
+    backup: string?,
+    ---worktrees and workspaces to remove
+    cleanup: { string }?,
+    ---branches to delete even when not merged
+    delete_branch: { string }?,
+}
+
+type Args = {
+    ---the release sha
+    sha: string,
+    ---more worktrees to clean up, after the cleanup flag
+    worktree: { string }?,
+}
+
+type CleanupOpts = {
+    ---the project's repository root
+    repo: string,
+    ---the remote of record
+    remote_name: string,
+    ---the branches to delete even when not merged, by name
+    forced: { [string]: boolean },
+}
+
+local function trim(text: string): string
     return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-local function git(repo, argv)
+local function git(repo: string, argv: { string }): { string }
     local words = { "git", "-C", repo }
     for _, word in ipairs(argv) do
         words[#words + 1] = word
@@ -25,17 +49,17 @@ local function git(repo, argv)
     return words
 end
 
-local function remote(command)
-    local out = devos.capture({ "ssh", HOST, command })
+local function remote(script: string): string
+    local out = os.capture({ "ssh", HOST, script })
     return out
 end
 
-local function sha256(data)
-    local out = devos.capture_input({ "shasum", "-a", "256" }, data, QUIET)
+local function sha256(data: string): string
+    local out = os.capture_input({ "shasum", "-a", "256" }, data, QUIET)
     return out:match("^(%x+)") or ""
 end
 
-local function decode(text)
+local function decode(text: string): { [string]: unknown }
     local ok, doc = pcall(json.decode, text)
     if ok and type(doc) == "table" then
         return doc
@@ -43,18 +67,26 @@ local function decode(text)
     return {}
 end
 
-local function text_of(value)
+local function members(value: unknown): { [unknown]: unknown }
+    if type(value) == "table" then
+        -- A decoded JSON object or array is a plain table
+        return value :: { [unknown]: unknown }
+    end
+    return {}
+end
+
+local function text_of(value: unknown): string
     if type(value) == "string" then
         return value
     end
     return ""
 end
 
-local function or_none(value)
-    return value ~= "" and value or "none"
+local function or_none(value: string): string
+    return if value ~= "" then value else "none"
 end
 
-local function login_case(public, location)
+local function login_case(public: string, location: string): (boolean, string)
     if public == "200" then
         return true, "The public /login page answered 200, the passkey sign-in page."
     elseif public == "303" and location == "/" then
@@ -69,9 +101,9 @@ local function login_case(public, location)
         )
 end
 
-local function login_probe()
+local function login_probe(): (boolean, string)
     local headers =
-        devos.capture({ "curl", "-s", "-o", "/dev/null", "-D", "-", PUBLIC_URL .. "/login" }, QUIET)
+        os.capture({ "curl", "-s", "-o", "/dev/null", "-D", "-", `{PUBLIC_URL}/login` }, QUIET)
     local public, location = "", ""
     local first = true
     for line in headers:gsub("\r", ""):gmatch("[^\n]+") do
@@ -85,22 +117,22 @@ local function login_probe()
     return login_case(public, location)
 end
 
-local function retire_branch(branch, opts)
+local function retire_branch(branch: string, opts: CleanupOpts): boolean
     local repo, remote_name, forced = opts.repo, opts.remote_name, opts.forced
-    local ancestor = git(repo, { "merge-base", "--is-ancestor", branch, remote_name .. "/main" })
+    local ancestor = git(repo, { "merge-base", "--is-ancestor", branch, `{remote_name}/main` })
     local deleted = false
-    if devos.run(ancestor) == 0 then
-        if devos.run(git(repo, { "branch", "-q", "-d", branch })) == 0 then
-            dev_command.say(("Deleted branch %s, which was merged."):format(branch))
+    if os.run(ancestor) == 0 then
+        if os.run(git(repo, { "branch", "-q", "-d", branch })) == 0 then
+            command.say(("Deleted branch %s, which was merged."):format(branch))
             deleted = true
         end
     elseif forced[branch] then
-        if devos.run(git(repo, { "branch", "-q", "-D", branch })) == 0 then
-            dev_command.say(("Deleted branch %s by force."):format(branch))
+        if os.run(git(repo, { "branch", "-q", "-D", branch })) == 0 then
+            command.say(("Deleted branch %s by force."):format(branch))
             deleted = true
         end
     else
-        dev_command.say(
+        command.say(
             ("Kept branch %s, which is not merged, so pass --delete-branch %s to delete it."):format(
                 branch,
                 branch
@@ -110,62 +142,64 @@ local function retire_branch(branch, opts)
     return deleted
 end
 
-local function cleanup_workspace(name, path, opts)
+local function cleanup_workspace(name: string, path: string, opts: CleanupOpts)
     local removed, why = vcs.remove_workspace(opts.repo, name)
     if not removed then
-        dev_command.say(
-            ("Skipped %s, which could not be removed, and dev ws rm said: %s."):format(path, why)
+        command.say(
+            ("Skipped %s, which could not be removed, and dev ws rm said: %s."):format(
+                path,
+                why or ""
+            )
         )
         return
     end
-    dev_command.say(("Removed %s."):format(path))
-    local ref =
-        devos.run(git(opts.repo, { "show-ref", "--verify", "-q", "refs/heads/" .. name }), QUIET)
+    command.say(("Removed %s."):format(path))
+    local ref = os.run(git(opts.repo, { "show-ref", "--verify", "-q", `refs/heads/{name}` }), QUIET)
     if ref == 0 and retire_branch(name, opts) then
         local problem = vcs.delete_bookmark(opts.repo, name)
         if problem then
-            dev_command.note(problem)
+            command.note(problem)
         end
     end
 end
 
-local function cleanup_worktree(worktree, opts)
+local function cleanup_worktree(worktree: string, opts: CleanupOpts)
     local repo = opts.repo
     worktree = worktree:gsub("/+$", "")
     local ws_name, ws_path = vcs.named_workspace(repo, worktree)
-    if ws_name then
+    if ws_name and ws_path then
         cleanup_workspace(ws_name, ws_path, opts)
         return
     end
     local under = worktree:sub(1, #WORKTREES) == WORKTREES
-        or worktree:sub(1, #repo + 1 + #WORKTREES) == repo .. "/" .. WORKTREES
+        or worktree:sub(1, #repo + 1 + #WORKTREES) == `{repo}/{WORKTREES}`
     if not under then
-        dev_command.say(
+        command.say(
             ("Skipped %s, which is not under .dev/worktrees or a dev ws workspace."):format(
                 worktree
             )
         )
         return
     end
-    local path = worktree:sub(1, 1) == "/" and worktree or repo .. "/" .. worktree
-    local head = devos.capture(git(path, { "symbolic-ref", "--short", "-q", "HEAD" }), QUIET)
+    local path = if worktree:sub(1, 1) == "/" then worktree else `{repo}/{worktree}`
+    local head = os.capture(git(path, { "symbolic-ref", "--short", "-q", "HEAD" }), QUIET)
     local branch = trim(head)
     local removal = git(repo, { "worktree", "remove", "--force", worktree })
-    local reason, removed = devos.capture(removal, { stderr = "stdout" })
+    local reason, removed = os.capture(removal, { stderr = "stdout" })
     if removed ~= 0 then
         local why = trim(reason):gsub("%s*\n%s*", " "):gsub("%.$", "")
-        dev_command.say(
+        command.say(
             ("Skipped %s, which could not be removed, and git said: %s."):format(worktree, why)
         )
         return
     end
-    dev_command.say(("Removed %s."):format(worktree))
+    command.say(("Removed %s."):format(worktree))
     if branch ~= "" then
         retire_branch(branch, opts)
     end
 end
 
-return dev_command({
+return command({
     summary = "Check a release on green-box, and clean up its worktrees.",
     remote = false,
     positional = true,
@@ -196,41 +230,42 @@ return dev_command({
 Read-only checks against the live service over ssh, each printed as PASS or FAIL: build_sha equals the release sha, prod app.js equals the release tree's, a cross-site POST gets 403, the journal shows the schema and listening lines, public /login answers as an install should, OpenAPI servers[0].url is the public URL, and a bad Bearer token gets code token_invalid. --backup takes a file name or a path under /var/lib/pomb-backups/, and also checks that the named database copy exists on the host. Any FAIL exits non-zero and nothing else happens.
 The --cleanup flag removes the named .dev/worktrees/* worktrees and the named dev ws workspaces (a name or a path that dev ws ls lists, removed with dev ws rm, which keeps one holding unsaved changes and says why), and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. Words after the sha that follow --cleanup name more worktrees or workspaces.
 ]],
-    run = function(opts, args, ctx)
+    run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         -- Collect the arguments and the cleanup lists
         local sha_arg = args.sha
-        local cleanup = {}
+        local cleanup: { string } = {}
         for _, worktree in ipairs(opts.cleanup or {}) do
             cleanup[#cleanup + 1] = worktree
         end
         local more = args.worktree or {}
         if #more > 0 and #cleanup == 0 then
-            dev_command.usage_error(ctx, "Unexpected argument " .. more[1] .. ".")
+            return command.usage_error(ctx, `Unexpected argument {more[1]}.`)
         end
         for _, worktree in ipairs(more) do
             cleanup[#cleanup + 1] = worktree
         end
-        local forced = {}
+        local forced: { [string]: boolean } = {}
         for _, branch in ipairs(opts.delete_branch or {}) do
             forced[branch] = true
         end
 
         -- Resolve the backup and the release commit
-        local backup_path
-        if opts.backup then
-            if opts.backup == "" or opts.backup:sub(1, 1) == "-" then
-                dev_command.usage_error(ctx, "The --backup option needs a file name or path.")
+        local backup_path: string? = nil
+        local backup_arg = opts.backup
+        if backup_arg then
+            if backup_arg == "" or backup_arg:sub(1, 1) == "-" then
+                return command.usage_error(ctx, "The --backup option needs a file name or path.")
             end
             local why
-            backup_path, why = backup.resolve(opts.backup)
+            backup_path, why = backup.resolve(backup_arg)
             if not backup_path then
-                dev_command.die(why)
+                return command.die(why or "")
             end
         end
         local repo = vcs.repo_root(ctx.root) or ctx.root
         local remote_name, why = forge.remote(repo)
         if not remote_name then
-            dev_command.note(("Dev verify cannot run, because %s."):format(why))
+            command.note(("Dev verify cannot run, because %s."):format(why or ""))
             return 1
         end
         if vcs.fetch(repo, remote_name) ~= 0 then
@@ -238,15 +273,15 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
         end
         local sha = vcs.resolve(repo, sha_arg)
         if not sha then
-            dev_command.die(("No commit %s exists."):format(sha_arg))
+            return command.die(("No commit %s exists."):format(sha_arg))
         end
 
         -- Count the failed checks
         local failures = 0
-        local function check(ok, sentence)
-            dev_command.say(("%s %s"):format(ok and "PASS" or "FAIL", sentence))
+        local function check(ok: boolean, sentence: string)
+            command.say(("%s %s"):format(if ok then "PASS" else "FAIL", sentence))
             if not ok then
-                failures = failures + 1
+                failures += 1
             end
         end
 
@@ -263,7 +298,7 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
         ) or ""
         local app = vcs.show(repo, sha, "static/app.js")
         if not app then
-            dev_command.note(("Dev verify cannot read static/app.js at %s."):format(sha))
+            command.note(("Dev verify cannot read static/app.js at %s."):format(sha))
             return 1
         end
         local tree_js = sha256(app)
@@ -293,8 +328,8 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
                 .. ' --no-pager | grep -iE "schema|listening" | tail -2'
         ):gsub("\n+$", "")
         if journal ~= "" then
-            for line in (journal .. "\n"):gmatch("([^\n]*)\n") do
-                dev_command.say("      " .. line)
+            for line in (`{journal}\n`):gmatch("([^\n]*)\n") do
+                command.say(`      {line}`)
             end
         end
         local lowered = journal:lower()
@@ -302,8 +337,9 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
             and lowered:find("listening", 1, true) ~= nil
         check(
             journal_ok,
-            journal_ok and "The journal shows schema and listening lines since the last start."
-                or "The journal lacks a schema or listening line since the last start."
+            if journal_ok
+                then "The journal shows schema and listening lines since the last start."
+                else "The journal lacks a schema or listening line since the last start."
         )
 
         -- Check the public login page
@@ -312,8 +348,7 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
 
         -- Check the OpenAPI server URL
         local spec = decode(remote("curl -s localhost:3000/api/v1/openapi.json"))
-        local first_server = type(spec.servers) == "table" and spec.servers[1] or nil
-        local servers = type(first_server) == "table" and text_of(first_server.url) or ""
+        local servers = text_of(members(members(spec.servers)[1]).url)
         check(
             servers == PUBLIC_URL,
             ("The OpenAPI servers[0].url is %s, and the public URL is %s."):format(
@@ -335,21 +370,19 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
 
         -- Check the named backup exists on the host
         if backup_path then
-            local test = { "ssh", HOST, "sudo test -s " .. devos.quote(backup_path) }
-            local present = devos.run(test, { stdout = "null", stderr = "null" }) == 0
-            local found = present and "is present on" or "is missing from"
+            local test = { "ssh", HOST, `sudo test -s {os.quote(backup_path)}` }
+            local present = os.run(test, { stdout = "null", stderr = "null" }) == 0
+            local found = if present then "is present on" else "is missing from"
             check(present, ("The backup %s %s the host."):format(backup_path, found))
         end
 
         -- Stop on a failed check
         if failures > 0 then
-            devos.stdout:flush()
-            dev_command.note(
-                ("\n%d check(s) failed, so the worktrees are untouched."):format(failures)
-            )
+            os.stdout:flush()
+            command.note(("\n%d check(s) failed, so the worktrees are untouched."):format(failures))
             return 1
         end
-        dev_command.say("\nAll checks passed.")
+        command.say("\nAll checks passed.")
 
         -- Remove the named worktrees
         for _, worktree in ipairs(cleanup) do

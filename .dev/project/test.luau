@@ -1,7 +1,7 @@
 --!strict
-local dev_command = require("@dev/command")
-local dev_os = require("@dev/os")
+local command = require("@dev/command")
 local fs = require("@dev/fs")
+local os = require("@dev/os")
 local testrun = require("@dev/testrun")
 
 type Ctx = {
@@ -14,31 +14,31 @@ return function(ctx: Ctx, words: { string }): number?
 
     -- A run with nextest arguments narrows to Rust tests, so the other suites stay out of it
     if #words > 0 then
-        dev_command.say(
+        command.say(
             "Skipped the JavaScript and Luau suites. A run with arguments runs nextest only."
         )
         return 0
     end
 
     -- Run each JavaScript test file against the app script
-    local names, message = fs.list(root .. "/tests/js")
+    local names, message = fs.list(`{root}/tests/js`)
     if not names then
-        dev_command.die(message or "Cannot list tests/js.")
+        command.die(message or "Cannot list tests/js.")
     end
     for _, name: string in ipairs(names :: { string }) do
         if name:sub(1, 1) ~= "." and name:match("%.js$") then
-            local file = "tests/js/" .. name
-            dev_command.say(file)
-            local output, code = dev_os.capture(
+            local file = `tests/js/{name}`
+            command.say(file)
+            local output, code = os.capture(
                 { "node", file, "static/app.js" },
                 { cwd = root, stderr = "stdout" }
             )
-            dev_command.relay(output)
+            command.relay(output)
             if code ~= 0 then
                 return code
             end
-            if not ("\n" .. output):find("\nok\n$") then
-                dev_command.die(`{file} exited without printing its ok line.`)
+            if not (`\n{output}`):find("\nok\n$") then
+                command.die(`{file} exited without printing its ok line.`)
             end
         end
     end

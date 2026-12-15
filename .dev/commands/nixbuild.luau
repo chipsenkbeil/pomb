@@ -1,19 +1,18 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local os = require("@dev/os")
 
-return dev_command({
+return command({
     summary = "Build the tree with the pinned nixpkgs and run the derivation's check phase.",
-    run = function(_: unknown, _: unknown, ctx: { root: string }): number
+    run = function(_: unknown, _: unknown, ctx: command.Ctx): number
         -- Refuse a host with no nix
-        if devos.which("nix") == nil then
-            dev_command.note("The `nix` tool is not on PATH.")
+        if os.which("nix") == nil then
+            command.note("The `nix` tool is not on PATH.")
             return 1
         end
 
         -- Build the derivation
-        return devos.run({
+        return os.run({
             "nix",
             "build",
             "--impure",

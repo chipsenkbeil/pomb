@@ -1,7 +1,6 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
 local json = require("@dev/json")
 
@@ -9,21 +8,116 @@ local CAPTURE_DATE = "2026-09-30"
 local MAX_LOGGED_MINUTES = 15 * 60
 local LOG_START_HOUR = 9
 
-local function log(message)
-    dev_command.note(message)
+type Flags = {
+    ---the day the board is seeded as of, today when nil
+    as_of: string?,
+}
+
+type Args = {
+    ---the server to seed
+    base_url: string,
+    ---a curl cookie jar sent with every request
+    cookie_jar: string,
+    ---the fixture, the project's own when nil
+    fixture_json: string?,
+}
+
+type Named = {
+    ---the id the server gave it
+    id: string,
+    ---the name it carries
+    name: string,
+}
+
+type Color = {
+    ---the id the server gave it
+    id: string,
+    ---the label it carries
+    label: string,
+    ---the color value it carries
+    value: string,
+}
+
+type Member = {
+    ---the id the server gave it
+    id: string,
+    ---the username it carries
+    username: string,
+}
+
+type FixtureColumn = {
+    ---the column name
+    name: string,
+    ---the work in progress limit, falsy when none
+    wip_limit: unknown,
+    ---the card property settings, falsy when none
+    card_properties: unknown,
+}
+
+type FixtureSubtask = {
+    ---the subtask name
+    name: string,
+    ---whether it is done
+    done: unknown,
+}
+
+type FixtureTask = {
+    ---the task name
+    name: string,
+    ---the name of its column
+    column: string,
+    ---the label of its color
+    color: string,
+    ---the estimate, falsy when none
+    estimate_hours: unknown,
+    ---the due date, falsy when none
+    due: string?,
+    ---its labels, falsy when none
+    labels: unknown,
+    ---its description, falsy when none
+    description: unknown,
+    ---the username of its assignee, falsy when none
+    assignee: string?,
+    ---the name of its due target column, falsy when none
+    due_target_column: string?,
+    ---its subtasks
+    subtasks: { FixtureSubtask }?,
+    ---its comments
+    comments: { string }?,
+    ---the hours logged on it, falsy when none
+    logged_hours: number?,
+}
+
+type Fixture = {
+    ---the board name
+    board_name: string,
+    ---the columns in order
+    columns: { FixtureColumn },
+    ---the board colors
+    colors: { string },
+    ---the tasks in order
+    tasks: { FixtureTask },
+}
+
+local function log(message: string)
+    command.note(message)
 end
 
-local function truthy(value)
+local function truthy(value: unknown): boolean
     return value ~= nil and value ~= false and value ~= json.null
 end
 
-local function days_from_civil(year, month, day)
+local function number_of(digits: string?): number
+    return tonumber(digits or "") or 0
+end
+
+local function days_from_civil(year: number, month: number, day: number): number
     if month <= 2 then
-        year = year - 1
+        year -= 1
     end
     local era = math.floor(year / 400)
     local year_of_era = year - era * 400
-    local shifted_month = month > 2 and month - 3 or month + 9
+    local shifted_month = if month > 2 then month - 3 else month + 9
     local day_of_year = math.floor((153 * shifted_month + 2) / 5) + day - 1
     local day_of_era = year_of_era * 365
         + math.floor(year_of_era / 4)
@@ -32,8 +126,8 @@ local function days_from_civil(year, month, day)
     return era * 146097 + day_of_era - 719468
 end
 
-local function civil_from_days(days)
-    days = days + 719468
+local function civil_from_days(days: number): (number, number, number)
+    days += 719468
     local era = math.floor(days / 146097)
     local day_of_era = days - era * 146097
     local year_of_era = math.floor(
@@ -48,17 +142,17 @@ local function civil_from_days(days)
         - (365 * year_of_era + math.floor(year_of_era / 4) - math.floor(year_of_era / 100))
     local shifted_month = math.floor((5 * day_of_year + 2) / 153)
     local day = day_of_year - math.floor((153 * shifted_month + 2) / 5) + 1
-    local month = shifted_month < 10 and shifted_month + 3 or shifted_month - 9
-    local year = year_of_era + era * 400 + (month <= 2 and 1 or 0)
+    local month = if shifted_month < 10 then shifted_month + 3 else shifted_month - 9
+    local year = year_of_era + era * 400 + (if month <= 2 then 1 else 0)
     return year, month, day
 end
 
-local function parse_date(text)
+local function parse_date(text: string): number?
     local year, month, day = text:match("^(%d%d%d%d)-(%d%d)-(%d%d)$")
     if not year then
         return nil
     end
-    local days = days_from_civil(tonumber(year), tonumber(month), tonumber(day))
+    local days = days_from_civil(number_of(year), number_of(month), number_of(day))
     local back_year, back_month, back_day = civil_from_days(days)
     if string.format("%04d-%02d-%02d", back_year, back_month, back_day) ~= text then
         return nil
@@ -66,11 +160,11 @@ local function parse_date(text)
     return days
 end
 
-local function format_date(days)
+local function format_date(days: number): string
     return string.format("%04d-%02d-%02d", civil_from_days(days))
 end
 
-local function find_by_name(list, name)
+local function find_by_name(list: { Named }, name: string): Named?
     for _, item in ipairs(list) do
         if item.name == name then
             return item
@@ -79,45 +173,49 @@ local function find_by_name(list, name)
     return nil
 end
 
-local function seed(ctx, opts, args)
+local function seed(ctx: command.Ctx, opts: Flags, args: Args): number
     -- Read the arguments
-    local as_of = opts.as_of or os.date("%Y-%m-%d")
+    local as_of = opts.as_of or tostring(os.date("%Y-%m-%d"))
     local base_url = args.base_url:gsub("/+$", "")
     local cookie_jar = args.cookie_jar
-    local fixture_path = args.fixture_json or (ctx.root .. "/.dev/golden-master-board.json")
+    local fixture_path = args.fixture_json or `{ctx.root}/.dev/golden-master-board.json`
 
     -- Check the date and the cookie jar
     local as_of_days = parse_date(as_of)
     if not as_of_days then
-        dev_command.die("--as-of must be YYYY-MM-DD, got '" .. as_of .. "'.")
+        return command.die(`--as-of must be YYYY-MM-DD, got '{as_of}'.`)
     end
     if not fs.is_file(cookie_jar) then
-        dev_command.die("The cookie jar is not readable: " .. cookie_jar)
+        return command.die(`The cookie jar is not readable: {cookie_jar}`)
     end
 
     -- Load and check the fixture
     local fixture_text = fs.read(fixture_path)
     if not fixture_text then
-        dev_command.die("The fixture is not readable: " .. fixture_path)
+        return command.die(`The fixture is not readable: {fixture_path}`)
     end
-    local fixture = json.decode(fixture_text)
+    local decoded = json.decode(fixture_text)
     if
-        type(fixture) ~= "table"
-        or not truthy(fixture.board_name)
-        or type(fixture.columns) ~= "table"
-        or #fixture.columns == 0
-        or type(fixture.tasks) ~= "table"
+        type(decoded) ~= "table"
+        or not truthy(decoded.board_name)
+        or type(decoded.columns) ~= "table"
+        or #decoded.columns == 0
+        or type(decoded.tasks) ~= "table"
     then
-        dev_command.die("The fixture lacks board_name, columns and tasks: " .. fixture_path)
+        return command.die(`The fixture lacks board_name, columns and tasks: {fixture_path}`)
     end
+    local fixture: Fixture = decoded
 
     -- Work out how far the fixture dates shift
     local capture_days = parse_date(CAPTURE_DATE)
+    if capture_days == nil then
+        return command.die(`The capture date {CAPTURE_DATE} is not YYYY-MM-DD.`)
+    end
     local shift_days = as_of_days - capture_days
     log(string.format("As of %s, shifting fixture dates by %d day(s).", as_of, shift_days))
 
     -- Send one request with curl and decode the answer
-    local function api(method, path, body)
+    local function api(method: string, path: string, body: { [string]: unknown }?): any
         local argv = {
             "curl",
             "-sS",
@@ -130,17 +228,12 @@ local function seed(ctx, opts, args)
             "-w",
             "\n%{http_code}",
         }
-        local output, code
+        local output: string, code: number
         if body ~= nil then
             local encoded, message = json.encode(body)
             if not encoded then
-                dev_command.die(
-                    "The request "
-                        .. method
-                        .. " "
-                        .. path
-                        .. " could not encode its body: "
-                        .. message
+                return command.die(
+                    `The request {method} {path} could not encode its body: {message}`
                 )
             end
             argv[#argv + 1] = "-H"
@@ -148,79 +241,68 @@ local function seed(ctx, opts, args)
             argv[#argv + 1] = "--data-binary"
             argv[#argv + 1] = "@-"
             argv[#argv + 1] = base_url .. path
-            output, code = devos.capture_input(argv, encoded)
+            output, code = dev_os.capture_input(argv, encoded)
         else
             argv[#argv + 1] = base_url .. path
-            output, code = devos.capture(argv)
+            output, code = dev_os.capture(argv)
         end
         if code ~= 0 then
-            dev_command.die("The request " .. method .. " " .. path .. " failed in curl.")
+            return command.die(`The request {method} {path} failed in curl.`)
         end
-        local split = output:match("^.*()\n")
-        local status = split and output:sub(split + 1) or ""
-        local text = split and output:sub(1, split - 1) or output
+        local split = output:find("\n[^\n]*$")
+        local status = if split then output:sub(split + 1) else ""
+        local text = if split then output:sub(1, split - 1) else output
         if not status:match("^2%d%d$") then
-            dev_command.die(
-                "The request "
-                    .. method
-                    .. " "
-                    .. path
-                    .. " answered HTTP "
-                    .. status
-                    .. ". "
-                    .. text
-            )
+            return command.die(`The request {method} {path} answered HTTP {status}. {text}`)
         end
         if method == "DELETE" or text == "" then
             return nil
         end
         local value, message = json.decode(text)
         if value == nil then
-            dev_command.die(
-                "The request " .. method .. " " .. path .. " answered invalid JSON. " .. message
-            )
+            return command.die(`The request {method} {path} answered invalid JSON. {message}`)
         end
         return value
     end
 
     -- Move a fixture date by the shift
-    local function shift_due(value)
+    local function shift_due(value: string): string
         local day, time = value:match("^([^T]+)T?(.*)$")
-        local days = parse_date(day)
+        local days = parse_date(day or "")
         if not days then
-            dev_command.die("The fixture date '" .. value .. "' is not YYYY-MM-DD.")
+            return command.die(`The fixture date '{value}' is not YYYY-MM-DD.`)
         end
         local shifted = format_date(days + shift_days)
-        if time ~= "" then
-            return shifted .. " " .. time
+        if time ~= nil and time ~= "" then
+            return `{shifted} {time}`
         end
         return shifted
     end
 
     -- Create the board
     local board_name = fixture.board_name
-    local board_id = api("POST", "/api/boards", { name = board_name }).id
+    local board_id: string = api("POST", "/api/boards", { name = board_name }).id
     log(string.format("Created the board '%s' (%s).", board_name, board_id))
 
     -- Read the board's seeded columns
-    local columns = api("GET", "/api/boards/" .. board_id .. "/columns")
+    local columns: { Named } = api("GET", `/api/boards/{board_id}/columns`)
     local existing_count = #columns
     if existing_count < 1 then
-        dev_command.die("The new board has no columns.")
+        return command.die("The new board has no columns.")
     end
     local column_count = #fixture.columns
 
     -- Rename or create each fixture column
     for i, spec in ipairs(fixture.columns) do
-        local wip_limit = truthy(spec.wip_limit) and spec.wip_limit or json.null
+        local wip_limit = if truthy(spec.wip_limit) then spec.wip_limit else json.null
         if i <= existing_count then
-            api("PATCH", "/api/columns/" .. columns[i].id, {
+            api("PATCH", `/api/columns/{columns[i].id}`, {
                 name = spec.name,
                 is_done = false,
                 wip_limit = wip_limit,
             })
         else
-            local body = { board_id = board_id, name = spec.name }
+            local body: { [string]: unknown } = { board_id = board_id, name = spec.name }
             if truthy(spec.wip_limit) then
                 body.wip_limit = spec.wip_limit
             end
@@ -230,13 +312,13 @@ local function seed(ctx, opts, args)
 
     -- Delete the spare seeded columns
     for i = column_count + 1, existing_count do
-        api("DELETE", "/api/columns/" .. columns[i].id)
+        api("DELETE", `/api/columns/{columns[i].id}`)
     end
 
     -- Check the column order after creation
-    columns = api("GET", "/api/boards/" .. board_id .. "/columns")
-    local names = {}
-    local wanted_names = {}
+    columns = api("GET", `/api/boards/{board_id}/columns`)
+    local names: { string } = {}
+    local wanted_names: { string } = {}
     for i, column in ipairs(columns) do
         names[i] = column.name
     end
@@ -244,8 +326,8 @@ local function seed(ctx, opts, args)
         wanted_names[i] = spec.name
     end
     if table.concat(names, "\0") ~= table.concat(wanted_names, "\0") then
-        dev_command.die(
-            "The column order does not match after creation: " .. table.concat(names, ", ")
+        return command.die(
+            `The column order does not match after creation: {table.concat(names, ", ")}`
         )
     end
 
@@ -254,28 +336,28 @@ local function seed(ctx, opts, args)
         if truthy(spec.card_properties) then
             local config, message = json.encode(spec.card_properties)
             if not config then
-                dev_command.die("The column card properties could not be encoded: " .. message)
+                return command.die(`The column card properties could not be encoded: {message}`)
             end
-            api(
-                "PATCH",
-                "/api/columns/" .. find_by_name(columns, spec.name).id,
-                { config_json = config }
-            )
+            local column = find_by_name(columns, spec.name)
+            if not column then
+                return command.die(`The column '{spec.name}' is missing after creation.`)
+            end
+            api("PATCH", `/api/columns/{column.id}`, { config_json = config })
         end
     end
     local done_column = columns[#columns].id
     local first_column = columns[1].id
-    api("PATCH", "/api/columns/" .. done_column, { is_done = true })
+    api("PATCH", `/api/columns/{done_column}`, { is_done = true })
     log(string.format("The columns are %s, and the last one is Done.", table.concat(names, " | ")))
 
     -- Match the fixture colors to the board palette
-    local colors = api("GET", "/api/boards/" .. board_id .. "/colors")
-    local color_map = {}
-    local kept = {}
-    local missing = {}
+    local colors: { Color } = api("GET", `/api/boards/{board_id}/colors`)
+    local color_map: { [string]: string } = {}
+    local kept: { [string]: boolean } = {}
+    local missing: { string } = {}
     for _, want in ipairs(fixture.colors) do
         local lowered = want:lower()
-        local found
+        local found: string? = nil
         for _, color in ipairs(colors) do
             if color.label:lower() == lowered or color.value == lowered then
                 found = color.id
@@ -290,33 +372,29 @@ local function seed(ctx, opts, args)
         end
     end
     if #missing > 0 then
-        dev_command.die(
-            "Fixture colors are not in the board palette: " .. table.concat(missing, ", ")
+        return command.die(
+            `Fixture colors are not in the board palette: {table.concat(missing, ", ")}`
         )
     end
 
     -- Delete the colors the fixture lacks
     for _, color in ipairs(colors) do
         if not kept[color.id] then
-            api("DELETE", "/api/boards/" .. board_id .. "/colors/" .. color.id)
+            api("DELETE", `/api/boards/{board_id}/colors/{color.id}`)
         end
     end
 
     -- Order the colors as the fixture does
     for order, want in ipairs(fixture.colors) do
-        api(
-            "PATCH",
-            "/api/boards/" .. board_id .. "/colors/" .. color_map[want],
-            { sort_order = order }
-        )
+        api("PATCH", `/api/boards/{board_id}/colors/{color_map[want]}`, { sort_order = order })
     end
-    log("The palette is " .. table.concat(fixture.colors, ", ") .. ".")
+    log(`The palette is {table.concat(fixture.colors, ", ")}.`)
 
     -- Read the members
-    local members = api("GET", "/api/members")
+    local members: { Member } = api("GET", "/api/members")
 
     -- Find a member id by username
-    local function member_id(username)
+    local function member_id(username: string): string?
         for _, member in ipairs(members) do
             if member.username == username then
                 return member.id
@@ -335,18 +413,20 @@ local function seed(ctx, opts, args)
     local done_position = 0
 
     -- Seed one fixture task
-    local function seed_task(i, task)
+    local function seed_task(i: number, task: FixtureTask)
         -- Look up the task's column and color
         local name = task.name
         local column = find_by_name(columns, task.column)
         if not column then
-            dev_command.die(
+            command.die(
                 string.format("Task '%s' names the unknown column '%s'.", name, task.column)
             )
+            return
         end
         local color_id = color_map[task.color]
         if not color_id then
-            dev_command.die(string.format("Task '%s' has a color outside the palette.", name))
+            command.die(string.format("Task '%s' has a color outside the palette.", name))
+            return
         end
 
         -- Create done tasks in the first column
@@ -356,66 +436,71 @@ local function seed(ctx, opts, args)
         end
 
         -- Create the task
-        local body = { name = name, column_id = create_column, color_id = color_id, force = true }
+        local body: { [string]: unknown } =
+            { name = name, column_id = create_column, color_id = color_id, force = true }
         if truthy(task.estimate_hours) then
             body.estimate_hours = task.estimate_hours
         end
-        if truthy(task.due) then
+        if task.due and truthy(task.due) then
             body.due_at = shift_due(task.due)
         end
-        local task_id = api("POST", "/api/tasks", body).id
+        local task_id: string = api("POST", "/api/tasks", body).id
 
         -- Patch the labels, description, assignee and due target
-        local patch = { labels = truthy(task.labels) and task.labels or {} }
+        local patch: { [string]: unknown } =
+            { labels = if truthy(task.labels) then task.labels else {} }
         if truthy(task.description) then
             patch.description = task.description
         end
-        if truthy(task.assignee) then
+        if task.assignee and truthy(task.assignee) then
             local assignee_id = member_id(task.assignee)
             if not assignee_id then
-                dev_command.die(
-                    string.format("Task '%s' has an assignee with no matching user.", name)
-                )
+                command.die(string.format("Task '%s' has an assignee with no matching user.", name))
+                return
             end
             patch.member_ids = { assignee_id }
         end
-        if truthy(task.due_target_column) then
+        if task.due_target_column and truthy(task.due_target_column) then
             local target = find_by_name(columns, task.due_target_column)
             if not target then
-                dev_command.die(
+                command.die(
                     string.format(
                         "Task '%s' names the unknown due target column '%s'.",
                         name,
                         task.due_target_column
                     )
                 )
+                return
             end
             patch.due_target_column_id = target.id
         end
-        api("PATCH", "/api/tasks/" .. task_id, patch)
+        api("PATCH", `/api/tasks/{task_id}`, patch)
 
         -- Add the subtasks
         for _, subtask in ipairs(task.subtasks or {}) do
-            local sub_id =
-                api("POST", "/api/tasks/" .. task_id .. "/subtasks", { name = subtask.name }).id
+            local sub_id: string =
+                api("POST", `/api/tasks/{task_id}/subtasks`, { name = subtask.name }).id
             if truthy(subtask.done) then
-                api("PATCH", "/api/tasks/" .. task_id .. "/subtasks/" .. sub_id, { done = true })
+                api("PATCH", `/api/tasks/{task_id}/subtasks/{sub_id}`, { done = true })
             end
         end
 
         -- Add the comments
         for _, comment in ipairs(task.comments or {}) do
-            api("POST", "/api/tasks/" .. task_id .. "/comments", { body = comment })
+            api("POST", `/api/tasks/{task_id}/comments`, { body = comment })
         end
 
         -- Log the task's hours as one manual entry
-        local hours = truthy(task.logged_hours) and task.logged_hours or 0
+        local hours = if task.logged_hours and truthy(task.logged_hours)
+            then task.logged_hours
+            else 0
         local minutes = math.floor(hours * 60 + 0.5)
         if minutes > 0 then
             if minutes > MAX_LOGGED_MINUTES then
-                dev_command.die(
+                command.die(
                     string.format("Task '%s' has logged_hours that do not fit in one day.", name)
                 )
+                return
             end
             api("POST", "/api/time/manual", {
                 task_id = task_id,
@@ -433,10 +518,10 @@ local function seed(ctx, opts, args)
         if create_column ~= column.id then
             api(
                 "POST",
-                "/api/tasks/" .. task_id .. "/move",
+                `/api/tasks/{task_id}/move`,
                 { column_id = column.id, position = done_position }
             )
-            done_position = done_position + 1
+            done_position += 1
         end
         log(string.format("Seeded task %d of %d, %s.", i, task_count, name))
     end
@@ -460,11 +545,11 @@ local function seed(ctx, opts, args)
         )
     )
     log("  Done column: completion time is the seed time, not the capture time")
-    dev_command.say(board_id)
+    command.say(board_id)
     return 0
 end
 
-return dev_command({
+return command({
     summary = "Reproduce the KanbanFlow Golden Master board on a Pomb instance",
     positional = true,
     long = [[
@@ -495,7 +580,7 @@ The last fixture column becomes the Done column. Its tasks are created in the fi
         },
         { name = "fixture_json", help = "The fixture, default .dev/golden-master-board.json" },
     },
-    run = function(opts, args, ctx)
+    run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         return seed(ctx, opts, args)
     end,
 })
