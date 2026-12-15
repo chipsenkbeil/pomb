@@ -1,22 +1,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router, middleware};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tower::ServiceExt as _;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{Reply, call, held_disk};
-use super::{MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router};
-use crate::auth::new_api_token_record;
+use super::{
+    MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router, written_without_hidden,
+};
+use crate::auth::{auth_middleware, new_api_token_record};
 use crate::db::support::{set_task_due, with_disk, with_limits};
-use crate::db::{Db, GrabRequest, NewTimeEntry};
+use crate::db::{AccountDb, Db, GrabRequest, NewTimeEntry};
 use crate::models::{
     AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, OwnerHolder,
-    TimeFormat,
+    Settings, TimeFormat,
 };
 use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -1848,6 +1851,81 @@ async fn account_import_should_leave_templates_out_of_a_board_restricted_token()
     assert_eq!(
         fx.db.account(&fx.admin).saved_templates().expect("t").len(),
         1
+    );
+}
+
+/// Writes an avatar through [`written_without_hidden`] as a token held to the fixture's board,
+/// adding `added` as a favourite with a remembered filter in the middle of the write, and returns
+/// the settings the token gets back.
+async fn avatar_written_by_a_limited_token(fx: &Fixture, added: String) -> Settings {
+    // Issue a token held to the fixture's board
+    let (mut record, raw) = new_api_token_record(&fx.admin, "narrow", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let state = with_limits(
+        AppState::new(fx.db.clone(), None, passkey_mode()).with_mode(InstanceMode::Multi),
+        unthrottled_limits(),
+    );
+
+    // Build a probe route that writes through the auth middleware
+    let write = move |account: AccountDb| {
+        let added = added.clone();
+        async move {
+            let settings = written_without_hidden(&account, || {
+                account.update_settings_with(|settings| {
+                    settings.favorite_boards.push(added.clone());
+                    settings.remembered_filters.insert(added, "{}".to_string());
+                })?;
+                account.set_avatar_image(&png(300))
+            })
+            .unwrap_or_else(|_| panic!("the write should succeed"));
+            Json(settings)
+        }
+    };
+    let probe = Router::new()
+        .route("/probe", get(write))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .with_state(state);
+
+    // Call the probe as the limited token
+    let bearer = format!("Bearer {raw}");
+    let reply = call(&probe, "GET", "/probe", &[("authorization", &bearer)], None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    serde_json::from_value(reply.body).expect("settings")
+}
+
+#[tokio::test]
+async fn written_without_hidden_should_hide_a_favorite_added_during_the_write() {
+    let fx = Fixture::new();
+
+    // Add a board outside the token's set
+    let outside = fx.db.create_board(&fx.admin, "Outside").expect("board");
+
+    // Write the avatar while a favorite is added
+    let settings = avatar_written_by_a_limited_token(&fx, outside.clone()).await;
+
+    // The token sees none of it and the account still stores it
+    assert!(settings.favorite_boards.is_empty(), "{settings:?}");
+    assert!(settings.remembered_filters.is_empty(), "{settings:?}");
+    let stored = fx.db.settings(&fx.admin).expect("settings");
+    assert_eq!(stored.favorite_boards, vec![outside]);
+}
+
+#[tokio::test]
+async fn written_without_hidden_should_keep_the_favorites_the_token_can_see() {
+    let fx = Fixture::new();
+
+    // Write the avatar while a favorite inside the token's set is added
+    let settings = avatar_written_by_a_limited_token(&fx, fx.board.clone()).await;
+
+    // The token keeps the favorite and its remembered filter
+    assert_eq!(settings.favorite_boards, vec![fx.board.clone()]);
+    assert!(
+        settings.remembered_filters.contains_key(&fx.board),
+        "{settings:?}"
     );
 }
 

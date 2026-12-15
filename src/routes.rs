@@ -80,11 +80,11 @@ use crate::db::{
     AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
     BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
     ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch, ColumnWatch,
-    CommentWrite, Commit, CopyTasks, DeviceAuthCreateOutcome, DeviceGrant, DeviceGrantApproval,
-    DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
-    ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome, FirstPasskeyOutcome,
-    GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming, InstanceDb,
-    LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename, LargestUse, LinkAddOutcome,
+    CommentWrite, Commit, CopyTasks, DbResult, DeviceAuthCreateOutcome, DeviceGrant,
+    DeviceGrantApproval, DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead,
+    ExportTemplateAdd, ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome,
+    FirstPasskeyOutcome, GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming,
+    InstanceDb, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename, LargestUse, LinkAddOutcome,
     LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
     MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
     MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
@@ -29657,6 +29657,16 @@ fn without_hidden_favorites(account: &AccountDb, settings: Settings) -> Result<S
     Ok(retain_visible_favorites(settings, &hidden))
 }
 
+/// Runs `write` and returns the settings it returned without the favourites the token cannot see,
+/// so a favourite added while the write ran never shows.
+fn written_without_hidden(
+    account: &AccountDb,
+    write: impl FnOnce() -> DbResult<Settings>,
+) -> Result<Settings, AppError> {
+    let settings = write().map_err(AppError::from)?;
+    without_hidden_favorites(account, settings)
+}
+
 /// Returns the favourite boards of `settings` outside the token's set, and the boards with a
 /// remembered filter that a token holding a set cannot reach, whether the account owns or joined
 /// them.
@@ -30169,10 +30179,9 @@ async fn upload_avatar(
             "the Content-Type must be {content_type}"
         )));
     }
-    let stored = account.settings().map_err(AppError::from)?;
-    let hidden = hidden_favorites(&account, &stored)?;
-    let settings = account.set_avatar_image(&body).map_err(AppError::from)?;
-    Ok(Json(retain_visible_favorites(settings, &hidden)))
+    Ok(Json(written_without_hidden(&account, || {
+        account.set_avatar_image(&body)
+    })?))
 }
 
 // ---- Agent API tokens ----
