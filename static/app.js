@@ -17065,7 +17065,7 @@
       document.querySelectorAll(TILE).forEach(drawTile);
     };
 
-    return { init, widgetColumns, problems, save };
+    return { init };
   })();
 
   var BoardHistoryPage = (function () {

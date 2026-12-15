@@ -47,6 +47,7 @@ const tile = {
   },
   querySelector: () => tileBody,
 };
+const tiles = [tile];
 const calls = [];
 let reloads = 0;
 const lanes = [
@@ -61,7 +62,7 @@ const document = {
     return nodes[id];
   },
   createElement: makeNode,
-  querySelectorAll: (selector) => (selector.includes('data-widget-kind') ? [tile] : []),
+  querySelectorAll: (selector) => (selector.includes('data-widget-kind') ? tiles : []),
   addEventListener: () => {},
 };
 const window = { location: { reload: () => { reloads++; } } };
@@ -110,56 +111,65 @@ const data = {
     { id: 'g1', name: 'Doing card', column_id: 'doing', swimlane_id: 'main', position: 1, color_id: 'red', labels: ['bug'] },
   ],
 };
-const ids = (columns) => columns.map((column) => column.id);
-const cardIds = (columns) => columns.map((column) => column.cards.map((card) => card.id));
-const { widgetColumns, problems, save } = DashboardBoardWidget;
 
-const picked = widgetColumns(data, { column_ids: ['done', 'todo'], swimlane_id: 'main' });
-check('widget_shows_chosen_columns_in_order', ids(picked), ['todo', 'done']);
-check('widget_shows_chosen_columns_in_order (names)', picked.map((column) => column.name), ['To do', 'Done']);
-check('widget_shows_chosen_columns_in_order (a column the board lost)',
-  ids(widgetColumns(data, { column_ids: ['gone', 'doing'], swimlane_id: 'main' })), ['doing']);
+let boardCount = 0;
+const addTile = (board, config) => {
+  boardCount += 1;
+  const id = `fixture-${boardCount}`;
+  const body = makeNode('div');
+  const filter = config.filter || {};
+  tiles.push({
+    dataset: {
+      widgetId: id,
+      widgetName: id,
+      widgetRows: '2',
+      widgetCols: '2',
+      widgetBoard: id,
+      widgetColumns: config.column_ids.join(','),
+      widgetSwimlane: config.swimlane_id,
+      widgetDescription: '',
+      widgetColor: filter.color_id || '',
+      widgetLabel: filter.label || '',
+      widgetDisplay: config.rawDisplay || JSON.stringify(config.display || { mode: 'board', columns: {} }),
+    },
+    querySelector: () => body,
+  });
+  replies[`/api/boards/${id}/export-data`] = board;
+  replies[`/api/boards/${id}/colors`] = board.colors;
+  replies[`/api/boards/${id}/labels`] = [];
+  return body;
+};
 
-check('widget_shows_only_the_chosen_swimlane', cardIds(widgetColumns(data, { column_ids: ['todo', 'done'], swimlane_id: 'side' })),
-  [['o1'], ['d1']]);
-check('widget_shows_only_the_chosen_swimlane (position order and the main lane for no lane)',
-  cardIds(widgetColumns(data, { column_ids: ['todo', 'done'], swimlane_id: 'main' })), [['t1', 't2', 't3'], []]);
-check('widget_shows_only_the_chosen_swimlane (another lane)',
-  cardIds(widgetColumns(data, { column_ids: ['todo'], swimlane_id: 'none' })), [[]]);
+const headings = (body) => body.children[0].children.map((column) => column.children[0].textContent);
+const chipsOf = (body) => body.children[0].children.map((column) => column.children[1].children);
+const cardNames = (body) => chipsOf(body).map((chips) => chips.map((chip) => chip.textContent));
+const extras = (chip) => chip.children.map((extra) => `${extra.className}: ${extra.textContent}`);
 
-const colours = widgetColumns(data, { column_ids: ['todo'], swimlane_id: 'main' })[0].cards;
-check('widget_cards_keep_the_board_colours', colours[2].color, { background: '#f00', border: '#a00' });
-check('widget_cards_keep_the_board_colours (an unknown colour falls back to the default)',
-  colours[0].color, { background: '#00f', border: '#00a' });
-check('widget_cards_keep_the_board_colours (no colour falls back to the default)',
-  colours[1].color, { background: '#00f', border: '#00a' });
-check('widget_cards_keep_the_board_colours (no default colour leaves it plain)',
-  widgetColumns({ ...data, colors: [data.colors[0]] }, { column_ids: ['todo'], swimlane_id: 'main' })[0].cards[0].color, null);
+const TODO_AND_DONE = ['todo', 'done'];
+const orderTile = addTile(data, { column_ids: ['done', 'todo'], swimlane_id: 'main' });
+const lostTile = addTile(data, { column_ids: ['gone', 'doing'], swimlane_id: 'main' });
+const sideTile = addTile(data, { column_ids: TODO_AND_DONE, swimlane_id: 'side' });
+const mainTile = addTile(data, { column_ids: TODO_AND_DONE, swimlane_id: 'main' });
+const noneTile = addTile(data, { column_ids: ['todo'], swimlane_id: 'none' });
+const colourTile = addTile(data, { column_ids: ['todo'], swimlane_id: 'main' });
+const plainTile = addTile({ ...data, colors: [data.colors[0]] }, { column_ids: ['todo'], swimlane_id: 'main' });
 
-const shown = (filter, lane = 'main') => cardIds(widgetColumns(data, { column_ids: ['todo', 'done'], swimlane_id: lane, filter }));
-const kept = (filter) => ['main', 'side'].flatMap((lane) => widgetColumns(data,
-  { column_ids: ['todo', 'doing', 'done'], swimlane_id: lane, filter })
-  .flatMap((column) => column.cards.map((card) => card.id))).sort();
-
-check('edit_tab_filters_by_user (no filter keeps every card)', shown(undefined), [['t1', 't2', 't3'], []]);
-check('edit_tab_filters_by_user (empty conditions keep every card)', shown({ color_id: '', label: '' }),
-  [['t1', 't2', 't3'], []]);
-check('board_widget_should_ignore_a_member_condition (a member leaves every card)', shown({ member: 'u2' }), [['t1', 't2', 't3'], []]);
-check('board_widget_should_ignore_a_member_condition (unassigned leaves every card)', kept({ member: 'unassigned' }),
-  ['d1', 'g1', 'o1', 't1', 't2', 't3']);
-
-check('edit_tab_filters_by_color_and_label (a color keeps the cards of that color)', shown({ color_id: 'red' }), [['t3'], []]);
-check('edit_tab_filters_by_color_and_label (the default color keeps the cards painted with it)',
-  shown({ color_id: 'blue' }), [['t1', 't2'], []]);
-check('edit_tab_filters_by_color_and_label (a label keeps the cards that carry it)', shown({ label: 'bug' }), [['t2', 't3'], []]);
-check('edit_tab_filters_by_color_and_label (a label on one card only)', shown({ label: 'ui' }), [['t2'], []]);
-check('edit_tab_filters_by_color_and_label (a label no card carries keeps none)', shown({ label: 'nope' }), [[], []]);
-check('edit_tab_filters_by_color_and_label (color and label both hold)', shown({ color_id: 'red', label: 'bug' }), [['t3'], []]);
-check('edit_tab_filters_by_color_and_label (color and label must both hold)', shown({ color_id: 'blue', label: 'ui' }), [['t2'], []]);
-check('edit_tab_filters_by_color_and_label (color and label hold on one card)',
-  shown({ color_id: 'blue', label: 'bug' }), [['t2'], []]);
-check('edit_tab_filters_by_color_and_label (a label that fails drops the card)',
-  shown({ color_id: 'blue', label: 'zeta' }), [[], []]);
+const filterCases = [
+  ['no filter keeps every card', undefined, [['First', 'Second', 'Third'], []]],
+  ['a color keeps the cards of that color', { color_id: 'red' }, [['Third'], []]],
+  ['the default color keeps the cards painted with it', { color_id: 'blue' }, [['First', 'Second'], []]],
+  ['a label keeps the cards that carry it', { label: 'bug' }, [['Second', 'Third'], []]],
+  ['a label on one card only', { label: 'ui' }, [['Second'], []]],
+  ['a label no card carries keeps none', { label: 'nope' }, [[], []]],
+  ['color and label both hold', { color_id: 'red', label: 'bug' }, [['Third'], []]],
+  ['color and label must both hold', { color_id: 'blue', label: 'ui' }, [['Second'], []]],
+  ['color and label hold on one card', { color_id: 'blue', label: 'bug' }, [['Second'], []]],
+  ['a label that fails drops the card', { color_id: 'blue', label: 'zeta' }, [[], []]],
+].map(([name, filter, want]) => ({
+  name,
+  want,
+  body: addTile(data, { column_ids: TODO_AND_DONE, swimlane_id: 'main', filter }),
+}));
 
 const DAY = 86400000;
 const content = {
@@ -194,15 +204,7 @@ const rich = {
     due_at: due,
   }))),
 };
-const parts = (card) => ({
-  description: card.description,
-  labels: card.labels,
-  subtasks: card.subtasks.map((subtask) => subtask.name),
-  due: card.due,
-});
-const richShown = (display) => Object.fromEntries(widgetColumns(rich,
-  { column_ids: Object.keys(displayColumns), swimlane_id: 'main', display })
-  .map((column) => [column.id, column.cards.map(parts)]));
+const richTile = (display) => addTile(rich, { column_ids: Object.keys(displayColumns), swimlane_id: 'main', display });
 const dayOf = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
 const soon = dayOf(dues.soon);
 const unset = { description: '', labels: [], subtasks: [], due: '' };
@@ -222,64 +224,54 @@ const onBoard = {
   all: week.map((card) => ({ ...card, description: 'Write it', subtasks: ['a', 'b', 'c', 'd'] })),
   odd: week,
 };
-
-check('task_display_follows_the_board_by_default (no display follows the board)', richShown(undefined), onBoard);
-check('task_display_follows_the_board_by_default (the board mode follows the board)',
-  richShown({ mode: 'board', columns: {} }), onBoard);
-check('task_display_follows_the_board_by_default (the board mode ignores a stray custom choice)',
-  richShown({ mode: 'board', columns: { todo: displayColumns.doing } }), onBoard);
-check('task_display_follows_the_board_by_default (custom mode with no choice follows the board)',
-  richShown({ mode: 'custom', columns: {} }), onBoard);
-
 const customTodo = { description: 'hide', labels: 'hide', subtasks: 'show', due_dates: 'show' };
 const everything = [
   { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: 'Jan 02' },
   { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: soon },
   { description: '', labels: [], subtasks: ['a', 'b', 'c', 'd'], due: 'Jan 01' },
 ];
-const custom = richShown({ mode: 'custom', columns: { todo: customTodo } });
-check('custom_display_changes_only_that_column (the chosen column follows the choice)', custom.todo, everything);
-check('custom_display_changes_only_that_column (the other columns keep the board settings)',
-  { ...custom, todo: null }, { ...onBoard, todo: null });
-check('custom_display_changes_only_that_column (a choice for one column reaches no other)',
-  richShown({ mode: 'custom', columns: { done: customTodo } }), { ...onBoard, done: everything });
-check('custom_display_changes_only_that_column (two columns take their own choices)',
-  richShown({ mode: 'custom', columns: { todo: customTodo, doing: displayColumns.todo } }),
-  { ...onBoard, todo: everything, doing: onBoard.todo });
-check('custom_display_changes_only_that_column (a choice the board does not offer reads as unset)',
-  richShown({ mode: 'custom', columns: { todo: { description: 'show' } } }).todo[0],
-  { description: 'Write it', labels: [], subtasks: [], due: 'Jan 02' });
+const EXTRA = 'dbw-card-extra';
+const rendered = (columns) => Object.fromEntries(Object.entries(columns).map(([id, cards]) => [
+  id,
+  cards.map((card) => [
+    card.description && `${EXTRA} dbw-card-description: ${card.description}`,
+    card.labels.length && `${EXTRA}: ${card.labels.join(', ')}`,
+    ...card.subtasks.map((name) => `${name === 'a' ? `${EXTRA} dbw-subtask-done` : EXTRA}: ${name}`),
+    card.due && `${EXTRA}: ${card.due}`,
+  ].filter(Boolean)),
+]));
+const without = (columns, id) => Object.fromEntries(Object.entries(columns).filter(([key]) => key !== id));
 
-const COLUMN = { field: 'column', message: 'You must select at least one column' };
-const SWIMLANE = { field: 'swimlane', message: 'You must select a swimlane' };
-const body = { board_id: 'b', column_ids: ['todo'], swimlane_id: 'main', name: 'Sprint', rows: 2, cols: 3 };
-const attempt = (pick) => {
-  const sent = [];
-  const found = save(pick, (request) => sent.push(request));
-  return { found, sent };
-};
-check('widget_needs_a_column_and_a_swimlane (no column)', problems({ ...body, column_ids: [] }), [COLUMN]);
-check('widget_needs_a_column_and_a_swimlane (no swimlane)', problems({ ...body, swimlane_id: '' }), [SWIMLANE]);
-check('widget_needs_a_column_and_a_swimlane (neither)', problems({ ...body, column_ids: [], swimlane_id: '' }), [COLUMN, SWIMLANE]);
-check('widget_needs_a_column_and_a_swimlane (both given)', problems(body), []);
-check('widget_needs_a_column_and_a_swimlane (nothing is saved without a column)',
-  attempt({ ...body, column_ids: [] }), { found: [COLUMN], sent: [] });
-check('widget_needs_a_column_and_a_swimlane (nothing is saved without a swimlane)',
-  attempt({ ...body, swimlane_id: '' }), { found: [SWIMLANE], sent: [] });
-check('widget_needs_a_column_and_a_swimlane (nothing is saved with neither)',
-  attempt({ ...body, column_ids: [], swimlane_id: '' }), { found: [COLUMN, SWIMLANE], sent: [] });
-check('widget_needs_a_column_and_a_swimlane (a full pick saves one board widget)', attempt(body), {
-  found: [],
-  sent: [{
-    kind: 'board',
-    name: 'Sprint',
-    rows: 2,
-    cols: 3,
-    board_id: 'b',
-    column_ids: ['todo'],
-    swimlane_id: 'main',
-  }],
-});
+const displayCases = [
+  ['task_display_follows_the_board_by_default (the board mode follows the board)', { mode: 'board', columns: {} }, onBoard],
+  ['task_display_follows_the_board_by_default (the board mode ignores a stray custom choice)',
+    { mode: 'board', columns: { todo: displayColumns.doing } }, onBoard],
+  ['task_display_follows_the_board_by_default (custom mode with no choice follows the board)',
+    { mode: 'custom', columns: {} }, onBoard],
+  ['custom_display_changes_only_that_column (a choice for one column reaches no other)',
+    { mode: 'custom', columns: { done: customTodo } }, { ...onBoard, done: everything }],
+  ['custom_display_changes_only_that_column (two columns take their own choices)',
+    { mode: 'custom', columns: { todo: customTodo, doing: displayColumns.todo } },
+    { ...onBoard, todo: everything, doing: onBoard.todo }],
+  ['custom_display_changes_only_that_column (a choice the board does not offer reads as unset)',
+    { mode: 'custom', columns: { todo: { description: 'show' } } },
+    {
+      ...onBoard,
+      todo: [
+        { ...unset, description: 'Write it', due: 'Jan 02' },
+        { ...unset, description: 'Write it', due: soon },
+        { ...unset, description: 'Write it' },
+      ],
+    }],
+].map(([name, display, want]) => ({ name, want: rendered(want), body: richTile(display) }));
+const boardTile = richTile(undefined);
+const nullTile = addTile(rich, { column_ids: Object.keys(displayColumns), swimlane_id: 'main', rawDisplay: 'null' });
+const customChoice = richTile({ mode: 'custom', columns: { todo: customTodo } });
+
+const readRich = (body) => Object.fromEntries(headings(body).map((heading, index) => [
+  heading,
+  chipsOf(body)[index].map(extras),
+]));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const node = (id) => document.getElementById(id);
@@ -294,6 +286,9 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   replies['/api/boards/b/labels'] = ['bug', 'ui', 'zeta'];
   DashboardBoardWidget.init();
   await settle();
+
+  check('DashboardBoardWidget_should_expose_only_init', Object.keys(DashboardBoardWidget), ['init']);
+
   const strip = tileBody.children[0];
   check('widget_shows_chosen_columns_in_order (the tile draws the columns)',
     strip.children.map((column) => column.children[0].textContent), ['To do', 'Done']);
@@ -307,6 +302,43 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   check('task_display_follows_the_board_by_default (the tile marks a finished subtask)',
     strip.children[0].children[1].children[2].children.map((extra) => extra.className),
     ['dbw-card-extra dbw-card-description', 'dbw-card-extra', 'dbw-card-extra dbw-subtask-done', 'dbw-card-extra', 'dbw-card-extra']);
+
+  check('widget_shows_chosen_columns_in_order', headings(orderTile), ['To do', 'Done']);
+  check('widget_shows_chosen_columns_in_order (a column the board lost)', headings(lostTile), ['Doing']);
+  check('widget_shows_only_the_chosen_swimlane', cardNames(sideTile), [['Other lane'], ['Done card']]);
+  check('widget_shows_only_the_chosen_swimlane (position order and the main lane for no lane)',
+    cardNames(mainTile), [['First', 'Second', 'Third'], []]);
+  check('widget_shows_only_the_chosen_swimlane (another lane)', cardNames(noneTile), [[]]);
+
+  const colourChips = chipsOf(colourTile)[0];
+  check('widget_cards_keep_the_board_colours', colourChips[2].style.background, '#f00');
+  check('widget_cards_keep_the_board_colours (the border follows)',
+    colourChips.map((chip) => chip.style.borderColor), ['#00a', '#00a', '#a00']);
+  check('widget_cards_keep_the_board_colours (a coloured chip is marked)',
+    colourChips.map((chip) => chip.className), Array(3).fill('dbw-card dbw-card-colored'));
+  check('widget_cards_keep_the_board_colours (an unknown colour falls back to the default)',
+    colourChips[0].style.background, '#00f');
+  check('widget_cards_keep_the_board_colours (no colour falls back to the default)',
+    colourChips[1].style.background, '#00f');
+  const plainChip = chipsOf(plainTile)[0][0];
+  check('widget_cards_keep_the_board_colours (no default colour leaves it plain)',
+    [plainChip.className, plainChip.style.background, plainChip.style.borderColor], ['dbw-card', undefined, undefined]);
+
+  filterCases.forEach(({ name, want, body }) => {
+    check(`edit_tab_filters_by_color_and_label (${name})`, cardNames(body), want);
+  });
+
+  const onBoardRendered = rendered(onBoard);
+  check('task_display_follows_the_board_by_default (no choice follows the board)', readRich(boardTile), onBoardRendered);
+  check('task_display_follows_the_board_by_default (a null display follows the board)', readRich(nullTile), onBoardRendered);
+  displayCases.forEach(({ name, want, body }) => {
+    check(name, readRich(body), want);
+  });
+  const custom = readRich(customChoice);
+  check('custom_display_changes_only_that_column (the chosen column follows the choice)',
+    custom.todo, rendered({ todo: everything }).todo);
+  check('custom_display_changes_only_that_column (the other columns keep the board settings)',
+    without(custom, 'todo'), without(onBoardRendered, 'todo'));
 
   calls.length = 0;
   node('widget-type-dialog').listeners.click(hit({ '[data-widget-kind="board"]': {} }));
@@ -323,27 +355,38 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   check('picking a board fills its unarchived swimlanes', node('bw-swimlane').children.map((option) => option.textContent),
     ['Select swimlane', 'Main', 'Side']);
 
-  calls.length = 0;
-  node('bw-name').value = 'Mine';
   const event = { preventDefault: () => {} };
-  node('bw-form').listeners.submit(event);
-  await settle();
-  check('widget_needs_a_column_and_a_swimlane (the form saves nothing and shows both errors)',
-    [
+  const pickColumn = (on) => {
+    node('bw-columns').children.forEach((label, index) => { label.children[0].checked = on && index === 2; });
+  };
+  const submitAdd = async (withColumn, lane) => {
+    calls.length = 0;
+    pickColumn(withColumn);
+    node('bw-swimlane').value = lane;
+    node('bw-form').listeners.submit(event);
+    await settle();
+    return [
       calls.length,
       node('bw-column-error').textContent,
       node('bw-column-error').hidden,
       node('bw-swimlane-error').textContent,
       node('bw-swimlane-error').hidden,
-    ],
-    [0, 'You must select at least one column', false, 'You must select a swimlane', false]);
-  node('bw-columns').children[2].children[0].checked = true;
+    ];
+  };
+  const COLUMN = 'You must select at least one column';
+  const SWIMLANE = 'You must select a swimlane';
+  node('bw-name').value = 'Mine';
+  check('widget_needs_a_column_and_a_swimlane (no column)', await submitAdd(false, 'side'), [0, COLUMN, false, '', true]);
+  check('widget_needs_a_column_and_a_swimlane (no swimlane)', await submitAdd(true, ''), [0, '', true, SWIMLANE, false]);
+  check('widget_needs_a_column_and_a_swimlane (neither)', await submitAdd(false, ''), [0, COLUMN, false, SWIMLANE, false]);
+
+  pickColumn(true);
   node('bw-swimlane').value = 'side';
   node('bw-rows').value = '1';
   node('bw-cols').value = '4';
   node('bw-form').listeners.submit(event);
   await settle();
-  check('a valid form posts one board widget and reloads', [calls, reloads], [[{
+  check('widget_needs_a_column_and_a_swimlane (a full pick saves one board widget)', [calls, reloads], [[{
     url: '/api/dashboards/d%201/widgets',
     method: 'POST',
     body: JSON.stringify({
@@ -356,6 +399,8 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       swimlane_id: 'side',
     }),
   }], 1]);
+  check('widget_needs_a_column_and_a_swimlane (a full pick clears both errors)',
+    [node('bw-column-error').hidden, node('bw-swimlane-error').hidden], [true, true]);
 
   calls.length = 0;
   Object.assign(tile.dataset, {
