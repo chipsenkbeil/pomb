@@ -77,14 +77,17 @@ fn txn_delete_dashboard(txn: &WriteTxn<'_>, id: &str) -> DbResult<bool> {
     let Some(row) = removed else {
         return Ok(false);
     };
-    mmap_remove(txn, DASHBOARDS_BY_ACCOUNT, &row.account_id, id)?;
+    mmap_remove(txn, DASHBOARDS_BY_ACCOUNT, &row.account_id, id)
+        .context("Failed to drop the dashboard from its account index")?;
     Ok(true)
 }
 
 /// Removes every dashboard of `account`, inside an open write transaction.
 pub(crate) fn txn_remove_dashboards_of(txn: &WriteTxn<'_>, account: &str) -> DbResult<()> {
-    for id in txn_mmap_get(txn, DASHBOARDS_BY_ACCOUNT, account)? {
-        txn_delete_dashboard(txn, &id)?;
+    for id in txn_mmap_get(txn, DASHBOARDS_BY_ACCOUNT, account)
+        .context("Failed to list the dashboards to remove")?
+    {
+        txn_delete_dashboard(txn, &id).context("Failed to remove an account's dashboard")?;
     }
     Ok(())
 }
@@ -92,15 +95,21 @@ pub(crate) fn txn_remove_dashboards_of(txn: &WriteTxn<'_>, account: &str) -> DbR
 impl Db {
     /// Returns dashboard `id` when `account` holds it.
     pub fn dashboard(&self, account: &str, id: &str) -> DbResult<Option<DashboardRow>> {
-        let row = read_one::<DashboardRow>(&self.db, DASHBOARDS, id)?;
+        let row = read_one::<DashboardRow>(&self.db, DASHBOARDS, id)
+            .context("Failed to read the dashboard row")?;
         Ok(row.filter(|row| row.account_id == account))
     }
 
     /// Returns the dashboards of `account`, oldest first.
     pub fn list_dashboards(&self, account: &str) -> DbResult<Vec<DashboardRow>> {
         let mut rows = Vec::new();
-        for id in mmap_get(&self.db, DASHBOARDS_BY_ACCOUNT, account)? {
-            rows.extend(self.dashboard(account, &id)?);
+        for id in mmap_get(&self.db, DASHBOARDS_BY_ACCOUNT, account)
+            .context("Failed to read the account's dashboard index")?
+        {
+            rows.extend(
+                self.dashboard(account, &id)
+                    .context("Failed to load a listed dashboard")?,
+            );
         }
         rows.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(rows)
@@ -113,7 +122,9 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the dashboard write")?;
-        if txn_mmap_get(&txn, DASHBOARDS_BY_ACCOUNT, account)?.len() >= MAX_DASHBOARDS {
+        let held = txn_mmap_get(&txn, DASHBOARDS_BY_ACCOUNT, account)
+            .context("Failed to count the account's dashboards")?;
+        if held.len() >= MAX_DASHBOARDS {
             return Err(Box::new(QuotaExceeded {
                 bound: Bound::Dashboards,
                 limit: MAX_DASHBOARDS as u64,
@@ -128,7 +139,8 @@ impl Db {
         };
         txn_store_owned(&txn, DASHBOARDS, &row.id, &row, OverQuota::Refuse)
             .context("Failed to store the new dashboard")?;
-        mmap_insert(&txn, DASHBOARDS_BY_ACCOUNT, account, &row.id)?;
+        mmap_insert(&txn, DASHBOARDS_BY_ACCOUNT, account, &row.id)
+            .context("Failed to index the new dashboard")?;
         txn.commit().context("Failed to commit the new dashboard")?;
         Ok(row)
     }
@@ -308,7 +320,8 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the dashboard write")?;
-        let removed = txn_delete_dashboard(&txn, id)?;
+        let removed = txn_delete_dashboard(&txn, id)
+            .context("Failed to delete the dashboard and its index entry")?;
         txn.commit()
             .context("Failed to commit the dashboard delete")?;
         Ok(removed)
