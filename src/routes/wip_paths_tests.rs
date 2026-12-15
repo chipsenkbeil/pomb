@@ -473,6 +473,42 @@ async fn move_to_another_board_should_be_refused_when_its_column_is_full_unless_
 }
 
 #[tokio::test]
+async fn cross_board_move_should_follow_the_target_boards_limit_mode() {
+    // Build a refuse board with a full Queue column
+    let fx = Fixture::new();
+    warn_over_limits(&fx.db, &fx.board);
+    let other = fx.db.create_board(&fx.admin, "Ops").expect("board");
+    refuse_over_limits(&fx.db, &other);
+    fx.db.create_swimlane(&other, "Lane").expect("lane");
+    let queue = fx.db.create_column(&other, "Queue", None).expect("column");
+    fx.db.set_column_wip(&queue, Some(1)).expect("limit");
+    fx.task(&queue, "held").await;
+    let a = fx.task(&fx.columns[0], "a").await;
+    let uri = format!("/api/tasks/{a}/move");
+    let body = json!({"column_id": queue});
+
+    // A warn source cannot move into a refuse target
+    let refused = fx.send("POST", &uri, Some(body.clone())).await;
+
+    assert_refused(&refused);
+    assert_eq!(fx.held(0), 1);
+    assert_eq!(fx.db.board_tasks(&other).expect("tasks").len(), 1);
+
+    // With the modes flipped the same move goes through with a warning
+    refuse_over_limits(&fx.db, &fx.board);
+    warn_over_limits(&fx.db, &other);
+    let warned = fx.send("POST", &uri, Some(body)).await;
+
+    assert_eq!(warned.status, StatusCode::OK, "{}", warned.body);
+    let warning = &warned.body["wip_warning"];
+    assert_eq!(warning["kind"], "column", "{}", warned.body);
+    assert_eq!(warning["count"], 1);
+    assert_eq!(warning["limit"], 1);
+    assert_eq!(fx.held(0), 0);
+    assert_eq!(fx.db.board_tasks(&other).expect("tasks").len(), 2);
+}
+
+#[tokio::test]
 async fn restore_should_be_refused_into_a_full_column_and_keep_the_task_in_the_bin() {
     let fx = Fixture::new();
     fx.limit(1, 1);
