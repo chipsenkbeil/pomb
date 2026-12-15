@@ -4,8 +4,8 @@ use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, held_disk, make_plain, move_to,
-    refuse_over_limits,
+    TEST_BODY_4_MIB_BYTES, TEST_SHIPPED_COLUMN, TEST_TODO_COLUMN, attribute, chunk_of,
+    header_chunk, held_disk, make_plain, move_to, refuse_over_limits,
 };
 use super::{EPIC_TEMPLATE, TimerSession, check_timer_stop_room, log_timer_session, router};
 use crate::AppState;
@@ -130,30 +130,6 @@ async fn board_page(fx: &Fixture) -> String {
     let (status, page) = call(fx, "GET", &format!("/b/{}", fx.board_id), None).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     page.as_str().expect("html").to_string()
-}
-
-fn chunk_of<'a>(page: &'a str, opener: &str, needle: &str) -> &'a str {
-    page.split(opener)
-        .find(|chunk| chunk.contains(needle))
-        .unwrap_or_else(|| panic!("no {opener} holding {needle}"))
-}
-
-fn attribute(chunk: &str, name: &str) -> String {
-    let start = chunk
-        .find(&format!("{name}=\""))
-        .unwrap_or_else(|| panic!("no {name}"))
-        + name.len()
-        + 2;
-    let rest = &chunk[start..];
-    rest[..rest.find('"').expect("closing quote")].to_string()
-}
-
-fn header_chunk<'a>(page: &'a str, column: &str) -> &'a str {
-    chunk_of(
-        page,
-        "<th class=\"columnHeader",
-        &format!("data-column-id=\"{column}\""),
-    )
 }
 
 fn lane_label_chunk<'a>(page: &'a str, lane: &str) -> &'a str {

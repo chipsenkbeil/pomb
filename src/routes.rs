@@ -5514,8 +5514,8 @@ struct ColumnHead {
     description: String,
     collapsed: bool,
     wip_limit: Option<i64>,
-    /// The limit the column stores, which the Edit column dialog shows while an hours limit
-    /// pauses on a points board.
+    /// The limit the column stores, which stays set while an hours limit pauses on a points
+    /// board.
     stored_wip_limit: Option<i64>,
     /// What the WIP limit counts, tasks or their estimated hours.
     limit_unit: LimitUnit,

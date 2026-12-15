@@ -507,6 +507,30 @@ pub(crate) async fn move_to(app: &axum::Router, cookie: &str, task: &str, column
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 }
 
+pub(crate) fn chunk_of<'a>(page: &'a str, opener: &str, needle: &str) -> &'a str {
+    page.split(opener)
+        .find(|chunk| chunk.contains(needle))
+        .unwrap_or_else(|| panic!("no {opener} holding {needle}"))
+}
+
+pub(crate) fn attribute(chunk: &str, name: &str) -> String {
+    let start = chunk
+        .find(&format!("{name}=\""))
+        .unwrap_or_else(|| panic!("no {name}"))
+        + name.len()
+        + 2;
+    let rest = &chunk[start..];
+    rest[..rest.find('"').expect("closing quote")].to_string()
+}
+
+pub(crate) fn header_chunk<'a>(page: &'a str, column: &str) -> &'a str {
+    chunk_of(
+        page,
+        "<th class=\"columnHeader",
+        &format!("data-column-id=\"{column}\""),
+    )
+}
+
 pub(crate) fn named_standard_role(name: &str) -> &'static StandardRole {
     STANDARD_ROLES
         .iter()

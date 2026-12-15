@@ -7477,8 +7477,8 @@ fn txn_wip_refusal(
     if !task.is_work() || from == Some(target.id.as_str()) {
         return Ok(None);
     }
-    let points_board = txn_read_one::<BoardRow>(txn, BOARDS, &target.board_id)?
-        .is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY));
+    let points_board = txn_points_board(txn, &target.board_id)
+        .context("Failed to read the board's estimate mode")?;
     if let Some(limit) = target.wip_limit
         && target.wip_limit_applies(points_board)
     {
@@ -7518,6 +7518,14 @@ fn txn_wip_refusal(
     Ok(group.map(|(count, limit)| WipRefused::Group { count, limit }))
 }
 
+/// Returns whether board `board_id` estimates in points, read inside an open write transaction.
+/// A board that is gone counts as not estimating in points.
+fn txn_points_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<bool> {
+    let board =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board")?;
+    Ok(board.is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY)))
+}
+
 /// Returns how board `board_id` enforces its limits, read inside an open write transaction.
 fn txn_limit_mode(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LimitMode> {
     let board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?;
@@ -7528,8 +7536,8 @@ fn txn_limit_mode(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<LimitMode> {
 /// limit, read inside an open write transaction.
 fn txn_board_over_wip(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Option<WipRefused>> {
     let columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
-    let points_board = txn_read_one::<BoardRow>(txn, BOARDS, board_id)?
-        .is_some_and(|board| board.config_bool(ESTIMATE_IN_POINTS_KEY));
+    let points_board =
+        txn_points_board(txn, board_id).context("Failed to read the board's estimate mode")?;
     for column in columns {
         let Some(limit) = column.wip_limit else {
             continue;
@@ -15214,11 +15222,16 @@ impl Db {
             .context("Failed to read the target column")?
             .ok_or_else(|| format!("unknown column: {column_id}"))
             .context("Failed to find the target column")?;
-        if task.kind == TaskKind::Epic
+        let guarded = task.kind == TaskKind::Epic
             && !guards.skip_epic_guard
             && task.column_id != column_id
-            && (target.wip_limit.is_some() || target.is_done)
-        {
+            && (target.is_done
+                || (target.wip_limit.is_some()
+                    && target.wip_limit_applies(
+                        txn_points_board(txn, &target.board_id)
+                            .context("Failed to read the board's estimate mode")?,
+                    )));
+        if guarded {
             let finishing = if target.is_done { guards.batch } else { &[] };
             let count = txn_open_children(txn, id, finishing)
                 .context("Failed to count the open child tasks")?;

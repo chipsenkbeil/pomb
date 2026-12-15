@@ -1,7 +1,10 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use super::test_support::{Fixture, TEST_DOING_COLUMN, TEST_TODO_COLUMN, refuse_over_limits};
+use super::test_support::{
+    Fixture, TEST_DOING_COLUMN, TEST_TODO_COLUMN, attribute, header_chunk, refuse_over_limits,
+};
+use crate::models::{Actor, LinkKind};
 
 #[tokio::test]
 async fn bulk_move_should_pass_a_wip_limit_only_when_forced() {
@@ -160,8 +163,9 @@ async fn points_board_should_show_no_hours_limit_in_the_header() {
 
     assert!(!html.contains("2h / 1h"), "{html}");
     assert!(!html.contains("columnHeader--limitWarning"), "{html}");
-    assert!(html.contains("data-wip-limit=\"\""), "{html}");
-    assert!(html.contains("data-wip-unit=\"count\""), "{html}");
+    let head = header_chunk(&html, &columns[1]);
+    assert_eq!(attribute(head, "data-wip-limit"), "", "{head}");
+    assert_eq!(attribute(head, "data-wip-unit"), "count", "{head}");
 }
 
 #[tokio::test]
@@ -210,12 +214,44 @@ async fn points_board_should_restore_the_hours_limit_when_switched_back() {
 #[tokio::test]
 async fn points_board_should_keep_the_stored_hours_limit_for_the_column_editor() {
     let fx = Fixture::new();
-    let (board, _) = hours_limited_board(&fx, 5).await;
+    let (board, columns) = hours_limited_board(&fx, 5).await;
     estimate_in_points(&fx, &board, true).await;
 
     let html = board_html(&fx, &board).await;
 
-    assert!(html.contains("data-stored-wip-limit=\"5\""), "{html}");
+    let head = header_chunk(&html, &columns[1]);
+    assert_eq!(attribute(head, "data-stored-wip-limit"), "5", "{head}");
+    assert_eq!(attribute(head, "data-wip-limit"), "", "{head}");
     assert!(html.contains("wip_limit_type"), "{html}");
-    assert!(html.contains("data-wip-limit=\"\""), "{html}");
+}
+
+#[tokio::test]
+async fn epic_should_move_into_a_paused_hours_limit() {
+    let fx = Fixture::new();
+    let (board, columns) = hours_limited_board(&fx, 3).await;
+
+    // Give the epic an open child
+    let epic = fx.epic(&columns[0], "epic").await;
+    let child = fx.task(&columns[0], "child").await;
+    fx.db
+        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        .expect("link");
+    let path = format!("/api/tasks/{epic}/move");
+    let to_doing = json!({"column_id": columns[1], "position": 0});
+
+    // Refuse the move while the hours limit applies
+    let refused = fx.send("POST", &path, Some(to_doing.clone())).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.body["code"], "epic_has_open_children",
+        "{}",
+        refused.body
+    );
+
+    // Move after points mode pauses the limit
+    estimate_in_points(&fx, &board, true).await;
+    let moved = fx.send("POST", &path, Some(to_doing)).await;
+
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(fx.cell(&board, &columns[1]), ["epic"]);
 }
