@@ -169,13 +169,15 @@ async function pageApi(page, method, p, body) {
   );
 }
 
+const noTaskError = (prefix) => new Error(`No task title starts with ${prefix}.`);
+
 async function resolveTasks(page, state, text) {
   const tokens = [...new Set(text.match(/\{task:(gm|vt):[^}]+\}/g) || [])];
   for (const tok of tokens) {
     const [, which, prefix] = /^\{task:(gm|vt):(.+)\}$/.exec(tok);
     const tasks = await pageApi(page, 'GET', `/api/boards/${state.boards[which]}/tasks`);
     const task = tasks.json.items.find((t) => t.name.startsWith(prefix));
-    if (!task) throw new Error(`No task title starts with ${prefix}.`);
+    if (!task) throw noTaskError(prefix);
     text = text.replaceAll(tok, task.id);
   }
   return text;
@@ -296,7 +298,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         const [which, prefix, method, suffix, body] = arg;
         const tasks = await pageApi(page, 'GET', `/api/boards/${state.boards[which]}/tasks`);
         const task = tasks.json.items.find((t) => t.name.startsWith(prefix));
-        if (!task) throw new Error(`No task title starts with ${prefix}.`);
+        if (!task) throw noTaskError(prefix);
         const r = await pageApi(page, method, `/api/tasks/${task.id}${suffix || ''}`, body);
         if (r.status >= 400) throw new Error(`The ${method} to task ${prefix}${suffix} returned status ${r.status}.`);
         break;
