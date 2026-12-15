@@ -10091,7 +10091,9 @@
       // labels exist and nothing otherwise.
       var sug = document.getElementById('labels-suggestions');
       sug.innerHTML = '';
-      labelSuggestionsMatching(this.suggestions, document.getElementById('labels-input').value)
+      const typed = document.getElementById('labels-input').value.trim();
+      const matches = labelSuggestionsMatching(this.suggestions, typed);
+      matches
         .filter(function (s) { return self.labels.indexOf(s) === -1; })
         .forEach(function (s) {
           var b = document.createElement('button');
@@ -10122,7 +10124,11 @@
       // KanbanFlow's suggestions-area empty text is verbatim
       // "No recently used labels exist".
       if (!sug.children.length) {
-        sug.innerHTML = '<span class="empty-note">No recently used labels exist</span>';
+        const note = document.createElement('span');
+        note.className = 'empty-note';
+        const noMatch = typed !== '' && this.suggestions.length > 0 && matches.length === 0;
+        note.textContent = noMatch ? 'No label matches "' + typed + '"' : 'No recently used labels exist';
+        sug.appendChild(note);
       }
     },
     showAll: function (on) {
