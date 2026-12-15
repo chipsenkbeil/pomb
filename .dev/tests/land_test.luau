@@ -1066,7 +1066,7 @@ t.test("land warns when the move to release fails", function()
     done(fix)
 end)
 
-t.test("land_should_retry_the_note_and_the_move_after_a_failure", function()
+t.test("land should retry the note and the move after a failure", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     stub(fix.dir, "sleep", STUB_TICK_SLEEP)
@@ -1113,7 +1113,7 @@ t.test(
     end
 )
 
-t.test("land_should_print_the_finish_commands_when_pomb_stays_down", function()
+t.test("land should print the finish commands when pomb stays down", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     stub(fix.dir, "sleep", STUB_SLEEP)
@@ -2039,7 +2039,7 @@ local function set_reviewer_token(fix)
     )
 end
 
-t.test("land_should_refuse_a_review_recorded_on_the_claiming_credential", function()
+t.test("land should refuse a review recorded on the claiming credential", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true)
     record_claim(fix, "agents")
@@ -2064,7 +2064,7 @@ t.test("land_should_refuse_a_review_recorded_on_the_claiming_credential", functi
     done(fix)
 end)
 
-t.test("land_should_pass_reviews_from_the_named_reviewer_credentials", function()
+t.test("land should pass reviews from the named reviewer credentials", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature", true)
     record_claim(fix, "agents")
