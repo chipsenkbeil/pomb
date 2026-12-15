@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
 
 use redb::Database;
 
@@ -8,6 +10,7 @@ use super::{
     Backups, Db, DbResult, DiskGuard, Limits, META, Prober, RepeatSchedule, SCHEMA_VERSION_KEY,
     mutate_task, rows_in,
 };
+use crate::disk::DiskProbe;
 
 pub(crate) fn stamp_schema_version(path: &str, version: u64) {
     let raw = Database::create(path).expect("raw open");
@@ -141,6 +144,18 @@ pub(crate) fn with_disk(mut state: AppState, disk: DiskGuard) -> AppState {
     state.backups = Backups::new(state.backups.dir().to_path_buf()).with_disk(disk.clone());
     state.disk = disk;
     state
+}
+
+/// Returns a disk guard over `db` whose clock never moves, so its measurement never goes stale.
+/// It measures the directory the database file sits in.
+#[must_use]
+pub(crate) fn held_disk(db: &Db) -> DiskGuard {
+    let born = Instant::now();
+    let dir = db
+        .path()
+        .parent()
+        .expect("the database file has a directory");
+    DiskGuard::with_clock(DiskProbe::of(db), dir, Arc::new(move || born))
 }
 
 /// Copies the attachment files of the database at `from` to the store of the database at `to`.

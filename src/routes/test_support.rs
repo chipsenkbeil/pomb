@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
@@ -21,13 +19,13 @@ use super::server::{TEST_PUBLIC_URL, passkey_mode, unthrottled_limits};
 use super::{RouteClass, router};
 use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
+pub(crate) use crate::db::support::held_disk;
 use crate::db::support::{copy_attachments_beside, with_disk, with_limits};
 use crate::db::{
     AccountDb, BookmarkAdd, BootstrapToken, Db, ExportTemplateAdd, FeedAdd, FencedWrite,
     FieldCreateOutcome, GroupWrite, LinkAddOutcome, ModeSwitch, NewComment, NewInbound, NewWebhook,
     NewWidget, QuestionGuard, QuestionWrite, WidgetAdded,
 };
-use crate::disk::{DiskGuard, DiskProbe};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BIN_PERMANENT_DELETE_KEY, CommentQuestion, DiskLimits,
     ExportTemplate, FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode,
@@ -372,12 +370,6 @@ pub(crate) fn admin_settings(mode: &str, cap: u32) -> Value {
         "disable_tips": false,
         "send_floor_kib": InstanceSettings::DEFAULT_SEND_FLOOR_KIB,
     })
-}
-
-/// Returns a disk guard over `db` whose clock never moves, so its measurement never goes stale.
-pub(crate) fn held_disk(db: &Db) -> DiskGuard {
-    let born = Instant::now();
-    DiskGuard::with_clock(DiskProbe::of(db), Path::new("."), Arc::new(move || born))
 }
 
 /// Returns `prefix` with the account's token count appended, a name no token of the account holds.
