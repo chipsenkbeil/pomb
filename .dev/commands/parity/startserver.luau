@@ -1,20 +1,19 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
 local fs = require("@dev/fs")
 local json = require("@dev/json")
+local os = require("@dev/os")
 
 local POLL_SECS = 0.2
 local POLLS = 100
 
-local function need(ok, err)
+local function need(ok: boolean?, err: string?)
     if not ok then
-        dev_command.die(err)
+        command.die(assert(err))
     end
 end
 
-return dev_command({
+return command({
     summary = "Start a Pomb binary without sign-in under a frozen server clock and seed the parity boards",
     long = [[
 Start a Pomb binary without sign-in (--auth none) under a frozen server
@@ -50,49 +49,49 @@ faketime package on Linux). Stop the server with
         { name = "port", required = true, help = "A free TCP port, on 127.0.0.1 only" },
         { name = "workdir", required = true, help = "A scratch directory for the run's files" },
     },
-    run = function(opts, args, ctx)
+    run = function(_opts: unknown, args: { [string]: string }, _ctx: unknown): number
         -- Read the arguments
         local bin, port, work = args.binary, args.port, args.workdir
 
         -- Pick the fake clock times, zone and preload library
-        local seed_time = devos.getenv("PARITY_SEED_TIME") or "2026-09-30 15:22:00"
-        local serve_time = devos.getenv("PARITY_SERVE_TIME") or "2026-10-16 18:00:00"
-        local tz = devos.getenv("PARITY_TZ") or "America/Chicago"
-        local preload
-        if devos.name() == "Linux" then
-            local lib = devos.getenv("FAKETIME_LIB") or "/usr/lib/faketime/libfaketime.so.1"
+        local seed_time = os.getenv("PARITY_SEED_TIME") or "2026-09-30 15:22:00"
+        local serve_time = os.getenv("PARITY_SERVE_TIME") or "2026-10-16 18:00:00"
+        local tz = os.getenv("PARITY_TZ") or "America/Chicago"
+        local preload: { [string]: string }
+        if os.name() == "Linux" then
+            local lib = os.getenv("FAKETIME_LIB") or "/usr/lib/faketime/libfaketime.so.1"
             preload = { LD_PRELOAD = lib }
         else
-            local lib = devos.getenv("FAKETIME_LIB")
+            local lib = os.getenv("FAKETIME_LIB")
                 or "/opt/homebrew/lib/faketime/libfaketime.1.dylib"
             preload = { DYLD_INSERT_LIBRARIES = lib, DYLD_FORCE_FLAT_NAMESPACE = "1" }
         end
-        local base = "http://127.0.0.1:" .. port
+        local base = `http://127.0.0.1:{port}`
 
         -- Reset the work directory files
         need(fs.mkdir(work, { parents = true }))
-        local db = work .. "/parity-" .. port .. ".redb"
-        local jar = work .. "/jar-" .. port .. ".txt"
-        local ftfile = work .. "/ft-" .. port .. ".txt"
-        local log = work .. "/server-" .. port .. ".log"
+        local db = `{work}/parity-{port}.redb`
+        local jar = `{work}/jar-{port}.txt`
+        local ftfile = `{work}/ft-{port}.txt`
+        local log = `{work}/server-{port}.log`
         need(fs.remove(db, { recursive = true }))
         need(fs.write(jar, ""))
         need(fs.write(log, ""))
         for _, name in ipairs({ "gm", "vt", "ep", "pn" }) do
-            need(fs.write(work .. "/seed-" .. name .. ".err", ""))
+            need(fs.write(`{work}/seed-{name}.err`, ""))
         end
 
         -- Run curl and exit on failure
-        local function curl(argv)
-            local out, code = devos.capture(argv)
+        local function curl(argv: { string }): string
+            local out, code = os.capture(argv)
             if code ~= 0 then
-                devos.exit(code)
+                os.exit(code)
             end
             return out
         end
 
         -- Send one JSON request to the server
-        local function api(method, path, body)
+        local function api(method: string, path: string, body: string): string
             return curl({
                 "curl",
                 "-sS",
@@ -107,18 +106,18 @@ faketime package on Linux). Stop the server with
                 method,
                 "--data-binary",
                 body,
-                base .. path,
+                `{base}{path}`,
             })
         end
 
         -- Tell whether the server answers
-        local function up()
-            local _, code = devos.capture({ "curl", "-s", "-o", "/dev/null", base .. "/login" })
+        local function up(): boolean
+            local _, code = os.capture({ "curl", "-s", "-o", "/dev/null", `{base}/login` })
             return code == 0
         end
 
         -- Start the server on a fake wall clock and wait for it
-        local function start_server(wall)
+        local function start_server(wall: string): os.Process
             need(fs.write(ftfile, wall))
             local env = {
                 TZ = tz,
@@ -140,7 +139,7 @@ faketime package on Linux). Stop the server with
                 "--database-path",
                 db,
             }
-            local proc = devos.spawn(server, {
+            local proc = os.spawn(server, {
                 env = env,
                 detach = true,
                 stdin = "null",
@@ -148,36 +147,34 @@ faketime package on Linux). Stop the server with
                 stderr = log,
             })
             if not proc then
-                dev_command.note("The server did not come up.")
-                devos.exit(1)
+                command.note("The server did not come up.")
+                return os.exit(1)
             end
             for _ = 1, POLLS do
                 if up() then
                     return proc
                 end
-                devos.nap(POLL_SECS)
+                os.nap(POLL_SECS)
             end
-            dev_command.note("The server did not come up.")
-            devos.exit(1)
+            command.note("The server did not come up.")
+            return os.exit(1)
         end
 
         -- Kill the server and wait for it
-        local function stop_server(proc)
+        local function stop_server(proc: os.Process)
             proc:kill()
             proc:wait(POLL_SECS * POLLS)
         end
 
         -- Run a seeder and return the last line it prints
-        local function seed(argv, errfile)
-            local out, code = devos.capture(argv, { stderr = errfile })
+        local function seed(argv: { string }, errfile: string): string
+            local out, code = os.capture(argv, { stderr = errfile })
             if code ~= 0 then
                 local text = fs.read(errfile) or ""
                 local name = table.concat(argv, " ", 1, 3)
-                dev_command.die(
-                    "The seeder " .. name .. " failed with exit " .. code .. ". " .. text
-                )
+                command.die(`The seeder {name} failed with exit {code}. {text}`)
             end
-            local last
+            local last: string?
             for line in out:gmatch("[^\n]+") do
                 last = line
             end
@@ -189,46 +186,46 @@ faketime package on Linux). Stop the server with
 
         -- The regress job collects every seed-*.err in the work directory
         local gm_argv = { "dev", "tools", "seedgoldenmaster", "--as-of", "2026-09-30", base, jar }
-        local gm = seed(gm_argv, work .. "/seed-gm.err")
+        local gm = seed(gm_argv, `{work}/seed-gm.err`)
 
         -- Configure the golden master board's columns and limits
-        local columns_url = base .. "/api/boards/" .. gm .. "/columns"
+        local columns_url = `{base}/api/boards/{gm}/columns`
         local columns = json.decode(curl({ "curl", "-sS", "-b", jar, columns_url }))
         for _, col in ipairs(columns) do
             api(
                 "PATCH",
-                "/api/columns/" .. col.id,
+                `/api/columns/{assert(col.id)}`,
                 '{"config_json":"{\\"prop_subtasks\\":\\"show\\"}"}'
             )
         end
-        api("PUT", "/api/boards/" .. gm .. "/config", '{"legend_visible":true}')
+        api("PUT", `/api/boards/{gm}/config`, '{"legend_visible":true}')
         api(
             "POST",
-            "/api/boards/" .. gm .. "/limit-groups",
-            '{"column_ids":["' .. columns[2].id .. '","' .. columns[3].id .. '"],"limit":50}'
+            `/api/boards/{gm}/limit-groups`,
+            `\{"column_ids":["{assert(columns[2].id)}","{assert(columns[3].id)}"],"limit":50}`
         )
 
         -- Restart at the serve time and seed the other boards
         stop_server(proc)
         proc = start_server(serve_time)
         for _, hint in ipairs({ "members", "timer" }) do
-            api("PUT", "/api/settings", '{"dismiss_hint":"' .. hint .. '"}')
+            api("PUT", "/api/settings", `\{"dismiss_hint":"{hint}"}`)
         end
-        local vt = seed({ "dev", "parity", "seedvisualtest", base, jar }, work .. "/seed-vt.err")
-        local ep = seed({ "dev", "parity", "seedepic", base, jar }, work .. "/seed-ep.err")
-        local pn = seed({ "dev", "parity", "seedpanel", base, jar }, work .. "/seed-pn.err")
-        local qn = seed({ "dev", "parity", "seedquestion", base, jar }, work .. "/seed-qn.err")
+        local vt = seed({ "dev", "parity", "seedvisualtest", base, jar }, `{work}/seed-vt.err`)
+        local ep = seed({ "dev", "parity", "seedepic", base, jar }, `{work}/seed-ep.err`)
+        local pn = seed({ "dev", "parity", "seedpanel", base, jar }, `{work}/seed-pn.err`)
+        local qn = seed({ "dev", "parity", "seedquestion", base, jar }, `{work}/seed-qn.err`)
 
         -- Read the server's date header
         local date_header = ""
-        for line in curl({ "curl", "-sI", base .. "/login" }):gmatch("[^\r\n]+") do
+        for line in curl({ "curl", "-sI", `{base}/login` }):gmatch("[^\r\n]+") do
             if line:lower():match("^date:") then
                 date_header = line
             end
         end
 
         -- Write and print the run state
-        local state = json.encode({
+        local state = assert(json.encode({
             base = base,
             jar = jar,
             boards = { gm = gm, vt = vt, ep = ep, pn = pn, qn = qn },
@@ -248,9 +245,9 @@ faketime package on Linux). Stop the server with
                 "pid",
                 "serverDate",
             },
-        })
-        need(fs.write(work .. "/state.json", state .. "\n"))
-        dev_command.say(state)
+        }))
+        need(fs.write(`{work}/state.json`, `{state}\n`))
+        command.say(state)
         return 0
     end,
 })

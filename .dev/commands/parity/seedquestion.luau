@@ -1,12 +1,11 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
+--!strict
+local command = require("@dev/command")
 local json = require("@dev/json")
 local seeder = require("@lib/pomb/seeder")
 
 local ORDER = { "name", "column_id" }
 
-local function question_body(first_column, second_column)
+local function question_body(first_column: string, second_column: string): string
     local ship = `\{"label":"Ship it","column_id":"{first_column}"}`
     local review = `\{"label":"Review it first","column_id":"{second_column}"}`
     local stay = '{"label":"Leave it where it is"}'
@@ -14,7 +13,7 @@ local function question_body(first_column, second_column)
     return `\{"question":\{"text":"Ship the migration now?","choices":[{ship},{review},{stay}],{why}}}`
 end
 
-local function seed(client)
+local function seed(client: seeder.Client): string
     -- Make the board with a Blocked column
     local api, get, mk = client.api, client.get, client.mk
     local board = json.decode(api("POST", "/api/boards", '{"name":"Pomb Question Test"}')).id
@@ -27,7 +26,7 @@ local function seed(client)
     api("PUT", `/api/boards/{board}/config`, `\{"blocked_column_id":"{blocked}"}`)
 
     -- Post the question on a card and return its comment id
-    local function ask(task)
+    local function ask(task: string): string
         local body = question_body(done_col, review)
         return json.decode(api("POST", `/api/tasks/{task}/comments`, body)).id
     end
@@ -48,7 +47,7 @@ local function seed(client)
     return board
 end
 
-return dev_command({
+return command({
     summary = 'Seed the "Pomb Question Test" board behind the question comment regress entries',
     positional = true,
     long = [[
@@ -70,7 +69,7 @@ picked, and "Other answer" holds it answered with an Other text.
             help = "A curl cookie jar sent with every request",
         },
     },
-    run = function(opts, args, ctx)
+    run = function(_opts: unknown, args: { [string]: string }, _ctx: unknown): number
         return seeder.run(args, ORDER, seed)
     end,
 })

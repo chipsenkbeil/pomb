@@ -1,21 +1,20 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
+--!strict
+local command = require("@dev/command")
 local json = require("@dev/json")
 local seeder = require("@lib/pomb/seeder")
 
 local ORDER = { "name", "column_id", "kind", "size", "labels" }
 
-local function seed(client)
+local function seed(client: seeder.Client): string
     local api, get, mk = client.api, client.get, client.mk
     local board = json.decode(api("POST", "/api/boards", '{"name":"Pomb Epic Test"}')).id
-    local cols = get("/api/boards/" .. board .. "/columns")
+    local cols = get(`/api/boards/{assert(board)}/columns`)
     local todo = cols[1].id
     local done_col = cols[#cols].id
-    api("PATCH", "/api/columns/" .. done_col, '{"is_done":true}')
+    api("PATCH", `/api/columns/{assert(done_col)}`, '{"is_done":true}')
     api(
         "PUT",
-        "/api/boards/" .. board .. "/label-settings",
+        `/api/boards/{board}/label-settings`,
         '{"highlights":[{"label":"hot","color":"#b8461f"}]}'
     )
 
@@ -26,21 +25,17 @@ local function seed(client)
         size = 2,
         labels = { "hot" },
     })
-    api("POST", "/api/tasks/" .. epic .. "/subtasks", '{"name":"Try it live"}')
+    api("POST", `/api/tasks/{assert(epic)}/subtasks`, '{"name":"Try it live"}')
     local open = mk({ name = "Write the guide", column_id = todo })
     local finished = mk({ name = "Draft the outline", column_id = done_col })
     for _, child in ipairs({ open, finished }) do
-        api(
-            "POST",
-            "/api/tasks/" .. child .. "/links",
-            '{"kind":"parent","target_id":"' .. epic .. '"}'
-        )
+        api("POST", `/api/tasks/{assert(child)}/links`, `\{"kind":"parent","target_id":"{epic}"}`)
     end
     mk({ name = "Plain card", column_id = todo })
     return board
 end
 
-return dev_command({
+return command({
     summary = 'Seed the "Pomb Epic Test" board behind the epic card and Epics panel regress entries',
     positional = true,
     long = [[
@@ -61,7 +56,7 @@ child "Write the guide"; Done holds the finished child "Draft the outline".
             help = "A curl cookie jar sent with every request",
         },
     },
-    run = function(opts, args, ctx)
+    run = function(_opts: unknown, args: { [string]: string }, _ctx: unknown): number
         return seeder.run(args, ORDER, seed)
     end,
 })

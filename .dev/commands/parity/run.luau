@@ -1,10 +1,9 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local dev_os = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local os = require("@dev/os")
 local argv = require("@lib/pomb/argv")
 
-return dev_command({
+return command({
     summary = "Replay the parity manifest on a running Pomb and compare it with the goldens",
     remote = false,
     positional = true,
@@ -24,7 +23,7 @@ return dev_command({
             help = "Folder for screenshots of broken entries",
         },
     },
-    run = function(opts, args, ctx)
-        return dev_os.run(argv.node(ctx, "run")) or 1
+    run = function(_opts: unknown, _args: unknown, ctx: command.Ctx): number
+        return os.run(argv.node(ctx, "run")) or 1
     end,
 })

@@ -1,6 +1,6 @@
 --!strict
 -- Fill DIR with the goldens a run reads, then run `dev parity run` with POMB_GOLDENS=DIR
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 local goldens = require("@lib/pomb/goldens")
 
 type Ctx = {
@@ -15,7 +15,7 @@ type Opts = {
     manifest: string?,
 }
 
-return dev_command({
+return command({
     summary = "Fetch the parity goldens from the cards' attachments into a folder",
     long = [[
 Put the styles file of each golden the manifest reads under DIR. An entry that names a card gets
@@ -36,16 +36,16 @@ golden, where source is attachment, folder or missing, and exits 1 when any is m
         { name = "manifest", kind = "string", help = "Manifest file to read" },
     },
     run = function(opts: Opts, _: unknown, ctx: Ctx): number
-        local file = opts.manifest or (ctx.root .. "/.dev/parity/manifest.json")
+        local file = opts.manifest or `{ctx.root}/.dev/parity/manifest.json`
         local entries, why = goldens.entries(file)
         if entries == nil then
-            dev_command.die(`Cannot read {file}. {why}.`)
+            command.die(`Cannot read {file}. {why}.`)
         end
         local missing = false
 
         -- die exits, so entries is set here
         for _, record in ipairs(goldens.fetch(entries :: { goldens.Entry }, opts.out)) do
-            dev_command.say(`{record.source} {record.path}`)
+            command.say(`{record.source} {record.path}`)
             missing = missing or record.source == goldens.Source.MISSING
         end
         return if missing then 1 else 0

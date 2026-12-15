@@ -1,9 +1,8 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
+--!strict
+local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
-return dev_command({
+return command({
     summary = "Make the next update real.",
     runs_local = true,
     remote = false,
@@ -14,12 +13,13 @@ return dev_command({
     args = {
         { name = "channel", required = true, help = "only nightly" },
     },
-    run = function(opts, args, ctx)
+    run = function(opts: command.Opts, args: command.Args, ctx: command.Ctx): number
         if args.channel ~= site.CHANNEL.NIGHTLY then
-            dev_command.usage_error(ctx, "Only the nightly channel can be restaged.")
+            return command.usage_error(ctx, "Only the nightly channel can be restaged.")
         end
 
         local script = site.read_script(ctx, "restage")
-        return site.ssh_script(script, { "BAD=" .. (opts.bad and "1" or ""), "bash", "-s" })
+        local bad = if opts.bad then "1" else ""
+        return site.ssh_script(script, { `BAD={bad}`, "bash", "-s" })
     end,
 })

@@ -1,8 +1,8 @@
 --!strict
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
-return dev_command({
+return command({
     summary = "Run the box's pull agent now.",
     runs_local = true,
     remote = false,
@@ -11,10 +11,10 @@ return dev_command({
         { name = "channel", required = true, help = "stable or nightly" },
         { name = "tag", help = "the release tag to pull" },
     },
-    run = function(_opts, args, ctx): number
+    run = function(_opts: unknown, args: command.Args, ctx: command.Ctx): number
         local channel = args.channel
         if type(channel) ~= "string" or not site.is_channel(channel) then
-            return dev_command.usage_error(ctx, "The channel must be stable or nightly.")
+            return command.usage_error(ctx, "The channel must be stable or nightly.")
         end
 
         local words = { "/usr/local/sbin/pomb-update", channel }
