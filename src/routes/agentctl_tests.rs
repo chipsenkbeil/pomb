@@ -15433,6 +15433,83 @@ async fn board_epics_should_count_children_hidden_from_a_restricted_token() {
     assert_eq!(epic_entry(&owner, &epic)["hidden_children"], 0, "{owner}");
 }
 
+async fn board_epics_as(fx: &Fixture, who: As<'_>, query: &str) -> (String, Value) {
+    let uri = format!("/api/boards/{}/epics{query}", fx.board_id);
+    let (status, text) = request(fx, who, "GET", &uri, None, true).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let epics = serde_json::from_str(&text).expect("json");
+    (text, epics)
+}
+
+#[tokio::test]
+async fn board_epics_should_list_each_epics_children_when_asked() {
+    let (_dir, fx) = fixture();
+
+    // Give the epic a child here and a child on another board
+    let (epic, remote, _raw, _column) = epic_with_a_hidden_child(&fx).await;
+    let (_, near) = call(&fx, "GET", &format!("/api/tasks/{epic}"), None).await;
+    let near_id = near["children"][0]["id"].as_str().expect("child id");
+
+    // List the epics with the flag
+    let (_, epics) = board_epics_as(&fx, As::Admin, "?include_children=true").await;
+
+    // Both children show in link order with their board and column
+    let entry = epic_entry(&epics, &epic);
+    let children = entry["children"].as_array().expect("children");
+    assert_eq!(children.len(), 2, "{entry}");
+    assert_eq!(children[0]["id"], near_id, "{entry}");
+    assert_eq!(children[0]["board_id"], fx.board_id, "{entry}");
+    assert_eq!(children[0]["column_name"], TEST_TODO_COLUMN, "{entry}");
+    assert_eq!(children[0]["done"], false, "{entry}");
+    assert_eq!(children[1]["id"], remote, "{entry}");
+    assert_eq!(children[1]["board_name"], "Ops", "{entry}");
+    assert_eq!(
+        entry["other_board_children"].as_array().expect("far").len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn board_epics_should_leave_children_out_of_the_answer_by_default() {
+    let (_dir, fx) = fixture();
+
+    // Give the epic children
+    let (epic, _remote, _raw, _column) = epic_with_a_hidden_child(&fx).await;
+
+    // List the epics with no flag, then with the flag off
+    let (plain, default_epics) = board_epics_as(&fx, As::Admin, "").await;
+    let (off, off_epics) = board_epics_as(&fx, As::Admin, "?include_children=false").await;
+
+    // Neither answer carries a children key on any epic
+    for epics in [&default_epics, &off_epics] {
+        for entry in epics.as_array().expect("array") {
+            assert!(entry.get("children").is_none(), "{entry}");
+        }
+    }
+    assert_eq!(plain, off);
+    assert_eq!(epic_entry(&default_epics, &epic)["children_total"], 2);
+}
+
+#[tokio::test]
+async fn board_epics_should_leave_unreachable_children_out_of_the_list() {
+    let (_dir, fx) = fixture();
+
+    // Hide a child from a restricted token
+    let (epic, remote, raw, _column) = epic_with_a_hidden_child(&fx).await;
+
+    // List the epics with the flag as the restricted token
+    let (text, epics) = board_epics_as(&fx, As::Bearer(&raw), "?include_children=true").await;
+
+    // Only the child it reaches shows
+    let children = epic_entry(&epics, &epic)["children"]
+        .as_array()
+        .expect("children");
+    assert_eq!(children.len(), 1, "{text}");
+    assert_ne!(children[0]["id"], remote.as_str(), "{text}");
+    assert!(!text.contains(&remote), "{text}");
+    assert!(!text.contains("Ops"), "{text}");
+}
+
 #[tokio::test]
 async fn an_epic_should_not_count_against_a_column_wip_limit() {
     let (_dir, fx) = fixture();

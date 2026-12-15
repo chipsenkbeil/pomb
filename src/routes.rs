@@ -23277,8 +23277,21 @@ struct EpicProgress {
     /// The children on other boards that the caller can reach, in link order, each with the name
     /// of its board. Children on this board are not repeated here.
     other_board_children: Vec<ChildDetail>,
+    /// Every child the caller can reach, on this board or another, in link order. Present only
+    /// when the request sets `include_children`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    children: Option<Vec<ChildDetail>>,
     /// The board's highlighted labels the epic carries, in the board's order, each with its color.
     flags: Vec<EpicFlag>,
+}
+
+/// Query of the epics list.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct EpicsQuery {
+    /// Whether each epic also lists its reachable children in `children`, which it leaves out when
+    /// absent or false.
+    include_children: Option<bool>,
 }
 
 /// One highlighted label an epic carries.
@@ -23294,13 +23307,14 @@ struct EpicFlag {
 /// Only direct children count, wherever they sit, and a child is done when its column is a done
 /// column at the time of the request. Children on boards the caller cannot reach are left out of
 /// both counts and counted in `hidden_children`, which names none of them. Each epic also lists
-/// its children on other boards by name.
+/// its children on other boards by name. With `include_children` true, each epic also lists every
+/// child the caller can reach in `children`, in link order, and the key is absent otherwise.
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/epics",
     operation_id = "list_board_epics",
     tag = "Boards",
-    params(("id" = String, Path, description = "Board id")),
+    params(("id" = String, Path, description = "Board id"), EpicsQuery),
     responses(
         (status = 200, description = "The board's epics with their progress", body = Vec<EpicProgress>),
         (status = 401, description = "Missing or invalid credentials"),
@@ -23311,7 +23325,9 @@ async fn list_board_epics(
     account: AccountDb,
     Extension(_user): Extension<AuthUser>,
     Path(id): Path<String>,
+    Query(query): Query<EpicsQuery>,
 ) -> Result<Json<Vec<EpicProgress>>, AppError> {
+    let include_children = query.include_children.unwrap_or(false);
     let board = found(account.board(&id), "Board not found")?;
     let label_settings = LabelSettings::from_config(&board.row().config_json);
     let mut reads = account.link_reads().map_err(AppError::from)?;
@@ -23341,6 +23357,13 @@ async fn list_board_epics(
         let column_done = column.is_some_and(|column| column.row().is_done);
         let children_done = children.iter().filter(|child| child.done).count();
         let children_total = children.len();
+        let listed = include_children.then(|| {
+            children
+                .iter()
+                .cloned()
+                .map(ChildDetail::from)
+                .collect::<Vec<_>>()
+        });
         let other_board_children = children
             .into_iter()
             .filter(|child| child.board_id.as_deref() != Some(id.as_str()))
@@ -23367,6 +23390,7 @@ async fn list_board_epics(
             hidden_children,
             open_work: !head.closed && column_done && children_done < children_total,
             other_board_children,
+            children: listed,
             flags,
         });
     }
