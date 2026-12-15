@@ -16553,7 +16553,7 @@
       load();
     };
 
-    return { init, barsOf, hasBar, isoDay, isoOf, shifted, clampZoom, cardsOf, matchesFilter, narrow, statusText, filterChanged, resetFilter, Bookmarks, grownPad, centreDay, EDGE_MARGIN_DAYS, MAX_PICK_DAYS, MIN_ZOOM };
+    return { init };
   })();
 
   const DashboardBoardWidget = (() => {
