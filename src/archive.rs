@@ -1221,7 +1221,7 @@ impl Archive {
             json_size,
             json_written: 0,
             mtime: u64::try_from(now.timestamp()).unwrap_or(0),
-            encoder: GzEncoder::new(Vec::new(), Compression::default()),
+            encoder: GzEncoder::new(Vec::new(), Compression::fast()),
             buffer: vec![0; CHUNK_BYTES],
             stage: Stage::Start,
             snapshot,
@@ -1388,9 +1388,19 @@ fn board_file(board: &BoardRow) -> String {
     )
 }
 
+/// What [`archive_database`] wrote. The bytes count the board `.tar.gz` files only, not the
+/// `account.json` files.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArchiveTotals {
+    /// How many board archives were written.
+    pub boards: usize,
+    /// The size of those board archives together.
+    pub bytes: u64,
+}
+
 /// Writes every board of every account in `db` to `out`, as
 /// `<account handle>/<board name>-<board id>.tar.gz`, beside an `account.json` per account that
-/// has boards or not, and returns how many board archives it wrote.
+/// has boards or not, and returns how many board archives it wrote and their size.
 ///
 /// # Errors
 ///
@@ -1401,8 +1411,8 @@ pub fn archive_database(
     db: &OfflineDb,
     out: &Path,
     now: DateTime<Utc>,
-) -> Result<usize, ArchiveError> {
-    let mut written = 0;
+) -> Result<ArchiveTotals, ArchiveError> {
+    let mut totals = ArchiveTotals::default();
     let mut used = HashSet::new();
     for user in db.accounts()? {
         let account = user.account_id();
@@ -1427,11 +1437,12 @@ pub fn archive_database(
             let Some(snapshot) = db.snapshot(&account, &board.id)? else {
                 continue;
             };
-            write_archive(Archive::new(snapshot, now)?, &dir.join(board_file(&board)))?;
-            written += 1;
+            totals.bytes +=
+                write_archive(Archive::new(snapshot, now)?, &dir.join(board_file(&board)))?;
+            totals.boards += 1;
         }
     }
-    Ok(written)
+    Ok(totals)
 }
 
 /// Has `write` fill a `.part` file beside `path`, then renames it to `path`, and removes it when
@@ -1456,19 +1467,26 @@ fn write_file(bytes: &[u8], path: &Path) -> Result<(), ArchiveError> {
     write_part(path, |part| Ok(fs::write(part, bytes)?))
 }
 
-/// Writes `archive` to `path` through a `.part` file beside it.
-fn write_archive(mut archive: Archive, path: &Path) -> Result<(), ArchiveError> {
-    write_part(path, |part| copy_chunks(&mut archive, part))
+/// Writes `archive` to `path` through a `.part` file beside it and returns the bytes written.
+fn write_archive(mut archive: Archive, path: &Path) -> Result<u64, ArchiveError> {
+    let mut bytes = 0;
+    write_part(path, |part| {
+        bytes = copy_chunks(&mut archive, part)?;
+        Ok(())
+    })?;
+    Ok(bytes)
 }
 
-/// Writes every chunk of `archive` to the file `part`.
-fn copy_chunks(archive: &mut Archive, part: &Path) -> Result<(), ArchiveError> {
+/// Writes every chunk of `archive` to the file `part` and returns the bytes written.
+fn copy_chunks(archive: &mut Archive, part: &Path) -> Result<u64, ArchiveError> {
     let mut file = File::create(part)?;
+    let mut bytes = 0;
     while let Some(chunk) = archive.next_chunk()? {
         file.write_all(&chunk)?;
+        bytes += chunk.len() as u64;
     }
     file.flush()?;
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -2834,7 +2852,7 @@ mod tests {
                 })
                 .count()
         };
-        assert_eq!(written, in_dir("chip") + in_dir("Ann_Lee"));
+        assert_eq!(written.boards, in_dir("chip") + in_dir("Ann_Lee"));
         let first = out
             .join("chip")
             .join(format!("Work _ Plans-{board_id}.tar.gz"));
@@ -3065,7 +3083,60 @@ mod tests {
         let offline = OfflineDb::open(path.to_str().expect("utf8 path")).expect("open");
 
         let out = dir.path().join("out");
-        assert_eq!(archive_database(&offline, &out, now()).expect("archive"), 1);
+        let totals = archive_database(&offline, &out, now()).expect("archive");
+        assert_eq!(totals.boards, 1);
+    }
+
+    #[test]
+    fn archive_database_should_write_at_the_fast_gzip_level_and_import() {
+        // Seed an account and write its boards with archive_database
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+        let path = dir.path().join("pomb.redb");
+        let board_id = seeded.board.clone();
+        drop(seeded);
+        let out = dir.path().join("out");
+        let offline = OfflineDb::open(path.to_str().expect("utf8 path")).expect("open");
+        let totals = archive_database(&offline, &out, now()).expect("archive");
+
+        // The gzip header names the fastest level, and the totals match the file
+        let file = out
+            .join("chip")
+            .join(format!("Work _ Plans-{board_id}.tar.gz"));
+        let bytes = fs::read(&file).expect("archive file");
+        assert_eq!(bytes[8], 4);
+        let archives: Vec<_> = fs::read_dir(out.join("chip"))
+            .expect("dir")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.to_string_lossy().ends_with(".tar.gz"))
+            .collect();
+        assert_eq!(totals.boards, archives.len());
+        let on_disk: u64 = archives
+            .iter()
+            .map(|path| fs::metadata(path).expect("metadata").len())
+            .sum();
+        assert_eq!(totals.bytes, on_disk);
+        assert!(
+            archives
+                .iter()
+                .all(|path| fs::read(path).expect("archive file")[8] == 4)
+        );
+
+        // The board reads back through read_board
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            activities: &[],
+            max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+        };
+        let import = read_board(bytes.as_slice(), &importer, &spool)
+            .expect("import")
+            .0;
+        assert_eq!(import.name, "Work / Plans");
+        assert_eq!(import.tasks.len(), 2);
     }
 
     fn seeded_archive(dir: &Path) -> (Seeded, Archive) {

@@ -66,7 +66,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use auth::{AuthChoice, AuthMode, SignIn};
@@ -414,17 +414,26 @@ fn run_archive(top_level_path: Option<PathBuf>, args: ArchiveArgs) {
             std::process::exit(1);
         }
     };
+    let started = Instant::now();
     match archive::archive_database(&db, &args.out, chrono::Utc::now()) {
-        Ok(count) => println!(
-            "pomb: wrote {} to {}",
-            count_noun(count as u64, "board archive"),
-            args.out.display()
-        ),
+        Ok(totals) => println!("{}", archive_summary(&totals, &args.out, started.elapsed())),
         Err(err) => {
             eprintln!("pomb: {err}");
             std::process::exit(1);
         }
     }
+}
+
+/// The one line `pomb archive` prints: how many board archives it wrote, their size, where they
+/// went and how long it took.
+fn archive_summary(totals: &archive::ArchiveTotals, out: &Path, elapsed: Duration) -> String {
+    format!(
+        "pomb: wrote {} ({} bytes) to {} in {:.1}s",
+        count_noun(totals.boards as u64, "board archive"),
+        totals.bytes,
+        out.display(),
+        elapsed.as_secs_f64()
+    )
 }
 
 /// Upgrades the copy of a database file `args` names, prints the one line that says what happened,
@@ -790,10 +799,35 @@ impl ShutdownSignals {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
-    use super::{PublicUrlProblem, PublicUrlSource, database_closed_cleanly, normalize_public_url};
+    use super::{
+        PublicUrlProblem, PublicUrlSource, archive_summary, database_closed_cleanly,
+        normalize_public_url,
+    };
+    use crate::archive::ArchiveTotals;
     use crate::db::Db;
+
+    #[test]
+    fn archive_summary_should_name_boards_bytes_and_elapsed_time() {
+        let two = ArchiveTotals {
+            boards: 2,
+            bytes: 1234,
+        };
+        assert_eq!(
+            archive_summary(&two, Path::new("/out"), Duration::from_millis(1500)),
+            "pomb: wrote 2 board archives (1234 bytes) to /out in 1.5s"
+        );
+        let one = ArchiveTotals {
+            boards: 1,
+            bytes: 10,
+        };
+        assert_eq!(
+            archive_summary(&one, Path::new("/out"), Duration::from_millis(40)),
+            "pomb: wrote 1 board archive (10 bytes) to /out in 0.0s"
+        );
+    }
 
     fn temp_db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().expect("tempdir");
