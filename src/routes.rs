@@ -6775,9 +6775,6 @@ fn board_template(
                 .map(|t| t.estimate_minutes())
                 .sum();
 
-            // The warning is a *violation*, so it fires only when the used amount exceeds the
-            // limit and not when it merely reaches it
-
             // An hours limit pauses on a points board and keeps its stored value
             let paused = !col.wip_limit_applies(unit.is_points());
             let wip_limit = col.wip_limit.filter(|_| !paused);
@@ -6786,6 +6783,8 @@ fn board_template(
             } else {
                 col.wip_limit_unit()
             };
+
+            // Reaching the limit is allowed, so the warning needs the total to exceed it
             let over_limit = wip_limit.is_some_and(|limit| {
                 if limit_unit == LimitUnit::Hours {
                     estimate_total > limit * 60
