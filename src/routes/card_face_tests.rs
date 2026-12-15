@@ -462,6 +462,7 @@ async fn card_face_should_keep_the_name_initials_for_a_grab_without_a_role() {
 
 #[tokio::test]
 async fn agent_circle_should_carry_a_robot_glyph_and_a_person_circle_none() {
+    // Take the owner and a reviewer seat as agents
     let fx = Fixture::new();
     let agent_card = fx.task().await;
     let builder = fx.token(None);
@@ -476,6 +477,8 @@ async fn agent_circle_should_carry_a_robot_glyph_and_a_person_circle_none() {
     let seat = json!({"seat": "code", "name": "rev-bot", "ttl_seconds": 600});
     let reviewer = fx.token(None);
     fx.agent(&reviewer, &take, seat).await;
+
+    // Check that each agent circle carries one robot glyph
     let html = fx.face(&agent_card).await;
     assert_eq!(html.matches("card-circle-bot").count(), 2, "{html}");
     for circle in html.split("<span class=\"card-circle ").skip(1) {
@@ -483,6 +486,7 @@ async fn agent_circle_should_carry_a_robot_glyph_and_a_person_circle_none() {
         assert_eq!(circle.matches("card-circle-bot").count(), 1, "{circle}");
     }
 
+    // Check that a person's owner circle carries no robot glyph
     let person_card = fx.task().await;
     fx.browse(
         "POST",
