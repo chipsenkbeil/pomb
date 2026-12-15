@@ -7,7 +7,7 @@ use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
     Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, drop_seeded_roles, held_disk,
 };
-use super::{history_actor, router};
+use super::{grant_preset, history_actor, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
@@ -4147,6 +4147,26 @@ async fn whoami_should_return_no_preset_for_custom_permissions() {
     let role = standard_role(&fx, "implementer").await;
     let as_role = browser_token(&fx, json!({"name": "as-role", "role_id": role["id"]})).await;
     assert_eq!(whoami(&fx, &as_role).await["preset"], Value::Null);
+}
+
+#[test]
+fn grant_preset_should_name_the_scope_preset_only_when_no_role_or_permissions_are_set() {
+    let role = String::from("lead");
+    let permissions = BTreeSet::from([Permission::TasksRead]);
+    let scope = AuthScope::Work;
+    assert_eq!(
+        grant_preset(scope, None::<&String>, None::<&BTreeSet<Permission>>),
+        Some(Preset::Work)
+    );
+    assert_eq!(
+        grant_preset(scope, Some(&role), None::<&BTreeSet<Permission>>),
+        None
+    );
+    assert_eq!(
+        grant_preset(scope, None::<&String>, Some(&permissions)),
+        None
+    );
+    assert_eq!(grant_preset(scope, Some(&role), Some(&permissions)), None);
 }
 
 #[tokio::test]

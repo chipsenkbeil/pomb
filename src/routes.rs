@@ -30374,8 +30374,12 @@ fn named_grant(
 
 /// Names the preset a grant takes when it sets neither a role nor custom permissions.
 #[must_use]
-fn grant_preset(scope: AuthScope, role_or_custom: bool) -> Option<Preset> {
-    (!role_or_custom).then(|| scope.preset())
+fn grant_preset<R, P>(
+    scope: AuthScope,
+    role: Option<&R>,
+    permissions: Option<&P>,
+) -> Option<Preset> {
+    (role.is_none() && permissions.is_none()).then(|| scope.preset())
 }
 
 /// Reads the boards `input` names, each a board `account` owns or joined. Any other board is
@@ -30629,11 +30633,12 @@ async fn start_device_auth(
     }
     let now = Utc::now().timestamp();
     let device_code = auth::generate_device_code();
-    let preset = grant_preset(
-        scope,
-        input.role.is_some() || input.permissions.is_some() || !grants.is_empty(),
-    )
-    .map(|preset| preset.name().to_string());
+    let preset = if grants.is_empty() {
+        grant_preset(scope, input.role.as_ref(), input.permissions.as_ref())
+            .map(|preset| preset.name().to_string())
+    } else {
+        None
+    };
     let mut row = DeviceAuthRow {
         device_code_hash: auth::hash_device_code(&device_code),
         user_code: auth::generate_user_code(),
@@ -31919,7 +31924,7 @@ async fn create_api_token(
         permissions,
         boards,
         child_lifetime_hours: submitted_child_lifetime(input.child_lifetime_hours)?.get(),
-        preset: grant_preset(scope, role.is_some() || input.permissions.is_some()),
+        preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
     };
     let (record, raw) = match &role {
         Some(role) => account
@@ -32045,7 +32050,7 @@ async fn create_child_token(
         permissions,
         boards,
         child_lifetime_hours: Hours::DEFAULT.get(),
-        preset: grant_preset(scope, role.is_some() || input.permissions.is_some()),
+        preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
     };
     let parent = ParentToken {
         id: parent_id.to_string(),
