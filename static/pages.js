@@ -2678,6 +2678,7 @@
     const error = document.getElementById('commit-url-error');
     const label = document.getElementById('commit-url-label');
     const boardId = document.querySelector('.board-settings-page').dataset.boardId;
+    let savedTemplate = input.value;
     const close = () => {
       dialog.hidden = true;
       error.hidden = true;
@@ -2691,7 +2692,10 @@
       dialog.hidden = false;
       input.focus();
     });
-    document.getElementById('commit-url-cancel').addEventListener('click', close);
+    document.getElementById('commit-url-cancel').addEventListener('click', () => {
+      input.value = savedTemplate;
+      close();
+    });
     document.getElementById('commit-url-save').addEventListener('click', () => {
       const text = input.value.trim();
       const problem = CommitUrl.check(text);
@@ -2710,6 +2714,7 @@
       }).then((config) => {
         const saved = config.commit_url_template || '';
         label.textContent = saved || 'Not set';
+        savedTemplate = saved;
         input.value = saved;
         close();
       }).catch(() => {
