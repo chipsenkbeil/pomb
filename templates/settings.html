@@ -247,6 +247,9 @@
       {% for role in pane.roles %}
       <div class="role-card" id="role-panel-{{ role.id }}" role="tabpanel" aria-labelledby="role-tab-{{ role.id }}"{% if !loop.first %} hidden{% endif %} data-role-id="{{ role.id }}" data-name="{{ role.name }}" data-permissions="{{ role.permissions }}">
         <h3>{{ role.name }} <span class="role-tokens">{{ role.live_tokens }} live token{% if role.live_tokens != 1 %}s{% endif %}</span></h3>
+        {% if !role.missing.is_empty() %}
+        <p class="settings-hint role-drift">Lacks permissions its template holds: {{ role.missing }}. <button type="button" class="kf-btn role-add-missing" data-missing="{{ role.missing }}">Add missing permissions</button></p>
+        {% endif %}
         <label>Name
           <input type="text" class="role-name-input" maxlength="32" value="{{ role.name }}">
         </label>

@@ -17,4 +17,15 @@ check(`${suite}: a held name outside the catalog is dropped`,
   RoleForm.body('x', catalog, ['nope', 'cards.write']).permissions, ['cards.write']);
 check(`${suite}: nothing held gives an empty list`, RoleForm.body('x', catalog, []).permissions, []);
 
+const missingSuite = 'role_form_should_add_the_missing_permissions';
+
+check(`${missingSuite}: the missing names follow the stored ones`,
+  RoleForm.withMissing(['cards.read'], ['boards.read', 'cards.write']), ['cards.read', 'boards.read', 'cards.write']);
+check(`${missingSuite}: a name held and missing is not repeated`,
+  RoleForm.withMissing(['cards.read', 'boards.read'], ['boards.read']), ['cards.read', 'boards.read']);
+check(`${missingSuite}: an empty missing list returns the stored list`,
+  RoleForm.withMissing(['cards.read'], ['']), ['cards.read']);
+check(`${missingSuite}: an empty stored name is dropped`,
+  RoleForm.withMissing([''], ['boards.read']), ['boards.read']);
+
 finish();

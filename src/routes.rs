@@ -29046,6 +29046,9 @@ struct RoleItem {
     name: String,
     /// The template's permission wire names, comma-separated, for the picker to start from.
     permissions: String,
+    /// The permissions the role's standard template holds that the role lacks, comma-separated,
+    /// or empty for a role with no standard key.
+    missing: String,
     /// How many unexpired tokens were issued as the role or descend from one that was.
     live_tokens: usize,
     /// The boards the role's grant can be toggled on.
@@ -29155,6 +29158,24 @@ struct RolesPane {
     roles: Vec<RoleItem>,
 }
 
+/// Returns the wire names, comma-separated, of the permissions the standard template of `role`
+/// holds that the stored role lacks, or an empty string for a role with no standard key.
+#[must_use]
+fn missing_template_permissions(role: &AgentRoleRow) -> String {
+    let Some(standard) = role
+        .standard
+        .and_then(|key| STANDARD_ROLES.iter().find(|standard| standard.key == key))
+    else {
+        return String::new();
+    };
+    let held = Permission::with_required(&role.permissions);
+    Permission::with_required(&standard.permissions())
+        .difference(&held)
+        .map(|permission| permission.name())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 impl RolesPane {
     /// Lists the roles of `account` with their boards and the live tokens among `records`.
     fn of(account: &AccountDb, records: &[ApiTokenRecord], now: i64) -> Result<Self, AppError> {
@@ -29193,6 +29214,7 @@ impl RolesPane {
                         .map(|permission| permission.name())
                         .collect::<Vec<_>>()
                         .join(","),
+                    missing: missing_template_permissions(&role),
                     id: role.id,
                     name: role.name,
                 })

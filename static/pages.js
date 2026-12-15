@@ -1590,6 +1590,7 @@
       name: name.trim(),
       permissions: catalog.map((item) => item.name).filter((permission) => held.includes(permission)),
     }),
+    withMissing: (stored, missing) => Array.from(new Set(stored.concat(missing).filter((name) => name !== ''))),
   };
 
   var TokenSort = {
@@ -2327,6 +2328,15 @@
           changeRole('PATCH', roleUrl(card), RoleForm.body(
             card.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held()));
         });
+        const addMissing = card.querySelector('.role-add-missing');
+        if (addMissing) {
+          addMissing.addEventListener('click', () => {
+            const loaded = rolePickers[card.dataset.roleId];
+            if (!loaded) return;
+            const held = RoleForm.withMissing(card.dataset.permissions.split(','), addMissing.dataset.missing.split(','));
+            changeRole('PATCH', roleUrl(card), RoleForm.body(name, loaded.catalog, held));
+          });
+        }
         card.querySelector('.role-revoke-all').addEventListener('click', () => {
           confirmThen('Revoke all tokens',
             `Revoke every live token issued as "${name}"? Anything using them will stop working.`,

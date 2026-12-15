@@ -3370,6 +3370,104 @@ async fn settings_html(fx: &Fixture) -> String {
     page.body.as_str().expect("html").to_string()
 }
 
+#[must_use]
+fn permission_list(role: &Value) -> Vec<String> {
+    role["permissions"]
+        .as_array()
+        .expect("permissions")
+        .iter()
+        .map(|name| name.as_str().expect("name").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn roles_page_should_show_a_drift_line_for_a_standard_role_missing_a_template_permission() {
+    let fx = Fixture::new();
+    let lead = standard_role(&fx, "lead").await;
+    let held: Vec<String> = permission_list(&lead)
+        .into_iter()
+        .filter(|name| {
+            name != Permission::EpicsManage.name() && name != Permission::LinksDelete.name()
+        })
+        .collect();
+    assert_eq!(held.len() + 2, permission_list(&lead).len());
+    let patched = fx
+        .browse(
+            ALICE,
+            "PATCH",
+            &role_uri(&lead),
+            Some(json!({"permissions": held})),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+
+    let page = settings_html(&fx).await;
+    let pane = roles_pane(&page);
+
+    assert_eq!(
+        pane.matches("class=\"settings-hint role-drift\"").count(),
+        1
+    );
+    let missing = pane
+        .split("data-missing=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("data-missing");
+    let mut names: Vec<&str> = missing.split(',').collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            Permission::EpicsManage.name(),
+            Permission::LinksDelete.name()
+        ]
+    );
+    assert!(pane.contains(&format!("Lacks permissions its template holds: {missing}.")));
+    assert_eq!(pane.matches("role-add-missing").count(), 1);
+}
+
+#[tokio::test]
+async fn roles_page_should_show_no_drift_line_for_a_custom_role() {
+    let fx = Fixture::new();
+    fx.create(ALICE, "planner").await;
+
+    let page = settings_html(&fx).await;
+    let pane = roles_pane(&page);
+
+    assert!(pane.contains("data-permissions=\"tasks.read,tasks.claim\""));
+    assert!(!pane.contains("role-drift") && !pane.contains("role-add-missing"));
+}
+
+#[tokio::test]
+async fn roles_page_should_show_no_drift_line_for_a_role_holding_its_template() {
+    let fx = Fixture::new();
+    let planner = standard_role(&fx, "planner").await;
+    let page = settings_html(&fx).await;
+    let pane = roles_pane(&page);
+    assert!(pane.contains("id=\"role-panel-"));
+    assert!(!pane.contains("role-drift") && !pane.contains("role-add-missing"));
+
+    let mut held = permission_list(&planner);
+    let extra = Permission::TasksClaim.name().to_string();
+    assert!(!held.contains(&extra));
+    held.push(extra.clone());
+    let patched = fx
+        .browse(
+            ALICE,
+            "PATCH",
+            &role_uri(&planner),
+            Some(json!({"permissions": held})),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+
+    let page = settings_html(&fx).await;
+    let pane = roles_pane(&page);
+    assert!(pane.contains("data-permissions=\""));
+    assert!(pane.contains(&extra));
+    assert!(!pane.contains("role-drift") && !pane.contains("role-add-missing"));
+}
+
 #[tokio::test]
 async fn the_settings_page_should_list_only_live_tokens_and_count_the_expired() {
     // A page with no expired token has no toggle
