@@ -11,16 +11,16 @@ use crate::models::{AccountId, Quota, TimeEntryRow};
 /// Most time entries one account may start on one UTC day, the admin's included.
 pub const MAX_ENTRIES_PER_DAY: usize = 500;
 
-/// Most time entries one account's API tokens may start on one UTC day, apart from the
-/// [`MAX_ENTRIES_PER_DAY`] its people may.
+/// Most time entries one account's named API tokens may start on one UTC day, apart from the
+/// [`MAX_ENTRIES_PER_DAY`] its people and its unnamed bootstrap token may.
 pub const MAX_AGENT_ENTRIES_PER_DAY: usize = 5000;
 
 /// The day bucket of [`ENTRIES_BY_DAY`] an entry is filed in.
 #[derive(Copy, Clone)]
 enum DayBucket {
-    /// Entries not written by a named API token.
+    /// Entries not written by a named API token, the unnamed bootstrap token's included.
     People,
-    /// Entries written by an API token.
+    /// Entries written by a named API token.
     Agent,
 }
 
@@ -49,8 +49,8 @@ fn entry_day_key(entry: &TimeEntryRow) -> Option<String> {
 /// Refuses, with [`QuotaExceeded`], storing `entry` over `before`, the entry it replaces, when a
 /// new entry takes its account past the time entry quota, or when a new or moved entry takes its
 /// day bucket past [`MAX_ENTRIES_PER_DAY`], or [`MAX_AGENT_ENTRIES_PER_DAY`] for an entry written
-/// by a token, inside that write's transaction. A write under [`OverQuota::Allow`] is never
-/// refused.
+/// by a named API token, inside that write's transaction. A write under [`OverQuota::Allow`] is
+/// never refused.
 pub(crate) fn txn_refuse_entry(
     txn: &WriteTxn<'_>,
     entry: &TimeEntryRow,

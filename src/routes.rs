@@ -19049,7 +19049,7 @@ fn logged_start(text: Option<&str>, now: DateTime<Utc>) -> Result<String, AppErr
         (status = 200, description = "The task's time entries, newest first", body = Vec<TimeEntryItem>),
         (status = 400, description = "Neither or both of minutes and seconds, minutes outside 1 to 1440, seconds outside 1 to 86400, a started_at that is not RFC3339 or lies in the future, a role over 64 characters, a cost_usd outside 0 to 10000 or finer than 6 decimal places, or an input_tokens or output_tokens outside 0 to 1000000000000"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: the account holds its most time entries or stored bytes, or 500 entries (5000 for a token) that started this UTC day"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: the account holds its most time entries or stored bytes, or 500 entries (5000 when a named API token wrote them) that started this UTC day"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -20361,7 +20361,7 @@ struct ManualTimeInput {
         (status = 200, description = "Created entry id and minutes", body = IdMinutesResult),
         (status = 400, description = "Invalid date/time range or time in the future"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: the account holds its most time entries or stored bytes, or 500 entries (5000 for a token) that started that UTC day"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: the account holds its most time entries or stored bytes, or 500 entries (5000 when a named API token wrote them) that started that UTC day"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -20471,7 +20471,7 @@ struct UpdateTimeEntryInput {
         (status = 200, description = "Updated entry id and minutes", body = IdMinutesResult),
         (status = 400, description = "Invalid date/time range, or no task_id for an entry that has a task"),
         (status = 404, description = "Entry or task not found"),
-        (status = 409, description = "`quota_exceeded`: the account holds its most stored bytes, or 500 entries (5000 for a token) that started on the new UTC day"),
+        (status = 409, description = "`quota_exceeded`: the account holds its most stored bytes, or 500 entries (5000 when a named API token wrote them) that started on the new UTC day"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -33401,7 +33401,7 @@ struct TimerStartInput {
         (status = 200, description = "Timer status after starting", body = TimerStatusView),
         (status = 400, description = "Unknown timer mode, or an epic task, which holds no work, so a timer cannot run on it and the running timer keeps running"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: a running session to replace could not be recorded, since the account is more than 1 MiB past its stored-bytes quota, holds its most time entries, or holds 500 entries (5000 for a token) that started that UTC day, so it keeps running"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `quota_exceeded`: a running session to replace could not be recorded, since the account is more than 1 MiB past its stored-bytes quota, holds its most time entries, or holds 500 entries (5000 when a named API token wrote them) that started that UTC day, so it keeps running"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -33512,7 +33512,7 @@ struct TimerStopInput {
         (status = 200, description = "Stop result with logged minutes", body = TimerStopResult),
         (status = 400, description = "A reason over 1024 bytes, so the timer keeps running"),
         (status = 404, description = "No active timer, and neither started_at nor session_id given"),
-        (status = 409, description = "`quota_exceeded`: the account is more than 1 MiB past its stored-bytes quota, holds its most time entries, or holds 500 entries (5000 for a token) that started this UTC day, so the session is not recorded and the timer keeps running"),
+        (status = 409, description = "`quota_exceeded`: the account is more than 1 MiB past its stored-bytes quota, holds its most time entries, or holds 500 entries (5000 when a named API token wrote them) that started this UTC day, so the session is not recorded and the timer keeps running"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -36043,6 +36043,34 @@ mod tests {
         );
         let minimum = format!("{MIN_SESSION_SECS}+ seconds");
         assert!(summary.contains(&minimum), "{summary}");
+    }
+
+    /// The five time conflict texts promise the 5000 bucket only to a named API token.
+    #[test]
+    fn time_conflict_texts_should_name_the_named_token_cap() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("openapi json");
+        let operations = [
+            ("/api/tasks/{id}/time", "post"),
+            ("/api/time/manual", "post"),
+            ("/api/time/entries/{id}", "put"),
+            ("/api/timer/start", "post"),
+            ("/api/timer/stop", "post"),
+        ];
+        for (path, method) in operations {
+            let conflict = one_line(
+                doc["paths"][path][method]["responses"]["409"]["description"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{method} {path} 409 description")),
+            );
+            assert!(
+                conflict.contains("5000 when a named API token wrote them"),
+                "{method} {path}: {conflict}"
+            );
+            assert!(
+                !conflict.contains("5000 for a token"),
+                "{method} {path}: {conflict}"
+            );
+        }
     }
 
     /// OpenAPI summaries describe the read-only GETs as they are.
