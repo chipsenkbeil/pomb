@@ -1,8 +1,7 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local devos = require("@dev/os")
+--!strict
+local os = require("@dev/os")
 local fs = require("@dev/fs")
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
 local M = {}
 
@@ -17,17 +16,13 @@ M.CHANNEL = { STABLE = "stable", NIGHTLY = "nightly" }
 ---Exit code of a usage error.
 M.USAGE = 2
 
-local cached_host
-
-local function non_empty(value)
-    return value ~= nil and value ~= ""
-end
+local cached_host: string?
 
 ---Append `words` to `list`.
----@param list string[] list to extend
----@param words string[] words to add
----@return string[] list the same list
-function M.append(list, words)
+---@param list list to extend
+---@param words words to add
+---@return list the same list
+function M.append(list: { string }, words: { string }): { string }
     for _, word in ipairs(words) do
         list[#list + 1] = word
     end
@@ -35,19 +30,19 @@ function M.append(list, words)
 end
 
 ---Tell whether `name` is a release channel.
----@param name string word to test
----@return boolean channel true for stable and nightly
-function M.is_channel(name)
+---@param name word to test
+---@return channel true for stable and nightly
+function M.is_channel(name: string): boolean
     return name == M.CHANNEL.STABLE or name == M.CHANNEL.NIGHTLY
 end
 
 ---Build the ssh options that select the key and stop prompts.
----@return string[] opts the option words, with `POMB_KEY` or `~/.ssh/pomb_app` as the key
-function M.ssh_opts()
-    local key = devos.getenv("POMB_KEY")
-    if not non_empty(key) then
-        key = devos.getenv("HOME") .. "/.ssh/pomb_app"
-    end
+---@return opts the option words, with `POMB_KEY` or `~/.ssh/pomb_app` as the key
+function M.ssh_opts(): { string }
+    local set = os.getenv("POMB_KEY")
+    local key = if set ~= nil and set ~= ""
+        then set
+        else `{assert(os.getenv("HOME"))}/.ssh/pomb_app`
     return {
         "-i",
         key,
@@ -63,24 +58,24 @@ function M.ssh_opts()
 end
 
 ---Read the first line of a password store entry, and exit 1 when it is missing or empty.
----@param entry string pass entry name
----@return string line the first line of the entry
-function M.pass_line(entry)
-    local out, code = devos.capture({ "pass", "show", entry }, { stderr = "null" })
+---@param entry pass entry name
+---@return line the first line of the entry
+function M.pass_line(entry: string): string
+    local out, code = os.capture({ "pass", "show", entry }, { stderr = "null" })
     local value = out:gsub("\n+$", "")
     if code ~= 0 or value == "" then
-        dev_command.die("The password store entry " .. entry .. " is missing or empty.")
+        command.die(`The password store entry {entry} is missing or empty.`)
     end
-    return value:match("^[^\n]*")
+    return assert(value:match("^[^\n]*"))
 end
 
 ---Name the box as `POMB_HOST`, or as the password store entry's user at the tunnel name.
 ---
 ---Exits 1 when the entry is missing, empty or malformed.
----@return string host the ssh destination
-function M.host()
-    local host = devos.getenv("POMB_HOST")
-    if non_empty(host) then
+---@return host the ssh destination
+function M.host(): string
+    local host = os.getenv("POMB_HOST")
+    if host ~= nil and host ~= "" then
         return host
     end
     if cached_host then
@@ -88,74 +83,74 @@ function M.host()
     end
     local user = M.pass_line(M.HOST_ENTRY):match("^([%w_.-]+)@[^@%s]+$")
     if not user then
-        dev_command.die("The password store entry " .. M.HOST_ENTRY .. " is not user@host.")
+        return command.die(`The password store entry {M.HOST_ENTRY} is not user@host.`)
     end
-    host = user .. "@" .. M.TUNNEL_HOST
-    cached_host = host
-    return host
+    local resolved = `{user}@{M.TUNNEL_HOST}`
+    cached_host = resolved
+    return resolved
 end
 
 ---Build an ssh command line with the shared options.
----@param host string ssh destination
----@param words string[] remote command words
----@return string[] argv the command line
-function M.ssh_argv(host, words)
+---@param host ssh destination
+---@param words remote command words
+---@return argv the command line
+function M.ssh_argv(host: string, words: { string }): { string }
     local argv = M.append({ "ssh" }, M.ssh_opts())
     argv[#argv + 1] = host
     return M.append(argv, words)
 end
 
 ---Run a command on the box.
----@param words string[] remote command words
----@return integer code ssh exit status, 1 when it had none
-function M.ssh(words)
-    return devos.run(M.ssh_argv(M.host(), words)) or 1
+---@param words remote command words
+---@return code ssh exit status, 1 when it had none
+function M.ssh(words: { string }): number
+    return os.run(M.ssh_argv(M.host(), words)) or 1
 end
 
 ---Run a shell script on the box through its standard input.
----@param script string the script text
----@param words string[] remote command words that read it
----@return integer code ssh exit status, 1 when it had none
-function M.ssh_script(script, words)
+---@param script the script text
+---@param words remote command words that read it
+---@return code ssh exit status, 1 when it had none
+function M.ssh_script(script: string, words: { string }): number
     local argv = M.ssh_argv(M.host(), words)
     local file, why = fs.mktemp({ prefix = "pomb-script" })
     if not file then
-        dev_command.die(why)
+        return command.die(assert(why))
     end
-    local ok, code, message = pcall(function()
+    local ok, code, message = pcall(function(): (number?, string?)
         local written, why_not = fs.write(file, script)
         if not written then
             return nil, why_not
         end
-        return devos.run(
+        local launch =
             M.append({ "sh", "-c", 'file=$1; shift; exec "$@" <"$file"', "sh", file }, argv)
-        ) or 1
+        return os.run(launch) or 1, nil
     end)
     fs.remove(file)
     if not ok then
         error(code, 0)
     end
     if not code then
-        dev_command.die(message)
+        return command.die(assert(message))
     end
     return code
 end
 
 ---Name the folder of the site commands' box files.
----@param ctx dev.Ctx the command's context
----@return string dir the absolute path of `.dev/site`
-function M.dir(ctx)
-    return ctx.root .. "/.dev/site"
+---@param ctx the command's context
+---@return dir the absolute path of `.dev/site`
+function M.dir(ctx: command.Ctx): string
+    return `{ctx.root}/.dev/site`
 end
 
 ---Read a remote script from its `.dev/helpers/site_<name>.sh` file, and exit 1 when it fails.
----@param ctx dev.Ctx the command's context
----@param name string script name without its `site_` prefix and `.sh` suffix
----@return string script the script text, sent to the box unchanged
-function M.read_script(ctx, name)
-    local text, why = fs.read(ctx.root .. "/.dev/helpers/site_" .. name .. ".sh")
+---@param ctx the command's context
+---@param name script name without its `site_` prefix and `.sh` suffix
+---@return script the script text, sent to the box unchanged
+function M.read_script(ctx: command.Ctx, name: string): string
+    local text, why = fs.read(`{ctx.root}/.dev/helpers/site_{name}.sh`)
     if not text then
-        dev_command.die(why)
+        return command.die(assert(why))
     end
     return text
 end

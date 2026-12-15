@@ -1,12 +1,13 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
+--!strict
+local command = require("@dev/command")
+
 local M = {}
 
 ---Append each of `words` to `argv` in place.
----@param argv string[] command line to extend
----@param words string[] words to append
----@return string[] argv the same list, extended
-function M.extend(argv, words)
+---@param argv command line to extend
+---@param words words to append
+---@return argv the same list, extended
+function M.extend(argv: { string }, words: { string }): { string }
     for _, word in ipairs(words) do
         argv[#argv + 1] = word
     end
@@ -14,11 +15,10 @@ function M.extend(argv, words)
 end
 
 ---Build the `node` command line for the parity script `name`.
----@param ctx dev.Ctx the command's context
----@param name string script name under `.dev/parity`, without the extension
----@return string[] argv
-function M.node(ctx, name)
-    return M.extend({ "node", ctx.root .. "/.dev/parity/" .. name .. ".mjs" }, ctx.argv)
+---@param ctx the command's context
+---@param name script name under `.dev/parity`, without the extension
+function M.node(ctx: command.Ctx, name: string): { string }
+    return M.extend({ "node", `{ctx.root}/.dev/parity/{name}.mjs` }, ctx.argv)
 end
 
 return M

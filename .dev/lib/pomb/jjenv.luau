@@ -1,8 +1,8 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local devos = require("@dev/os")
+--!strict
+local os = require("@dev/os")
 local fs = require("@dev/fs")
-local t = require("@dev/testing")
+local testing = require("@dev/testing")
+local test = testing.test
 
 local M = {}
 
@@ -16,7 +16,7 @@ M.Kind = { GIT = "git" :: Kind, JJ = "jj" :: Kind }
 ---@param body the test, given the kind it runs in
 function M.case(name: string, body: (kind: Kind) -> ())
     for _, kind in ipairs({ M.Kind.GIT, M.Kind.JJ }) do
-        t.test(name .. " in a " .. kind .. " checkout", function()
+        test(`{name} in a {kind} checkout`, function()
             body(kind)
         end)
     end
@@ -74,24 +74,24 @@ echo "$*" >>'@bin@/git.log'
 exec '@git@' "$@"
 ]]
 
-local function script(path, body, subs)
+local function script(path: string, body: string, subs: { [string]: string })
     local text = body:gsub("@(%w+)@", subs)
     assert(fs.write(path, "#!/bin/sh\n" .. text))
-    assert(devos.run({ "chmod", "755", path }) == 0)
+    assert(os.run({ "chmod", "755", path }) == 0)
 end
 
 ---Turn the git repository at `work` into a jj fixture.
 ---
 ---It adds a `.jj` directory, a `jj` in `work/bin` that answers from the git repository, and a
 ---logging `git` there.
----@param work string absolute path of an existing git repository
-function M.install(work)
+---@param work absolute path of an existing git repository
+function M.install(work: string)
     local bin = work .. "/bin"
     assert(fs.mkdir(bin, { parents = true }))
     assert(fs.mkdir(work .. "/.jj"))
-    local found = assert(devos.capture({ "sh", "-c", "command -v git" }))
+    local found = os.capture({ "sh", "-c", "command -v git" })
     local git = found:gsub("%s+$", "")
-    local subs = { bin = bin, git = git, work = work }
+    local subs: { [string]: string } = { bin = bin, git = git, work = work }
     script(bin .. "/jj", JJ_STUB, subs)
     script(bin .. "/git", GIT_LOGGER, subs)
 end
@@ -100,8 +100,8 @@ end
 ---@param work the path given to `install`
 ---@param name the command whose log to read
 function M.calls(work: string, name: Kind): { string }
-    local lines = {}
-    for line in (fs.read(work .. "/bin/" .. name .. ".log") or ""):gmatch("([^\n]*)\n") do
+    local lines: { string } = {}
+    for line in (fs.read(`{work}/bin/{name}.log`) or ""):gmatch("([^\n]*)\n") do
         table.insert(lines, line)
     end
     return lines

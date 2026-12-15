@@ -1,5 +1,5 @@
 --!strict
-local devos = require("@dev/os")
+local os = require("@dev/os")
 
 local M = {}
 
@@ -13,11 +13,11 @@ M.env = {
 }
 
 ---Run git in `dir` and return its output with trailing whitespace trimmed.
----@param dir string absolute path of the repository
----@param ... string git arguments
----@return string output
-function M.git(dir, ...)
-    local out, code = devos.capture({ "git", "-C", dir, ... })
+---@param dir absolute path of the repository
+---@param ... git arguments
+---@return output of git with trailing whitespace trimmed
+function M.git(dir: string, ...: string): string
+    local out, code = os.capture({ "git", "-C", dir, ... })
     assert(code == 0, table.concat({ ... }, " "))
     return (out:gsub("%s+$", ""))
 end

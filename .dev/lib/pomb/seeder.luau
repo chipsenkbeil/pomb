@@ -1,7 +1,6 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
-local dev_command = require("@dev/command")
-local devos = require("@dev/os")
+--!strict
+local command = require("@dev/command")
+local os = require("@dev/os")
 local json = require("@dev/json")
 
 local M = {}
@@ -17,12 +16,12 @@ export type Client = {
     mk: (fields: { [string]: any }) -> string,
 }
 
-local function client(base, jar, order)
+local function client(base: string, jar: string, order: { string }): Client
     -- Make the client table
     local self = {}
 
     -- Send one request through curl
-    function self.api(method, path, body)
+    function self.api(method: string, path: string, body: string?): string
         local argv =
             { "curl", "-sS", "-f", "-X", method, "-b", jar, "-H", "Accept: application/json" }
         if body then
@@ -31,7 +30,7 @@ local function client(base, jar, order)
             end
         end
         argv[#argv + 1] = base .. path
-        local out, code = devos.capture(argv)
+        local out, code = os.capture(argv)
         if code ~= 0 then
             error(setmetatable({ code = code }, Refused), 0)
         end
@@ -39,12 +38,12 @@ local function client(base, jar, order)
     end
 
     -- Fetch and decode a path
-    function self.get(path)
-        return json.decode(self.api("GET", path))
+    function self.get(path: string): any
+        return (json.decode(self.api("GET", path)))
     end
 
     -- Create a task and return its id
-    function self.mk(fields)
+    function self.mk(fields: { [string]: any }): string
         local body = json.encode(fields, { order = order })
         return json.decode(self.api("POST", "/api/tasks", body)).id
     end
@@ -54,14 +53,18 @@ local function client(base, jar, order)
 end
 
 ---Run a parity seeder: run `seed` and print the board id it returns.
----@param args table<string, string> the command's arguments, `base_url` and `cookie_jar`
----@param order string[] key order `mk` encodes a task with
+---@param args the command's arguments, `base_url` and `cookie_jar`
+---@param order key order `mk` encodes a task with
 ---@param seed builds the board and returns its id
 ---@return code 0, or curl's exit code when a request was refused
-function M.run(args: { [string]: string }, order: { string }, seed: (Client) -> string)
-    local ok, result = pcall(seed, client(args.base_url, args.cookie_jar, order))
+function M.run(
+    args: { [string]: string },
+    order: { string },
+    seed: (client: Client) -> string
+): number
+    local ok: boolean, result: any = pcall(seed, client(args.base_url, args.cookie_jar, order))
     if ok then
-        dev_command.say(result)
+        command.say(result)
         return 0
     end
     if getmetatable(result) == Refused then

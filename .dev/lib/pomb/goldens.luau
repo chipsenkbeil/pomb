@@ -1,5 +1,5 @@
 --!strict
-local devos = require("@dev/os")
+local os = require("@dev/os")
 local fs = require("@dev/fs")
 local json = require("@dev/json")
 
@@ -55,11 +55,11 @@ type Want = {
 ---Resolve the goldens folder, from POMB_GOLDENS or else the default under HOME.
 ---@return folder the folder a run reads goldens from
 function M.folder(): string
-    local set = devos.getenv("POMB_GOLDENS")
+    local set = os.getenv("POMB_GOLDENS")
     if set ~= nil and set ~= "" then
         return set
     end
-    return fs.join(devos.getenv("HOME") or "", DEFAULT_FOLDER)
+    return fs.join(os.getenv("HOME") or "", DEFAULT_FOLDER)
 end
 
 local function append(entries: { Entry }, manifest: Manifest)
@@ -138,7 +138,7 @@ local function attachment(card: string, golden: string): string?
     local name = M.attachment_name(golden)
     local tmp = assert(fs.mktemp({ prefix = "goldens", dir = true }))
     local errfile = fs.join(tmp, "stderr")
-    local _, code = devos.capture(
+    local _, code = os.capture(
         { "dev", "board", "download", card, name, "--out", tmp },
         { stderr = errfile }
     )

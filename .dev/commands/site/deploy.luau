@@ -11,15 +11,15 @@ return dev_command({
         { name = "channel", required = true, help = "stable or nightly" },
         { name = "tag", help = "the release tag to pull" },
     },
-    run = function(_opts, args, ctx)
+    run = function(_opts, args, ctx): number
         local channel = args.channel
-        if not site.is_channel(channel) then
-            dev_command.usage_error(ctx, "The channel must be stable or nightly.")
+        if type(channel) ~= "string" or not site.is_channel(channel) then
+            return dev_command.usage_error(ctx, "The channel must be stable or nightly.")
         end
 
         local words = { "/usr/local/sbin/pomb-update", channel }
         local tag = args.tag or ""
-        if tag ~= "" then
+        if type(tag) == "string" and tag ~= "" then
             words[#words + 1] = tag
         end
         return site.ssh(words)

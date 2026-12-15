@@ -1,11 +1,10 @@
---!nonstrict
--- Strict fails on untyped parameters and string? results of fs and env reads: add Luau types to the signatures and narrow the optionals, then switch to --!strict
+--!strict
 local M = {}
 
 ---Read the package version from the text of a Cargo.toml.
----@param text string Cargo.toml contents
----@return string? version nil when [package] has no version
-function M.manifest_version(text)
+---@param text contents of the Cargo.toml
+---@return version nil when [package] has no version
+function M.manifest_version(text: string): string?
     local in_package = false
     for line in (text .. "\n"):gmatch("(.-)\n") do
         if line:sub(1, 1) == "[" then
@@ -16,12 +15,13 @@ function M.manifest_version(text)
             return version
         end
     end
+    return nil
 end
 
 ---Read the pomb package version from the text of a Cargo.lock.
----@param text string Cargo.lock contents
----@return string? version nil when the lock has no version for pomb
-function M.lock_version(text)
+---@param text contents of the Cargo.lock
+---@return version nil when the lock has no version for pomb
+function M.lock_version(text: string): string?
     local found = false
     for line in (text .. "\n"):gmatch("(.-)\n") do
         if line == 'name = "pomb"' then
@@ -33,6 +33,7 @@ function M.lock_version(text)
             end
         end
     end
+    return nil
 end
 
 return M
