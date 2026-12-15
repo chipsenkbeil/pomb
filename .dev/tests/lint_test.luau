@@ -6,11 +6,13 @@ local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
 local testkit = require("@lib/pomb/testkit")
 
-local FMT_CHECK_FAILS = [[if [ "$1" = "+nightly" ] && [ "$2" = "fmt" ] && [ "$3" = "--check" ]; then
-    echo "Diff in src/main.rs" >&2
-    exit 1
-fi
-exit 0]]
+local FMT_CHECK_FAILS = table.concat({
+    [[if [ "$1" = "+nightly" ] && [ "$2" = "fmt" ] && [ "$3" = "--check" ]; then]],
+    [[    echo "Diff in src/main.rs" >&2]],
+    "    exit 1",
+    "fi",
+    "exit 0",
+}, "\n")
 
 local function stub(root, name, body)
     local path = root .. "/bin/" .. name

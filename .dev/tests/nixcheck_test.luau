@@ -6,17 +6,21 @@ local t = require("@dev/testing")
 local testenv = require("@dev/testenv")
 local testkit = require("@lib/pomb/testkit")
 
-local SANDBOX_FAILS = [[if [ "$(eval echo \${$#})" = true ]; then exit 0; fi
-exit 5]]
+local SANDBOX_FAILS = table.concat({
+    [[if [ "$(eval echo \${$#})" = true ]; then exit 0; fi]],
+    "exit 5",
+}, "\n")
+
+local LOGS_ARGUMENTS = table.concat({
+    [[echo "$*" >>"${0%/*}/../unshare.log"]],
+    "exit 0",
+}, "\n")
 
 local function stub(root, name, body)
     local path = root .. "/bin/" .. name
     assert(fs.write(path, "#!/bin/sh\n" .. body .. "\n"))
     assert(devos.run({ "chmod", "755", path }) == 0, "chmod failed")
 end
-
-local LOGS_ARGUMENTS = [[echo "$*" >>"${0%/*}/../unshare.log"
-exit 0]]
 
 local function nixcheck(target, unshare_body, words)
     local root = assert(fs.realpath(testenv.tempdir()))
