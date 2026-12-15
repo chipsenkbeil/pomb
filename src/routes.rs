@@ -35741,7 +35741,7 @@ mod tests {
     use utoipa::OpenApi;
 
     use super::SubtaskDisplay::{All, Hide, NextUnfinished, Unfinished};
-    use super::docs::SKILL_VERSION;
+    use super::docs::{SKILL_VERSION, one_line};
     use super::local_time::{LocalTime, Shape};
     use super::server::{passkey_mode, unthrottled_limits};
     use super::test_support::{
@@ -35967,19 +35967,28 @@ mod tests {
         assert!(hits.is_empty(), "{}", hits.join("\n"));
     }
 
+    fn path_description(doc: &serde_json::Value, path: &str, method: &str) -> String {
+        one_line(
+            doc["paths"][path][method]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{method} {path} description")),
+        )
+    }
+
     /// The task read documents its seats, and the Seat schema says what each answer field holds.
     #[test]
     fn get_task_docs_should_describe_the_seats_read() {
         // Read the get_task description with its whitespace collapsed
         let doc = serde_json::to_value(ApiDoc::openapi()).expect("openapi json");
-        let read = doc["paths"]["/api/tasks/{id}"]["get"]["description"]
-            .as_str()
-            .expect("get_task description")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let read = path_description(&doc, "/api/tasks/{id}", "get");
         assert!(
             read.contains("lists the task's seats in the order they were added"),
+            "{read}"
+        );
+        assert!(
+            read.contains(
+                "in the order they were added, starting with a copy of the board's seats"
+            ),
             "{read}"
         );
         assert!(
@@ -36009,12 +36018,7 @@ mod tests {
     #[test]
     fn timer_docs_should_state_the_grace_and_the_stopwatch_case() {
         let doc = serde_json::to_value(ApiDoc::openapi()).expect("openapi json");
-        let stop = doc["paths"]["/api/timer/stop"]["post"]["description"]
-            .as_str()
-            .expect("stop description")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let stop = path_description(&doc, "/api/timer/stop", "post");
         let grace = format!("{}-second grace", COMPLETION_GRACE_SECS);
         assert!(stop.contains(&grace), "{stop}");
         assert!(stop.contains("A stopwatch has no duration"), "{stop}");
@@ -36023,12 +36027,7 @@ mod tests {
     #[test]
     fn timer_docs_should_state_the_minimum_session_seconds() {
         let doc = serde_json::to_value(ApiDoc::openapi()).expect("openapi json");
-        let stop = doc["paths"]["/api/timer/stop"]["post"]["description"]
-            .as_str()
-            .expect("stop description")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let stop = path_description(&doc, "/api/timer/stop", "post");
         let minimum = format!("under {MIN_SESSION_SECS} seconds");
         assert!(stop.contains(&minimum), "{stop}");
     }
