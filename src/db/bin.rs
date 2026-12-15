@@ -496,8 +496,9 @@ impl Db {
         if now >= row.expires_at() {
             return Ok(RestoreOutcome::Expired);
         }
-        let binned =
-            task_row_bytes(&row).context("Failed to size the binned task")? + files_bytes(&row);
+        let row_bytes = task_row_bytes(&row).context("Failed to size the binned task")?;
+        let entries = entries_bytes(&row).context("Failed to size the binned entries")?;
+        let binned = row_bytes + files_bytes(&row);
         let epics: Vec<String> = row
             .links
             .iter()
@@ -564,12 +565,7 @@ impl Db {
                 last = Some(last.map_or(sibling.position, |held| held.max(sibling.position)));
             }
         }
-        txn_count_usage(
-            &txn,
-            &row.account_id,
-            0,
-            task_row_bytes(&row)? + entries_bytes(&row)?,
-        )?;
+        txn_count_usage(&txn, &row.account_id, 0, row_bytes + entries)?;
         txn_count_board_usage(&txn, &row.board_id, 0, binned)
             .context("Failed to count the board usage")?;
         let at = chrono::DateTime::from_timestamp(now, 0)
@@ -704,7 +700,10 @@ mod tests {
 
     use super::*;
     use crate::db::usage::txn_recount_usage;
-    use crate::db::{ACCOUNT_USAGE, AccountDeleteOutcome, LinkAddOutcome, NewTimeEntry, mmap_get};
+    use crate::db::{
+        ACCOUNT_USAGE, AccountDeleteOutcome, ColorDeleteOutcome, LinkAddOutcome, NewTimeEntry,
+        mmap_get,
+    };
     use crate::models::{AccountId, BoardRole, EntryKind, InstanceMode};
 
     /// An open database with an admin who owns a task on a board and a member on that board.
@@ -719,6 +718,8 @@ mod tests {
         member: AccountId,
         /// The task.
         task: String,
+        /// The board.
+        board: String,
     }
 
     fn fixture() -> Fixture {
@@ -740,6 +741,7 @@ mod tests {
             admin,
             member,
             task,
+            board,
         }
     }
 
@@ -851,6 +853,50 @@ mod tests {
         assert_eq!(entry_ids(&fx.db, &fx.task), vec![kept]);
         assert!(fx.db.entry(&dropped).expect("entry").is_none());
         assert_eq!(stored(&fx.db, &fx.member), 0);
+        assert_counts_match(&fx.db);
+    }
+
+    #[test]
+    fn restore_should_keep_account_usage_after_a_gone_color() {
+        let base = fixture();
+
+        // Pick a seeded color the task can lose
+        let color = base
+            .db
+            .list_colors(&base.board)
+            .expect("colors")
+            .into_iter()
+            .next_back()
+            .expect("a seeded color")
+            .id;
+
+        // Make a task that wears that color
+        let column = base
+            .db
+            .task(&base.task)
+            .expect("read")
+            .expect("task")
+            .column_id;
+        let colored = base
+            .db
+            .create_task(&column, None, "Colored", 1, Some(&color))
+            .expect("task");
+        let fx = Fixture {
+            task: colored,
+            ..base
+        };
+
+        // Bin the task, then delete its color
+        assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
+        assert!(matches!(
+            fx.db.delete_color(&color).expect("delete color"),
+            ColorDeleteOutcome::Deleted
+        ));
+
+        // Restore it and compare the kept counts with a recount
+        restore(&fx);
+        let restored = fx.db.task(&fx.task).expect("read").expect("task");
+        assert_eq!(restored.color_id, None);
         assert_counts_match(&fx.db);
     }
 
