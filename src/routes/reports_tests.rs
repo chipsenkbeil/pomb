@@ -2916,6 +2916,42 @@ fn due_date_report_should_count_only_the_tasks_the_filters_keep() {
 }
 
 #[test]
+fn report_filter_should_keep_only_tasks_holding_every_label() {
+    // Give one task both labels, two tasks one each and one task none
+    let task = |id: &str, labels: &[&str]| {
+        history_task(&json!({
+            "id": id, "column_id": "todo", "created_at": "2026-10-01T12:00:00Z",
+            "due_at": "2026-10-28T12:00:00Z", "labels": labels, "history": [],
+        }))
+    };
+    let mut rows = flow_rows();
+    rows.tasks = vec![
+        task("both", &["x", "y"]),
+        task("only-x", &["x"]),
+        task("only-y", &["y"]),
+        task("neither", &[]),
+    ];
+    let ids = |params: Value| -> Vec<String> {
+        due_report(&rows, params)["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_owned())
+            .collect()
+    };
+
+    // Leave the mode out for the default and name and, and expect both to need every label
+    assert_eq!(
+        ids(json!({"period": "30", "labels": "[\"x\",\"y\"]"})),
+        ["both"]
+    );
+    assert_eq!(
+        ids(json!({"period": "30", "labels": "[\"x\",\"y\"]", "label_mode": "and"})),
+        ["both"]
+    );
+}
+
+#[test]
 fn due_date_report_should_start_its_weeks_on_the_first_day_the_account_sets() {
     // Put a task due on a Sunday, which a Sunday week opens and a Monday week closes
     let mut rows = flow_rows();
