@@ -10556,8 +10556,6 @@
     }
 
     return {
-      defaultRange: defaultRange,
-      problem: problem,
       open: function (forTaskId, onSaved) {
         var id = forTaskId || modalTaskId();
         if (!id) return;
@@ -17390,8 +17388,7 @@
     }
 
     return {
-      init: init, periodRange: periodRange, queryString: queryString,
-      legacyBookmarkBodies: legacyBookmarkBodies, importLegacyBookmarks: importLegacyBookmarks,
+      init: init, periodRange: periodRange, importLegacyBookmarks: importLegacyBookmarks,
     };
   })();
 

@@ -45,30 +45,63 @@ check('last month wraps the year', range('last-month', new Date(2026, 0, 15)), [
 check('custom includes the last day', range('custom', wednesday, '2026-10-01', '2026-10-31'), ['2026-10-1', '2026-11-1']);
 check('custom with one end is open at the other', range('custom', wednesday, '', '2026-10-31'), [null, '2026-11-1']);
 
-var query = BoardHistoryPage.queryString({
-  event: 'changed', property: 'moved', user: 'ann b', period: 'latest', from: '', to: '', order: 'oldest',
-}, wednesday);
-check('query carries the filters', query, 'event=changed&property=moved&user=ann%20b&order=oldest');
-check('property is dropped outside the changed event', BoardHistoryPage.queryString({
-  event: 'comment', property: 'moved', user: '', period: 'latest', from: '', to: '', order: 'newest',
-}, wednesday), 'event=comment&order=newest');
-var dated = BoardHistoryPage.queryString({
-  event: '', property: '', user: '', period: 'last-week', from: '', to: '', order: '',
-}, wednesday);
-check('period sends both instants', /^from=[^&]+&to=[^&]+$/.test(dated), true);
+const mount = (values, stored) => {
+  const els = {};
+  const requested = [];
+  const posts = [];
+  let gets = 0;
+  const document = {
+    getElementById: (id) => {
+      if (!els[id]) {
+        els[id] = {
+          value: values[id] || '', textContent: '', innerHTML: '', hidden: false, href: '', checked: false,
+          addEventListener() {}, setAttribute() {}, focus() {},
+        };
+      }
+      return els[id];
+    },
+    querySelectorAll: () => [],
+  };
+  const apiJson = (path) => {
+    requested.push(path);
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ rows: [], users: [] }) });
+  };
+  const ReportTools = {
+    endpoint: () => '/bookmarks',
+    send: (method, path, body) => {
+      if (method === 'POST') {
+        posts.push(body);
+        return Promise.resolve({});
+      }
+      gets += 1;
+      return Promise.resolve({ bookmarks: [] });
+    },
+  };
+  const window = {
+    localStorage: { getItem: () => (stored === undefined ? null : stored), setItem() {}, removeItem() {} },
+    navigator: {},
+  };
+  eval(historySource);
+  BoardHistoryPage.init('b1');
+  const settled = async () => {
+    for (let i = 0; i < 100 && gets < 2; i++) await tick();
+  };
+  return { requested, posts, settled };
+};
+const queryFor = (event, property, user, period, order) => mount({
+  'history-event-filter': event, 'history-property-filter': property, 'history-user-filter': user,
+  'history-period-filter': period, 'history-order-filter': order,
+}).requested[0];
 
-const old = JSON.stringify([
-  { name: ' Ann moves ', filters: { 'history-event-filter': 'changed', 'history-user-filter': 'ann', stray: 'x', 'history-from': 3 } },
-  { name: '   ', filters: {} },
-  { name: 'No filters' },
-  { filters: { 'history-order-filter': 'oldest' } },
-]);
-check('history_bookmark_import_should_post_old_entries', BoardHistoryPage.legacyBookmarkBodies(old), [
-  { report: 'history', name: 'Ann moves', filters: { 'history-event-filter': 'changed', 'history-user-filter': 'ann' } },
-  { report: 'history', name: 'No filters', filters: {} },
-]);
-check('a broken old key imports nothing', BoardHistoryPage.legacyBookmarkBodies('{oops'), []);
-check('an old key that is not a list imports nothing', BoardHistoryPage.legacyBookmarkBodies('{"a":1}'), []);
+check('board history page: the filters reach the first request',
+  queryFor('changed', 'moved', 'ann b', 'latest', 'oldest'),
+  '/api/boards/b1/history?event=changed&property=moved&user=ann%20b&order=oldest');
+check('board history page: the property is dropped outside the changed event',
+  queryFor('comment', 'moved', '', 'latest', 'newest'), '/api/boards/b1/history?event=comment&order=newest');
+check('board history page: no filter asks for the plain history path',
+  queryFor('', '', '', 'latest', ''), '/api/boards/b1/history');
+check('board history page: a period sends both instants',
+  /^\/api\/boards\/b1\/history\?from=[^&]+&to=[^&]+$/.test(queryFor('', '', '', 'last-week', '')), true);
 
 const HISTORY_KEY = 'pomb-history-bookmarks-b1';
 const legacyList = (names) => JSON.stringify(names.map((name) => ({ name, filters: {} })));
@@ -100,6 +133,34 @@ const importLabel = (name) => (text) => name + ' ' + text;
 
 const cases = [];
 const testCase = (fn) => cases.push(fn);
+
+const old = JSON.stringify([
+  { name: ' Ann moves ', filters: { 'history-event-filter': 'changed', 'history-user-filter': 'ann', stray: 'x', 'history-from': 3 } },
+  { name: '   ', filters: {} },
+  { name: 'No filters' },
+  { filters: { 'history-order-filter': 'oldest' } },
+]);
+
+testCase(async () => {
+  const page = mount({}, old);
+  await page.settled();
+  check('board history page: old bookmarks post trimmed bodies with only known filters', page.posts, [
+    { report: 'history', name: 'Ann moves', filters: { 'history-event-filter': 'changed', 'history-user-filter': 'ann' } },
+    { report: 'history', name: 'No filters', filters: {} },
+  ]);
+});
+
+testCase(async () => {
+  const page = mount({}, '{oops');
+  await page.settled();
+  check('board history page: a broken old key imports nothing', page.posts, []);
+});
+
+testCase(async () => {
+  const page = mount({}, '{"a":1}');
+  await page.settled();
+  check('board history page: an old key that is not a list imports nothing', page.posts, []);
+});
 
 testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B', 'C']));
