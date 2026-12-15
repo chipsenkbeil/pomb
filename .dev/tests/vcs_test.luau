@@ -161,8 +161,9 @@ case("show is nil for a missing file or commit", function(fix)
     t.eq(vcs.show(fix.work, "nowhere", "tracked"), nil)
 end)
 
-case("repo_root names the main checkout", function(fix)
+case("repo_root names the main checkout", function(fix, kind)
     t.eq(vcs.repo_root(fix.work), fix.work)
+    t.eq(jj_calls(fix):find("git root", 1, true) ~= nil, kind == Kind.JJ)
 end)
 
 case("repo_root names the main checkout from a linked worktree", function(fix)

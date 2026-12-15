@@ -102,7 +102,9 @@ case("push_main refuses a Claude-Session trailer and reads commits through git",
     local _, code, err = helper(fix, "push_main", fix.work)
     t.eq(code, 1, err)
     t.ok(err:find("Claude-Session", 1, true), err)
-    t.eq(jj_calls(fix), "")
+    for _, call in ipairs(jjenv.calls(fix.work, "jj")) do
+        t.ok(call:find("git root", 1, true) or call:find("git remote list", 1, true), call)
+    end
     t.eq(remote_main(fix), git(fix.work, "rev-parse", "HEAD~1"))
     fs.remove(fix.dir, { recursive = true })
 end)

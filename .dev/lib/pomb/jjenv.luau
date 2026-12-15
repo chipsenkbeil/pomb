@@ -24,11 +24,11 @@ end
 
 local JJ_STUB = [[
 [ "$1" = root ] && exit 1
+echo "$*" >>'@bin@/jj.log'
 case " $* " in
 *" git remote list "*) echo "gerrit x"; exit 0 ;;
 *" git root "*) echo '@work@/.git'; exit 0 ;;
 esac
-echo "$*" >>'@bin@/jj.log'
 [ "$1" = --no-pager ] || exit 64
 shift
 case "$1" in
