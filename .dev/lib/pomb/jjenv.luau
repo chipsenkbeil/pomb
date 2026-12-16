@@ -53,7 +53,7 @@ esac
 rev="$4"
 case "$rev" in
 *..*) exec '@git@' rev-list "$rev" ;;
-'@-') exec '@git@' rev-parse HEAD ;;
+'@-' | '@') exec '@git@' rev-parse HEAD ;;
 'heads(::@- & ::'*')')
     x=${rev#'heads(::@- & ::'}
     x=${x%')'}

@@ -22,6 +22,7 @@ for word in "$@"; do
   if [ "$word" = -- ]; then after=1; fi
 done
 printf '%s' "$words" >'@dir@/words'
+printf '%s|' "$@" >'@dir@/args'
 cat .ci-baseline/marker >>'@dir@/seen'
 pwd -P >'@dir@/where'
 cat marker >'@dir@/staged_marker'
@@ -70,7 +71,7 @@ local function fixture(kind: jjenv.Kind): Fixture
     local moved = commit(work, "moved")
     git(work, "push", "-q", "gerrit", "main")
     git(work, "checkout", "-q", "card")
-    assert(fs.write(`{work}/.gitignore`, "ignored\n"))
+    assert(fs.write(`{work}/.gitignore`, "ignored\nbin\n"))
     assert(fs.write(`{work}/ignored`, "x\n"))
     assert(fs.write(`{work}/extra`, "extra\n"))
     assert(fs.mkdir(`{work}/bin`))
@@ -179,6 +180,47 @@ case("regress passes no only word by default", function(kind: jjenv.Kind)
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
     eq(code, 0, err)
     eq(slurp(`{fix.dir}/words`), "")
+end)
+
+local function commit_extras(fix: Fixture)
+    git(fix.work, "add", "-A")
+    git(fix.work, "commit", "-q", "-m", "extras")
+end
+
+case("regress vouches for the head tree of a copy with no change", function(kind: jjenv.Kind)
+    local fix = fixture(kind)
+    commit_extras(fix)
+    local tree = git(fix.work, "show", "-s", "--format=%T", "HEAD")
+    local _, code, err = testenv.command(fix.work, { "regress", "--only", "a-1" }, { env = {} })
+    eq(code, 0, err)
+    local args = slurp(`{fix.dir}/args`)
+    ok(args:find(`|--source-tree|{tree}|--|--only|a-1|`, 1, true), args)
+    ok(not err:find("uncommitted", 1, true), err)
+    local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
+    eq(jj:find("-r @ -T", 1, true) ~= nil, kind == Kind.JJ)
+end)
+
+test("regress vouches for no tree when a tracked file is edited", function()
+    local fix = fixture(Kind.GIT)
+    commit_extras(fix)
+    assert(fs.write(`{fix.work}/marker`, "edited\n"))
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    eq(code, 0, err)
+    eq(fs.read(`{fix.dir}/staged_marker`), "edited\n")
+    local args = slurp(`{fix.dir}/args`)
+    ok(not args:find("--source-tree", 1, true), args)
+    ok(err:find("uncommitted changes", 1, true), err)
+end)
+
+test("regress vouches for no tree when a new file is added", function()
+    local fix = fixture(Kind.GIT)
+    commit_extras(fix)
+    assert(fs.write(`{fix.work}/fresh`, "fresh\n"))
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    eq(code, 0, err)
+    local args = slurp(`{fix.dir}/args`)
+    ok(not args:find("--source-tree", 1, true), args)
+    ok(err:find("uncommitted changes", 1, true), err)
 end)
 
 test("regress refuses an empty only list before it runs the job", function()

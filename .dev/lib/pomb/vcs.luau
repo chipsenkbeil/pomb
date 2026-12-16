@@ -36,7 +36,8 @@ end
 
 ---Copy the tracked and new unignored files of the working copy at `root` into `tree`.
 ---
----Leave a git checkout of the head commit with a clean status in `tree`.
+---Leave a git checkout in `tree` with a clean status. Its head is the git head commit, or the
+---working-copy commit in jj, whose files are the ones copied.
 ---@param root absolute path of the repository, a jj one when `.jj` exists there
 ---@param tree existing directory that receives the files
 ---@return code exit status of the copy
@@ -54,7 +55,7 @@ function M.stage(root: string, tree: string): number
     if copied ~= 0 then
         return copied
     end
-    local sha = M.head(root)
+    local sha = is_jj(root) and jj_commit(root, "@") or M.head(root)
     local store: string?
     if is_jj(root) then
         store = os.capture({ "jj", "--no-pager", "git", "root" }, quiet(root))
@@ -81,6 +82,20 @@ function M.stage(root: string, tree: string): number
         store,
         sha,
     }) or 1
+end
+
+---Name the git tree of the head commit in a copy that `stage` made, when that copy is clean.
+---@param tree directory that `stage` filled
+---@return id tree id, nil when the status lists a change or git could not answer
+function M.staged_tree(tree: string): string?
+    local status, status_code =
+        os.capture({ "git", "-C", tree, "status", "--porcelain", "--untracked-files=all" }, quiet())
+    if status_code ~= 0 or status ~= "" then
+        return nil
+    end
+    local out, code =
+        os.capture({ "git", "-C", tree, "show", "-s", "--format=%T", "HEAD" }, quiet())
+    return code == 0 and out:match("^%x+") or nil
 end
 
 ---Write the files of commit `rev` under `tree/prefix`.

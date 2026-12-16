@@ -7,10 +7,14 @@
 -- The regress job builds the shipped tree and a baseline tree, serves both
 -- under a frozen clock, and fails when the parity harness's regress.mjs finds
 -- any pixel difference between them. The runner has no git history, so the
--- baseline is the source tree in .ci-baseline/. The job's words, as in
--- `--only id,id`, go to the harness's regress step when given.
+-- baseline is the source tree in .ci-baseline/. The words after `--` on
+-- `ci run`, as in `--only id,id`, reach the job as ci.args and go to the
+-- harness's regress step.
+--
 -- `dev regress [REV] [--only IDS]` exports REV (default main on the remote of record) into
--- .ci-baseline/, runs the job and removes the directory again.
+-- .ci-baseline/ of a staged copy of the working copy, runs the job on that copy and removes it
+-- again. A copy with no uncommitted change also passes `--source-tree` with its commit's tree,
+-- so the run's tree is the one a board check expects.
 --
 -- The job keeps regress-report.tgz (report.json plus candidate, baseline and
 -- diff screenshots). `ci ps RUN` lists the files and `ci cp RUN:PATH DST`

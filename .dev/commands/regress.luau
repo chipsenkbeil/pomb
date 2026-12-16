@@ -49,7 +49,13 @@ local function baseline_rev(root: string, requested: string?): (string?, number?
     return merge_base(root, `{found.remote}/main`), nil
 end
 
-local function run_job(root: string, log: string, tree: string, only: string?): number
+local function run_job(
+    root: string,
+    log: string,
+    tree: string,
+    source_tree: string?,
+    only: string?
+): number
     local argv = {
         "bash",
         "-o",
@@ -60,6 +66,10 @@ local function run_job(root: string, log: string, tree: string, only: string?): 
         log,
         tree,
     }
+    if source_tree then
+        table.insert(argv, "--source-tree")
+        table.insert(argv, source_tree)
+    end
     if only then
         table.insert(argv, "--")
         table.insert(argv, "--only")
@@ -113,7 +123,7 @@ return command({
 usage: dev regress [REV] [--only IDS]
 IDS is a comma-separated list of manifest entry ids, and an id also matches every entry that starts with it and a dash. The job runs only those entries and its report lists the entries it ran and the ones it skipped. An id that matches no entry fails the run.
 
-REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run. A temporary directory holds a copy of the working copy's tracked and unignored files plus the revision exported to .ci-baseline/, the ci regress job runs on that directory, and the directory is removed on every exit, so the working tree is never written. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
+REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run. A temporary directory holds a copy of the working copy's tracked and unignored files plus the revision exported to .ci-baseline/, the ci regress job runs on that directory, and the directory is removed on every exit, so the working tree is never written. When the copy has no uncommitted change, the run is started with `--source-tree` set to the tree of its head commit, which lets a board check hold the run to the checked commit. A copy with an uncommitted change gets no such flag and a note says so. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
 ]],
     run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         -- Check the arguments
@@ -154,12 +164,18 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
             if staged ~= 0 then
                 return staged
             end
+            local source_tree = vcs.staged_tree(tree)
+            if not source_tree then
+                command.note(
+                    "The working copy has uncommitted changes, so the run vouches for no tree and its board check row cannot pass until the change is committed."
+                )
+            end
             local exported = vcs.export(root, rev, tree, `{BASELINE}/`)
             if exported ~= 0 then
                 return exported
             end
             local log = `{dir}/log`
-            local status = run_job(root, log, tree, only)
+            local status = run_job(root, log, tree, source_tree, only)
             if status ~= INTERRUPTED then
                 report(root, log)
             end
