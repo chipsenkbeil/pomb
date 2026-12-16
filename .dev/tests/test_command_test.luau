@@ -7,7 +7,18 @@ local test, eq, ok = testing.test, testing.eq, testing.ok
 
 local LOCAL: testenv.CommandOpts = { env = { DEV_REMOTE = "0" } }
 
-local function project(fakes: { cargo: number?, node: number?, out: string? }): string
+type Fakes = {
+    ---exit code of the cargo fake
+    cargo: number?,
+    ---exit code of the node fake
+    node: number?,
+    ---output of the node fake
+    out: string?,
+    ---output of the cargo fake, which a nextest list call prints
+    listed: string?,
+}
+
+local function project(fakes: Fakes): string
     local root = assert(fs.realpath(testenv.tempdir()))
     assert(fs.mkdir(`{root}/.dev/tests`, { parents = true }))
     assert(fs.symlink(`{testkit.root}/.dev/commands`, `{root}/.dev/commands`))
@@ -17,7 +28,7 @@ local function project(fakes: { cargo: number?, node: number?, out: string? }): 
     assert(fs.mkdir(`{root}/tests/js`, { parents = true }))
     assert(fs.write(`{root}/tests/js/alpha.js`, ""))
     assert(fs.write(`{root}/tests/js/beta.js`, ""))
-    testenv.fake(root, "cargo", { code = fakes.cargo or 0 })
+    testenv.fake(root, "cargo", { code = fakes.cargo or 0, out = fakes.listed })
     testenv.fake(root, "node", { code = fakes.node or 0, out = fakes.out or "ok\n" })
     return root
 end
@@ -37,10 +48,13 @@ test("the test command runs every step without arguments", function()
 end)
 
 test("the test command skips the doc tests and the JavaScript suites with arguments", function()
-    local root = project({})
+    local root = project({ listed = "pomb module::case\n" })
     local _, code, err = testenv.command(root, { "test", "--", "-j", "1", "module" }, LOCAL)
     eq(code, 0, err)
-    eq(testenv.calls(root, "cargo"), { "nextest run --all-features --no-tests=pass -j 1 module" })
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features --no-tests=pass -j 1 module",
+        "nextest list --all-features --message-format oneline module",
+    })
     eq(testenv.calls(root, "node"), {})
 end)
 
