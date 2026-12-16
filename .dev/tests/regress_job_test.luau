@@ -1,5 +1,8 @@
 --!strict
 local fs = require("@dev/fs")
+local os = require("@dev/os")
+local runtime = require("@dev/runtime")
+local testenv = require("@dev/testenv")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
 local test, eq, ok = testing.test, testing.eq, testing.ok
@@ -38,13 +41,54 @@ test("the regress job copies seed-*.err by glob", function()
     ok(JOBS:find(GLOB, 1, true), `jobs.lua has no {GLOB} loop`)
 end)
 
-test("the regress job quotes its words into the parity regress call", function()
-    ok(JOBS:find("regress_script(ci.args)", 1, true), "the job does not pass ci.args")
+test("regress job runs its quoted words", function()
+    -- Record the script the job would run instead of sending it to ci
+    local scripts: { [string]: string } = {}
+    local env = {
+        ci = {
+            args = { "--only", "it's a b", "plain" },
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, opts: { name: string })
+                scripts[opts.name] = script
+            end,
+            artifact = function(_: string) end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs.regress.run()
+    local script = assert(scripts["Run regress"], "the job ran no Run regress script")
+
+    -- Put logging stubs first on PATH so the script reaches no real dev or tar
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.mkdir(`{dir}/bin`))
+    assert(fs.mkdir(`{dir}/.ci-baseline`))
+    testkit.stub(`{dir}/bin/dev`, `IFS='|'; echo "$*" >>'{dir}/dev.log'`)
+    testkit.stub(`{dir}/bin/tar`, "exit 0")
+
+    -- Run the recorded script under bash, where a badly quoted word fails
+    local path = `{dir}/bin:{os.getenv("PATH") or ""}`
+    local code = os.run({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
+    eq(code, 0)
+
+    -- Find the parity regress call among the dev calls the script made
+    local call: string? = nil
+    for line in (fs.read(`{dir}/dev.log`) or ""):gmatch("[^\n]+") do
+        if line:find("^parity|regress|") then
+            call = line
+        end
+    end
+
+    -- The words must arrive as separate arguments right after the report path
+    local tail = `|--out|{dir}/regress-out/report|--only|it's a b|plain`
+    ok(call ~= nil, "dev never got a parity regress call")
     ok(
-        JOBS:find('--out "$out/report" ]=] .. table.concat(quoted, " ")', 1, true),
-        "the words do not follow the parity regress call"
+        (call :: string):sub(-#tail) == tail,
+        `the parity regress call does not end with the quoted words: {call}`
     )
-    ok(JOBS:find("quoted[#quoted + 1] = shell_quote(word)", 1, true), "words are not quoted")
 end)
 
 test("seeder logs are read from start-server", function()
