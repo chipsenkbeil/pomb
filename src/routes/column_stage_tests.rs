@@ -159,6 +159,16 @@ impl Fixture {
         }
     }
 
+    fn other_board(&self) -> (String, String, String) {
+        let board = self.db.create_board(&self.owner, "Other").expect("board");
+        let open = self.db.create_column(&board, "Open", None).expect("open");
+        let done = self
+            .db
+            .create_column_as(&board, "End", None, ColumnKind::Done)
+            .expect("done");
+        (board, open, done)
+    }
+
     fn task(&self, column: &str, name: &str) -> String {
         self.db
             .create_task(column, None, name, 1, None)
@@ -403,6 +413,81 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     fx.finish(&first, &flow);
     assert_eq!(fx.column_of(&holder), flow.waiting);
     fx.finish(&second, &flow);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+}
+
+#[tokio::test]
+async fn waiting_task_should_move_to_ready_when_its_last_blocker_on_another_board_is_done() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let (_, open, done) = fx.other_board();
+    let blocker = fx.task(&open, "Other blocker");
+    let holder = fx.task(&flow.waiting, "Holder");
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+
+    fx.db.move_task(&blocker, &done, None, 0.0).expect("finish");
+    assert_eq!(fx.column_of(&holder), flow.ready);
+}
+
+#[tokio::test]
+async fn ready_task_gaining_a_blocker_on_another_board_should_move_to_waiting() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let (_, open, done) = fx.other_board();
+
+    // A Ready task gaining an open blocker on another board moves to Waiting
+    let blocker = fx.task(&open, "Open blocker");
+    let held = fx.task(&flow.ready, "Held");
+    fx.block(&held, &blocker);
+    assert_eq!(fx.column_of(&held), flow.waiting);
+
+    // A blocker already done on another board leaves the task in Ready
+    let finished = fx.task(&done, "Finished blocker");
+    let clear = fx.task(&flow.ready, "Clear");
+    fx.block(&clear, &finished);
+    assert_eq!(fx.column_of(&clear), flow.ready);
+}
+
+#[tokio::test]
+async fn waiting_task_should_move_to_ready_when_its_last_blocker_is_discarded() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let (other, open, _) = fx.other_board();
+    let blocker = fx.task(&open, "Discarded blocker");
+    let holder = fx.task(&flow.waiting, "Holder");
+    fx.block(&holder, &blocker);
+
+    // Discarding the last blocker frees the holder
+    assert!(
+        fx.db
+            .discard_task(&blocker, Actor::SYSTEM)
+            .expect("discard")
+    );
+    assert_eq!(fx.column_of(&holder), flow.ready);
+
+    // Nothing lands in the bin and the task is gone
+    assert!(fx.db.binned_tasks(&other).expect("bin").is_empty());
+    assert!(fx.db.task(&blocker).expect("read").is_none());
+}
+
+#[tokio::test]
+async fn waiting_task_should_move_to_ready_when_its_cross_board_blocker_is_binned() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let (_, open, _) = fx.other_board();
+    let first = fx.task(&open, "First blocker");
+    let second = fx.task(&open, "Second blocker");
+    let holder = fx.task(&flow.waiting, "Holder");
+    fx.block(&holder, &first);
+    fx.block(&holder, &second);
+
+    // Another open blocker keeps the holder waiting
+    assert!(fx.db.delete_task(&first, Actor::SYSTEM).expect("delete"));
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+
+    // Binning the last blocker frees it
+    assert!(fx.db.delete_task(&second, Actor::SYSTEM).expect("delete"));
     assert_eq!(fx.column_of(&holder), flow.ready);
 }
 
