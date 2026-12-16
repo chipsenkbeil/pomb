@@ -335,7 +335,7 @@ function M.count_between(root: string, from: string, to: string): number?
         end
         local count = 0
         for _ in out:gmatch("%x+\n") do
-            count = count + 1
+            count += 1
         end
         return count
     end

@@ -1,8 +1,8 @@
 --!strict
-local dev_os = require("@dev/os")
 local fs = require("@dev/fs")
 local json = require("@dev/json")
 local lintset = require("@dev/lintset")
+local os = require("@dev/os")
 local trackerids = require("@lib/pomb/trackerids")
 
 type Ctx = {
@@ -20,12 +20,9 @@ local SCRIPTS = {
     "static/docs.js",
 }
 local PRIVACY_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
-local PRIVACY_IP = "(?<![0-9A-Za-z.§])"
-    .. PRIVACY_OCTET
-    .. "(?:\\."
-    .. PRIVACY_OCTET
-    .. "){3}(?![0-9A-Za-z]|\\.[0-9])"
-local PRIVACY_PATTERN = PRIVACY_IP .. "|\\.ts\\.net\\b|/(?:home|Users)/[a-z][a-z0-9_-]+/"
+local PRIVACY_IP =
+    `(?<![0-9A-Za-z.§]){PRIVACY_OCTET}(?:\\.{PRIVACY_OCTET})\{3}(?![0-9A-Za-z]|\\.[0-9])`
+local PRIVACY_PATTERN = `{PRIVACY_IP}|\\.ts\\.net\\b|/(?:home|Users)/[a-z][a-z0-9_-]+/`
 local PRIVACY_SAFE =
     ":[0-9]+:(127\\.|0\\.0\\.0\\.0$|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.|192\\.0\\.2\\.|198\\.51\\.100\\.|203\\.0\\.113\\.)"
 local PRIVACY_ALLOW = ".dev/privacy-allow.txt"
@@ -91,11 +88,11 @@ return function(lint: lintset.Lint, ctx: Ctx)
 
     -- Fail a step when a search finds a match
     local function script_hits(name, message, argv)
-        local code = dev_os.run(argv, { cwd = root })
+        local code = os.run(argv, { cwd = root })
         if code == 0 then
             lint:fail(name, message)
         elseif code ~= 1 then
-            lint:fail(name, "rg failed with exit " .. tostring(code))
+            lint:fail(name, `rg failed with exit {code}`)
         end
     end
 
@@ -148,7 +145,7 @@ return function(lint: lintset.Lint, ctx: Ctx)
         }
         local tools = { "cc", "cmake", "pkg%-config", "bindgen" }
         for _, target in ipairs(targets) do
-            local tree, code = dev_os.capture({
+            local tree, code = os.capture({
                 "cargo",
                 "tree",
                 "--locked",
@@ -160,16 +157,16 @@ return function(lint: lintset.Lint, ctx: Ctx)
                 "none",
             }, { cwd = root })
             if code ~= 0 then
-                lint:fail(name, "cargo tree failed for " .. target)
+                lint:fail(name, `cargo tree failed for {target}`)
             else
                 local found = false
                 for line in tree:gmatch("[^\n]+") do
                     for _, tool in ipairs(tools) do
-                        found = found or line:find("^" .. tool .. " v") ~= nil
+                        found = found or line:find(`^{tool} v`) ~= nil
                     end
                 end
                 if found then
-                    lint:fail(name, "a C build tool is in the dependency tree for " .. target)
+                    lint:fail(name, `a C build tool is in the dependency tree for {target}`)
                 end
             end
         end
@@ -177,12 +174,9 @@ return function(lint: lintset.Lint, ctx: Ctx)
 
     -- List the files the privacy scan reads
     local function tracked_files()
-        local out, code = dev_os.capture(
-            { "git", "ls-files", "-z" },
-            { cwd = root, stderr = "null" }
-        )
+        local out, code = os.capture({ "git", "ls-files", "-z" }, { cwd = root, stderr = "null" })
         if code ~= 0 then
-            out = dev_os.capture(
+            out = os.capture(
                 { "rg", "--files", "-0", "--hidden", "-g", "!.git", "-g", "!target" },
                 { cwd = root }
             )
@@ -235,12 +229,12 @@ return function(lint: lintset.Lint, ctx: Ctx)
             for index = first, math.min(first + PRIVACY_CHUNK - 1, #files) do
                 argv[#argv + 1] = files[index]
             end
-            hits = hits .. dev_os.capture(argv, { cwd = root, stderr = "null" })
+            hits ..= os.capture(argv, { cwd = root, stderr = "null" })
         end
-        hits = dev_os.capture_input({ "rg", "-v", PRIVACY_SAFE }, hits, { cwd = root })
+        hits = os.capture_input({ "rg", "-v", PRIVACY_SAFE }, hits, { cwd = root })
         local allow = allowed_patterns()
         if allow then
-            hits = dev_os.capture_input(allow, hits, { cwd = root })
+            hits = os.capture_input(allow, hits, { cwd = root })
         end
         if hits ~= "" then
             lint:fail(name, (hits:gsub("\n+$", "")))
@@ -266,7 +260,7 @@ return function(lint: lintset.Lint, ctx: Ctx)
         end
         for _, want in ipairs(wanted) do
             if not ids[want] then
-                lint:fail(name, "no parity entry " .. want)
+                lint:fail(name, `no parity entry {want}`)
             end
         end
     end

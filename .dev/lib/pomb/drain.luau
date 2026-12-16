@@ -54,7 +54,7 @@ function M.run(opts: RunOpts): (string?, number?)
             )
         )
         os.run({ "sleep", tostring(interval) })
-        waited = waited + interval
+        waited += interval
         ran, code = opts.run()
     end
     return ran, code
@@ -103,7 +103,7 @@ function M.hold(opts: HoldOpts): (boolean?, number?)
             said = true
         end
         os.run({ "sleep", tostring(interval) })
-        waited = waited + interval
+        waited += interval
     end
     return true, nil
 end
