@@ -42,6 +42,7 @@ end
 ---@param tree existing directory that receives the files
 ---@return code exit status of the copy
 function M.stage(root: string, tree: string): number
+    -- Copy the listed files of the working copy into tree
     local lister = is_jj(root) and STAGE.jj or STAGE.git
     local copied = os.run({
         "bash",
@@ -55,6 +56,8 @@ function M.stage(root: string, tree: string): number
     if copied ~= 0 then
         return copied
     end
+
+    -- Find the commit the copy stands on and the object store that holds it
     local sha = is_jj(root) and jj_commit(root, "@") or M.head(root)
     local store: string?
     if is_jj(root) then
@@ -69,6 +72,8 @@ function M.stage(root: string, tree: string): number
     if not sha or not store or store == "" then
         return 1
     end
+
+    -- Make tree a git checkout at that commit, with untracked files hidden
     return os.run({
         "bash",
         "-o",
