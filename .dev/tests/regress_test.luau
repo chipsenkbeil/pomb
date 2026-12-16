@@ -140,13 +140,23 @@ case("regress ships the baseline inside the staged tree", function(kind: jjenv.K
     ok(not fs.exists(`{fix.dir}/staged_ignored`))
 end)
 
+local function commit_extras(fix: Fixture)
+    git(fix.work, "add", "-A")
+    git(fix.work, "commit", "-q", "-m", "extras")
+end
+
+local function tree_of(fix: Fixture, rev: string): string
+    return git(fix.work, "show", "-s", "--format=%T", rev)
+end
+
 case("regress should hand ci the staged tree", function(kind: jjenv.Kind)
     local fix = fixture(kind)
+    commit_extras(fix)
     local card = git(fix.work, "rev-parse", "HEAD")
     local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
     eq(code, 0, err)
     eq(seen(fix), "base\n")
-    eq((slurp(`{fix.dir}/staged_head`):gsub("%s+$", "")), card)
+    eq(tree_of(fix, (slurp(`{fix.dir}/staged_head`):gsub("%s+$", ""))), tree_of(fix, card))
     eq(fs.read(`{fix.dir}/staged_status`), "")
     eq(fs.read(`{fix.dir}/staged_extra`), "extra\n")
 end)
@@ -182,11 +192,6 @@ case("regress passes no only word by default", function(kind: jjenv.Kind)
     eq(slurp(`{fix.dir}/words`), "")
 end)
 
-local function commit_extras(fix: Fixture)
-    git(fix.work, "add", "-A")
-    git(fix.work, "commit", "-q", "-m", "extras")
-end
-
 case("regress vouches for the head tree of a copy with no change", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     commit_extras(fix)
@@ -198,6 +203,23 @@ case("regress vouches for the head tree of a copy with no change", function(kind
     ok(not err:find("uncommitted", 1, true), err)
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
     eq(jj:find("-r @ -T", 1, true) ~= nil, kind == Kind.JJ)
+end)
+
+test("regress vouches for the tree of the working-copy commit after a jj edit", function()
+    local fix = fixture(Kind.JJ)
+    commit_extras(fix)
+    local head_tree = tree_of(fix, "HEAD")
+    assert(fs.write(`{fix.work}/marker`, "edited\n"))
+    assert(fs.write(`{fix.work}/fresh`, "fresh\n"))
+    local _, code, err = testenv.command(fix.work, { "regress", "--only", "a-1" }, { env = {} })
+    eq(code, 0, err)
+    local snapshot = tree_of(fix, (slurp(`{fix.dir}/staged_head`):gsub("%s+$", "")))
+    ok(snapshot ~= head_tree)
+    ok(git(fix.work, "ls-tree", "--name-only", snapshot):find("fresh", 1, true) ~= nil)
+    local args = slurp(`{fix.dir}/args`)
+    ok(args:find(`|--source-tree|{snapshot}|--|--only|a-1|`, 1, true), args)
+    eq(fs.read(`{fix.dir}/staged_marker`), "edited\n")
+    ok(not err:find("uncommitted", 1, true), err)
 end)
 
 test("regress vouches for no tree when a tracked file is edited", function()

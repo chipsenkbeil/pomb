@@ -53,7 +53,19 @@ esac
 rev="$4"
 case "$rev" in
 *..*) exec '@git@' rev-list "$rev" ;;
-'@-' | '@') exec '@git@' rev-parse HEAD ;;
+'@-') exec '@git@' rev-parse HEAD ;;
+'@')
+    cd '@work@' || exit 1
+    export GIT_INDEX_FILE='@bin@/snapshot.index'
+    rm -f "$GIT_INDEX_FILE"
+    '@git@' add -A || exit 1
+    tree=$('@git@' write-tree) || exit 1
+    rm -f "$GIT_INDEX_FILE"
+    parent=$('@git@' rev-parse HEAD) || exit 1
+    export GIT_AUTHOR_NAME=jj GIT_AUTHOR_EMAIL=jj GIT_AUTHOR_DATE='2001-01-01T00:00:00Z'
+    export GIT_COMMITTER_NAME=jj GIT_COMMITTER_EMAIL=jj GIT_COMMITTER_DATE='2001-01-01T00:00:00Z'
+    exec '@git@' commit-tree "$tree" -p "$parent" -m snapshot
+    ;;
 'heads(::@- & ::'*')')
     x=${rev#'heads(::@- & ::'}
     x=${x%')'}
@@ -83,7 +95,8 @@ end
 ---Turn the git repository at `work` into a jj fixture.
 ---
 ---It adds a `.jj` directory, a `jj` in `work/bin` that answers from the git repository, and a
----logging `git` there.
+---logging `git` there. The stub's `@` is a commit of the whole work tree, untracked files
+---included, and `@-` is the git HEAD.
 ---@param work absolute path of an existing git repository
 function M.install(work: string)
     local bin = work .. "/bin"
