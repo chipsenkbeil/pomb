@@ -395,6 +395,8 @@ function boardEventPlan(events, cardColumns) {
   events.forEach((event) => {
     if (event.kind === 'task_added') {
       reload = true;
+    } else if (event.kind === 'task_deleted') {
+      if (event.task_id in cardColumns) reload = true;
     } else if (event.kind === 'task_moved') {
       if (cardColumns[event.task_id] !== event.column_id) reload = true;
     } else if (event.task_id in cardColumns && !refresh.includes(event.task_id)) {
