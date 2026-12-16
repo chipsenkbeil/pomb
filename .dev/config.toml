@@ -8,5 +8,8 @@ name = "pomb"
 [board.land]
 deploys = true
 
+[board.check]
+source_tree_rows = ["dev regress"]
+
 [board.limits]
 stages = ["progress", "review", "verify"]
