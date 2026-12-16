@@ -11,7 +11,7 @@ use super::notifications::txn_record_task_notifications;
 use super::outbox::txn_queue_events;
 use super::{
     ACCOUNT_USAGE, AVATARS, BOARD_USAGE, BOARDS, Bound, COLORS_BY_BOARD, COLUMNS, COLUMNS_BY_BOARD,
-    DASHBOARDS, Db, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES,
+    DASHBOARDS, Db, DbContext, DbResult, FIELD_DEFS, FIELDS_BY_BOARD, INBOUND_ADDRESSES,
     MAX_FIELD_DEF_ROW_BYTES, MAX_TASK_ROW_BYTES, QuotaExceeded, Rows, SWIMLANES,
     SWIMLANES_BY_BOARD, Store, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TEMPLATES, TIME_ENTRIES,
     WEBHOOKS, WriteTxn, board_use_in, column_board_in, read_in, row_board_bytes, rows_in,
@@ -52,6 +52,10 @@ impl OverQuota {
 
 /// Bytes past its stored-bytes quota an account may still record finished timer sessions in.
 const MAX_TIMER_OVERAGE_BYTES: u64 = 1_048_576;
+
+/// Bytes past [`MAX_TASK_ROW_BYTES`] a task row in a done column may take, to let a task at the
+/// cap be closed with a label and a note. Attachment writes keep the plain cap.
+const CLOSED_TASK_ROW_RESERVE_BYTES: usize = 16_384;
 
 /// Returns the account that owns the board column `column_id` sits on, read inside an open write
 /// transaction.
@@ -327,7 +331,8 @@ fn refuse_past_quota(quotas: &Quotas, after: u64, allowance: u64) -> DbResult<()
 ///
 /// Unless `over` is [`OverQuota::Allow`], the write is refused when text that differs from the
 /// stored row is past its cap, when it adds subtasks past the subtask quota, when it grows the row
-/// past [`MAX_TASK_ROW_BYTES`], or when it grows its owner past the stored-bytes quota. A write
+/// past [`MAX_TASK_ROW_BYTES`] (plus [`CLOSED_TASK_ROW_RESERVE_BYTES`] for a task in a done
+/// column), or when it grows its owner past the stored-bytes quota. A write
 /// under [`OverQuota::Allow`] changes no user text and never moves a task to another account's
 /// board, so it is only counted.
 pub(crate) fn txn_store_task(
@@ -441,7 +446,15 @@ fn txn_check_task(
     allowance: u64,
 ) -> DbResult<()> {
     task.check_caps(before)?;
-    refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held_bytes)?;
+    let target = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)
+        .context("Failed to read the task column")?;
+    let closed = target.is_some_and(|column| column.is_done);
+    let max_row = if closed {
+        MAX_TASK_ROW_BYTES + CLOSED_TASK_ROW_RESERVE_BYTES
+    } else {
+        MAX_TASK_ROW_BYTES
+    };
+    refuse_row_past(Bound::TaskRowBytes, max_row, bytes, held_bytes)?;
     let owner = txn_column_owner(txn, &task.column_id)?;
     let held_owner = match before {
         Some(before) if before.column_id != task.column_id => {

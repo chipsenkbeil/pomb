@@ -37,9 +37,9 @@ use crate::db::support::{
     list_api_tokens, set_board_usage, stamp_schema_version, with_disk, with_limits,
 };
 use crate::db::{
-    AccountDb, AccountSlot, Bound, Db, DeviceCodeLockout, FencedWrite, MAX_API_TOKENS_PER_ACCOUNT,
-    MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES, NewComment,
-    NewTaskPlacement, QuotaExceeded,
+    AccountDb, AccountSlot, Bound, ColumnKind, Db, DeviceCodeLockout, FencedWrite,
+    MAX_API_TOKENS_PER_ACCOUNT, MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES,
+    NewComment, NewTaskPlacement, QuotaExceeded,
 };
 use crate::disk::{Clock as GuardClock, DiskGuard, DiskProbe, MIB};
 use crate::limit::Limits;
@@ -5241,6 +5241,184 @@ async fn task_rows_should_stop_growing_at_one_mib_with_a_409() {
         StatusCode::OK,
         "a write that shrinks the row goes through"
     );
+}
+
+const CLOSED_RESERVE_BYTES: usize = 16_384;
+const FILL_COMMENT_BYTES: usize = 5000;
+const TIGHTEN_ATTEMPTS: usize = 2000;
+const RESERVE_SLACK_BYTES: usize = 1000;
+
+fn fill_task_row(fx: &Fixture, task: &str, body_bytes: usize, comments: usize) -> Option<Bound> {
+    let body = "c".repeat(body_bytes);
+    (0..comments).find_map(|_| {
+        let comment = NewComment {
+            author: "bob",
+            body: &body,
+            actor_kind: ActorKind::User,
+            token_name: None,
+            token_id: None,
+            account_id: None,
+            kind: None,
+            proposal: None,
+        };
+        let refusal = fx
+            .db
+            .add_comment(task, comment, Actor::SYSTEM, None)
+            .err()?;
+        let refusal = refusal.downcast_ref::<QuotaExceeded>()?;
+        Some(refusal.bound)
+    })
+}
+
+fn task_with_done_column(fx: &Fixture) -> (String, String, String) {
+    let (board, open) = fx.board(&fx.member, "Board");
+    let done = fx
+        .db
+        .create_column_as(&board, "Closed", None, ColumnKind::Done)
+        .expect("done column");
+    let task = fx
+        .db
+        .create_task(&open, None, "Task", 1, None)
+        .expect("task");
+    (task, open, done)
+}
+
+#[tokio::test]
+async fn task_rows_at_the_cap_should_still_close_into_done() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (task, _, done) = task_with_done_column(&fx);
+
+    // Fill the row until no further edit fits
+    fx.db
+        .update_task(&task, None, Some("d"), None, None)
+        .expect("description");
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        MAX_TASK_ROW_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let refused = fill_task_row(&fx, &task, 1, MAX_TASK_ROW_BYTES);
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let tightened = (1..TIGHTEN_ATTEMPTS).find(|length| {
+        let text = "d".repeat(*length);
+        fx.db
+            .update_task(&task, None, Some(&text), None, None)
+            .is_err()
+    });
+    assert!(tightened.is_some(), "the row takes no further edit");
+
+    // Close the task into done
+    fx.db.move_task(&task, &done, None, 1.0).expect("the move");
+    let labelled = fx
+        .db
+        .set_task_labels(&task, &["discarded".to_string()])
+        .expect("the label");
+    assert!(labelled);
+
+    // Note the reason
+    let note = NewComment {
+        author: "bob",
+        body: "Closed because it is no longer needed.",
+        actor_kind: ActorKind::User,
+        token_name: None,
+        token_id: None,
+        account_id: None,
+        kind: None,
+        proposal: None,
+    };
+    fx.db
+        .add_comment(&task, note, Actor::SYSTEM, None)
+        .expect("the note");
+    let stored = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(stored.column_id, done);
+    assert_eq!(stored.labels, ["discarded"]);
+}
+
+#[tokio::test]
+async fn task_rows_in_done_should_stop_at_the_reserve() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (task, open, done) = task_with_done_column(&fx);
+
+    // Fill the row to the cap in an open column
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        MAX_TASK_ROW_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(
+        refused,
+        Some(Bound::TaskRowBytes),
+        "an open column keeps the cap"
+    );
+    let open_bytes = task_snapshot(&fx.db, &task).len();
+    assert!(open_bytes <= MAX_TASK_ROW_BYTES, "{open_bytes} bytes");
+
+    // Fill the row to the reserve in done
+    fx.db.move_task(&task, &done, None, 1.0).expect("the move");
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        CLOSED_RESERVE_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(
+        refused,
+        Some(Bound::TaskRowBytes),
+        "a done column stops at the reserve"
+    );
+    let refused = fill_task_row(&fx, &task, 1, CLOSED_RESERVE_BYTES);
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let done_bytes = task_snapshot(&fx.db, &task).len();
+    let ceiling = MAX_TASK_ROW_BYTES + CLOSED_RESERVE_BYTES;
+    assert!(done_bytes <= ceiling, "{done_bytes} bytes");
+    assert!(
+        done_bytes + RESERVE_SLACK_BYTES > ceiling,
+        "{done_bytes} bytes"
+    );
+
+    // Move out of done without growing the row
+    fx.db
+        .move_task(&task, &open, None, 1.0)
+        .expect("a move out that does not grow the row");
+    let reopened_bytes = task_snapshot(&fx.db, &task).len();
+    assert!(reopened_bytes <= done_bytes, "{reopened_bytes} bytes");
+    let refused = fill_task_row(&fx, &task, FILL_COMMENT_BYTES, 1);
+    assert_eq!(
+        refused,
+        Some(Bound::TaskRowBytes),
+        "an open column grows no further"
+    );
+}
+
+#[tokio::test]
+async fn attachments_in_done_should_keep_the_plain_row_cap() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (task, _, done) = task_with_done_column(&fx);
+
+    // Fill the row to the cap in an open column
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        MAX_TASK_ROW_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+
+    // Take the row past the cap in done
+    fx.db.move_task(&task, &done, None, 1.0).expect("the move");
+    let refused = fill_task_row(&fx, &task, FILL_COMMENT_BYTES, 2);
+    assert_eq!(refused, None, "a done task takes comments past the cap");
+    let bytes = task_snapshot(&fx.db, &task).len();
+    assert!(bytes > MAX_TASK_ROW_BYTES, "{bytes} bytes");
+
+    // Upload an attachment into the reserve
+    let stored = fx.upload(&task, "a.bin", vec![1; 16]).await;
+
+    assert_eq!(stored.status, StatusCode::CONFLICT, "{}", stored.body);
+    assert_eq!(stored.code.as_deref(), Some("quota_exceeded"));
 }
 
 #[tokio::test]

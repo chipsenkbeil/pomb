@@ -7059,7 +7059,8 @@ pub enum Bound {
     Quota(Quota),
     /// The API tokens one account may hold, [`MAX_API_TOKENS_PER_ACCOUNT`].
     ApiTokens,
-    /// The bytes one task's stored row may take, [`MAX_TASK_ROW_BYTES`].
+    /// The bytes one task's stored row may take, [`MAX_TASK_ROW_BYTES`]. A task in a done column
+    /// may exceed it by 16 KiB, to let a task at the cap be closed.
     TaskRowBytes,
     /// The bytes one field definition's stored row may take, [`MAX_FIELD_DEF_ROW_BYTES`].
     FieldDefRowBytes,
@@ -14164,10 +14165,17 @@ impl Db {
                         txn_count_usage(&txn, owner, file_bytes, 0)
                             .context("Failed to count the attachment bytes")?;
                     }
+                    let held = serde_json::to_vec(&task)
+                        .context("Failed to encode the task")?
+                        .len() as u64;
                     task.attachments.push(meta);
                     let detail = format!("Attached \"{name}\"");
                     push_event(&mut task, HistoryKind::AttachmentAdded, detail, uploaded_by);
                     task.updated_at = Some(Utc::now().to_rfc3339());
+                    let bytes = serde_json::to_vec(&task)
+                        .context("Failed to encode the task")?
+                        .len() as u64;
+                    refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
                     txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, uploaded_by)?;
                     true
                 }
@@ -15789,11 +15797,12 @@ impl Db {
 
     /// Logs `entry` for `account` on its task and its `time_logged` history event, reading
     /// `detail`, in one write, so a failed history write stores no entry. A timer session's entry
-    /// is the exception when the task row is at [`MAX_TASK_ROW_BYTES`]: it is stored and only the
-    /// history event is dropped. A manual entry is refused at the stored-bytes quota, and a timer
-    /// session's is stored past it as far as [`OverQuota::TimerSession`] allows. Returns the entry
-    /// id, or [`None`] with nothing written when the entry names no task, the task does not exist
-    /// or `account` holds no role on its board.
+    /// is the exception when the task row is at [`MAX_TASK_ROW_BYTES`] (or past it by the
+    /// reserve, in a done column): it is stored and only the history event is dropped. A manual
+    /// entry is refused at the stored-bytes quota, and a timer session's is stored past it as far
+    /// as [`OverQuota::TimerSession`] allows. Returns the entry id, or [`None`] with nothing
+    /// written when the entry names no task, the task does not exist or `account` holds no role on
+    /// its board.
     pub fn log_task_time(
         &self,
         account: &AccountId,
