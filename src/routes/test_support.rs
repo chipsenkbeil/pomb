@@ -17,6 +17,7 @@ use tower::ServiceExt;
 
 use super::server::{TEST_PUBLIC_URL, passkey_mode, unthrottled_limits};
 use super::{RouteClass, router};
+use crate::ai::AiClient;
 use crate::api_error::ErrorCode;
 use crate::auth::{AuthChoice, AuthMode, SignIn, hash_session_token, new_api_token_record};
 pub(crate) use crate::db::support::held_disk;
@@ -354,6 +355,146 @@ pub(crate) struct Fixture {
     pub(crate) db: Db,
     pub(crate) admin: AccountId,
     token: String,
+}
+
+/// The credential a request to a [`ProposalFixture`] carries.
+#[derive(Copy, Clone)]
+pub(crate) enum ProposalCaller {
+    Browser,
+    Token,
+}
+
+/// One account with a board of two columns, a second board, and a browser and a token credential.
+pub(crate) struct ProposalFixture {
+    _dir: tempfile::TempDir,
+    pub(crate) db: Db,
+    pub(crate) state: AppState,
+    pub(crate) user_id: AccountId,
+    pub(crate) app: axum::Router,
+    pub(crate) cookie: String,
+    pub(crate) bearer: String,
+    pub(crate) board: String,
+    pub(crate) todo: String,
+    pub(crate) review: String,
+    pub(crate) foreign: String,
+}
+
+pub(crate) const PROPOSAL_TODO_NAME: &str = "Todo";
+pub(crate) const PROPOSAL_REVIEW_NAME: &str = "Review";
+
+/// Builds a [`ProposalFixture`] in `mode`, with `ai` as the instance's AI client.
+pub(crate) fn proposal_fixture_with(mode: InstanceMode, ai: Option<AiClient>) -> ProposalFixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("proposals.redb");
+    let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+    db.apply_mode(mode).expect("mode");
+    let user_id = db.create_user("admin").expect("create user");
+    let session = db.create_session(&user_id, "").expect("session");
+    let (record, raw) = new_api_token_record(&user_id, "agent-7", AuthScope::Work, None);
+    db.create_api_token(&record).expect("token");
+    let board_id = db.create_board(&user_id, "Proposals").expect("board");
+    let todo = db
+        .create_column(&board_id, PROPOSAL_TODO_NAME, None)
+        .expect("column");
+    let review = db
+        .create_column(&board_id, PROPOSAL_REVIEW_NAME, None)
+        .expect("column");
+    let other = db.create_board(&user_id, "Other").expect("other board");
+    let foreign = db.create_column(&other, "Elsewhere", None).expect("column");
+    let state = with_limits(
+        with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        )
+        .with_mode(mode)
+        .with_ai(ai),
+        unthrottled_limits(),
+    );
+    let app = router(state.clone());
+    ProposalFixture {
+        _dir: dir,
+        db,
+        state,
+        user_id,
+        app,
+        cookie: format!("session={session}"),
+        bearer: format!("Bearer {raw}"),
+        board: board_id,
+        todo,
+        review,
+        foreign,
+    }
+}
+
+/// Sends one JSON request to `fx` as `caller` and returns its status and body.
+pub(crate) async fn proposal_send(
+    fx: &ProposalFixture,
+    caller: ProposalCaller,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("accept", "application/json");
+    let mut builder = match caller {
+        ProposalCaller::Token => builder.header("authorization", &fx.bearer),
+        ProposalCaller::Browser => builder.header("cookie", &fx.cookie),
+    };
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = fx
+        .app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), TEST_BODY_4_MIB_BYTES)
+        .await
+        .expect("body");
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+/// Creates a card in the Todo column of `fx` and returns its id.
+pub(crate) async fn proposal_card(fx: &ProposalFixture) -> String {
+    let (status, task) = proposal_send(
+        fx,
+        ProposalCaller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": fx.todo, "name": "Card"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+    task["id"].as_str().expect("id").to_string()
+}
+
+/// Posts `body` as a comment on `task` as `caller`.
+pub(crate) async fn proposal_post(
+    fx: &ProposalFixture,
+    caller: ProposalCaller,
+    task: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    proposal_send(
+        fx,
+        caller,
+        "POST",
+        &format!("/api/tasks/{task}/comments"),
+        Some(body),
+    )
+    .await
 }
 
 /// Returns a full `PUT /api/v1/admin/settings` body with registration mode `mode`, pending-account

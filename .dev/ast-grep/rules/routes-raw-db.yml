@@ -11,6 +11,7 @@ ignores:
   - src/routes/agent_roles_tests.rs
   - src/routes/account_tests.rs
   - src/routes/agentctl_tests.rs
+  - src/routes/ai_review_tests.rs
   - src/routes/attachment_tests.rs
   - src/routes/backup_tests.rs
   - src/routes/board_counts_tests.rs

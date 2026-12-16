@@ -1,12 +1,28 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 use super::ai_review::{
-    PROMPT_VERSION, PromptError, Provenance, ReviewColumn, ReviewOutcome, ReviewSnapshot,
-    build_prompt, provenance,
+    Job, PROMPT_VERSION, PromptError, Provenance, REQUEST_KIND, ReviewColumn, ReviewOutcome,
+    ReviewSnapshot, build_prompt, provenance, run_review,
 };
-use crate::models::{ActorKind, RoleStamp, TaskComment};
+use super::test_support::{
+    ProposalCaller as Caller, ProposalFixture as Fixture, proposal_card as card,
+    proposal_fixture_with as fixture_with, proposal_post as post,
+};
+use crate::ai::tests::{Answer, Endpoint, FAST_REPLY};
+use crate::ai::{AiError, AiJobs, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply, Turned};
+use crate::db::NewComment;
+use crate::models::{
+    AI_AUTHOR, AI_FAILED_KIND, Actor, ActorKind, BoardRole, InstanceMode, PROPOSAL_KIND, RoleStamp,
+    TaskComment, is_ai_comment_kind,
+};
 
 const GOLDEN: &str = include_str!("../../tests/golden/ai_review/prompt.txt");
 
@@ -776,4 +792,386 @@ fn review_prompt_should_escape_delimiters_in_card_text() {
         }
         assert!(seen.next().is_none(), "{label}");
     }
+}
+
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+const ANSWER_POLL: Duration = Duration::from_millis(20);
+
+const NOTE_PROPOSAL: &str = r#"{"brief": "Remove task id references from template comments.", "actions": [{"note": {"text": "Task ids in comments rot when cards move.", "reason": "Nobody can follow a card id."}}]}"#;
+
+#[must_use]
+fn request() -> Value {
+    json!({"body": "Please review this card.", "kind": REQUEST_KIND})
+}
+
+#[must_use]
+fn reply(content: &str) -> Reply {
+    Reply {
+        content: content.to_string(),
+        model: "review-model".to_string(),
+        prompt_tokens: 634,
+        completion_tokens: 84,
+    }
+}
+
+fn new_task(fx: &Fixture) -> String {
+    fx.db
+        .create_task(&fx.todo, None, "Card", 0, None)
+        .expect("task")
+}
+
+#[must_use]
+fn comments_of(fx: &Fixture, task: &str) -> Vec<TaskComment> {
+    fx.db
+        .account(&fx.user_id)
+        .task(task)
+        .expect("read")
+        .expect("task")
+        .row()
+        .comments
+        .clone()
+}
+
+fn finish_review(fx: &Fixture, task: &str) {
+    let mut slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), task)
+        .expect("a review under the limits");
+    slot.begin();
+}
+
+#[must_use]
+fn job(fx: &Fixture, task: &str) -> Job {
+    Job {
+        account: fx.db.account(&fx.user_id),
+        task_id: task.to_string(),
+        single_mode: true,
+        model: "review".to_string(),
+        slot: AiJobs::new()
+            .start(fx.user_id.as_str(), task)
+            .expect("a place"),
+    }
+}
+
+async fn answer(fx: &Fixture, task: &str) -> TaskComment {
+    let started = Instant::now();
+    loop {
+        let found = comments_of(fx, task)
+            .into_iter()
+            .find(|comment| comment.kind.as_deref().is_some_and(is_ai_comment_kind));
+        if let Some(found) = found {
+            return found;
+        }
+        assert!(started.elapsed() < ANSWER_WAIT, "no AI comment arrived");
+        tokio::time::sleep(ANSWER_POLL).await;
+    }
+}
+
+async fn idle(fx: &Fixture) {
+    let started = Instant::now();
+    while fx.state.ai_jobs.start("probe", "probe").is_err() {
+        assert!(started.elapsed() < ANSWER_WAIT, "the review never ended");
+        tokio::time::sleep(ANSWER_POLL).await;
+    }
+}
+
+fn assert_failed(fx: &Fixture, task: &str, reason: &str) {
+    let comments = comments_of(fx, task);
+    let last = comments.last().expect("a comment");
+    assert_eq!(last.kind.as_deref(), Some(AI_FAILED_KIND), "{comments:?}");
+    assert_eq!(last.author, AI_AUTHOR);
+    assert_eq!(last.actor_kind, ActorKind::System);
+    assert!(last.proposal.is_none());
+    assert!(
+        last.body.contains(reason),
+        "the reason should hold {reason:?}: {}",
+        last.body
+    );
+}
+
+#[tokio::test]
+async fn ai_request_from_the_browser_should_post_a_proposal_from_pomb_ai() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // The request is stored as the owner's comment
+    let (status, stored) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["kind"], REQUEST_KIND);
+
+    // Pomb AI answers with a proposal after one call to the model
+    let proposal = answer(&fx, &task).await;
+    assert_eq!(proposal.kind.as_deref(), Some(PROPOSAL_KIND));
+    assert_eq!(proposal.author, AI_AUTHOR);
+    assert_eq!(proposal.actor_kind, ActorKind::System);
+    let stored = proposal.proposal.expect("a proposal");
+    assert_eq!(
+        stored.brief,
+        "Propose to remove task id references from template comments."
+    );
+    assert_eq!(stored.actions.len(), 1);
+    assert_eq!(endpoint.requests().len(), 1);
+
+    // The review the request started counts against the card's cooldown
+    idle(&fx).await;
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("seconds ago"), "{refused}");
+}
+
+#[tokio::test]
+async fn ai_request_from_a_token_or_member_should_start_no_job() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let mut fx = fixture_with(
+        InstanceMode::Multi,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // A token is refused and stores nothing
+    let (status, refused) = post(&fx, Caller::Token, &task, request()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+
+    // A member's request is stored and answered at once, naming the admin
+    let member = fx.db.create_user("member").expect("member");
+    fx.db
+        .set_board_member(&fx.board, "member", BoardRole::Member)
+        .expect("join");
+    let session = fx.db.create_session(&member, "").expect("session");
+    fx.cookie = format!("session={session}");
+    let (status, stored) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_failed(&fx, &task, "admin");
+
+    // No job ran for either, so the model never heard of the card and the place is free
+    assert!(endpoint.requests().is_empty());
+    assert_eq!(comments_of(&fx, &task).len(), 2);
+    assert!(fx.state.ai_jobs.start(fx.user_id.as_str(), &task).is_ok());
+}
+
+#[tokio::test]
+async fn ai_request_should_answer_429_while_a_job_runs() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    let running = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), "another-card")
+        .expect("a first review");
+
+    // The second request is refused with the card that runs, and nothing is stored
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("another-card"), "{refused}");
+    assert!(
+        refused.to_string().contains("waiting for the GPU"),
+        "{refused}"
+    );
+    assert!(comments_of(&fx, &task).is_empty());
+    assert!(endpoint.requests().is_empty());
+
+    // A request kind in capitals is admitted the same way
+    let shouted = json!({"body": "Please review this card.", "kind": REQUEST_KIND.to_uppercase()});
+    let (status, refused) = post(&fx, Caller::Browser, &task, shouted).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+
+    // The refusal follows the phase of the review that runs
+    running.enter(Phase::Generating);
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("generating"), "{refused}");
+
+    // Once the first review ends the card's own request goes through
+    drop(running);
+    let (status, stored) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(
+        answer(&fx, &task).await.kind.as_deref(),
+        Some(PROPOSAL_KIND)
+    );
+}
+
+#[tokio::test]
+async fn ai_request_should_answer_429_inside_the_cooldown_or_past_the_hourly_cap() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let client = endpoint.client(&[], Limits::default());
+
+    // A card whose review just ended is refused
+    let fx = fixture_with(InstanceMode::Single, Some(client.clone()));
+    let task = card(&fx).await;
+    finish_review(&fx, &task);
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("seconds ago"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+
+    // An account that started its cap of reviews in the hour is refused on another card
+    let fx = fixture_with(InstanceMode::Single, Some(client));
+    let task = card(&fx).await;
+    for number in 0..REVIEWS_PER_HOUR {
+        finish_review(&fx, &format!("card-{number}"));
+    }
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("last hour"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn ai_request_should_answer_400_and_store_nothing_while_ai_is_off() {
+    let fx = fixture_with(InstanceMode::Single, None);
+    let task = card(&fx).await;
+
+    let (status, refused) = post(&fx, Caller::Browser, &task, request()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused.to_string().contains("AI is off"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+    assert!(fx.state.ai_jobs.start(fx.user_id.as_str(), &task).is_ok());
+}
+
+#[tokio::test]
+async fn review_job_should_enter_generating_before_it_calls_the_model() {
+    // Build a review job holding a place in a fresh registry
+    let fx = fixture_with(InstanceMode::Single, None);
+    let task = new_task(&fx);
+    let jobs = AiJobs::new();
+    let seen = Arc::new(Mutex::new(None));
+    let slot = jobs.start(fx.user_id.as_str(), &task).expect("a place");
+    let review = Job {
+        account: fx.db.account(&fx.user_id),
+        task_id: task.clone(),
+        single_mode: true,
+        model: "review".to_string(),
+        slot,
+    };
+
+    // Ask for another review from inside the call to the model
+    let probe = jobs.clone();
+    let record = Arc::clone(&seen);
+    run_review(
+        review,
+        || Ok(()),
+        move |_: &[Message]| {
+            *record.lock().expect("lock") = probe.start("other-account", "other-card").err();
+            Ok(reply(NOTE_PROPOSAL))
+        },
+    )
+    .await;
+
+    // The probe saw the registry name the generating phase
+    assert_eq!(
+        seen.lock().expect("lock").clone(),
+        Some(Turned::Running {
+            card: task,
+            phase: Phase::Generating,
+        })
+    );
+}
+
+#[tokio::test]
+async fn review_job_should_post_ai_failed_with_the_reason() {
+    let fx = fixture_with(InstanceMode::Single, None);
+
+    // A failed call gives the endpoint's status
+    let task = new_task(&fx);
+    run_review(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Err(AiError::Status(503)),
+    )
+    .await;
+    assert_failed(&fx, &task, "status 503");
+
+    // A reply with no object gives that
+    let task = new_task(&fx);
+    run_review(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Ok(reply("I cannot decide.")),
+    )
+    .await;
+    assert_failed(&fx, &task, "no JSON object");
+
+    // A GPU that stays busy gives the model and never reaches the call
+    let task = new_task(&fx);
+    let called = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&called);
+    run_review(
+        job(&fx, &task),
+        || Err(AiError::Busy("qwen3-coder-30b".to_string())),
+        move |_: &[Message]| {
+            seen.store(true, Ordering::SeqCst);
+            Ok(reply(NOTE_PROPOSAL))
+        },
+    )
+    .await;
+    assert_failed(&fx, &task, "qwen3-coder-30b");
+    assert!(!called.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn review_job_should_revalidate_on_a_fresh_read() {
+    let fx = fixture_with(InstanceMode::Single, None);
+
+    // A column deleted while the model answers is no place to move the card
+    let task = new_task(&fx);
+    let db = fx.db.clone();
+    let doomed = fx.review.clone();
+    let moving = format!(
+        r#"{{"brief": "It is ready.", "actions": [{{"move": {{"column_id": "{doomed}", "reason": "Review can begin."}}}}]}}"#
+    );
+    run_review(
+        job(&fx, &task),
+        || Ok(()),
+        move |_: &[Message]| {
+            db.delete_column(&doomed).expect("delete");
+            Ok(reply(&moving))
+        },
+    )
+    .await;
+    assert_failed(&fx, &task, "not on this board");
+
+    // A token comment that lands while the model answers counts as an untrusted input
+    let task = new_task(&fx);
+    let db = fx.db.clone();
+    let id = task.clone();
+    run_review(
+        job(&fx, &task),
+        || Ok(()),
+        move |_: &[Message]| {
+            let new = NewComment {
+                author: "ci-bot",
+                body: "The tests are red.",
+                actor_kind: ActorKind::ApiToken,
+                token_name: Some("ci-bot"),
+                token_id: Some("tok-1"),
+                account_id: None,
+                kind: None,
+                proposal: None,
+            };
+            db.add_comment(&id, new, Actor::SYSTEM, None)
+                .expect("comment");
+            Ok(reply(NOTE_PROPOSAL))
+        },
+    )
+    .await;
+    let comments = comments_of(&fx, &task);
+    let proposal = comments
+        .last()
+        .and_then(|comment| comment.proposal.as_ref())
+        .expect("a proposal");
+    assert_eq!(proposal.untrusted, Some(1));
 }

@@ -2,146 +2,23 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::router;
-use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_BODY_4_MIB_BYTES, held_disk};
-use crate::AppState;
-use crate::auth::new_api_token_record;
-use crate::db::support::{with_disk, with_limits};
+use super::test_support::{
+    PROPOSAL_REVIEW_NAME as REVIEW_NAME, PROPOSAL_TODO_NAME as TODO_NAME, ProposalCaller as Caller,
+    ProposalFixture as Fixture, proposal_card as card, proposal_fixture_with as fixture_with,
+    proposal_post as post, proposal_send as send,
+};
 use crate::db::{Db, NewComment, NewInbound, push_event};
 use crate::models::{
-    AI_AUTHOR, AI_COMMENT_KINDS, AccountId, Actor, ActorKind, AuthScope, HistoryKind, InstanceMode,
-    PROPOSAL_KIND, ProposedAction, ReviewProposal, TaskRow,
+    AI_AUTHOR, AI_COMMENT_KINDS, Actor, ActorKind, HistoryKind, InstanceMode, PROPOSAL_KIND,
+    ProposedAction, ReviewProposal, TaskRow,
 };
-
-/// The credential a request carries.
-#[derive(Copy, Clone)]
-enum Caller {
-    Browser,
-    Token,
-}
-
-struct Fixture {
-    _dir: tempfile::TempDir,
-    db: Db,
-    user_id: AccountId,
-    app: axum::Router,
-    cookie: String,
-    bearer: String,
-    board: String,
-    todo: String,
-    review: String,
-    foreign: String,
-}
-
-const TODO_NAME: &str = "Todo";
-const REVIEW_NAME: &str = "Review";
 
 fn fixture() -> Fixture {
     fixture_in(InstanceMode::Single)
 }
 
 fn fixture_in(mode: InstanceMode) -> Fixture {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("proposals.redb");
-    let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
-    db.apply_mode(mode).expect("mode");
-    let user_id = db.create_user("admin").expect("create user");
-    let session = db.create_session(&user_id, "").expect("session");
-    let (record, raw) = new_api_token_record(&user_id, "agent-7", AuthScope::Work, None);
-    db.create_api_token(&record).expect("token");
-    let board_id = db.create_board(&user_id, "Proposals").expect("board");
-    let todo = db
-        .create_column(&board_id, TODO_NAME, None)
-        .expect("column");
-    let review = db
-        .create_column(&board_id, REVIEW_NAME, None)
-        .expect("column");
-    let other = db.create_board(&user_id, "Other").expect("other board");
-    let foreign = db.create_column(&other, "Elsewhere", None).expect("column");
-    let app = router(with_limits(
-        with_disk(
-            AppState::new(db.clone(), None, passkey_mode()),
-            held_disk(&db),
-        )
-        .with_mode(mode),
-        unthrottled_limits(),
-    ));
-    Fixture {
-        _dir: dir,
-        db,
-        user_id,
-        app,
-        cookie: format!("session={session}"),
-        bearer: format!("Bearer {raw}"),
-        board: board_id,
-        todo,
-        review,
-        foreign,
-    }
-}
-
-async fn send(
-    fx: &Fixture,
-    caller: Caller,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let builder = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("accept", "application/json");
-    let mut builder = match caller {
-        Caller::Token => builder.header("authorization", &fx.bearer),
-        Caller::Browser => builder.header("cookie", &fx.cookie),
-    };
-    let body = match body {
-        Some(value) => {
-            builder = builder.header("content-type", "application/json");
-            axum::body::Body::from(value.to_string())
-        }
-        None => axum::body::Body::empty(),
-    };
-    let response = fx
-        .app
-        .clone()
-        .oneshot(builder.body(body).expect("request"))
-        .await
-        .expect("oneshot");
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), TEST_BODY_4_MIB_BYTES)
-        .await
-        .expect("body");
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    (
-        status,
-        serde_json::from_str(&text).unwrap_or(Value::String(text)),
-    )
-}
-
-async fn card(fx: &Fixture) -> String {
-    let (status, task) = send(
-        fx,
-        Caller::Browser,
-        "POST",
-        "/api/tasks",
-        Some(json!({"column_id": fx.todo, "name": "Card"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{task}");
-    task["id"].as_str().expect("id").to_string()
-}
-
-async fn post(fx: &Fixture, caller: Caller, task: &str, body: Value) -> (StatusCode, Value) {
-    send(
-        fx,
-        caller,
-        "POST",
-        &format!("/api/tasks/{task}/comments"),
-        Some(body),
-    )
-    .await
+    fixture_with(mode, None)
 }
 
 async fn detail(fx: &Fixture, task: &str) -> Value {

@@ -98,8 +98,11 @@ pub fn is_ai_author(label: &str) -> bool {
     letters(label) == letters(AI_AUTHOR)
 }
 
+/// The kind of the comment that gives the reason an AI review failed.
+pub const AI_FAILED_KIND: &str = "ai_failed";
+
 /// The comment kinds only the server writes, and which refuse an edit.
-pub const AI_COMMENT_KINDS: [&str; 4] = [PROPOSAL_KIND, "ai_chat", "ai_failed", "ai_note"];
+pub const AI_COMMENT_KINDS: [&str; 4] = [PROPOSAL_KIND, "ai_chat", AI_FAILED_KIND, "ai_note"];
 
 /// Returns whether `kind` is one of [`AI_COMMENT_KINDS`], in any case.
 #[must_use]

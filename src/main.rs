@@ -18,6 +18,11 @@
 //!   needs it, and its host is the passkey relying party.
 //! - `--trust-proxy` / `POMB_TRUST_PROXY`: which proxy on this host names the client, `none`
 //!   (default), `cloudflare` or `forwarded`
+//! - `--ai-url` / `POMB_AI_URL`: base URL of an OpenAI-compatible endpoint, such as
+//!   `http://127.0.0.1:11434/v1` (default: unset, which turns AI off and makes no outbound call)
+//! - `--ai-model` / `POMB_AI_MODEL`: the model every AI call names (default `review`)
+//! - `--ai-busy-models` / `POMB_AI_BUSY_MODELS`: comma-separated ids of loaded models that an AI
+//!   call waits for instead of evicting (default: none)
 //!
 //! `pomb archive --database-path FILE --out DIR` writes every board of every account in the
 //! database file to `DIR/<account handle>/<board name>-<board id>.tar.gz`, each a `board.json`
@@ -37,6 +42,7 @@
 //! than `none` stops it for the same reason. Under `--auth passkey` the owner registers the first
 //! passkey on the /setup page with the setup code the server prints.
 
+mod ai;
 mod api_error;
 mod archive;
 mod auth;
@@ -68,6 +74,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ai::{AiClient, AiUrlProblem};
 use anyhow::Context;
 use auth::{AuthChoice, AuthMode, SignIn};
 use board_cli::BoardArgs;
@@ -169,6 +176,21 @@ struct Args {
     /// only from a loopback peer.
     #[arg(long, env = "POMB_TRUST_PROXY", value_enum, default_value = "none")]
     trust_proxy: TrustProxy,
+
+    /// Base URL of an OpenAI-compatible endpoint for AI calls, `http://` or `https://` and a host,
+    /// such as `http://127.0.0.1:11434/v1`. Unset, AI is off: no client is built and no call is
+    /// made.
+    #[arg(long, env = "POMB_AI_URL")]
+    ai_url: Option<String>,
+
+    /// The model every AI call names.
+    #[arg(long, env = "POMB_AI_MODEL", default_value = "review")]
+    ai_model: String,
+
+    /// Comma-separated ids of models that the endpoint reports as loaded and that an AI call waits
+    /// for, up to 10 minutes, instead of evicting.
+    #[arg(long, env = "POMB_AI_BUSY_MODELS", value_delimiter = ',')]
+    ai_busy_models: Vec<String>,
 
     /// A command to run instead of the server.
     #[command(subcommand)]
@@ -455,6 +477,22 @@ fn run_upgrade_check(args: UpgradeCheckArgs) {
     }
 }
 
+/// Returns the sentence that tells the owner what is wrong with the AI URL.
+#[must_use]
+fn ai_url_refusal(problem: AiUrlProblem) -> &'static str {
+    match problem {
+        AiUrlProblem::Scheme => {
+            "The AI URL in --ai-url or POMB_AI_URL must start with http:// or https://."
+        }
+        AiUrlProblem::NoHost => "The AI URL in --ai-url or POMB_AI_URL has no host.",
+        AiUrlProblem::Userinfo => {
+            "The AI URL in --ai-url or POMB_AI_URL must not contain user information."
+        }
+        AiUrlProblem::Query => "The AI URL in --ai-url or POMB_AI_URL must not have a query.",
+        AiUrlProblem::Invalid => "The AI URL in --ai-url or POMB_AI_URL is not a valid URL.",
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let matches = Args::command().get_matches();
     let public_url_source = PublicUrlSource::of(&matches);
@@ -488,6 +526,14 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
+    let ai =
+        match AiClient::from_config(args.ai_url.as_deref(), &args.ai_model, &args.ai_busy_models) {
+            Ok(ai) => ai,
+            Err(problem) => {
+                eprintln!("{}", ai_url_refusal(problem));
+                std::process::exit(1);
+            }
+        };
     let auth = match matches.value_source("auth") {
         Some(ValueSource::DefaultValue) | None => AuthChoice::Default,
         Some(_) => AuthChoice::Chosen(args.auth),
@@ -568,6 +614,7 @@ fn main() -> anyhow::Result<()> {
         backup_dir: args.backup_dir,
         bootstrap_token,
         trust_proxy: args.trust_proxy,
+        ai,
     };
     let store = db.close_watch();
     runtime
@@ -605,6 +652,8 @@ struct ServeConfig {
     bootstrap_token: Option<db::BootstrapToken>,
     /// Which proxy on this host names the client.
     trust_proxy: TrustProxy,
+    /// The AI client, which `--ai-url` turns on.
+    ai: Option<AiClient>,
 }
 
 /// Serve until SIGTERM or SIGINT, then let in-flight requests finish for up
@@ -635,11 +684,19 @@ async fn serve(
     }
     let mut state = AppState::new(db.clone(), bootstrap_token, config.sign_in)
         .with_mode(config.mode)
-        .with_trust_proxy(config.trust_proxy);
+        .with_trust_proxy(config.trust_proxy)
+        .with_ai(config.ai);
     if let Some(dir) = config.backup_dir {
         state = state.with_backup_dir(dir);
     }
     println!("pomb: backups go to {}", state.backups.dir().display());
+    if let Some(ai) = &state.ai {
+        println!(
+            "pomb: AI calls go to {} with model {}",
+            ai.host(),
+            ai.model()
+        );
+    }
     tokio::spawn(backup::run_schedule(db.clone(), state.backups.clone()));
     tokio::spawn(run_upkeep(db.clone()));
     tokio::spawn(state.egress.clone().run_report());

@@ -1,6 +1,8 @@
 //! Library surface for integration tests. The binary target keeps its own
 //! module tree in `main.rs`; this re-exports the data-layer modules so
 //! `tests/` can exercise them directly.
+/// The client for an OpenAI-compatible model endpoint.
+pub mod ai;
 pub mod api_error;
 pub mod auth;
 /// Consistent database snapshots, their rotation and the schedule that takes them.

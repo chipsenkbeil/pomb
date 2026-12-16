@@ -1,7 +1,3 @@
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the review job calls it once that card lands")
-)]
 mod ai_review;
 mod board_history;
 mod calendar_export;
@@ -61,6 +57,7 @@ use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Url};
 
+use self::ai_review::{Admission, REQUEST_KIND as AI_REQUEST_KIND};
 use self::calendar_export::{Format, Level, Range};
 use self::export::{ArchiveStream, TaskStream};
 use self::local_time::{LocalTime, Shape};
@@ -2201,6 +2198,12 @@ pub struct AppError {
 }
 
 impl AppError {
+    /// Returns the sentence that tells the caller what went wrong.
+    #[must_use]
+    fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Refuses a token that lacks `permission`.
     fn permission_denied(permission: Permission) -> Self {
         Self {
@@ -15914,7 +15917,12 @@ struct CreateCommentInput {
     /// `question`, and any other kind is refused. A comment of kind `question` without a `question` is refused too.
     /// A comment with a `proposal` has kind `proposal`, and any other kind is refused, as is
     /// kind `proposal` without a `proposal`. The kinds `ai_chat`, `ai_failed` and `ai_note` belong
-    /// to the server, and a request that sets one gets 400.
+    /// to the server, and a request that sets one gets 400. The kind `ai_request` asks for an AI
+    /// review of the card, and only the browser session of the admin account starts one: any API
+    /// token gets 403, a member account gets an `ai_failed` comment that says only the admin asks,
+    /// and the kind is refused with 400 while the server runs with AI off. The review runs after
+    /// the response, one at a time on the whole instance, and ends as a `proposal` comment or an
+    /// `ai_failed` comment by Pomb AI.
     kind: Option<String>,
     /// Makes the comment an AI review proposal, which only the browser session may post: any API
     /// token gets 403. The server stores it as the owner's comment, with no AI badge, and a
@@ -16280,10 +16288,11 @@ async fn list_comments(
     request_body = CreateCommentInput,
     responses(
         (status = 200, description = "The created comment", body = TaskComment),
-        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to the username of any account on the instance or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question"),
-        (status = 403, description = "A proposal from any API token: only the browser session posts one, and it is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the board owner's, meaning one written from the board owner's own browser session (a board member's session comment does not count). A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
+        (status = 400, description = "Comment body is required, too long, kind over 64 characters, or author over 80 characters or equal to the username of any account on the instance or to `Pomb AI`, in any case. A kind of `ai_chat`, `ai_failed` or `ai_note`, which only the server writes, is refused. For a question: a missing or invalid part, named in the message, a choice whose column is not on the board, an addressee that names neither an agent role holding the board nor a member who can write, or a kind other than `question`. For a proposal: a blank or over-long brief, no action or more than 10, an action with a blank or over-long text or reason, a move to a column that is not on the card's board, any brief, text or reason holding a URL (`http://`, `https://` or `www.`), named in the message, a kind other than `proposal`, kind `proposal` without a proposal, or a proposal beside a question. A comment of kind `ai_request` while the server runs with AI off"),
+        (status = 403, description = "A proposal or a comment of kind `ai_request` from any API token: only the browser session posts one, and a proposal is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the board owner's, meaning one written from the board owner's own browser session (a board member's session comment does not count). A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
+        (status = 429, description = "`rate_limited`: a comment of kind `ai_request` while an AI review runs on the instance, within 30 seconds of the card's last review, or after the account started 30 reviews in the last hour. The comment is not stored"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -16414,6 +16423,13 @@ async fn create_comment(
         return Err(AppError::bad_request("comment author must not be Pomb AI"));
     }
 
+    // Admit an AI review request before the comment is stored
+    let admission = if kind.is_some_and(|kind| kind.eq_ignore_ascii_case(AI_REQUEST_KIND)) {
+        Some(ai_review::admit(&state, &user, &id)?)
+    } else {
+        None
+    };
+
     // API callers can attribute the comment to a display name, and blank falls back to the
     // authenticated username
     let author: &str = label.unwrap_or(&user.username);
@@ -16430,6 +16446,8 @@ async fn create_comment(
         account_id: Some(user.account_id().as_str()),
         kind: if proposal.is_some() {
             Some(PROPOSAL_KIND)
+        } else if admission.is_some() {
+            Some(AI_REQUEST_KIND)
         } else {
             kind
         },
@@ -16483,7 +16501,16 @@ async fn create_comment(
         .add_comment(&task, new, user.actor(), fence)
         .map_err(AppError::from)?
     {
-        FencedWrite::Written(comment) => Ok(Json(comment)),
+        FencedWrite::Written(comment) => {
+            match admission {
+                Some(Admission::Start(started)) => {
+                    ai_review::spawn(*started, account, id, single_mode);
+                }
+                Some(Admission::AdminOnly) => ai_review::refuse_member(&account, &task),
+                None => {}
+            }
+            Ok(Json(comment))
+        }
         FencedWrite::NotFound => Err(AppError::not_found("task not found")),
         FencedWrite::StaleFence => Err(stale_fence()),
     }

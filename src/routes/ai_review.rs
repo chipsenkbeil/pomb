@@ -1,11 +1,38 @@
 use std::fmt;
+use std::time::Instant;
 
+use axum::http::StatusCode;
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::Value;
+use tokio::task;
 
-use crate::models::{ActorKind, TaskComment, is_ai_comment_kind};
+use super::{AppError, ProposalInput, proposal_from_input, untrusted_inputs};
+use crate::AppState;
+use crate::ai::{
+    AiClient, AiError, CARD_COOLDOWN, GPU_POLL, GPU_WAIT, JobSlot, Message, Phase,
+    REVIEWS_PER_HOUR, Reply, Role, Turned, extract_object,
+};
+use crate::auth::{AuthUser, CredentialKind};
+use crate::db::{AccountDb, NewComment, OwnedBoard, OwnedTask};
+use crate::models::{
+    AI_AUTHOR, AI_FAILED_KIND, AccountRole, Actor, ActorKind, PROPOSAL_KIND, ReviewProposal,
+    TaskComment, is_ai_comment_kind,
+};
 
 /// The version of the prompt layout and wording, which the prompt carries.
 pub(crate) const PROMPT_VERSION: u32 = 1;
+
+/// The kind of the comment with which the owner asks for a review.
+pub(crate) const REQUEST_KIND: &str = "ai_request";
+
+/// Most bytes the prompt of one review may take.
+const PROMPT_BUDGET_BYTES: usize = 64 * 1024;
+
+/// What a member account gets in place of a review.
+const ADMIN_ONLY: &str = "Only the admin account starts an AI review.";
+
+/// What a review answers when its card is gone.
+const CARD_GONE: &str = "The review stopped because the card is gone.";
 
 /// The fixed instructions, which only the server writes.
 const INSTRUCTIONS: &str = r#"You review one Pomb card for its owner and propose changes. You change nothing yourself.
@@ -327,4 +354,356 @@ pub(crate) fn build_prompt(
         }
     }
     Err(PromptError { needed, budget })
+}
+
+/// A review that was admitted and has its place.
+pub(crate) struct Started {
+    /// The place that keeps any other review from running.
+    slot: JobSlot,
+    /// The client the review calls.
+    client: AiClient,
+}
+
+/// What the comment that asks for a review gets.
+pub(crate) enum Admission {
+    /// A review that runs once the comment is stored.
+    Start(Box<Started>),
+    /// No review, for a member account.
+    AdminOnly,
+}
+
+/// Returns what a request for a review from `user` on the card `task_id` gets.
+///
+/// Only the browser asks, and only with AI on. A member account gets [`Admission::AdminOnly`] and
+/// takes no place, and the admin takes the one place for reviews.
+///
+/// # Errors
+///
+/// Returns 403 for a token, 400 when AI is off, and 429 when a review runs, the card was reviewed
+/// less than 30 seconds ago or the account started 30 reviews in the last hour.
+pub(crate) fn admit(
+    state: &AppState,
+    user: &AuthUser,
+    task_id: &str,
+) -> Result<Admission, AppError> {
+    // Refuse a token
+    if user.kind != CredentialKind::Session {
+        return Err(AppError::forbidden(
+            "only the browser session asks for an AI review",
+        ));
+    }
+
+    // Refuse while AI is off
+    let Some(client) = state.ai.clone() else {
+        return Err(AppError::bad_request("AI is off on this server"));
+    };
+
+    // Answer a member without taking the place
+    if user.role != AccountRole::Admin {
+        return Ok(Admission::AdminOnly);
+    }
+
+    // Take the one place for reviews
+    let slot = state
+        .ai_jobs
+        .start(user.account_id().as_str(), task_id)
+        .map_err(|turned| AppError::with_status(StatusCode::TOO_MANY_REQUESTS, refusal(&turned)))?;
+    Ok(Admission::Start(Box::new(Started { slot, client })))
+}
+
+/// Everything one review needs besides its calls.
+pub(crate) struct Job {
+    /// The handle of the account that asked, which reads the card and writes the answer.
+    pub(crate) account: AccountDb,
+    /// The id of the card to review.
+    pub(crate) task_id: String,
+    /// Whether the instance runs single mode.
+    pub(crate) single_mode: bool,
+    /// The model the client names, for the journal when the endpoint reports none.
+    pub(crate) model: String,
+    /// The place the review holds.
+    pub(crate) slot: JobSlot,
+}
+
+/// What a review spent, which its journal line reports.
+struct Spent {
+    /// The model id the endpoint reported.
+    model: String,
+    /// Tokens the prompt took.
+    prompt_tokens: u64,
+    /// Tokens the reply took.
+    completion_tokens: u64,
+}
+
+/// Spawns the review that `started` admitted, and returns at once.
+pub(crate) fn spawn(started: Started, account: AccountDb, task_id: String, single_mode: bool) {
+    let Started { mut slot, client } = started;
+    slot.begin();
+    let waiter = client.clone();
+    let job = Job {
+        account,
+        task_id,
+        single_mode,
+        model: client.model().to_string(),
+        slot,
+    };
+    tokio::spawn(run_review(
+        job,
+        move || waiter.wait_for_gpu(GPU_WAIT, GPU_POLL),
+        move |messages: &[Message]| client.complete(messages),
+    ));
+}
+
+/// Writes the comment that tells a member the admin starts reviews.
+pub(crate) fn refuse_member(account: &AccountDb, task: &OwnedTask) {
+    if let Err(error) = post(account, task, AI_FAILED_KIND, ADMIN_ONLY, None) {
+        eprintln!("pomb: could not write the AI review refusal: {error}");
+    }
+}
+
+/// Returns the sentence that tells the owner why a review may not start.
+#[must_use]
+fn refusal(turned: &Turned) -> String {
+    match turned {
+        Turned::Running { card, phase } => {
+            let phase = match phase {
+                Phase::WaitingForGpu => "waiting for the GPU",
+                Phase::Generating => "generating",
+            };
+            format!(
+                "An AI review of the card {card} is already {phase}. Only one runs at a time, so \
+                 try again when it ends."
+            )
+        }
+        Turned::Cooldown => format!(
+            "This card was reviewed less than {} seconds ago. Try again in a moment.",
+            CARD_COOLDOWN.as_secs()
+        ),
+        Turned::Hourly => format!(
+            "This account already started {REVIEWS_PER_HOUR} AI reviews in the last hour. Try \
+             again later."
+        ),
+    }
+}
+
+/// Returns the sentence that gives the reason a call to the model failed.
+#[must_use]
+fn model_failed(error: &AiError) -> String {
+    let why = match error {
+        AiError::Timeout => "the model did not answer in time".to_string(),
+        AiError::TooLarge => "the reply is larger than the size cap".to_string(),
+        AiError::Redirected(status) => {
+            format!("the endpoint answered with a redirect ({status}), which is never followed")
+        }
+        AiError::Status(status) => format!("the endpoint answered with status {status}"),
+        AiError::Transport(why) => format!("the call failed: {why}"),
+        AiError::BadReply => "the reply is not a chat completion".to_string(),
+        AiError::EmptyContent => "the reply holds no content".to_string(),
+        AiError::Busy(model) => format!("the GPU stayed busy with the model {model}"),
+        AiError::NoObject => "the content holds no JSON object".to_string(),
+        AiError::ManyObjects => "the content holds more than one JSON object".to_string(),
+        AiError::BadObject => "the content is not exactly one JSON object".to_string(),
+    };
+    failed(&why)
+}
+
+/// Returns the sentence that gives `why` as the reason a review failed.
+#[must_use]
+fn failed(why: &impl fmt::Display) -> String {
+    format!("The review failed because {why}.")
+}
+
+/// Returns the sentence for a database error.
+#[must_use]
+fn db_failed(error: Box<dyn std::error::Error>) -> String {
+    failed(&format!("the database could not be read: {error}"))
+}
+
+/// Reads the card and its board, or returns the reason the review stops.
+fn open(account: &AccountDb, task_id: &str) -> Result<(OwnedTask, OwnedBoard), String> {
+    let task = account
+        .task(task_id)
+        .map_err(db_failed)?
+        .ok_or_else(|| CARD_GONE.to_string())?;
+    let board = account
+        .board(task.board_id())
+        .map_err(db_failed)?
+        .ok_or_else(|| CARD_GONE.to_string())?;
+    Ok((task, board))
+}
+
+/// Reads the card into the snapshot and the comments a review reads, and drops the read.
+fn read_card(job: &Job) -> Result<(ReviewSnapshot, Vec<TaskComment>), String> {
+    // Read the card and its board
+    let (task, board) = open(&job.account, &job.task_id)?;
+
+    // List the board's columns
+    let columns = job
+        .account
+        .list_columns(task.board_id())
+        .map_err(db_failed)?
+        .into_iter()
+        .map(|column| ReviewColumn {
+            id: column.id,
+            name: column.name,
+        })
+        .collect();
+
+    // Copy the card into the snapshot
+    let row = task.row();
+    let snapshot = ReviewSnapshot {
+        title: row.name.clone(),
+        description: row.description.clone(),
+        column_id: row.column_id.clone(),
+        columns,
+        outcomes: row
+            .subtasks
+            .iter()
+            .map(|subtask| ReviewOutcome {
+                text: subtask.name.clone(),
+                done: subtask.done,
+            })
+            .collect(),
+        by_mail: row.by_mail,
+        single_mode: job.single_mode,
+        owner_id: board.row().owner_id.clone(),
+    };
+    Ok((snapshot, row.comments.clone()))
+}
+
+/// Runs the review to its proposal, or returns the reason it failed.
+async fn attempt<W, C>(
+    job: &Job,
+    spent: &mut Spent,
+    wait: W,
+    complete: C,
+) -> Result<(OwnedTask, ReviewProposal), String>
+where
+    W: FnOnce() -> Result<(), AiError> + Send + 'static,
+    C: FnOnce(&[Message]) -> Result<Reply, AiError> + Send + 'static,
+{
+    let stopped = |_| failed(&"its thread stopped");
+
+    // Wait for the GPU on a blocking thread
+    task::spawn_blocking(wait)
+        .await
+        .map_err(stopped)?
+        .map_err(|error| model_failed(&error))?;
+    job.slot.enter(Phase::Generating);
+
+    // Build the prompt from one read of the card
+    let (snapshot, comments) = read_card(job)?;
+    let prompt = build_prompt(&snapshot, &comments, Utc::now(), PROMPT_BUDGET_BYTES)
+        .map_err(|error| format!("The card is too large to review: {error}."))?;
+    let messages = vec![Message {
+        role: Role::User,
+        content: prompt,
+    }];
+
+    // Ask the model on a blocking thread
+    let reply = task::spawn_blocking(move || complete(&messages))
+        .await
+        .map_err(stopped)?
+        .map_err(|error| model_failed(&error))?;
+    if !reply.model.is_empty() {
+        spent.model.clone_from(&reply.model);
+    }
+    spent.prompt_tokens = reply.prompt_tokens;
+    spent.completion_tokens = reply.completion_tokens;
+
+    // Read the proposal out of the reply
+    let object = extract_object(&reply.content).map_err(|error| model_failed(&error))?;
+    let input: ProposalInput = serde_json::from_value(Value::Object(object))
+        .map_err(|_| failed(&"the reply is not a proposal"))?;
+
+    // Read the card again and check the proposal against what it holds now
+    let (task, board) = open(&job.account, &job.task_id)?;
+    let untrusted = untrusted_inputs(task.row(), job.single_mode, &board.row().owner_id);
+    let proposal = proposal_from_input(&job.account, task.board_id(), &input, untrusted)
+        .map_err(|error| failed(&format!("the proposal is invalid: {}", error.message())))?;
+    Ok((task, proposal))
+}
+
+/// Stores a comment by Pomb AI on `task`.
+fn post(
+    account: &AccountDb,
+    task: &OwnedTask,
+    kind: &str,
+    body: &str,
+    proposal: Option<&ReviewProposal>,
+) -> Result<(), String> {
+    let new = NewComment {
+        author: AI_AUTHOR,
+        body,
+        actor_kind: ActorKind::System,
+        token_name: None,
+        token_id: None,
+        account_id: None,
+        kind: Some(kind),
+        proposal,
+    };
+    account
+        .add_comment(task, new, Actor::AI, None)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Stores the comment that gives `reason` as why the review of the card `task_id` failed.
+fn post_failure(account: &AccountDb, task_id: &str, reason: &str) -> Result<(), String> {
+    let task = account
+        .task(task_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| CARD_GONE.to_string())?;
+    post(account, &task, AI_FAILED_KIND, reason, None)
+}
+
+/// Runs one review of the card, then stores a proposal or the reason it failed, and writes one
+/// journal line that holds neither the prompt nor the reply.
+///
+/// `wait` holds until the GPU is free and `complete` asks the model, and each runs on a blocking
+/// thread. The review's place is free again when it returns.
+pub(crate) async fn run_review<W, C>(job: Job, wait: W, complete: C)
+where
+    W: FnOnce() -> Result<(), AiError> + Send + 'static,
+    C: FnOnce(&[Message]) -> Result<Reply, AiError> + Send + 'static,
+{
+    // Run the review
+    let started = Instant::now();
+    let mut spent = Spent {
+        model: job.model.clone(),
+        prompt_tokens: 0,
+        completion_tokens: 0,
+    };
+    let ran = attempt(&job, &mut spent, wait, complete).await;
+    let proposed = ran.is_ok();
+
+    // Store the proposal or the reason it failed
+    let written = match ran {
+        Ok((task, proposal)) => post(
+            &job.account,
+            &task,
+            PROPOSAL_KIND,
+            &proposal.brief,
+            Some(&proposal),
+        ),
+        Err(reason) => post_failure(&job.account, &job.task_id, &reason),
+    };
+    if let Err(error) = &written {
+        eprintln!("pomb: could not write the AI review comment: {error}");
+    }
+
+    // Write the journal line
+    let outcome = if proposed && written.is_ok() {
+        "proposed"
+    } else {
+        "failed"
+    };
+    eprintln!(
+        "pomb: ai review model={} prompt_version={PROMPT_VERSION} prompt_tokens={} \
+         completion_tokens={} duration_ms={} outcome={outcome}",
+        spent.model,
+        spent.prompt_tokens,
+        spent.completion_tokens,
+        started.elapsed().as_millis(),
+    );
 }

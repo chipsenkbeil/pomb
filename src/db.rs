@@ -123,6 +123,7 @@ use self::usage::{
     txn_store_task, txn_task_bytes,
 };
 pub use self::webhooks::{NewWebhook, WebhookColumnMissing, WebhookPatch};
+use crate::ai::{AiClient, AiJobs};
 use crate::api_error::{ErrorCode, coded_response};
 use crate::auth::{
     REAUTH_WINDOW_SECS, SESSION_MAX_AGE_SECONDS, SignIn, api_token_digest, api_token_last4,
@@ -3638,6 +3639,10 @@ pub struct AppState {
     pub openapi: Arc<OnceLock<String>>,
     /// Runs the host lookups and test requests of the webhook settings.
     pub prober: Prober,
+    /// The client for the AI endpoint, which `--ai-url` turns on.
+    pub ai: Option<AiClient>,
+    /// The limits and the live review of the AI review jobs.
+    pub ai_jobs: AiJobs,
 }
 
 /// The permits of each account that asked for one, by kind and account id.
@@ -3735,6 +3740,8 @@ impl AppState {
             send_floor_kib: Arc::new(AtomicU32::new(settings.send_floor_kib)),
             openapi: Arc::default(),
             prober: Prober::new(is_public_address),
+            ai: None,
+            ai_jobs: AiJobs::new(),
         }
     }
 
@@ -3813,6 +3820,13 @@ impl AppState {
     #[must_use]
     pub fn with_trust_proxy(mut self, trust_proxy: TrustProxy) -> Self {
         self.trust_proxy = trust_proxy;
+        self
+    }
+
+    /// Serves with `ai` as the AI client, or none when AI is off.
+    #[must_use]
+    pub fn with_ai(mut self, ai: Option<AiClient>) -> Self {
+        self.ai = ai;
         self
     }
 
