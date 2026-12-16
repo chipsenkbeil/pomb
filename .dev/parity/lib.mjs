@@ -428,3 +428,13 @@ export function onlyFilter(onlyArg, entries) {
   }
   return (id) => wanted.some((want) => matches(id, want));
 }
+
+// The "ran:" and "skipped:" lines for a filtered run, or none for a full one.
+export function selectionLines(onlyArg, entries, selected) {
+  if (!onlyArg) return [];
+  const ids = (list) => list.map((entry) => entry.id).join(', ') || 'none';
+  return [
+    `ran: ${ids(entries.filter((entry) => selected(entry.id)))}`,
+    `skipped: ${ids(entries.filter((entry) => !selected(entry.id)))}`,
+  ];
+}

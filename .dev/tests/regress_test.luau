@@ -15,6 +15,13 @@ local Kind = jjenv.Kind
 
 local STUB_CI = [[
 if [ "$1" = -C ]; then cd "$2" || exit 2; fi
+words=
+after=
+for word in "$@"; do
+  if [ -n "$after" ]; then words="$words$word|"; fi
+  if [ "$word" = -- ]; then after=1; fi
+done
+printf '%s' "$words" >'@dir@/words'
 cat .ci-baseline/marker >>'@dir@/seen'
 pwd -P >'@dir@/where'
 cat marker >'@dir@/staged_marker'
@@ -156,6 +163,30 @@ case("regress removes the staged tree after a failing run", function(kind: jjenv
     local _, code = testenv.command(fix.work, { "regress" }, { env = {} })
     ok(code ~= 0)
     ok(not fs.exists((slurp(`{fix.dir}/where`):gsub("%s+$", ""))))
+end)
+
+case("regress passes only the named entries to the job", function(kind: jjenv.Kind)
+    local fix = fixture(kind)
+    local _, code, err = testenv.command(fix.work, { "regress", "--only", "a-1,b-2" }, { env = {} })
+    eq(code, 0, err)
+    eq(slurp(`{fix.dir}/words`), "--only|a-1,b-2|")
+    ok(err:find("only: a-1,b-2\n", 1, true), err)
+    eq(seen(fix), "base\n")
+end)
+
+case("regress passes no only word by default", function(kind: jjenv.Kind)
+    local fix = fixture(kind)
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    eq(code, 0, err)
+    eq(slurp(`{fix.dir}/words`), "")
+end)
+
+test("regress refuses an empty only list before it runs the job", function()
+    local fix = fixture(Kind.GIT)
+    local _, code, err = testenv.command(fix.work, { "regress", "--only", "" }, { env = {} })
+    ok(code ~= 0)
+    ok(err:find("--only option needs at least one entry id", 1, true), err)
+    ok(not fs.exists(`{fix.dir}/words`))
 end)
 
 local function git_calls(fix: Fixture): string

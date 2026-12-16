@@ -227,7 +227,8 @@ Every check runs through `dev` (scripts in `.dev/`, details in
 - `dev lint`: fmt check, clippy, ast-grep and the project checks.
 - `dev test`: nextest and doc tests.
 - `dev build`: release build.
-- `dev regress`: screenshot regression against a base commit.
+- `dev regress [REV] [--only IDS]`: screenshot regression against a base
+  commit, limited to the listed manifest entries with `--only`.
 
 Put `--remote` before the command, as in `dev --remote lint`, to run lint, test
 or build on the homelab ci instead of the local machine.

@@ -13,6 +13,11 @@ type Args = {
     rev: string?,
 }
 
+type Flags = {
+    ---the entry ids to run, all entries when nil
+    only: string?,
+}
+
 local function resolve_sha(root: string, rev: string): string
     local sha = vcs.resolve(root, rev)
     if not sha then
@@ -44,17 +49,23 @@ local function baseline_rev(root: string, requested: string?): (string?, number?
     return merge_base(root, `{found.remote}/main`), nil
 end
 
-local function run_job(root: string, log: string, tree: string): number
-    return os.run({
+local function run_job(root: string, log: string, tree: string, only: string?): number
+    local argv = {
         "bash",
         "-o",
         "pipefail",
         "-c",
-        'ci -C "$2" run --local --job regress -f | tee "$1"',
+        'ci -C "$2" run --local --job regress -f "${@:3}" | tee "$1"',
         "bash",
         log,
         tree,
-    }, { cwd = root, env = { DEV_AGENT = "pomb/regress" } }) or 1
+    }
+    if only then
+        table.insert(argv, "--")
+        table.insert(argv, "--only")
+        table.insert(argv, only)
+    end
+    return os.run(argv, { cwd = root, env = { DEV_AGENT = "pomb/regress" } }) or 1
 end
 
 local function report(root: string, log: string)
@@ -88,15 +99,34 @@ return command({
     runs_local = true,
     remote = false,
     positional = true,
+    flags = {
+        {
+            name = "only",
+            kind = "string",
+            help = "entry ids to run, separated by commas, every entry by default",
+        },
+    },
     args = {
         { name = "rev", help = "the baseline revision, the merge-base with main by default" },
     },
     long = [[
+usage: dev regress [REV] [--only IDS]
+IDS is a comma-separated list of manifest entry ids, and an id also matches every entry that starts with it and a dash. The job runs only those entries and its report lists the entries it ran and the ones it skipped. An id that matches no entry fails the run.
+
 REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run. A temporary directory holds a copy of the working copy's tracked and unignored files plus the revision exported to .ci-baseline/, the ci regress job runs on that directory, and the directory is removed on every exit, so the working tree is never written. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
 ]],
-    run = function(_: unknown, args: Args, ctx: command.Ctx): number
-        -- Resolve the baseline revision
+    run = function(opts: Flags, args: Args, ctx: command.Ctx): number
+        -- Check the arguments
         local root = ctx.root
+        local only = opts.only
+        if only == "" then
+            return command.die("The --only option needs at least one entry id.")
+        end
+        if only then
+            command.note(`only: {only}`)
+        end
+
+        -- Resolve the baseline revision
         local rev, fetch_code = baseline_rev(root, args.rev)
         if not rev then
             return fetch_code or 1
@@ -129,7 +159,7 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
                 return exported
             end
             local log = `{dir}/log`
-            local status = run_job(root, log, tree)
+            local status = run_job(root, log, tree, only)
             if status ~= INTERRUPTED then
                 report(root, log)
             end

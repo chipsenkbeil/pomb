@@ -36,6 +36,14 @@ attachments (`GET /api/tasks/{id}/attachments`) and name each one by its
 attachment name in the evidence. Use the golden folder named in the contract
 only when the card holds no file for that capture, and say so in the evidence.
 
+A card whose outcome shows in the browser (a visible change, a keyboard or
+focus behaviour, a dialog) takes its browser evidence from `dev regress --only
+IDS`, which runs only the named manifest entries and prints the entries it ran
+and skipped. Which entries a card's change touches is your call, and your note
+names the ids you chose and why. Reading the code or the CSS alone is not
+evidence for such an outcome. A full `dev regress` stays the evidence when no
+single entry set covers the change.
+
 "Looks the same" is not a finding. Agent reports are hypotheses; exact
 commands, verbatim output, and screenshots are evidence.
 

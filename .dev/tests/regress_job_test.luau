@@ -38,6 +38,15 @@ test("the regress job copies seed-*.err by glob", function()
     ok(JOBS:find(GLOB, 1, true), `jobs.lua has no {GLOB} loop`)
 end)
 
+test("the regress job quotes its words into the parity regress call", function()
+    ok(JOBS:find("regress_script(ci.args)", 1, true), "the job does not pass ci.args")
+    ok(
+        JOBS:find('--out "$out/report" ]=] .. table.concat(quoted, " ")', 1, true),
+        "the words do not follow the parity regress call"
+    )
+    ok(JOBS:find("quoted[#quoted + 1] = shell_quote(word)", 1, true), "words are not quoted")
+end)
+
 test("seeder logs are read from start-server", function()
     ok(#LOGS > 0, "startserver.luau names no seeder log")
     for _, log in ipairs(LOGS) do

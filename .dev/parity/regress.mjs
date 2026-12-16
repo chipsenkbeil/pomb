@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { loadPlaywright, playEntry, readJson, loadManifest, onlyFilter } from './lib.mjs';
+import { loadPlaywright, playEntry, readJson, loadManifest, onlyFilter, selectionLines } from './lib.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith('--') ? [...a, [v.slice(2), all[i + 1]]] : a), []),
@@ -95,6 +95,7 @@ for (const r of report.entries) {
   if (!['same', 'skipped'].includes(r.status)) bad++;
   console.log(`${r.id.padEnd(34)} ${r.status.padEnd(8)} ${r.diffPixels ?? ''}${r.error ? ' ' + r.error : ''}${r.sizes ? ' ' + r.sizes.join(' vs ') : ''}`);
 }
+for (const line of selectionLines(args.only, manifest.entries, selected)) console.log(line);
 console.log(`\n${report.entries.length} entries, ${bad} differ or failed; ${((Date.now() - started) / 1000).toFixed(1)}s`);
 report.summary = { entries: report.entries.length, differing: bad, maxDiff };
 writeFileSync(path.join(args.out, 'report.json'), JSON.stringify(report, null, 1) + '\n');

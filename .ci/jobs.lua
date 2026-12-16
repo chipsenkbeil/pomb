@@ -6,10 +6,11 @@
 --
 -- The regress job builds the shipped tree and a baseline tree, serves both
 -- under a frozen clock, and fails when the parity harness's regress.mjs finds
--- any pixel difference between them. The runner has no git history and no way
--- to take arguments, so the baseline is the source tree in .ci-baseline/.
--- `dev regress [REV]` exports REV (default main on the remote of record) there, runs the job
--- and removes the directory again.
+-- any pixel difference between them. The runner has no git history, so the
+-- baseline is the source tree in .ci-baseline/. The job's words, as in
+-- `--only id,id`, go to the harness's regress step when given.
+-- `dev regress [REV] [--only IDS]` exports REV (default main on the remote of record) into
+-- .ci-baseline/, runs the job and removes the directory again.
 --
 -- The job keeps regress-report.tgz (report.json plus candidate, baseline and
 -- diff screenshots). `ci ps RUN` lists the files and `ci cp RUN:PATH DST`
@@ -49,7 +50,12 @@ end
 
 local BROWSER_RUNNER = { target = "archlinux-browser" }
 
-local REGRESS = [=[
+local function regress_script(words)
+    local quoted = {}
+    for _, word in ipairs(words) do
+        quoted[#quoted + 1] = shell_quote(word)
+    end
+    return [=[
 set -euo pipefail
 export PATH=$HOME/.cargo/bin:$PATH
 export PW_NODE_MODULES=/opt/playwright/node_modules
@@ -70,7 +76,7 @@ dev parity startserver "$root/target-baseline/release/pomb" 3420 "$out/base" >/d
 
 rc=0
 dev parity regress --candidate "$out/cand/state.json" \
-  --baseline "$out/base/state.json" --out "$out/report" || rc=$?
+  --baseline "$out/base/state.json" --out "$out/report" ]=] .. table.concat(quoted, " ") .. [=[ || rc=$?
 dev parity overflow "$out/cand/state.json" 390 || rc=$?
 dev parity finder --candidate "$out/cand/state.json" || rc=$?
 echo "$rc" >"$out/rc"
@@ -85,6 +91,7 @@ for pair in cand:candidate base:baseline; do
 done
 tar czf "$root/regress-report.tgz" -C "$out" report -C "$seeders" candidate baseline
 ]=]
+end
 
 return {
     name = "jobs",
@@ -161,7 +168,7 @@ return {
             matrix = { BROWSER_RUNNER },
             run = function()
                 check_rust()
-                ci.sh(REGRESS, { name = "Run regress" })
+                ci.sh(regress_script(ci.args), { name = "Run regress" })
                 ci.artifact("regress-report.tgz")
                 ci.sh("exit $(cat regress-out/rc)", { name = "Check regress result" })
             end,
