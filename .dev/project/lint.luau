@@ -310,6 +310,7 @@ return function(lint: lintset.Lint, ctx: Ctx)
         [".dev/standalone/setup.sh"] = true,
         [".dev/standalone/pomb-update"] = true,
         [".dev/standalone/__publish_release.sh"] = true,
+        [".dev/standalone/__verify_site.sh"] = true,
         [".dev/helpers/site_decoys.sh"] = true,
         [".dev/helpers/site_firewall.sh"] = true,
         [".dev/helpers/site_restage.sh"] = true,

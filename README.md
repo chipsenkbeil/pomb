@@ -251,7 +251,8 @@ minified files:
 2. A push to `main` publishes the `nightly` binary, and a `v*` tag publishes
    a release (`.github/workflows/publish.yml`).
 3. After a deployment switches to the new sha, `dev verify <sha>`
-   checks it is live.
+   checks it is live. The `verify` job checks `nightly.pomb.app` after a
+   push to `main` and `pomb.app` after a `v*` tag on its own.
 
 `nightly.pomb.app` follows `nightly` and `pomb.app` follows `v*` tags.
 
@@ -274,12 +275,19 @@ from the password store (`Agents/Linode/pomb.app-host` and
   not retry that release. It then archives each board of the copy beside it
   and keeps the last 3 copies. `dev site deploy <stable|nightly> [<tag>]` runs
   it now.
-- `dev site verify [<stable|nightly> [<expected>]] [--wait]` checks a channel
-  after an update and prints PASS or FAIL per check: the public build sha,
-  `/login` and `/setup`, the CSP and HSTS headers, the journal, the last update
-  result and the pre-update backup. It exits non-zero on any FAIL, and `--wait`
-  polls for up to 20 minutes. Run it after each version tag and each push to
-  `main`.
+- The `verify` job in `.github/workflows/publish.yml` runs after each push to
+  `main` (for `nightly.pomb.app`) and each `v*` tag (for `pomb.app`), with no
+  ssh key. `.dev/standalone/__verify_site.sh <stable|nightly> <sha>` polls
+  `/api/v1/version` for up to 20 minutes (the update timer fires every 10
+  minutes), then checks `/login`, `/setup` and the CSP and HSTS headers. It
+  prints PASS or FAIL per check and exits non-zero on any FAIL, so a box that
+  did not update turns the run red.
+- `dev site verify [<stable|nightly> [<expected>]] [--wait]` is the incident
+  path. It runs the same public checks and adds the journal, the last update
+  result and the pre-update backup, which only the box can show, so it needs
+  ssh. `--wait` polls for up to 20 minutes.
+- `dev site provision`, `launch`, `deploy` and `firewall` still need ssh,
+  to write to the box and change its units and port rules.
 - `dev site firewall` closes port 22 to the public once the tunnel works.
 - The site commands reach the box as the user from the `pass` entry at `ssh.pomb.app`,
   so `~/.ssh/config` needs a `Host ssh.pomb.app` block whose `ProxyCommand` runs

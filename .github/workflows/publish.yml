@@ -8,13 +8,12 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   publish:
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Add musl target
@@ -30,3 +29,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .dev/standalone/__publish_release.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify the site
+        env:
+          CHANNEL: ${{ github.ref_type == 'tag' && 'stable' || 'nightly' }}
+        run: .dev/standalone/__verify_site.sh "$CHANNEL" "$GITHUB_SHA"
