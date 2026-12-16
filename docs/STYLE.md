@@ -839,29 +839,6 @@ Review
 pub enum CredentialKind {
 ```
 
-### P2. Keep the OpenAPI spec to the JSON API
-
-Annotate only handlers an API client calls with `#[utoipa::path]`, and list
-only them in `ApiDoc`. HTML pages and htmx fragments stay in the router and
-out of the spec.
-
-Lint: `src/routes/openapi.rs`
-
-### P3. Put `operation_id` right after `path`
-
-Every `#[utoipa::path]` sets an explicit snake_case `operation_id` on the line
-after `path`, so renaming a handler leaves the contract unchanged.
-
-Lint: `src/routes/openapi.rs` (presence and uniqueness), Review (order)
-
-```rust
-#[utoipa::path(
-    get,
-    path = "/api/tasks",
-    operation_id = "list_tasks",
-    tag = "Tasks",
-```
-
 ### P4. Write plain backticks in docs that reach the spec
 
 utoipa copies the `///` doc of a `ToSchema` type, its fields and an annotated
@@ -892,30 +869,6 @@ const columns = tasks.map((task) => task.column);
 var columns = tasks.map(function (task) { return task.column; });
 ```
 
-### P6. Apply S-R13 in test code too
-
-A test module imports a type with `use` at the top like any other code. A
-`#[cfg(test)]` module has no exemption from the ban on inline `super::` and
-`crate::` paths.
-
-Review
-
-```rust
-// Good
-#[cfg(test)]
-mod tests {
-    use crate::models::Quotas;
-
-    #[test]
-    fn default_should_pin_the_limit() {
-        assert_eq!(Quotas::default().stored_mib_per_board, 65_536);
-    }
-}
-
-// Bad
-assert_eq!(crate::models::Quotas::default().stored_mib_per_board, 65_536);
-```
-
 ### P8. Name a module file in snake_case, two words when one is not enough
 
 A file may carry a two-word name when one word would be vague:
@@ -930,25 +883,6 @@ mod local_time;
 
 // Bad
 mod time;
-```
-
-### P9. Add context to every `?` in main.rs, the CLI paths and src/db
-
-Put context on every `?` in `main.rs` and the CLI paths, which take `anyhow`,
-and in `src/db`, which takes the `DbContext` extension instead and never
-`anyhow`. This is stricter than C-R3, which allows a bare `?` where the error
-already reads well. Library code outside the db module keeps its own error
-type and is exempt.
-
-Review
-
-```rust
-// Good
-let board = client.board(&id).context("Failed to load the board")?;
-let row = self.read_row(&id).context("Failed to read the row")?;
-
-// Bad
-let row = self.read_row(&id)?;
 ```
 
 ### P10. Keep schema history out of doc comments
@@ -1013,67 +947,6 @@ pub enum Category {
 }
 ```
 
-### P14. Leave a handler's `?` on an `AppError` without context
-
-P9 does not cover a handler returning `AppError` with `?`. `AppError::from`
-already turns a typed database refusal into the right status and turns anything
-else into a server error, so a `.context()` either reaches the client body or
-needs a second wrapper type. A handler's `?` stays bare.
-
-Review
-
-```rust
-// Good
-db.set_active_timer(&timer).map_err(AppError::from)?;
-
-// Bad
-db.set_active_timer(&timer).context("Failed to set the active timer")?;
-```
-
-### P15. Let a test check static asset text read with `include_str!`
-
-A test may assert on the text of a static file read with `include_str!`, for a
-presence or absence check such as a required class or a banned glyph. Behavior
-stays in the JS tests, and the rest of the test logic stays in Rust.
-
-Review
-
-```rust
-#[test]
-fn style_css_should_keep_the_stripe_inset() {
-    assert!(include_str!("../../static/style.css").contains("inset 4px 0 0 var(--hl-stripe)"));
-}
-```
-
-### P16. Keep a dry run on the `Commit` enum
-
-A db function on a write path takes a `Commit` argument and ends its
-transaction with `Commit::Write` or `Commit::Discard`. A dry run passes
-`Commit::Discard`, so the function never takes a `bool` flag or a second
-function for the dry run, and the dry run runs the same code as a real write.
-
-Review
-
-```rust
-// Good
-pub fn change_links_logged(
-    &self,
-    ids: &[String],
-    edit: &LinkEdit<'_>,
-    commit: Commit,
-    actor: Actor<'_>,
-) -> DbResult<ChangeOutcome<LinkRefusal>> {
-
-// Bad
-pub fn change_links_logged(
-    &self,
-    ids: &[String],
-    edit: &LinkEdit<'_>,
-    dry_run: bool,
-    actor: Actor<'_>,
-) -> DbResult<ChangeOutcome<LinkRefusal>> {
-```
-
 ### P17. Write a version doc entry for one change as one sentence
 
 A doc comment on a version-specific item that records a single change is one
@@ -1091,25 +964,6 @@ Review
 // Bad
 /// Version 73 changes:
 /// 1. Adds `subtasks.check` to the lead standard role.
-```
-
-### P18. Name a closed set of string markers
-
-A closed set of string markers in `static/` JavaScript, such as the submenu
-names a menu opens or the kind a card carries, gets one frozen constant object,
-and every comparison and assignment uses its members. A typo in a member then
-fails loudly instead of silently never matching. Strings sent to or read from
-the API keep their literal form.
-
-Review
-
-```javascript
-// Good
-const CARD_KIND = Object.freeze({ EPIC: 'epic' });
-if (card.dataset.kind === CARD_KIND.EPIC) refreshMarks();
-
-// Bad
-if (card.dataset.kind === 'epic') refreshMarks();
 ```
 
 ### P19. End every multi-line JavaScript literal with a trailing comma
@@ -1131,47 +985,6 @@ var config = {
   name: 'board',
   size: 3
 };
-```
-
-### P20. Keep helpers shared by route test files in `test_support.rs`
-
-A helper that two or more route test files use lives in
-`src/routes/test_support.rs`, and no test file imports from another test file.
-
-Review
-
-```rust
-// Good
-use super::test_support::{Reply, call};
-
-// Bad
-use super::passkey_tests::{Reply, call};
-```
-
-### P21. Take a CSS colour from a named property, with a dark rule
-
-A colour in `static/style.css` comes from a custom property such as `--bg`,
-`--ink`, `--muted`, `--card-border` or `--btn-bg`, and a literal colour appears
-only where a property is defined or in a `body.dark` rule. A new surface adds
-a `body.dark` rule for its own colours in the same change.
-
-Review
-
-```css
-/* Good */
-.note-panel {
-  background: var(--btn-bg);
-  color: var(--ink);
-  border: 1px solid var(--btn-border);
-}
-body.dark .note-panel { background: #3e3e3e; border-color: #555555; }
-
-/* Bad */
-.note-panel {
-  background: #ffffff;
-  color: #1f2937;
-  border: 1px solid #d1d5db;
-}
 ```
 
 ### P22. Import at the top of the file
@@ -1233,49 +1046,6 @@ response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("private, 
 
 // Bad
 const IMAGE_CACHE: &str = "private, no-cache";
-```
-
-### P25. Refuse with a marker error and find it through the chain
-
-A db refusal that has a status of its own is a marker type that implements
-`Error`, such as `BoardDenied` or `QuotaExceeded`. `AppError::from` looks for
-each marker anywhere in the source chain, so a `.context("Failed to X")` on the
-result wraps the error without hiding the marker, and the reply keeps the
-marker's own message. A new marker type joins the `From` conversion and the
-`wrapped_markers_map_like_bare_markers` test.
-
-Review
-
-```rust
-// Good
-db.rename_token(&id, name).context("Failed to rename the token")?;
-
-// Bad
-db.rename_token(&id, name).map_err(|error| format!("Failed to rename the token: {error}"))?;
-```
-
-### P26. Mark an inline SVG icon by what it is
-
-A decorative icon, one inside a control that has an `aria-label` or visible
-text, carries `aria-hidden="true"` and `focusable="false"`, plus `width`,
-`height`, `viewBox` and `currentColor` for its fill or stroke. A `class` goes on
-the svg only when a rule in `static/style.css` targets it, such as `ico-kebab`,
-and it never marks decoration. A meaningful icon with no text beside it has
-`role="img"`, an `aria-label` and a `<title>`, and no `aria-hidden`. It may carry
-its own colour, as the `flag` macro in `templates/flag.html` does.
-
-Review
-
-```html
-<!-- Good -->
-<button type="button" aria-label="Color options">
-  <svg class="ico-kebab" width="4" height="16" viewBox="0 0 4 16" fill="currentColor" aria-hidden="true" focusable="false">...</svg>
-</button>
-
-<!-- Bad -->
-<button type="button" aria-label="Color options">
-  <svg width="4" height="16" viewBox="0 0 4 16" aria-hidden="true">...</svg>
-</button>
 ```
 
 ### P27. Do not add a section divider comment

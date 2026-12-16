@@ -1154,3 +1154,179 @@ strategy:
 ## This project
 
 Rules that apply only to this project go here. Number them P1, P2, and so on, in one sequence across docs/STYLE.md, docs/CODING.md and docs/TESTING.md. The numbers above only grow, so a project rule never shares a number with a guide rule.
+
+### P2. Keep the OpenAPI spec to the JSON API
+
+Annotate only handlers an API client calls with `#[utoipa::path]`, and list
+only them in `ApiDoc`. HTML pages and htmx fragments stay in the router and
+out of the spec.
+
+Lint: `src/routes/openapi.rs`
+
+### P3. Put `operation_id` right after `path`
+
+Every `#[utoipa::path]` sets an explicit snake_case `operation_id` on the line
+after `path`, so renaming a handler leaves the contract unchanged.
+
+Lint: `src/routes/openapi.rs` (presence and uniqueness), Review (order)
+
+```rust
+#[utoipa::path(
+    get,
+    path = "/api/tasks",
+    operation_id = "list_tasks",
+    tag = "Tasks",
+```
+
+### P9. Add context to every `?` in main.rs, the CLI paths and src/db
+
+Put context on every `?` in `main.rs` and the CLI paths, which take `anyhow`,
+and in `src/db`, which takes the `DbContext` extension instead and never
+`anyhow`. This is stricter than C-R3, which allows a bare `?` where the error
+already reads well. Library code outside the db module keeps its own error
+type and is exempt.
+
+Review
+
+```rust
+// Good
+let board = client.board(&id).context("Failed to load the board")?;
+let row = self.read_row(&id).context("Failed to read the row")?;
+
+// Bad
+let row = self.read_row(&id)?;
+```
+
+### P14. Leave a handler's `?` on an `AppError` without context
+
+P9 does not cover a handler returning `AppError` with `?`. `AppError::from`
+already turns a typed database refusal into the right status and turns anything
+else into a server error, so a `.context()` either reaches the client body or
+needs a second wrapper type. A handler's `?` stays bare.
+
+Review
+
+```rust
+// Good
+db.set_active_timer(&timer).map_err(AppError::from)?;
+
+// Bad
+db.set_active_timer(&timer).context("Failed to set the active timer")?;
+```
+
+### P16. Keep a dry run on the `Commit` enum
+
+A db function on a write path takes a `Commit` argument and ends its
+transaction with `Commit::Write` or `Commit::Discard`. A dry run passes
+`Commit::Discard`, so the function never takes a `bool` flag or a second
+function for the dry run, and the dry run runs the same code as a real write.
+
+Review
+
+```rust
+// Good
+pub fn change_links_logged(
+    &self,
+    ids: &[String],
+    edit: &LinkEdit<'_>,
+    commit: Commit,
+    actor: Actor<'_>,
+) -> DbResult<ChangeOutcome<LinkRefusal>> {
+
+// Bad
+pub fn change_links_logged(
+    &self,
+    ids: &[String],
+    edit: &LinkEdit<'_>,
+    dry_run: bool,
+    actor: Actor<'_>,
+) -> DbResult<ChangeOutcome<LinkRefusal>> {
+```
+
+### P18. Name a closed set of string markers
+
+A closed set of string markers in `static/` JavaScript, such as the submenu
+names a menu opens or the kind a card carries, gets one frozen constant object,
+and every comparison and assignment uses its members. A typo in a member then
+fails loudly instead of silently never matching. Strings sent to or read from
+the API keep their literal form.
+
+Review
+
+```javascript
+// Good
+const CARD_KIND = Object.freeze({ EPIC: 'epic' });
+if (card.dataset.kind === CARD_KIND.EPIC) refreshMarks();
+
+// Bad
+if (card.dataset.kind === 'epic') refreshMarks();
+```
+
+### P21. Take a CSS colour from a named property, with a dark rule
+
+A colour in `static/style.css` comes from a custom property such as `--bg`,
+`--ink`, `--muted`, `--card-border` or `--btn-bg`, and a literal colour appears
+only where a property is defined or in a `body.dark` rule. A new surface adds
+a `body.dark` rule for its own colours in the same change.
+
+Review
+
+```css
+/* Good */
+.note-panel {
+  background: var(--btn-bg);
+  color: var(--ink);
+  border: 1px solid var(--btn-border);
+}
+body.dark .note-panel { background: #3e3e3e; border-color: #555555; }
+
+/* Bad */
+.note-panel {
+  background: #ffffff;
+  color: #1f2937;
+  border: 1px solid #d1d5db;
+}
+```
+
+### P25. Refuse with a marker error and find it through the chain
+
+A db refusal that has a status of its own is a marker type that implements
+`Error`, such as `BoardDenied` or `QuotaExceeded`. `AppError::from` looks for
+each marker anywhere in the source chain, so a `.context("Failed to X")` on the
+result wraps the error without hiding the marker, and the reply keeps the
+marker's own message. A new marker type joins the `From` conversion and the
+`wrapped_markers_map_like_bare_markers` test.
+
+Review
+
+```rust
+// Good
+db.rename_token(&id, name).context("Failed to rename the token")?;
+
+// Bad
+db.rename_token(&id, name).map_err(|error| format!("Failed to rename the token: {error}"))?;
+```
+
+### P26. Mark an inline SVG icon by what it is
+
+A decorative icon, one inside a control that has an `aria-label` or visible
+text, carries `aria-hidden="true"` and `focusable="false"`, plus `width`,
+`height`, `viewBox` and `currentColor` for its fill or stroke. A `class` goes on
+the svg only when a rule in `static/style.css` targets it, such as `ico-kebab`,
+and it never marks decoration. A meaningful icon with no text beside it has
+`role="img"`, an `aria-label` and a `<title>`, and no `aria-hidden`. It may carry
+its own colour, as the `flag` macro in `templates/flag.html` does.
+
+Review
+
+```html
+<!-- Good -->
+<button type="button" aria-label="Color options">
+  <svg class="ico-kebab" width="4" height="16" viewBox="0 0 4 16" fill="currentColor" aria-hidden="true" focusable="false">...</svg>
+</button>
+
+<!-- Bad -->
+<button type="button" aria-label="Color options">
+  <svg width="4" height="16" viewBox="0 0 4 16" aria-hidden="true">...</svg>
+</button>
+```

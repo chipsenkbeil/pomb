@@ -264,3 +264,57 @@ use common::Fixture;
 ## This project
 
 Rules that apply only to this project go here. Number them P1, P2, and so on, in one sequence across docs/STYLE.md, docs/CODING.md and docs/TESTING.md. The numbers above only grow, so a project rule never shares a number with a guide rule.
+
+### P6. Apply S-R13 in test code too
+
+A test module imports a type with `use` at the top like any other code. A
+`#[cfg(test)]` module has no exemption from the ban on inline `super::` and
+`crate::` paths.
+
+Review
+
+```rust
+// Good
+#[cfg(test)]
+mod tests {
+    use crate::models::Quotas;
+
+    #[test]
+    fn default_should_pin_the_limit() {
+        assert_eq!(Quotas::default().stored_mib_per_board, 65_536);
+    }
+}
+
+// Bad
+assert_eq!(crate::models::Quotas::default().stored_mib_per_board, 65_536);
+```
+
+### P15. Let a test check static asset text read with `include_str!`
+
+A test may assert on the text of a static file read with `include_str!`, for a
+presence or absence check such as a required class or a banned glyph. Behavior
+stays in the JS tests, and the rest of the test logic stays in Rust.
+
+Review
+
+```rust
+#[test]
+fn style_css_should_keep_the_stripe_inset() {
+    assert!(include_str!("../../static/style.css").contains("inset 4px 0 0 var(--hl-stripe)"));
+}
+```
+
+### P20. Keep helpers shared by route test files in `test_support.rs`
+
+A helper that two or more route test files use lives in
+`src/routes/test_support.rs`, and no test file imports from another test file.
+
+Review
+
+```rust
+// Good
+use super::test_support::{Reply, call};
+
+// Bad
+use super::passkey_tests::{Reply, call};
+```
