@@ -18,7 +18,15 @@ test("the site, provision, verify and start-server messages carry no program pre
         "provision.luau",
         "verify.luau",
     }
-    local banned = { '"site: ', '"provision: ', '"verify: ', "server did not start" }
+    local banned = {
+        '"site: ',
+        '"provision: ',
+        '"verify: ',
+        "`site: ",
+        "`provision: ",
+        "`verify: ",
+        "server did not start",
+    }
     local paths = {}
     for _, file in ipairs(files) do
         table.insert(paths, ".dev/commands/site/" .. file)
