@@ -28984,6 +28984,8 @@ struct SettingsTemplate {
     account_panes: Option<AccountPanes>,
     /// The Agent roles pane, which the owner has.
     roles: Option<RolesPane>,
+    /// The AI pane, which the admin has.
+    ai: Option<ai_review::AiPane>,
     /// Top bar data.
     chrome: ShellChrome,
     board_id: String,
@@ -29538,9 +29540,11 @@ async fn settings_page(
         Some(_) => Some(RolesPane::of(&account, &records, Utc::now().timestamp())?),
         None => None,
     };
+    let ai = ai_review::settings_pane(&state, &user);
     Ok(SettingsTemplate {
         chrome,
         roles,
+        ai,
         board_id: String::new(),
         notification_groups: NotificationGroup::all(&settings.muted_notifications),
         settings,

@@ -540,6 +540,78 @@ pub(crate) fn modal_state(
     }
 }
 
+/// The live review as the Settings page names it.
+pub(crate) struct AiLive {
+    /// The id of the card it reads.
+    pub(crate) card: String,
+    /// Where it stands, in words.
+    pub(crate) phase: &'static str,
+}
+
+/// The last failure as the Settings page names it.
+pub(crate) struct AiFailure {
+    /// Why the review failed.
+    pub(crate) reason: String,
+    /// When it failed, in UTC.
+    pub(crate) at: String,
+}
+
+/// What the Settings page shows of an endpoint that is set.
+pub(crate) struct AiOn {
+    /// The host and the port of the endpoint.
+    pub(crate) endpoint: String,
+    /// The model every call names.
+    pub(crate) model: String,
+    /// The models that hold a review while they are loaded.
+    pub(crate) busy: Vec<String>,
+    /// The review that runs now, if any.
+    pub(crate) live: Option<AiLive>,
+    /// Reviews the admin started in the last hour.
+    pub(crate) used: usize,
+    /// Most reviews an account starts in an hour.
+    pub(crate) cap: usize,
+    /// The newest failure since the server started, if any.
+    pub(crate) failure: Option<AiFailure>,
+}
+
+/// The AI section of the Settings page, which has the endpoint's state only when AI is on.
+pub(crate) struct AiPane {
+    /// The state of the endpoint, or none while AI is off.
+    pub(crate) on: Option<AiOn>,
+}
+
+/// Returns the AI section of the Settings page for `user`, or none for a member account.
+///
+/// Reading it makes no call to the endpoint.
+#[must_use]
+pub(crate) fn settings_pane(state: &AppState, user: &AuthUser) -> Option<AiPane> {
+    if user.role != AccountRole::Admin {
+        return None;
+    }
+    let on = state.ai.as_ref().map(|client| AiOn {
+        endpoint: client.endpoint(),
+        model: client.model().to_string(),
+        busy: client.busy().to_vec(),
+        live: state.ai_jobs.live().map(|(card, phase)| AiLive {
+            card,
+            phase: match phase {
+                Phase::WaitingForGpu => "waiting for the GPU",
+                Phase::Generating => "generating",
+            },
+        }),
+        used: state.ai_jobs.used_this_hour(user.account_id().as_str()),
+        cap: REVIEWS_PER_HOUR,
+        failure: state.ai_jobs.last_failure().map(|failure| AiFailure {
+            reason: failure.reason,
+            at: DateTime::from_timestamp(failure.at, 0).map_or_else(
+                || "an unknown time".to_string(),
+                |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            ),
+        }),
+    });
+    Some(AiPane { on })
+}
+
 /// Returns the sentence that tells the owner why a review may not start.
 #[must_use]
 fn refusal(turned: &Turned) -> String {
@@ -765,7 +837,10 @@ where
             &proposal.brief,
             Some(&proposal),
         ),
-        Err(reason) => post_failure(&job.account, &job.task_id, &reason),
+        Err(reason) => {
+            job.slot.fail(&reason);
+            post_failure(&job.account, &job.task_id, &reason)
+        }
     };
     if let Err(error) = &written {
         eprintln!("pomb: could not write the AI review comment: {error}");

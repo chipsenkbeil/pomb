@@ -17,7 +17,10 @@ use super::test_support::{
     proposal_fixture_with as fixture_with, proposal_post as post, proposal_send as send,
 };
 use crate::ai::tests::{Answer, Endpoint, FAST_REPLY};
-use crate::ai::{AiError, AiJobs, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply, Turned};
+use crate::ai::{
+    AiClient, AiError, AiJobs, AiUrlProblem, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply,
+    Turned,
+};
 use crate::db::NewComment;
 use crate::models::{
     AI_AUTHOR, AI_FAILED_KIND, Actor, ActorKind, BoardRole, InstanceMode, PROPOSAL_KIND, RoleStamp,
@@ -855,6 +858,21 @@ fn job(fx: &Fixture, task: &str) -> Job {
     }
 }
 
+#[must_use]
+fn shared_job(fx: &Fixture, card: &str) -> Job {
+    Job {
+        account: fx.db.account(&fx.user_id),
+        task_id: new_task(fx),
+        single_mode: true,
+        model: "review".to_string(),
+        slot: fx
+            .state
+            .ai_jobs
+            .start(fx.user_id.as_str(), card)
+            .expect("a place"),
+    }
+}
+
 async fn answer(fx: &Fixture, task: &str) -> TaskComment {
     let started = Instant::now();
     loop {
@@ -900,6 +918,12 @@ async fn modal(fx: &Fixture, task: &str) -> String {
         None,
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    page.as_str().expect("an HTML page").to_string()
+}
+
+async fn settings(fx: &Fixture) -> String {
+    let (status, page) = send(fx, Caller::Browser, "GET", "/settings", None).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     page.as_str().expect("an HTML page").to_string()
 }
@@ -1176,6 +1200,190 @@ async fn ai_button_should_be_hidden_from_a_member() {
     assert!(page.contains("tm-comment-composer"), "{page}");
     assert!(!page.contains("data-ai-review"), "{page}");
     assert!(!page.contains("Review with AI"), "{page}");
+}
+
+#[tokio::test]
+async fn settings_should_show_ai_off_without_an_endpoint() {
+    let fx = fixture_with(InstanceMode::Single, None);
+    let page = settings(&fx).await;
+    assert!(page.contains(r#"id="ai-off""#), "{page}");
+    assert!(page.contains("Off."), "{page}");
+    assert!(!page.contains("Busy models"), "{page}");
+    assert!(!page.contains("Reviews this hour"), "{page}");
+}
+
+#[tokio::test]
+async fn settings_should_show_the_ai_endpoint_model_and_hourly_use() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let client = endpoint.client(&["big-model", "other-model"], Limits::default());
+    let host_and_port = client.endpoint();
+    assert!(host_and_port.starts_with("127.0.0.1:"), "{host_and_port}");
+    let fx = fixture_with(InstanceMode::Single, Some(client));
+
+    // Nothing runs and nothing was used
+    let page = settings(&fx).await;
+    assert!(
+        page.contains(&format!("<code>{host_and_port}</code>")),
+        "{page}"
+    );
+    assert!(page.contains("<code>review</code>"), "{page}");
+    assert!(page.contains("<code>big-model</code>"), "{page}");
+    assert!(page.contains("<code>other-model</code>"), "{page}");
+    assert!(page.contains("No review runs"), "{page}");
+    assert!(page.contains(&format!("0 of {REVIEWS_PER_HOUR}")), "{page}");
+    assert!(!page.contains("/v1"), "{page}");
+    assert!(!page.contains("http://"), "{page}");
+
+    // Two started reviews count, another account's do not, and a live one shows its card and phase
+    finish_review(&fx, "first-card");
+    finish_review(&fx, "second-card");
+    let mut other = fx
+        .state
+        .ai_jobs
+        .start("someone-else", "other-card")
+        .expect("a place");
+    other.begin();
+    drop(other);
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), "live-card")
+        .expect("a place");
+    let page = settings(&fx).await;
+    assert!(page.contains(&format!("3 of {REVIEWS_PER_HOUR}")), "{page}");
+    assert!(
+        page.contains("<code>live-card</code> is waiting for the GPU"),
+        "{page}"
+    );
+    slot.enter(Phase::Generating);
+    let page = settings(&fx).await;
+    assert!(
+        page.contains("<code>live-card</code> is generating"),
+        "{page}"
+    );
+
+    // Showing the page called nobody
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn settings_should_show_only_the_host_and_port_of_the_ai_url() {
+    // A URL with user information or a query is refused, so no page can show them
+    let refused = AiClient::new(
+        "https://user:hunter2@llm.example:8443/v1/secret-path?key=abc123",
+        "review",
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(refused.err(), Some(AiUrlProblem::Userinfo));
+    let refused = AiClient::new(
+        "https://llm.example:8443/v1/secret-path?key=abc123",
+        "review",
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(refused.err(), Some(AiUrlProblem::Query));
+
+    // A URL with no port shows the bare host
+    let portless = AiClient::new(
+        "https://llm.example/v1/secret-path",
+        "review",
+        &[],
+        Limits::default(),
+    )
+    .expect("client");
+    assert_eq!(portless.endpoint(), "llm.example");
+
+    // A URL with a path shows its host and port alone
+    let client = AiClient::new(
+        "https://llm.example:8443/v1/secret-path",
+        "review",
+        &[],
+        Limits::default(),
+    )
+    .expect("client");
+    let fx = fixture_with(InstanceMode::Single, Some(client));
+    let page = settings(&fx).await;
+    assert!(page.contains("<code>llm.example:8443</code>"), "{page}");
+    for hidden in [
+        "secret-path",
+        "/v1",
+        "https://",
+        "hunter2",
+        "user:",
+        "abc123",
+    ] {
+        assert!(!page.contains(hidden), "{hidden} reached the page");
+    }
+}
+
+#[tokio::test]
+async fn settings_should_show_the_last_ai_failure_reason() {
+    // Nothing has failed yet
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let page = settings(&fx).await;
+    assert!(page.contains("None since the last start"), "{page}");
+
+    // A failed review shows its reason and time, marked as since the last start
+    let review = shared_job(&fx, "failing-card");
+    run_review(review, || Ok(()), |_: &[Message]| Err(AiError::Status(503))).await;
+    let failure = fx.state.ai_jobs.last_failure().expect("a failure");
+    let page = settings(&fx).await;
+    assert!(
+        page.contains("the endpoint answered with status 503"),
+        "{page}"
+    );
+    let at = DateTime::from_timestamp(failure.at, 0).expect("time");
+    assert!(
+        page.contains(&at.format("%Y-%m-%d %H:%M UTC").to_string()),
+        "{page}"
+    );
+    assert!(page.contains("since the last start"), "{page}");
+    assert!(!page.contains("None since the last start"), "{page}");
+
+    // A later failure replaces the earlier one
+    let review = shared_job(&fx, "next-card");
+    run_review(
+        review,
+        || Err(AiError::Busy("qwen3-coder-30b".to_string())),
+        |_: &[Message]| Ok(reply(NOTE_PROPOSAL)),
+    )
+    .await;
+    let page = settings(&fx).await;
+    assert!(page.contains("qwen3-coder-30b"), "{page}");
+    assert!(!page.contains("status 503"), "{page}");
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn settings_should_hide_ai_from_a_member() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let mut fx = fixture_with(
+        InstanceMode::Multi,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+
+    // The admin sees the AI pane
+    let page = settings(&fx).await;
+    assert!(page.contains(r#"id="ai""#), "{page}");
+
+    // A member sees no AI pane
+    let member = fx.db.create_user("member").expect("member");
+    fx.db
+        .set_board_member(&fx.board, "member", BoardRole::Member)
+        .expect("join");
+    let session = fx.db.create_session(&member, "").expect("session");
+    fx.cookie = format!("session={session}");
+    let page = settings(&fx).await;
+    assert!(!page.contains(r#"id="ai""#), "{page}");
+    assert!(!page.contains("Reviews this hour"), "{page}");
+
+    // Showing the page called nobody
+    assert!(endpoint.requests().is_empty());
 }
 
 #[tokio::test]

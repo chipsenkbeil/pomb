@@ -23,6 +23,9 @@
       {% if storage.is_some() %}
       <a href="#storage" class="bshell-nav-item" data-pane="storage">Storage</a>
       {% endif %}
+      {% if ai.is_some() %}
+      <a href="#ai" class="bshell-nav-item" data-pane="ai">AI</a>
+      {% endif %}
       {% if admin_link %}
       <a href="/admin" class="bshell-nav-item">Admin</a>
       {% endif %}
@@ -465,6 +468,32 @@
       {% endif %}
     </div>
     </div>
+  </section>
+  </div>
+  {% endif %}
+
+  {% if let Some(pane) = ai %}
+  <div id="ai" class="settings-pane">
+  <section class="settings-section">
+    <h2>AI</h2>
+    {% if let Some(on) = pane.on %}
+    <p class="settings-hint">Pomb AI reviews a card when you ask. The endpoint and the model are set
+      when the server starts, so this page only shows them.</p>
+    <dl class="ai-status">
+      <dt>Status</dt><dd>On</dd>
+      <dt>Endpoint</dt><dd><code>{{ on.endpoint }}</code></dd>
+      <dt>Model</dt><dd><code>{{ on.model }}</code></dd>
+      <dt>Busy models</dt>
+      <dd>{% if on.busy.is_empty() %}None{% else %}{% for name in on.busy %}{% if !loop.first %}, {% endif %}<code>{{ name }}</code>{% endfor %}{% endif %}</dd>
+      <dt>Running now</dt>
+      <dd>{% if let Some(live) = on.live %}The review of card <code>{{ live.card }}</code> is {{ live.phase }}{% else %}No review runs{% endif %}</dd>
+      <dt>Reviews this hour</dt><dd>{{ on.used }} of {{ on.cap }}</dd>
+      <dt>Last failure</dt>
+      <dd>{% if let Some(failure) = on.failure %}{{ failure.reason }} At {{ failure.at }}, since the last start.{% else %}None since the last start{% endif %}</dd>
+    </dl>
+    {% else %}
+    <p class="settings-hint" id="ai-off">Off. Start the server with an AI endpoint to turn it on.</p>
+    {% endif %}
   </section>
   </div>
   {% endif %}

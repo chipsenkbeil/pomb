@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Shortest wait between the end of one review of a card and the start of the next.
@@ -60,11 +61,22 @@ struct Live {
     phase: Phase,
 }
 
+/// Why the newest review failed, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The reason, as the failure comment gives it.
+    pub reason: String,
+    /// Unix seconds at which the review failed.
+    pub at: i64,
+}
+
 /// What the limits remember.
 #[derive(Debug, Default)]
 struct Book {
     /// The review that runs now, if any.
     live: Option<Live>,
+    /// The newest failure since the server started, if any.
+    failure: Option<Failure>,
     /// When the last review of each card ended.
     ended: HashMap<String, Instant>,
     /// When each account started its reviews of the last hour.
@@ -112,6 +124,33 @@ impl AiJobs {
             .as_ref()
             .filter(|live| live.card == card)
             .map(|live| live.phase)
+    }
+
+    /// Returns the card the live review reads and where it stands, or none when no review runs.
+    #[must_use]
+    pub fn live(&self) -> Option<(String, Phase)> {
+        self.book()
+            .live
+            .as_ref()
+            .map(|live| (live.card.clone(), live.phase))
+    }
+
+    /// Returns how many reviews `account` started in the last hour.
+    #[must_use]
+    pub fn used_this_hour(&self, account: &str) -> usize {
+        let now = Instant::now();
+        self.book().started.get(account).map_or(0, |starts| {
+            starts
+                .iter()
+                .filter(|start| now.duration_since(**start) < HOUR)
+                .count()
+        })
+    }
+
+    /// Returns the newest failure since the server started, or none when no review failed.
+    #[must_use]
+    pub fn last_failure(&self) -> Option<Failure> {
+        self.book().failure.clone()
     }
 
     /// Starts a review of `card` for `account`, and returns the slot that holds it.
@@ -194,6 +233,14 @@ impl JobSlot {
     /// Records that the review began, so its end starts the cooldown and keeps the hourly count.
     pub fn begin(&mut self) {
         self.begun = true;
+    }
+
+    /// Records that the review failed for `reason`, as the newest failure.
+    pub fn fail(&self, reason: &str) {
+        self.jobs.book().failure = Some(Failure {
+            reason: reason.to_string(),
+            at: Utc::now().timestamp(),
+        });
     }
 
     /// Records that the review reached `phase`.

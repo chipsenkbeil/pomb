@@ -246,6 +246,8 @@ pub struct AiClient {
     origin: String,
     /// The endpoint's host.
     host: String,
+    /// The endpoint's port, when the URL names one.
+    port: Option<u16>,
     /// The model every call names.
     model: String,
     /// Models whose presence makes [`AiClient::wait_for_gpu`] hold.
@@ -353,6 +355,7 @@ impl AiClient {
             base: format!("{origin}{}", uri.path().trim_end_matches('/')),
             origin,
             host: authority.host().to_string(),
+            port: authority.port_u16(),
             model: model.trim().to_string(),
             busy: busy
                 .iter()
@@ -369,10 +372,26 @@ impl AiClient {
         &self.host
     }
 
+    /// Returns the host and the port the client calls, without the scheme, user information, path
+    /// or query of its URL.
+    #[must_use]
+    pub fn endpoint(&self) -> String {
+        match self.port {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     /// Returns the model every call names.
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Returns the models whose presence holds a call until the GPU is free.
+    #[must_use]
+    pub fn busy(&self) -> &[String] {
+        &self.busy
     }
 
     /// Reads at most the size cap of `response`'s body.
