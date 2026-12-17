@@ -10176,6 +10176,13 @@ body:has(#modal-root .task-modal) .dlg-overlay:not(.cal-overlay, .dlg-overlay-to
 .tm-proposal-effect { display: block; font-weight: 600; white-space: pre-wrap; }
 .tm-proposal-reason { white-space: pre-wrap; }
 body.dark .tm-question-choice { background: #2a2a2a; border-color: #555555; color: #eeeeee; }
+.tm-ai-review { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
+.tm-ai-status { color: var(--muted); font-size: 0.9rem; }
+.tm-ai-review-btn {
+  min-height: 28px; padding: 0 10px; border: 1px solid var(--divider); border-radius: 6px;
+  background: var(--surface-white); color: var(--text-dark); font: inherit; font-size: 13px; cursor: pointer;
+}
+body.dark .tm-ai-review-btn { background: #2a2a2a; border-color: #555555; color: #eeeeee; }
 .tm-qc { margin: 8px 0 0; }
 .tm-qc-toggle {
   min-height: 28px; padding: 0 10px; border: 1px solid var(--divider); border-radius: 6px;

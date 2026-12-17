@@ -57,7 +57,7 @@ use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Url};
 
-use self::ai_review::{Admission, REQUEST_KIND as AI_REQUEST_KIND};
+use self::ai_review::{Admission, AiModal, REQUEST_KIND as AI_REQUEST_KIND};
 use self::calendar_export::{Format, Level, Range};
 use self::export::{ArchiveStream, TaskStream};
 use self::local_time::{LocalTime, Shape};
@@ -6262,6 +6262,8 @@ struct ModalTemplate {
     swimlane_id: Option<String>,
     /// The emoji a comment accepts as a reaction, which the picker lists.
     reaction_emoji: &'static [&'static str],
+    /// What the Comments panel shows of the AI review.
+    ai: AiModal,
 }
 
 impl ModalTemplate {
@@ -18918,7 +18920,9 @@ async fn task_modal(
     let progress_percent = (task.children_done * 100)
         .checked_div(task.children_total)
         .unwrap_or(0);
+    let ai = ai_review::modal_state(&state, &user, role.writes(), &id, &row.row().comments);
     Ok(ModalTemplate {
+        ai,
         reaction_emoji: &CommentReaction::EMOJI,
         is_epic,
         closed: row.row().closed,

@@ -10925,6 +10925,31 @@
     answerQuestionSubmit(form);
   };
 
+  const AI_REVIEW_REQUEST = 'Please review this card.';
+
+  const requestAiReview = (button) => {
+    const id = modalTaskId();
+    if (!id) return Promise.resolve(false);
+    button.disabled = true;
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments', 'POST', { body: AI_REVIEW_REQUEST, kind: 'ai_request' })
+      .then((res) => {
+        if (res.ok) return true;
+        return res.text().then((text) => { throw new Error(errorMessage(text)); });
+      })
+      .catch((error) => {
+        button.disabled = false;
+        toast(error.message || 'Could not ask for a review.');
+        return false;
+      });
+  };
+
+  const aiReviewClick = (target) => {
+    const button = target.closest('[data-ai-review]');
+    if (!button) return false;
+    if (!button.disabled) requestAiReview(button);
+    return true;
+  };
+
   function hasFiles(e) {
     var types = e.dataTransfer && e.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
@@ -11805,6 +11830,7 @@
       }
       if (answerQuestionClick(e.target)) return;
       if (questionComposeClick(e.target)) return;
+      if (aiReviewClick(e.target)) return;
       var pill = e.target.closest('[data-comment-react]');
       if (pill && !document.querySelector('.board-wrap[data-role="viewer"]')) { closeEmojiPop(); reactToComment(pill.getAttribute('data-comment-react'), pill.getAttribute('data-emoji')); return; }
       if (!e.target.closest('.tm-emoji-pop')) closeEmojiPop();

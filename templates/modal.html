@@ -165,6 +165,12 @@
           {% if role.writes() %}<span class="tm-comment-avatar" aria-hidden="true">{{ composer_initials }}</span>{% endif %}
           <textarea id="modal-comment-input" class="tm-comment-input" rows="1" placeholder="Add comment..." maxlength="5000" aria-label="Add comment" autocomplete="off"></textarea>
         </div>
+        {% if ai.button || ai.status.is_some() %}
+        <div class="tm-ai-review">
+          {% if let Some(status) = ai.status %}<span class="tm-ai-status" role="status" data-ai-status>{{ status.label() }}</span>{% endif %}
+          {% if ai.button %}<button type="button" class="tm-ai-review-btn" data-ai-review>{% if ai.status.is_some() %}Try again{% else %}Review with AI{% endif %}</button>{% endif %}
+        </div>
+        {% endif %}
         <div class="tm-qc">
           <button type="button" class="tm-qc-toggle" data-qc-toggle aria-expanded="false" aria-controls="tm-qc-form">Ask a question</button>
           <form id="tm-qc-form" class="tm-qc-form" data-qc-form hidden>

@@ -461,6 +461,85 @@ pub(crate) fn refuse_member(account: &AccountDb, task: &OwnedTask) {
     }
 }
 
+/// Where the request for a review that has no answer yet stands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AiStatus {
+    /// The review waits for the GPU.
+    Waiting,
+    /// The review waits for the model to answer.
+    Working,
+    /// No review runs for the request, as after a restart.
+    Interrupted,
+}
+
+impl AiStatus {
+    /// Returns the line the modal shows.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Pomb AI is waiting for the GPU",
+            Self::Working => "Pomb AI is working",
+            Self::Interrupted => "Interrupted",
+        }
+    }
+
+    /// Returns whether the review no longer runs.
+    #[must_use]
+    pub(crate) const fn is_interrupted(self) -> bool {
+        matches!(self, Self::Interrupted)
+    }
+}
+
+/// What the modal shows of the AI review.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AiModal {
+    /// Whether the modal offers the button that asks for a review.
+    pub(crate) button: bool,
+    /// The state of the newest request that has no answer, or none.
+    pub(crate) status: Option<AiStatus>,
+}
+
+/// Returns what the modal of the card `task_id` shows of the AI review.
+///
+/// Nothing shows while AI is off. The button shows to the admin who may write on the board, and not
+/// while a review of the card runs. The status follows the newest request that no proposal and no
+/// failure comes after.
+#[must_use]
+pub(crate) fn modal_state(
+    state: &AppState,
+    user: &AuthUser,
+    writes: bool,
+    task_id: &str,
+    comments: &[TaskComment],
+) -> AiModal {
+    if state.ai.is_none() {
+        return AiModal {
+            button: false,
+            status: None,
+        };
+    }
+    let unanswered = comments
+        .iter()
+        .rev()
+        .filter_map(|comment| comment.kind.as_deref())
+        .find(|kind| {
+            [REQUEST_KIND, PROPOSAL_KIND, AI_FAILED_KIND]
+                .iter()
+                .any(|known| kind.eq_ignore_ascii_case(known))
+        })
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(REQUEST_KIND));
+    let status = unanswered.then(|| match state.ai_jobs.phase_of(task_id) {
+        Some(Phase::WaitingForGpu) => AiStatus::Waiting,
+        Some(Phase::Generating) => AiStatus::Working,
+        None => AiStatus::Interrupted,
+    });
+    let running = status.is_some_and(|status| !status.is_interrupted());
+    AiModal {
+        button: writes && user.role == AccountRole::Admin && !running,
+        status,
+    }
+}
+
 /// Returns the sentence that tells the owner why a review may not start.
 #[must_use]
 fn refusal(turned: &Turned) -> String {

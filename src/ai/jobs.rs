@@ -104,6 +104,16 @@ impl AiJobs {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Returns where the live review of `card` stands, or none when no review of it runs.
+    #[must_use]
+    pub fn phase_of(&self, card: &str) -> Option<Phase> {
+        self.book()
+            .live
+            .as_ref()
+            .filter(|live| live.card == card)
+            .map(|live| live.phase)
+    }
+
     /// Starts a review of `card` for `account`, and returns the slot that holds it.
     ///
     /// # Errors

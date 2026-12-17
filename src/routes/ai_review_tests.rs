@@ -14,7 +14,7 @@ use super::ai_review::{
 };
 use super::test_support::{
     ProposalCaller as Caller, ProposalFixture as Fixture, proposal_card as card,
-    proposal_fixture_with as fixture_with, proposal_post as post,
+    proposal_fixture_with as fixture_with, proposal_post as post, proposal_send as send,
 };
 use crate::ai::tests::{Answer, Endpoint, FAST_REPLY};
 use crate::ai::{AiError, AiJobs, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply, Turned};
@@ -891,6 +891,35 @@ fn assert_failed(fx: &Fixture, task: &str, reason: &str) {
     );
 }
 
+async fn modal(fx: &Fixture, task: &str) -> String {
+    let (status, page) = send(
+        fx,
+        Caller::Browser,
+        "GET",
+        &format!("/api/tasks/{task}/modal"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    page.as_str().expect("an HTML page").to_string()
+}
+
+fn store(fx: &Fixture, task: &str, kind: &str, actor_kind: ActorKind) {
+    let new = NewComment {
+        author: "author",
+        body: "A comment.",
+        actor_kind,
+        token_name: None,
+        token_id: None,
+        account_id: None,
+        kind: Some(kind),
+        proposal: None,
+    };
+    fx.db
+        .add_comment(task, new, Actor::SYSTEM, None)
+        .expect("comment");
+}
+
 #[tokio::test]
 async fn ai_request_from_the_browser_should_post_a_proposal_from_pomb_ai() {
     let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
@@ -1040,6 +1069,113 @@ async fn ai_request_should_answer_400_and_store_nothing_while_ai_is_off() {
     assert!(refused.to_string().contains("AI is off"), "{refused}");
     assert!(comments_of(&fx, &task).is_empty());
     assert!(fx.state.ai_jobs.start(fx.user_id.as_str(), &task).is_ok());
+}
+
+#[tokio::test]
+async fn modal_should_offer_review_with_ai_only_when_ai_is_configured() {
+    // The modal of an instance with AI off offers nothing
+    let off = fixture_with(InstanceMode::Single, None);
+    let task = card(&off).await;
+    let page = modal(&off, &task).await;
+    assert!(!page.contains("data-ai-review"), "{page}");
+    assert!(!page.contains("Review with AI"), "{page}");
+
+    // The admin of an instance with AI on gets the button
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let on = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&on).await;
+    let page = modal(&on, &task).await;
+    assert!(page.contains("data-ai-review"), "{page}");
+    assert!(page.contains("Review with AI"), "{page}");
+    assert!(!page.contains("data-ai-status"), "{page}");
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn modal_should_show_a_running_review_and_an_interrupted_one() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // A request no job runs for is interrupted and offers a retry
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Interrupted"), "{page}");
+    assert!(page.contains("Try again"), "{page}");
+    assert!(!page.contains("Review with AI"), "{page}");
+
+    // A live job shows its phase and offers no button
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task)
+        .expect("a place");
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Pomb AI is waiting for the GPU"), "{page}");
+    assert!(!page.contains("Interrupted"), "{page}");
+    assert!(!page.contains("data-ai-review"), "{page}");
+    slot.enter(Phase::Generating);
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Pomb AI is working"), "{page}");
+    assert!(!page.contains("waiting for the GPU"), "{page}");
+    assert!(!page.contains("data-ai-review"), "{page}");
+
+    // A review of another card does not make this one's request live
+    drop(slot);
+    let other = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), "another-card")
+        .expect("a place");
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Interrupted"), "{page}");
+    drop(other);
+
+    // An answer ends the status and brings the button back
+    store(&fx, &task, AI_FAILED_KIND, ActorKind::System);
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("data-ai-status"), "{page}");
+    assert!(page.contains("Review with AI"), "{page}");
+
+    // A proposal ends a later request's status the same way
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Interrupted"), "{page}");
+    store(&fx, &task, PROPOSAL_KIND, ActorKind::System);
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("data-ai-status"), "{page}");
+    assert!(page.contains("Review with AI"), "{page}");
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn ai_button_should_be_hidden_from_a_member() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let mut fx = fixture_with(
+        InstanceMode::Multi,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("data-ai-review"), "{page}");
+
+    // A member who may write on the board sees the card without the button
+    let member = fx.db.create_user("member").expect("member");
+    fx.db
+        .set_board_member(&fx.board, "member", BoardRole::Member)
+        .expect("join");
+    let session = fx.db.create_session(&member, "").expect("session");
+    fx.cookie = format!("session={session}");
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("tm-comment-composer"), "{page}");
+    assert!(!page.contains("data-ai-review"), "{page}");
+    assert!(!page.contains("Review with AI"), "{page}");
 }
 
 #[tokio::test]

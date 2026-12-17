@@ -35,6 +35,22 @@ fn start_should_name_the_phase_of_the_live_review() {
 }
 
 #[test]
+fn phase_of_should_follow_the_live_review_of_that_card_only() {
+    let jobs = AiJobs::new();
+    assert_eq!(jobs.phase_of("card"), None);
+
+    let slot = jobs.start("account", "card").expect("a first review");
+    assert_eq!(jobs.phase_of("card"), Some(Phase::WaitingForGpu));
+    assert_eq!(jobs.phase_of("other"), None);
+
+    slot.enter(Phase::Generating);
+    assert_eq!(jobs.phase_of("card"), Some(Phase::Generating));
+
+    drop(slot);
+    assert_eq!(jobs.phase_of("card"), None);
+}
+
+#[test]
 fn start_should_accept_a_card_at_exactly_the_end_of_its_cooldown() {
     let jobs = AiJobs::new();
     let ended = Instant::now();
