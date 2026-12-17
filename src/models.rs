@@ -3423,6 +3423,109 @@ impl TaskComment {
     }
 }
 
+/// Fewest actions a proposal holds.
+pub const MIN_PROPOSAL_ACTIONS: usize = 1;
+
+/// Most actions a proposal holds.
+pub const MAX_PROPOSAL_ACTIONS: usize = 10;
+
+/// Longest proposal brief, in characters.
+pub const MAX_PROPOSAL_BRIEF_CHARS: usize = 1200;
+
+/// Longest proposal action text, in characters.
+pub const MAX_PROPOSAL_TEXT_CHARS: usize = 500;
+
+/// Longest proposal action reason, in characters.
+pub const MAX_PROPOSAL_REASON_CHARS: usize = 200;
+
+/// Why a text cannot be a part of a proposal.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ProposalTextError {
+    /// When the text is blank.
+    Blank,
+    /// When the text is longer than the most characters its part holds.
+    TooLong {
+        /// The most characters the part holds.
+        max: usize,
+    },
+    /// When the text holds a URL.
+    Url,
+}
+
+impl fmt::Display for ProposalTextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Blank => f.write_str("is required"),
+            Self::TooLong { max } => write!(f, "must be at most {max} characters"),
+            Self::Url => f.write_str("must not hold a URL"),
+        }
+    }
+}
+
+impl std::error::Error for ProposalTextError {}
+
+/// Why a brief and actions cannot make a [`ReviewProposal`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProposalError {
+    /// When a text of the proposal is refused.
+    Text {
+        /// The part of the proposal, such as `brief` or `action 2 text`.
+        part: String,
+        /// Why the text is refused.
+        error: ProposalTextError,
+    },
+    /// When the proposal holds too few or too many actions.
+    Actions,
+    /// When a move names a column the caller does not accept.
+    Column {
+        /// The part of the proposal, such as `action 1 column_id`.
+        part: String,
+    },
+}
+
+impl fmt::Display for ProposalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text { part, error } => write!(f, "proposal {part} {error}"),
+            Self::Actions => write!(
+                f,
+                "proposal actions needs between {MIN_PROPOSAL_ACTIONS} and \
+                 {MAX_PROPOSAL_ACTIONS} actions"
+            ),
+            Self::Column { part } => write!(
+                f,
+                "proposal {part} names a column that is not on this board"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProposalError {}
+
+/// Returns `text` trimmed, or the reason it cannot be a part of a proposal when it is blank,
+/// longer than `max` characters or holds a URL.
+///
+/// # Errors
+///
+/// Returns [`ProposalTextError`] for a blank text, a long one and one holding a URL.
+pub fn proposal_text(text: &str, max: usize) -> Result<String, ProposalTextError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ProposalTextError::Blank);
+    }
+    if text.chars().count() > max {
+        return Err(ProposalTextError::TooLong { max });
+    }
+    let lower = text.to_lowercase();
+    if ["http://", "https://", "www."]
+        .iter()
+        .any(|scheme| lower.contains(scheme))
+    {
+        return Err(ProposalTextError::Url);
+    }
+    Ok(text.to_string())
+}
+
 /// A brief and the actions an AI review proposes for a card, and how the owner settled them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ReviewProposal {
@@ -3438,6 +3541,85 @@ pub struct ReviewProposal {
     /// written before the server stored it.
     #[serde(default)]
     pub untrusted: Option<u32>,
+}
+
+impl ReviewProposal {
+    /// Returns the open proposal of `brief` and `actions`, each text trimmed and checked against
+    /// the limits of the review that writes one.
+    ///
+    /// `column` answers the column a move goes to, given the id the move names, or [`None`] for a
+    /// column the caller refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ProposalError`]: a blank, long or URL-holding text, a number of actions
+    /// outside the limits, or a move to a column `column` refuses.
+    pub fn checked(
+        brief: &str,
+        actions: Vec<ProposedAction>,
+        untrusted: Option<u32>,
+        mut column: impl FnMut(&str) -> Option<String>,
+    ) -> Result<Self, ProposalError> {
+        let text = |text: &str, part: &str, max: usize| {
+            proposal_text(text, max).map_err(|error| ProposalError::Text {
+                part: part.to_string(),
+                error,
+            })
+        };
+
+        // Check the brief and the number of actions
+        let brief = text(brief, "brief", MAX_PROPOSAL_BRIEF_CHARS)?;
+        if !(MIN_PROPOSAL_ACTIONS..=MAX_PROPOSAL_ACTIONS).contains(&actions.len()) {
+            return Err(ProposalError::Actions);
+        }
+
+        // Check each action in order
+        let mut checked = Vec::with_capacity(actions.len());
+        for (index, action) in actions.into_iter().enumerate() {
+            let number = index + 1;
+            let reason = |reason: &str| {
+                text(
+                    reason,
+                    &format!("action {number} reason"),
+                    MAX_PROPOSAL_REASON_CHARS,
+                )
+            };
+            let body = |body: &str| {
+                text(
+                    body,
+                    &format!("action {number} text"),
+                    MAX_PROPOSAL_TEXT_CHARS,
+                )
+            };
+            checked.push(match action {
+                ProposedAction::Move {
+                    column_id,
+                    reason: why,
+                } => {
+                    let reason = reason(&why)?;
+                    let column_id =
+                        column(column_id.trim()).ok_or_else(|| ProposalError::Column {
+                            part: format!("action {number} column_id"),
+                        })?;
+                    ProposedAction::Move { column_id, reason }
+                }
+                ProposedAction::Note { text, reason: why } => ProposedAction::Note {
+                    text: body(&text)?,
+                    reason: reason(&why)?,
+                },
+                ProposedAction::AddOutcome { text, reason: why } => ProposedAction::AddOutcome {
+                    text: body(&text)?,
+                    reason: reason(&why)?,
+                },
+            });
+        }
+        Ok(Self {
+            brief,
+            actions: checked,
+            resolution: None,
+            untrusted,
+        })
+    }
 }
 
 /// One change a proposal asks for, with the reason for it of at most 200 characters.

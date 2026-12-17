@@ -15952,47 +15952,6 @@ struct ProposalInput {
     actions: Vec<ProposedAction>,
 }
 
-/// Fewest actions a proposal holds.
-const MIN_PROPOSAL_ACTIONS: usize = 1;
-
-/// Most actions a proposal holds.
-const MAX_PROPOSAL_ACTIONS: usize = 10;
-
-/// Longest proposal brief, in characters.
-const MAX_PROPOSAL_BRIEF_CHARS: usize = 1200;
-
-/// Longest proposal action text, in characters.
-const MAX_PROPOSAL_TEXT_CHARS: usize = 500;
-
-/// Longest proposal action reason, in characters.
-const MAX_PROPOSAL_REASON_CHARS: usize = 200;
-
-/// Returns `text` trimmed, or the 400 that names `part` when it is blank, longer than `max`
-/// characters or holds a URL.
-fn proposal_part(text: &str, part: &str, max: usize) -> Result<String, AppError> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(AppError::bad_request(format!(
-            "proposal {part} is required"
-        )));
-    }
-    if text.chars().count() > max {
-        return Err(AppError::bad_request(format!(
-            "proposal {part} must be at most {max} characters"
-        )));
-    }
-    let lower = text.to_lowercase();
-    if ["http://", "https://", "www."]
-        .iter()
-        .any(|scheme| lower.contains(scheme))
-    {
-        return Err(AppError::bad_request(format!(
-            "proposal {part} must not hold a URL"
-        )));
-    }
-    Ok(text.to_string())
-}
-
 /// Returns the proposal `input` describes, or the 400 that names its first invalid part. A move's
 /// column is on the board `board_id`, and `untrusted` is the count the server made of the card's
 /// inputs, which the input never carries.
@@ -16002,52 +15961,26 @@ fn proposal_from_input(
     input: &ProposalInput,
     untrusted: u32,
 ) -> Result<ReviewProposal, AppError> {
-    let brief = proposal_part(&input.brief, "brief", MAX_PROPOSAL_BRIEF_CHARS)?;
-    if !(MIN_PROPOSAL_ACTIONS..=MAX_PROPOSAL_ACTIONS).contains(&input.actions.len()) {
-        return Err(AppError::bad_request(format!(
-            "proposal actions needs between {MIN_PROPOSAL_ACTIONS} and {MAX_PROPOSAL_ACTIONS} actions"
-        )));
-    }
-    let mut actions = Vec::with_capacity(input.actions.len());
-    for (index, action) in input.actions.iter().enumerate() {
-        let number = index + 1;
-        let part = |name: &str| format!("action {number} {name}");
-        let action = match action {
-            ProposedAction::Move { column_id, reason } => {
-                let reason = proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?;
-                let column_id = column_id.trim();
-                let on_board = db
-                    .column(column_id)
-                    .map_err(AppError::from)?
-                    .is_some_and(|column| column.row().board_id == board_id);
-                if !on_board {
-                    return Err(AppError::bad_request(format!(
-                        "proposal {} names a column that is not on this board",
-                        part("column_id")
-                    )));
-                }
-                ProposedAction::Move {
-                    column_id: column_id.to_string(),
-                    reason,
-                }
+    let mut on_board = HashSet::new();
+    for action in &input.actions {
+        if let ProposedAction::Move { column_id, .. } = action {
+            let column_id = column_id.trim();
+            let held = db
+                .column(column_id)
+                .map_err(AppError::from)?
+                .is_some_and(|column| column.row().board_id == board_id);
+            if held {
+                on_board.insert(column_id.to_string());
             }
-            ProposedAction::Note { text, reason } => ProposedAction::Note {
-                text: proposal_part(text, &part("text"), MAX_PROPOSAL_TEXT_CHARS)?,
-                reason: proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?,
-            },
-            ProposedAction::AddOutcome { text, reason } => ProposedAction::AddOutcome {
-                text: proposal_part(text, &part("text"), MAX_PROPOSAL_TEXT_CHARS)?,
-                reason: proposal_part(reason, &part("reason"), MAX_PROPOSAL_REASON_CHARS)?,
-            },
-        };
-        actions.push(action);
+        }
     }
-    Ok(ReviewProposal {
-        brief,
-        actions,
-        resolution: None,
-        untrusted: Some(untrusted),
-    })
+    ReviewProposal::checked(
+        &input.brief,
+        input.actions.clone(),
+        Some(untrusted),
+        |column_id| on_board.get(column_id).cloned(),
+    )
+    .map_err(|error| AppError::bad_request(error.to_string()))
 }
 
 /// The parts of a structured question. A missing part is refused with a 400 that names it.
@@ -21729,7 +21662,8 @@ async fn board_history_rows(
 /// `pomb_version`, `exported_at`, then `board` with its settings and owner handle, `columns`,
 /// `swimlanes`, `colors`, `custom_fields` and `tasks`, every task of the board with its
 /// description, subtasks, comments, labels, assignee handles, custom field values, links, history,
-/// attachment metadata and time entries. Every id in the file names a row inside it, and people
+/// attachment metadata and time entries. Every id in the file names a row inside it, except a
+/// column id in a proposal's move, which names a column the board may have lost since, and people
 /// appear by handle. A link to a task on another board names that task and board instead of an
 /// id. Each attachment's bytes sit at the path its `file` names,
 /// `attachments/<attachment id>/<file name>`. The archive holds no token, passkey, session or
@@ -24922,6 +24856,7 @@ fn run_import(
     account: &AccountDb,
     handle: &str,
     actor: Actor<'_>,
+    keeps_ai: bool,
     spool: &Spool,
     cancelled: &AtomicBool,
 ) -> Result<ImportedBoard, AppError> {
@@ -24931,6 +24866,7 @@ fn run_import(
         account: account.account_id(),
         activities: &settings.break_activities,
         max_attachment_bytes: account.max_attachment_bytes()?,
+        keeps_ai,
     };
     let archive = std::fs::File::open(spool.archive_file())
         .map_err(|error| AppError::internal(format!("could not read the archive: {error}")))?;
@@ -24959,6 +24895,11 @@ fn run_import(
 /// without regard to case. Every other handle is kept as text in the task's metadata under
 /// `imported_assignees`. The import never creates an account.
 ///
+/// Pomb AI: a comment by Pomb AI, a comment of an AI kind, a comment's proposal and a subtask
+/// marked `ai` are kept only when the admin imports from a browser session, and the proposal is
+/// checked as strictly as the review that wrote it. Any token and any member's session gets 400
+/// for the first one the archive holds, and nothing is written.
+///
 /// Left out and counted in `counts`: a link to a task outside the archive, which the archive names
 /// by task and board and not by id (`dropped_links`), an attachment the archive lists with a null
 /// `file` (`dropped_attachments`), and the break activity of a time entry that your account has no
@@ -24978,7 +24919,8 @@ fn run_import(
 /// never held whole in memory. An archive that is not a board archive gets 400: a path with `..`
 /// or an absolute path, a symlink, a hard link, a directory or any entry that is not a regular
 /// file, a path twice, a file outside `board.json` and `attachments/<attachment id>/<file name>`,
-/// a `board.json` that does not parse or names an id no row of it holds, an attachment whose
+/// a `board.json` that does not parse or names an id no row of it holds (a proposal's move may name
+/// a column the board no longer had, which import gives an id no column holds), an attachment whose
 /// `file` names a path the archive does not hold (the refusal names the file), or a format other
 /// than `pomb-board-archive`.
 ///
@@ -25020,7 +24962,15 @@ async fn import_board(
     let flag = Arc::clone(&cancelled);
     let imported = tokio::task::spawn_blocking(move || -> Result<ImportedBoard, AppError> {
         let _held = held;
-        run_import(&account, &user.handle, user.actor(), &spool, &flag)
+        let keeps_ai = user.kind == CredentialKind::Session && user.role == AccountRole::Admin;
+        run_import(
+            &account,
+            &user.handle,
+            user.actor(),
+            keeps_ai,
+            &spool,
+            &flag,
+        )
     })
     .await
     .map_err(|error| AppError::internal(error.to_string()))??;

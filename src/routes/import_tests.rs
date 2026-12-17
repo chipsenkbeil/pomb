@@ -21,10 +21,12 @@ use crate::archive::{MAX_ARCHIVE_BYTES, SPOOL_PREFIX};
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{holds_pattern, patterned};
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, LinkAddOutcome};
+use crate::db::{Db, LinkAddOutcome, MAX_HISTORY_TEXT_CHARS, NewComment};
 use crate::disk::{DiskGuard, DiskProbe, MIB};
 use crate::models::{
-    AccountId, Actor, AuthScope, BoardAccess, CoverChange, DiskLimits, InstanceMode, LinkKind,
+    AI_AUTHOR, AI_COMMENT_KINDS, AI_FAILED_KIND, AccountId, Actor, ActorKind, AuthScope,
+    BoardAccess, CoverChange, DiskLimits, InstanceMode, LinkKind, PROPOSAL_KIND,
+    ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, Subtask,
 };
 
 /// What the router answered.
@@ -41,6 +43,11 @@ impl Answer {
 
     fn code(&self) -> Option<String> {
         self.json()["code"].as_str().map(str::to_string)
+    }
+
+    #[must_use]
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
     }
 
     fn message(&self) -> String {
@@ -144,6 +151,7 @@ impl Fixture {
             &self.db.account(&self.member),
             "bob",
             Actor::SYSTEM,
+            false,
             &spool,
             &flag,
         )
@@ -202,6 +210,73 @@ impl Fixture {
     async fn import(&self, token: &str, body: Vec<u8>) -> Answer {
         self.send("POST", "/api/boards/import", Some(token), body)
             .await
+    }
+
+    #[must_use]
+    fn first_task(&self) -> String {
+        self.db.board_tasks(&self.board).expect("tasks")[0]
+            .id
+            .clone()
+    }
+
+    fn comment(
+        &self,
+        author: &str,
+        kind: Option<&str>,
+        actor_kind: ActorKind,
+        proposal: Option<&ReviewProposal>,
+    ) {
+        let new = NewComment {
+            author,
+            body: "Ready for review.",
+            actor_kind,
+            token_name: None,
+            token_id: None,
+            account_id: None,
+            kind,
+            proposal,
+        };
+        self.db
+            .add_comment(&self.first_task(), new, Actor::AI, None)
+            .expect("comment");
+    }
+
+    fn ai_subtask(&self, ai: bool) {
+        let subtask = Subtask {
+            id: format!("subtask-{ai}"),
+            name: format!("Outcome {ai}"),
+            done: false,
+            due_at: None,
+            ai,
+        };
+        self.db
+            .apply_task_change(&self.first_task(), Actor::SYSTEM, |row| {
+                row.subtasks.push(subtask);
+                ((), true)
+            })
+            .expect("subtask");
+    }
+
+    fn cookie(&self, account: &AccountId) -> String {
+        format!(
+            "session={}",
+            self.db.create_session(account, "").expect("session")
+        )
+    }
+
+    async fn import_in_browser(&self, account: &AccountId, body: Vec<u8>) -> Answer {
+        let cookie = self.cookie(account);
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        self.send_with("POST", "/api/boards/import", &headers, body)
+            .await
+    }
+
+    #[must_use]
+    fn admin_state(&self) -> usize {
+        self.db.owner_boards(&self.admin).expect("boards").len()
     }
 
     fn member_state(&self) -> (usize, Option<u64>) {
@@ -287,6 +362,7 @@ async fn import_should_read_an_archive_streamed_to_disk_and_leave_no_spool_file(
         &fx.db.account(&fx.member),
         "bob",
         Actor::SYSTEM,
+        false,
         &spool,
         &flag,
     ) else {
@@ -931,4 +1007,360 @@ async fn archive_should_round_trip_a_tasks_cover() {
         .find(|attachment| attachment.id == cover)
         .expect("the cover is an attachment of the task");
     assert_eq!(covered.name, "b.png");
+}
+
+#[must_use]
+fn review_proposal(column: &str) -> ReviewProposal {
+    ReviewProposal {
+        brief: "The card looks finished.".to_string(),
+        actions: vec![
+            ProposedAction::Move {
+                column_id: column.to_string(),
+                reason: "Every outcome is ticked.".to_string(),
+            },
+            ProposedAction::Note {
+                text: "Checked the tests.".to_string(),
+                reason: "It gives the next reader context.".to_string(),
+            },
+            ProposedAction::AddOutcome {
+                text: "The docs are updated.".to_string(),
+                reason: "No outcome covers them.".to_string(),
+            },
+        ],
+        resolution: Some(ProposalResolution {
+            status: ProposalStatus::Applied,
+            applied: vec![0, 2],
+            refusal: None,
+            at: "2026-12-01T10:00:00+00:00".to_string(),
+        }),
+        untrusted: Some(2),
+    }
+}
+
+#[tokio::test]
+async fn archive_should_round_trip_ai_comments() {
+    // Seed two proposals, one on a column the board no longer has, and a failure
+    let fx = Fixture::new();
+    let column = fx.db.board_tasks(&fx.board).expect("tasks")[0]
+        .column_id
+        .clone();
+    let proposal = review_proposal(&column);
+    let orphaned = review_proposal("a-column-that-was-deleted");
+    fx.comment(
+        AI_AUTHOR,
+        Some(PROPOSAL_KIND),
+        ActorKind::System,
+        Some(&proposal),
+    );
+    fx.comment(
+        AI_AUTHOR,
+        Some(PROPOSAL_KIND),
+        ActorKind::System,
+        Some(&orphaned),
+    );
+    fx.comment(AI_AUTHOR, Some(AI_FAILED_KIND), ActorKind::System, None);
+    let archive = fx.archive().await;
+
+    // Import them as the admin's browser
+    let made = fx.import_in_browser(&fx.admin, archive).await;
+
+    // Check the comments and the first proposal came back intact
+    assert_eq!(made.status, StatusCode::OK, "{}", made.message());
+    let id = made.json()["id"].as_str().expect("id").to_string();
+    let task = &fx.db.board_tasks(&id).expect("tasks")[0];
+    assert_eq!(task.comments.len(), 3);
+    for comment in &task.comments {
+        assert_eq!(comment.author, AI_AUTHOR);
+        assert_eq!(comment.actor_kind, ActorKind::System);
+        assert_eq!(comment.body, "Ready for review.");
+        assert_eq!(comment.account_id, None);
+    }
+    assert_eq!(task.comments[2].kind.as_deref(), Some(AI_FAILED_KIND));
+    assert_eq!(task.comments[2].proposal, None);
+    assert_eq!(task.comments[0].kind.as_deref(), Some(PROPOSAL_KIND));
+    assert_eq!(
+        task.comments[0].proposal,
+        Some(review_proposal(&task.column_id))
+    );
+
+    // Check the proposal on the deleted column moved to an id no column holds
+    let Some(kept) = &task.comments[1].proposal else {
+        panic!("the proposal on the deleted column")
+    };
+    let ProposedAction::Move { column_id, .. } = &kept.actions[0] else {
+        panic!("a move")
+    };
+    assert_ne!(column_id, "a-column-that-was-deleted");
+    assert!(
+        fx.db
+            .list_columns(&id)
+            .expect("columns")
+            .iter()
+            .all(|column| column.id != *column_id)
+    );
+    assert_eq!(kept.actions[1..], orphaned.actions[1..]);
+    assert_eq!(kept.resolution, orphaned.resolution);
+    assert_eq!(kept.untrusted, orphaned.untrusted);
+}
+
+#[tokio::test]
+async fn archive_should_keep_a_subtask_ai_flag() {
+    // Seed one subtask the server wrote and one a person wrote
+    let fx = Fixture::new();
+    fx.ai_subtask(true);
+    fx.ai_subtask(false);
+    let archive = fx.archive().await;
+
+    // Import them as the admin's browser
+    let made = fx.import_in_browser(&fx.admin, archive).await;
+
+    // Check each kept its flag
+    assert_eq!(made.status, StatusCode::OK, "{}", made.message());
+    let id = made.json()["id"].as_str().expect("id").to_string();
+    let subtasks = &fx.db.board_tasks(&id).expect("tasks")[0].subtasks;
+    let flags: Vec<(&str, bool)> = subtasks
+        .iter()
+        .map(|subtask| (subtask.name.as_str(), subtask.ai))
+        .collect();
+    assert_eq!(flags, [("Outcome true", true), ("Outcome false", false)]);
+}
+
+/// A thing only the server writes, which an archive can be made to hold.
+#[derive(Copy, Clone, Debug)]
+enum Forgery {
+    Author,
+    Kind(&'static str),
+    Proposal,
+    Subtask,
+}
+
+impl Forgery {
+    #[must_use]
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Subtask => "marked as written by the server",
+            Self::Author | Self::Kind(_) | Self::Proposal => "only the server writes",
+        }
+    }
+
+    #[must_use]
+    fn fixture(self) -> Fixture {
+        let fx = Fixture::new();
+        match self {
+            Self::Author => fx.comment(AI_AUTHOR, None, ActorKind::User, None),
+            Self::Kind(kind) => fx.comment("chip", Some(kind), ActorKind::User, None),
+            Self::Proposal => {
+                let proposal = review_proposal("c1");
+                fx.comment("chip", None, ActorKind::User, Some(&proposal));
+            }
+            Self::Subtask => fx.ai_subtask(true),
+        }
+        fx
+    }
+}
+
+#[tokio::test]
+async fn import_should_refuse_a_forged_ai_comment() {
+    let mut forgeries = vec![Forgery::Author, Forgery::Proposal, Forgery::Subtask];
+    forgeries.extend(AI_COMMENT_KINDS.map(Forgery::Kind));
+    for forgery in forgeries {
+        // Seed the forgery and export it
+        let fx = forgery.fixture();
+        let archive = fx.archive().await;
+        let (record, admin_provision) =
+            new_api_token_record(&fx.admin, "admin-provision", AuthScope::Provision, None);
+        fx.db.create_api_token(&record).expect("token");
+        let (member_before, admin_before) = (fx.member_state(), fx.admin_state());
+
+        // Import it as every importer that is not the admin's browser
+        let by_member_token = fx.import(&fx.member_provision, archive.clone()).await;
+        let by_admin_token = fx.import(&admin_provision, archive.clone()).await;
+        let by_member_session = fx.import_in_browser(&fx.member, archive).await;
+
+        // Check each import was refused and wrote nothing
+        for (who, refused) in [
+            ("member token", by_member_token),
+            ("admin token", by_admin_token),
+            ("member session", by_member_session),
+        ] {
+            assert_eq!(
+                refused.status,
+                StatusCode::BAD_REQUEST,
+                "{forgery:?} by {who}: {}",
+                refused.text()
+            );
+            assert!(
+                refused.text().contains(forgery.refusal()),
+                "{forgery:?} by {who}: {}",
+                refused.text()
+            );
+        }
+        assert_eq!(fx.member_state(), member_before, "{forgery:?}");
+        assert_eq!(fx.admin_state(), admin_before, "{forgery:?}");
+        assert_eq!(fx.spools(), 0, "{forgery:?}");
+    }
+}
+
+#[tokio::test]
+async fn import_should_refuse_a_malformed_proposal_from_the_admin_session() {
+    // Build each malformed proposal and the refusal it earns
+    let blank = |change: &dyn Fn(&mut ReviewProposal)| {
+        let mut proposal = review_proposal("c1");
+        change(&mut proposal);
+        proposal
+    };
+    let settled = |applied: Vec<u32>| {
+        blank(&|p| {
+            if let Some(resolution) = &mut p.resolution {
+                resolution.applied.clone_from(&applied);
+            }
+        })
+    };
+    let cases = [
+        (
+            "a url",
+            blank(&|p| p.brief = "See https://example.com".to_string()),
+            "proposal brief must not hold a URL",
+        ),
+        (
+            "a blank brief",
+            blank(&|p| p.brief = "  ".to_string()),
+            "proposal brief is required",
+        ),
+        (
+            "a long brief",
+            blank(&|p| p.brief = "x".repeat(1201)),
+            "proposal brief must be at most 1200 characters",
+        ),
+        (
+            "no action",
+            blank(&|p| p.actions.clear()),
+            "proposal actions needs between 1 and 10 actions",
+        ),
+        (
+            "eleven actions",
+            blank(&|p| p.actions = vec![p.actions[1].clone(); 11]),
+            "proposal actions needs between 1 and 10 actions",
+        ),
+        (
+            "a long note",
+            blank(&|p| {
+                p.actions[1] = ProposedAction::Note {
+                    text: "x".repeat(501),
+                    reason: "why".to_string(),
+                }
+            }),
+            "proposal action 2 text must be at most 500 characters",
+        ),
+        (
+            "a long reason",
+            blank(&|p| {
+                p.actions[2] = ProposedAction::AddOutcome {
+                    text: "Add it.".to_string(),
+                    reason: "x".repeat(201),
+                }
+            }),
+            "proposal action 3 reason must be at most 200 characters",
+        ),
+        (
+            "an action that never ran",
+            settled(vec![3]),
+            "lists actions the proposal lacks, or not in order",
+        ),
+        (
+            "an action twice",
+            settled(vec![1, 1]),
+            "lists actions the proposal lacks, or not in order",
+        ),
+        (
+            "actions out of order",
+            settled(vec![2, 0]),
+            "lists actions the proposal lacks, or not in order",
+        ),
+        (
+            "a long refusal",
+            blank(&|p| {
+                if let Some(resolution) = &mut p.resolution {
+                    resolution.refusal = Some("x".repeat(MAX_HISTORY_TEXT_CHARS + 1));
+                }
+            }),
+            "a proposal refusal",
+        ),
+        (
+            "a bad time",
+            blank(&|p| {
+                if let Some(resolution) = &mut p.resolution {
+                    resolution.at = "yesterday".to_string();
+                }
+            }),
+            "the time of a proposal resolution",
+        ),
+    ];
+
+    // Import each as the admin's browser and check the refusal names the part
+    for (what, proposal, refusal) in cases {
+        let fx = Fixture::new();
+        fx.comment(
+            AI_AUTHOR,
+            Some(PROPOSAL_KIND),
+            ActorKind::System,
+            Some(&proposal),
+        );
+        let archive = fx.archive().await;
+        let before = fx.admin_state();
+
+        let refused = fx.import_in_browser(&fx.admin, archive).await;
+
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{what}");
+        assert!(
+            refused.text().contains(refusal),
+            "{what}: {}",
+            refused.text()
+        );
+        assert_eq!(fx.admin_state(), before, "{what}");
+    }
+
+    // Import a comment of another kind that holds a proposal and check the refusal
+    let fx = Fixture::new();
+    fx.comment(
+        AI_AUTHOR,
+        Some(AI_FAILED_KIND),
+        ActorKind::System,
+        Some(&review_proposal("c1")),
+    );
+    let refused = fx.import_in_browser(&fx.admin, fx.archive().await).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.text().contains("is not of kind proposal"),
+        "{}",
+        refused.text()
+    );
+}
+
+#[tokio::test]
+async fn archive_should_round_trip_a_proposal_posted_through_the_comment_route() {
+    // Seed a proposal posted through the comment route
+    let fx = Fixture::new();
+    let proposal = review_proposal("c1");
+    fx.comment(
+        "admin",
+        Some(PROPOSAL_KIND),
+        ActorKind::User,
+        Some(&proposal),
+    );
+    let archive = fx.archive().await;
+
+    // Import it as the admin's browser
+    let made = fx.import_in_browser(&fx.admin, archive).await;
+
+    // Check the comment and its proposal came back intact
+    assert_eq!(made.status, StatusCode::OK, "{}", made.text());
+    let id = made.json()["id"].as_str().expect("id").to_string();
+    let comment = &fx.db.board_tasks(&id).expect("tasks")[0].comments[0];
+    assert_eq!(comment.author, "admin");
+    assert_eq!(comment.actor_kind, ActorKind::User);
+    assert_eq!(
+        comment.proposal.as_ref().map(|kept| &kept.brief),
+        Some(&proposal.brief)
+    );
 }

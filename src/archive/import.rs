@@ -27,11 +27,11 @@ use crate::models::{
     ALARM_SOUNDS, AccountId, AccountRole, AttachmentVersion, BreakActivity, ColorRow, ColumnRow,
     ColumnStage, EntryKind, FieldDefRow, FieldKind, HINT_IDS, LaneLimit, LimitGroup, LinkKind,
     MAIN_SWIMLANE_KEY, MAX_DAILY_GOAL, MAX_LIMIT_GROUPS, MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES,
-    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, ParentToken, Quotas,
-    RepeatSchedule, Responsible, RoleStamp, Settings, Subtask, SwimlaneRow, TICKING_MODES,
-    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskKind, TaskLink, TaskRow, TextCap,
-    TimeEntryRow, custom_color_hexes, is_ai_author, is_ai_comment_kind, is_custom_color,
-    parse_due_time, standard_color, valid_field_key,
+    MAX_VOLUME_PERCENT, NUMBERING_KEY, Numbering, Owner, OwnerHolder, PROPOSAL_KIND, ParentToken,
+    ProposalResolution, Quotas, RepeatSchedule, Responsible, ReviewProposal, RoleStamp, Settings,
+    Subtask, SwimlaneRow, TICKING_MODES, TaskAttachment, TaskClaim, TaskComment, TaskEvent,
+    TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, custom_color_hexes, is_ai_author,
+    is_ai_comment_kind, is_custom_color, parse_due_time, standard_color, valid_field_key,
 };
 use crate::routes::{
     LANE_HEIGHT_MAX_PX, LANE_HEIGHT_MIN_PX, MAX_COMMENT_AUTHOR_CHARS, MAX_COMMENT_BYTES,
@@ -171,6 +171,9 @@ pub struct Importer<'a> {
     pub activities: &'a [BreakActivity],
     /// The most bytes one attachment file may hold.
     pub max_attachment_bytes: u64,
+    /// Whether the archive's AI comments, proposals and AI checklist items are kept: only for the
+    /// admin's browser session. Any other importer gets a 400 for the first one it finds.
+    pub keeps_ai: bool,
 }
 
 /// The attachments of a task, the files of them and their versions, and the fresh id of the cover.
@@ -360,6 +363,7 @@ pub fn read_account(
         account,
         activities: &settings.break_activities,
         max_attachment_bytes: 0,
+        keeps_ai: false,
     };
     let mut builder = Builder {
         importer: &importer,
@@ -1414,9 +1418,16 @@ impl Builder<'_> {
             &format!("subtasks on {label}"),
         )?;
         self.counts.subtasks += subtasks.len();
+        let keeps_ai = self.importer.keeps_ai;
         subtasks
             .into_iter()
             .map(|subtask| {
+                if subtask.ai && !keeps_ai {
+                    return Err(ImportError::invalid(format!(
+                        "a subtask of {label} is marked as written by the server, which only \
+                         the admin's browser session may import"
+                    )));
+                }
                 instant_opt(
                     subtask.due_at.as_deref(),
                     &format!("due_at of a subtask of {label}"),
@@ -1426,7 +1437,7 @@ impl Builder<'_> {
                     name: subtask.name,
                     done: subtask.done,
                     due_at: subtask.due_at,
-                    ai: false,
+                    ai: subtask.ai,
                 })
             })
             .collect()
@@ -1470,13 +1481,27 @@ impl Builder<'_> {
                 if let Some(kind) = &comment.kind {
                     at_most_chars(kind, MAX_COMMENT_KIND_CHARS, "a comment kind")?;
                 }
-                if is_ai_author(&comment.author)
+                let ai = is_ai_author(&comment.author)
                     || comment.kind.as_deref().is_some_and(is_ai_comment_kind)
-                {
+                    || comment.proposal.is_some();
+                if ai && !self.importer.keeps_ai {
                     return Err(ImportError::invalid(format!(
-                        "a comment on {label} has an author or kind that only the server writes"
+                        "a comment on {label} has an author, kind or proposal that only the \
+                         server writes, and only the admin's browser session may import one"
                     )));
                 }
+                let proposal = comment
+                    .proposal
+                    .map(|proposal| {
+                        if comment.kind.as_deref() != Some(PROPOSAL_KIND) {
+                            return Err(ImportError::invalid(format!(
+                                "a comment on {label} holds a proposal but is not of kind \
+                                 {PROPOSAL_KIND}"
+                            )));
+                        }
+                        self.proposal(label, proposal)
+                    })
+                    .transpose()?;
                 if let Some(name) = &comment.token_name {
                     at_most_chars(name, MAX_HISTORY_TEXT_CHARS, "a token name")?;
                 }
@@ -1516,10 +1541,68 @@ impl Builder<'_> {
                         role_name: comment.role_name,
                         label: comment.label,
                     },
-                    proposal: None,
+                    proposal,
                 })
             })
             .collect()
+    }
+
+    /// Returns `proposal` checked as strictly as the review that writes one, with each move on the
+    /// fresh id of its column, or on an id no column holds when the board no longer had it.
+    fn proposal(
+        &self,
+        label: &str,
+        proposal: ReviewProposal,
+    ) -> Result<ReviewProposal, ImportError> {
+        let refuse = |why: String| ImportError::invalid(format!("a proposal on {label}: {why}"));
+
+        // Check the brief and each action, moving each move to its fresh column id
+        let mut checked = ReviewProposal::checked(
+            &proposal.brief,
+            proposal.actions,
+            proposal.untrusted,
+            |column_id| {
+                Some(
+                    self.columns
+                        .get(column_id)
+                        .cloned()
+                        .unwrap_or_else(fresh_id),
+                )
+            },
+        )
+        .map_err(|error| refuse(error.to_string()))?;
+
+        // Check how the proposal was settled
+        checked.resolution = proposal
+            .resolution
+            .map(|resolution| self.resolution(label, resolution, checked.actions.len()))
+            .transpose()?;
+        Ok(checked)
+    }
+
+    /// Returns `resolution` of a proposal with `actions` actions, refused when it names an action
+    /// the proposal lacks or twice.
+    fn resolution(
+        &self,
+        label: &str,
+        resolution: ProposalResolution,
+        actions: usize,
+    ) -> Result<ProposalResolution, ImportError> {
+        let refuse = |why: &str| {
+            ImportError::invalid(format!("the resolution of a proposal on {label} {why}"))
+        };
+        let in_range = resolution
+            .applied
+            .iter()
+            .all(|number| usize::try_from(*number).is_ok_and(|number| number < actions));
+        if !in_range || resolution.applied.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(refuse("lists actions the proposal lacks, or not in order"));
+        }
+        if let Some(text) = &resolution.refusal {
+            at_most_chars(text, MAX_HISTORY_TEXT_CHARS, "a proposal refusal")?;
+        }
+        instant(&resolution.at, "the time of a proposal resolution")?;
+        Ok(resolution)
     }
 
     /// Returns the attachments of a task whose file the archive holds, with those files and the
@@ -2294,6 +2377,7 @@ mod tests {
             account: &account,
             activities,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         read_board(archive_of(document, files).as_slice(), &importer, spool)
     }
@@ -2321,6 +2405,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         read_board(gzipped, &importer, &spool)
     }
@@ -2994,6 +3079,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes,
+            keeps_ai: false,
         };
         let error =
             read_board(gzipped.as_slice(), &importer(LIMIT), &spool).expect_err("over the limit");
@@ -3817,6 +3903,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         let limits = ReadLimits {
             unpacked_bytes: 1 << 20,
@@ -4008,6 +4095,7 @@ mod tests {
             max_attachment_bytes: user
                 .max_attachment_bytes()
                 .map_err(|error| error.to_string())?,
+            keeps_ai: false,
         };
         let base = tempfile::tempdir().map_err(|error| error.to_string())?;
         let spool = Spool::create(base.path()).map_err(|error| error.to_string())?;

@@ -30,8 +30,8 @@ use crate::db::{BoardSnapshot, DbResult, OfflineDb};
 use crate::models::{
     ActorKind, BoardRow, ColorRow, ColumnRow, ColumnStage, FieldColumn, FieldDefRow, FieldKind,
     FieldOwner, HistoryKind, LaneLimit, LimitGroup, LinkKind, OwnerHolder, ParentToken,
-    RepeatSchedule, SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow, TimeEntryRow,
-    repeat_or_legacy,
+    RepeatSchedule, ReviewProposal, SwimlaneRow, TaskClaim, TaskKind, TaskLink, TaskRow,
+    TimeEntryRow, repeat_or_legacy,
 };
 use crate::taskjson::TaskArray;
 use crate::text::cut_to_bytes;
@@ -457,6 +457,10 @@ struct SubtaskInfo {
     done: bool,
     /// The item's due date, as RFC 3339, or null.
     due_at: Option<String>,
+    /// Whether the server wrote the item, which only an import by the admin's browser session
+    /// keeps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ai: bool,
 }
 
 /// The token that issued the child token behind a write, as `board.json` describes it. An older
@@ -520,6 +524,10 @@ struct CommentInfo {
     kind: Option<String>,
     /// When the body was last edited, as RFC 3339, or null.
     edited_at: Option<String>,
+    /// The AI review the comment proposes, or absent. Only an import by the admin's browser
+    /// session keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposal: Option<ReviewProposal>,
 }
 
 /// An attachment as `board.json` describes it.
@@ -985,6 +993,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             name: subtask.name,
             done: subtask.done,
             due_at: subtask.due_at,
+            ai: subtask.ai,
         })
         .collect();
     let comments: Vec<CommentInfo> = row
@@ -1003,6 +1012,7 @@ fn task_info(snapshot: &BoardSnapshot, lookup: &mut Lookup, row: TaskRow) -> DbR
             label: comment.stamp.label,
             kind: comment.kind,
             edited_at: comment.edited_at,
+            proposal: comment.proposal,
         })
         .collect();
     let mut history = Vec::new();
@@ -1771,6 +1781,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -1805,6 +1816,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -1899,6 +1911,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -1934,6 +1947,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -1967,6 +1981,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let row = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2000,6 +2015,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let import = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2030,6 +2046,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2073,6 +2090,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2191,6 +2209,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2306,6 +2325,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2357,6 +2377,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -2527,6 +2548,7 @@ mod tests {
             account: &account,
             max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
             activities: &[],
+            keeps_ai: false,
         };
         let imported = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
             .expect("import")
@@ -3135,6 +3157,7 @@ mod tests {
             account: &account,
             activities: &[],
             max_attachment_bytes: Db::MAX_ATTACHMENT_BYTES,
+            keeps_ai: false,
         };
         let import = read_board(bytes.as_slice(), &importer, &spool)
             .expect("import")
