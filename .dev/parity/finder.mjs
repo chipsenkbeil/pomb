@@ -231,6 +231,7 @@ const columns = await serverApi(state, base, 'GET', `/api/boards/${board}/column
 const gone = await serverApi(state, base, 'POST', '/api/tasks', { column_id: columns.json[0].id, name: GONE_NAME });
 const goneId = gone.json?.id;
 check(Boolean(goneId), 'a probe card is created');
+await serverApi(state, base, 'DELETE', `/api/tasks/${goneId}`);
 await page.goto(`${base}/b/${board}`, { waitUntil: 'load' });
 await page.waitForSelector('.task-card');
 const live = first.items[0];
@@ -253,7 +254,6 @@ const toastText = () => page.$eval('#toast', (e) => (e.hidden ? '' : e.textConte
 
 await page.keyboard.press('Escape');
 await seedRecent([entryFor(gone.json, GONE_NAME), entryFor(live, live.name)]);
-await serverApi(state, base, 'DELETE', `/api/tasks/${goneId}`);
 await openFinder();
 check((await rowNames())[0] === GONE_NAME, 'the recent list shows the deleted card before it is activated');
 await page.keyboard.press('Enter');
