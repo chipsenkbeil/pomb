@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use webauthn_rs::prelude::Passkey;
 
 use crate::disk::MIB;
-use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
+use crate::permissions::{ALL_PRESET, Permission, Preset, STANDARD_ROLES, StandardKey};
 
 /// Pomodoro size of a task. `Many` (stored as 4) means ">3 pomodori".
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2464,11 +2464,26 @@ pub struct AgentRoleRow {
     /// name. [`None`] for a role that stands in for none.
     #[serde(default)]
     pub standard: Option<StandardKey>,
+    /// Whether the role holds the all grant, which covers every permission an all grant holds, the
+    /// ones added later included. `permissions` stays beside it as the set stored with the role.
+    #[serde(default)]
+    pub all: bool,
 }
 
 impl AgentRoleRow {
     /// Most characters a role's name holds.
     pub const MAX_NAME_CHARS: usize = 32;
+
+    /// Returns every permission the role holds: the stored set, plus the all grant when the role
+    /// holds one.
+    #[must_use]
+    pub fn effective_permissions(&self) -> BTreeSet<Permission> {
+        let mut held = self.permissions.clone();
+        if self.all {
+            held.extend(Permission::all_grant());
+        }
+        held
+    }
 
     /// Returns whether `name` is 1 to [`Self::MAX_NAME_CHARS`] lowercase letters, digits and
     /// hyphens.
@@ -6479,6 +6494,37 @@ pub struct DeviceGrantRow {
     pub requested_role: Option<String>,
     /// The agent role the owner approved the grant as. Absent until the approval sets it.
     pub role_id: Option<String>,
+    /// Whether the grant asked for the all grant, which the approved token holds only while its
+    /// approved permissions are still every permission an all grant holds.
+    #[serde(default)]
+    pub all: bool,
+}
+
+impl DeviceAuthRow {
+    /// Returns whether the token this request issues holds the all grant: the request asked for it
+    /// and the approval left every permission of it in place.
+    #[must_use]
+    pub fn holds_all(&self) -> bool {
+        self.preset.as_deref() == Some(ALL_PRESET)
+            && self.grants.is_empty()
+            && self.permissions == Permission::all_grant()
+    }
+
+    /// Clears the all request, which an approval does when the role it chose does not hold all.
+    pub fn drop_all(&mut self) {
+        if self.preset.as_deref() == Some(ALL_PRESET) {
+            self.preset = None;
+        }
+    }
+}
+
+impl DeviceGrantRow {
+    /// Returns whether the token this grant issues holds the all grant: the grant asked for it and
+    /// the approval left every permission of it in place.
+    #[must_use]
+    pub fn holds_all(&self) -> bool {
+        self.all && self.permissions == Permission::all_grant()
+    }
 }
 
 /// A named API token for agent/script access. The raw token is shown once
@@ -6533,6 +6579,10 @@ pub struct ApiTokenRecord {
     /// permissions or as a role.
     #[serde(default)]
     pub preset: Option<String>,
+    /// Whether the token holds the all grant, which covers every permission an all grant holds, the
+    /// ones added later included. `permissions` stays beside it as the set the token held at issue.
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// Returns the lifetime a stored token that predates the field allows its children.
@@ -6773,6 +6823,22 @@ impl ApiTokenRecord {
     /// True when the token is past its expiry (None = never expires).
     pub fn is_expired(&self, now: i64) -> bool {
         self.expires_at.map(|exp| now >= exp).unwrap_or(false)
+    }
+
+    /// Returns every permission the token holds: the stored set, plus the all grant when the token
+    /// holds one. A token that was itself issued never holds `tokens.issue` through the all grant.
+    #[must_use]
+    pub fn effective_permissions(&self) -> BTreeSet<Permission> {
+        let mut held = self.permissions.clone();
+        if self.all {
+            let issued = self.parent_id.is_some();
+            held.extend(
+                Permission::all_grant()
+                    .into_iter()
+                    .filter(|permission| !(issued && *permission == Permission::TokensIssue)),
+            );
+        }
+        held
     }
 }
 

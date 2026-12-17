@@ -93,11 +93,18 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   (`/api/v1/account/delete`) and auth sessions (`/api/v1/auth/sessions`) are browser-only on
   purpose: a token that could approve its own pairing, refresh its session proof, replace the
   recovery code, delete the account or end sessions would defeat the passkey check, so a Bearer
-  request gets 403 `session_required`. A root Admin preset token of the admin account lists and creates invites
+  request gets 403 `session_required`. A root Admin preset or All token of the admin account lists and creates invites
   (GET and POST /api/v1/admin/invites) and lists and approves pending accounts (GET
   /api/v1/admin/accounts, POST /api/v1/admin/accounts/:id/approve) over Bearer; revoking an
   invite, suspend, unsuspend, delete account and the admin settings stay browser-only, and a
   Lead token, a child token or a member token gets 403.
+  A token and an agent role can hold the all grant (the stored `all` flag, the `all` preset), which
+  `effective_permissions` resolves at every check as every permission except the grant-only ones
+  (`tasks.edit_locked`, `comments.decide_locked`, `bin.empty`, the ones with no preset), so a
+  permission added later is covered. A token with a parent never gets `tokens.issue` through it. A
+  child of an all issuer made with preset `all`, or as an all role, is an all token minus
+  `tokens.issue`; a child of a non-all issuer made as an all role holds the issuer's cut and `all`
+  false. Answers that list permissions carry `all` beside the expanded list.
   Only the owner edits, renames or deletes an agent role, in the browser. A
   Bearer token only creates the standard roles the account lacks and grants or revokes a role on
   boards it holds, and with `roles.grant` it revokes a role's tokens that reach a board it holds.

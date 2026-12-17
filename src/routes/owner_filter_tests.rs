@@ -41,7 +41,12 @@ impl Fixture {
             .create_column(&board, TEST_TODO_COLUMN, None)
             .expect("column");
         let role = db
-            .create_agent_role(account.as_str(), "builder", BTreeSet::<Permission>::new())
+            .create_agent_role(
+                account.as_str(),
+                "builder",
+                BTreeSet::<Permission>::new(),
+                false,
+            )
             .expect("role");
         let mut record = new_api_token_record(&account, "builder-1", AuthScope::Admin, None);
         record.0.stamp.role_id = Some(role.id.clone());

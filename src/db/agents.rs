@@ -198,6 +198,7 @@ fn new_agent_role(
         updated_at: now,
         issued: 0,
         standard,
+        all: false,
     }
 }
 
@@ -328,17 +329,20 @@ impl Db {
 
     /// Stores a new agent role for `account` under a fresh id, and refuses it with
     /// [`AgentRoleNameTaken`] while another role holds the name, or with [`QuotaExceeded`] while
-    /// the account holds [`MAX_AGENT_ROLES_PER_ACCOUNT`].
+    /// the account holds [`MAX_AGENT_ROLES_PER_ACCOUNT`]. The role holds the all grant when `all`
+    /// is set.
     pub fn create_agent_role(
         &self,
         account: &str,
         name: &str,
         permissions: BTreeSet<Permission>,
+        all: bool,
     ) -> DbResult<AgentRoleRow> {
         let txn = self.db.begin_write()?;
         refuse_role_count(txn_mmap_get(&txn, AGENT_ROLES_BY_ACCOUNT, account)?.len())?;
         txn_refuse_taken_name(&txn, account, name, None)?;
-        let role = new_agent_role(account, name, permissions, None, Utc::now().timestamp());
+        let mut role = new_agent_role(account, name, permissions, None, Utc::now().timestamp());
+        role.all = all;
         txn_insert_role(&txn, &role)?;
         txn.commit()?;
         Ok(role)
@@ -346,13 +350,15 @@ impl Db {
 
     /// Renames agent role `id` of `account` and replaces its template where `name` and
     /// `permissions` are set, and returns it as stored, or [`None`] when the account holds no such
-    /// role. A name another role holds is refused with [`AgentRoleNameTaken`].
+    /// role. A name another role holds is refused with [`AgentRoleNameTaken`]. Sets or clears the
+    /// all grant where `all` is set.
     pub fn update_agent_role(
         &self,
         account: &str,
         id: &str,
         name: Option<&str>,
         permissions: Option<BTreeSet<Permission>>,
+        all: Option<bool>,
     ) -> DbResult<Option<AgentRoleRow>> {
         let txn = self.db.begin_write()?;
         let Some(mut role) = txn_owned_role(&txn, account, id)? else {
@@ -364,6 +370,9 @@ impl Db {
         }
         if let Some(permissions) = permissions {
             role.permissions = permissions;
+        }
+        if let Some(all) = all {
+            role.all = all;
         }
         role.updated_at = Utc::now().timestamp();
         write_one(&txn, AGENT_ROLES, id, &role)?;
@@ -513,7 +522,7 @@ mod tests {
         drop_seeded_roles(&db, &account);
         let held = BTreeSet::from([Permission::TasksRead, Permission::TasksEdit]);
         let custom = db
-            .create_agent_role(account.as_str(), "reviewer", held.clone())
+            .create_agent_role(account.as_str(), "reviewer", held.clone(), false)
             .expect("custom");
         let key = STANDARD_ROLES
             .iter()

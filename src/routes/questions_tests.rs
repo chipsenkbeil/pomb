@@ -64,7 +64,7 @@ fn issue_role_token(db: &Db, user_id: &AccountId, board_id: &str, name: &str) ->
         .into_iter()
         .find(|role| role.name == name);
     let role = existing.unwrap_or_else(|| {
-        db.create_agent_role(user_id.as_str(), name, BTreeSet::new())
+        db.create_agent_role(user_id.as_str(), name, BTreeSet::new(), false)
             .expect("role")
     });
     db.grant_agent_role(user_id.as_str(), &role.id, board_id)
@@ -1675,7 +1675,7 @@ async fn an_addressee_that_is_no_role_or_member_should_be_refused_naming_both_fo
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
     fx.db
-        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new())
+        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new(), false)
         .expect("role");
 
     // Refuse an unknown name, a viewer, a role the board is not granted to and a dev agent name
@@ -2728,7 +2728,7 @@ async fn the_task_modal_should_list_question_addressees() {
     let fx = fixture();
     let task = card(&fx, json!({})).await;
     fx.db
-        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new())
+        .create_agent_role(fx.user_id.as_str(), "idle", BTreeSet::new(), false)
         .expect("role with no grant");
     for handle in ["owner", "Reviewer"] {
         fx.db.create_user(handle).expect("member");

@@ -349,7 +349,7 @@ mod role_moves {
         let mut fx = Fixture::new();
         let reviewer = fx.role_ids["reviewer"].clone();
         fx.db
-            .update_agent_role(fx.owner.as_str(), &reviewer, Some("checker"), None)
+            .update_agent_role(fx.owner.as_str(), &reviewer, Some("checker"), None, None)
             .expect("rename")
             .expect("role");
         fx.issue_role_token("checker", &reviewer);
@@ -372,12 +372,12 @@ mod role_moves {
             .expect("role")
             .permissions;
         fx.db
-            .update_agent_role(fx.owner.as_str(), &standard, Some("worker"), None)
+            .update_agent_role(fx.owner.as_str(), &standard, Some("worker"), None, None)
             .expect("rename")
             .expect("role");
         let custom = fx
             .db
-            .create_agent_role(fx.owner.as_str(), "implementer", held)
+            .create_agent_role(fx.owner.as_str(), "implementer", held, false)
             .expect("custom");
         fx.issue_role_token("custom", &custom.id);
         let task = fx.task(&fx.stages["progress"], json!({})).await;

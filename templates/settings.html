@@ -168,6 +168,7 @@
         <input type="text" id="token-name" maxlength="80" placeholder="e.g. dale-agent" required>
       </label>
       <div id="token-picker" class="perm-picker"><p class="settings-hint">Loading permissions&hellip;</p></div>
+      <label class="token-all"><input type="checkbox" id="token-all"> All permissions, the ones added later too (not the grant-only ones)</label>
       <div id="token-boards-status"></div>
       <div id="token-boards" class="perm-picker"></div>
       <div id="token-expiry" class="perm-picker"></div>
@@ -248,7 +249,7 @@
         <button type="button" class="tm-tab" role="tab" id="role-tab-new" data-role-tab="new" aria-controls="role-panel-new" aria-selected="{% if pane.roles.is_empty() %}true{% else %}false{% endif %}"{% if !pane.roles.is_empty() %} tabindex="-1"{% endif %}>New role</button>
       </div>
       {% for role in pane.roles %}
-      <div class="role-card" id="role-panel-{{ role.id }}" role="tabpanel" aria-labelledby="role-tab-{{ role.id }}"{% if !loop.first %} hidden{% endif %} data-role-id="{{ role.id }}" data-name="{{ role.name }}" data-permissions="{{ role.permissions }}">
+      <div class="role-card" id="role-panel-{{ role.id }}" role="tabpanel" aria-labelledby="role-tab-{{ role.id }}"{% if !loop.first %} hidden{% endif %} data-role-id="{{ role.id }}" data-name="{{ role.name }}" data-permissions="{{ role.permissions }}" data-all="{{ role.all }}">
         <h3>{{ role.name }} <span class="role-tokens">{{ role.live_tokens }} live token{% if role.live_tokens != 1 %}s{% endif %}</span></h3>
         {% if !role.missing.is_empty() %}
         <p class="settings-hint role-drift">Lacks permissions its template holds: {{ role.missing }}. <button type="button" class="kf-btn role-add-missing" data-missing="{{ role.missing }}">Add missing permissions</button></p>
@@ -257,6 +258,7 @@
           <input type="text" class="role-name-input" maxlength="32" value="{{ role.name }}">
         </label>
         <div id="role-picker-{{ role.id }}" class="perm-picker role-picker"><p class="settings-hint">Loading permissions&hellip;</p></div>
+        <label class="role-all"><input type="checkbox" class="role-all-input"{% if role.all %} checked{% endif %}> All permissions, the ones added later too</label>
         <fieldset class="role-boards">
           <legend>Boards</legend>
           {% for board in role.boards %}
@@ -295,6 +297,7 @@
           <input type="text" class="role-name-input" maxlength="32">
         </label>
         <div id="role-picker-new" class="perm-picker role-picker"><p class="settings-hint">Loading permissions&hellip;</p></div>
+        <label class="role-all"><input type="checkbox" class="role-all-input"> All permissions, the ones added later too</label>
         <p class="role-actions">
           <button type="button" class="kf-btn kf-btn-success role-create">Create role</button>
         </p>

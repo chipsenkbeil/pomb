@@ -1225,6 +1225,8 @@ pub struct DeviceGrant {
     pub expires_at: Option<i64>,
     /// The agent role the token is issued as, or [`None`] for a token issued as no role.
     pub role_id: Option<String>,
+    /// Whether the chosen role, if any, leaves the all grant of a request for one token in place.
+    pub all: bool,
     /// What the owner approved for each grant of a request that asks for several tokens, in
     /// request order. Empty for a request that asks for one token.
     pub grants: Vec<DeviceGrantApproval>,
@@ -1237,6 +1239,8 @@ pub struct DeviceGrantApproval {
     pub permissions: BTreeSet<Permission>,
     /// The agent role the grant's token is issued as, or [`None`] for a token issued as no role.
     pub role_id: Option<String>,
+    /// Whether the grant's role, if any, leaves the all grant in place.
+    pub all: bool,
 }
 
 /// Typed outcome for [`Db::claim_first_passkey`].
@@ -1356,7 +1360,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 139;
+pub const SCHEMA_VERSION: u64 = 140;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1502,6 +1506,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "187369e8cb865a68bb92bedb067b7aeaa38e157c2776809efb984340909499ec",
     "7543af5ea54d99f8dda819b8eeb65061e8a488608324bbec9adf43f136c49138",
     "3263e1cb6016b58296761346c06bb7b838e5dba1dce2fdc808bbf3a7c0264344",
+    "51d9ae45e9da2a47f68d1ead5b653516704824a81f6579cdf3d35a750b947ef7",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -13718,6 +13723,10 @@ impl Db {
                                 stored.scope = AuthScope::label_of(&approved.permissions);
                                 stored.permissions.clone_from(&approved.permissions);
                                 stored.role_id.clone_from(&approved.role_id);
+                                stored.all &= approved.all;
+                            }
+                            if !grant.all {
+                                row.drop_all();
                             }
                             row.scope = grant.scope;
                             row.permissions = grant.permissions.clone();
@@ -18523,14 +18532,14 @@ mod schema_version_tests {
         let (planner, custom, covered) = {
             let db = Db::connect(&path).expect("connect");
             let planner = db
-                .create_agent_role(account.as_str(), "planner", held.clone())
+                .create_agent_role(account.as_str(), "planner", held.clone(), false)
                 .expect("planner");
             let custom = db
-                .create_agent_role(account.as_str(), "scribe", held.clone())
+                .create_agent_role(account.as_str(), "scribe", held.clone(), false)
                 .expect("custom");
             let with_read = BTreeSet::from([Permission::BoardsRead, Permission::TasksRead]);
             let covered = db
-                .create_agent_role(account.as_str(), "verifier", with_read)
+                .create_agent_role(account.as_str(), "verifier", with_read, false)
                 .expect("verifier");
             (planner.id, custom.id, covered.id)
         };
@@ -18634,7 +18643,7 @@ mod schema_version_tests {
         let a = db.create_board(&account, "A").expect("board");
         let b = db.create_board(&account, "B").expect("board");
         let role = db
-            .create_agent_role(account.as_str(), "planner", BTreeSet::new())
+            .create_agent_role(account.as_str(), "planner", BTreeSet::new(), false)
             .expect("role");
 
         let both = role_token(&db, &account, &role.id, "both", &[&a, &b], 1);
@@ -18727,10 +18736,10 @@ mod schema_version_tests {
             let a = db.create_board(&account, "A").expect("board");
             let b = db.create_board(&account, "B").expect("board");
             let role = db
-                .create_agent_role(account.as_str(), "planner", BTreeSet::new())
+                .create_agent_role(account.as_str(), "planner", BTreeSet::new(), false)
                 .expect("role");
             let kept = db
-                .create_agent_role(account.as_str(), "keeper", BTreeSet::new())
+                .create_agent_role(account.as_str(), "keeper", BTreeSet::new(), false)
                 .expect("role");
             for board in [&a, &b] {
                 for id in [&role.id, &kept.id] {
@@ -18790,7 +18799,7 @@ mod schema_version_tests {
         // Set up the owner's role with a grant and a token
         let board = db.create_board(&owner, "A").expect("board");
         let role = db
-            .create_agent_role(owner.as_str(), "planner", BTreeSet::new())
+            .create_agent_role(owner.as_str(), "planner", BTreeSet::new(), false)
             .expect("role");
         assert!(
             db.grant_agent_role(owner.as_str(), &role.id, &board)
@@ -18840,7 +18849,7 @@ mod schema_version_tests {
         drop_seeded_roles(&db, &owner);
         let board = db.create_board(&owner, "A").expect("board");
         let role = db
-            .create_agent_role(owner.as_str(), "planner", BTreeSet::new())
+            .create_agent_role(owner.as_str(), "planner", BTreeSet::new(), false)
             .expect("role");
         let issued = role_token(&db, &owner, &role.id, "one", &[&board], 1);
         let (mut child, _) = new_api_token_record(&owner, "two", AuthScope::Work, None);
@@ -18986,7 +18995,7 @@ mod schema_version_tests {
             db.delete_agent_role(account.as_str(), &find("planner").id)
                 .expect("delete");
             let held = BTreeSet::from([Permission::TasksRead]);
-            db.update_agent_role(account.as_str(), &find("lead").id, None, Some(held))
+            db.update_agent_role(account.as_str(), &find("lead").id, None, Some(held), None)
                 .expect("edit");
             (account, find("lead").id.clone())
         };
@@ -19011,7 +19020,7 @@ mod schema_version_tests {
             drop_seeded_roles(&db, &account);
             let board = db.create_board(&account, "A").expect("board");
             let role = db
-                .create_agent_role(account.as_str(), "planner", BTreeSet::new())
+                .create_agent_role(account.as_str(), "planner", BTreeSet::new(), false)
                 .expect("role");
             let token = role_token(&db, &account, &role.id, "agent", &[&board], 1);
             let txn = db.db.begin_write().expect("write txn");
@@ -19627,10 +19636,10 @@ mod schema_version_tests {
         let (lead, planner, token) = {
             let db = Db::connect(&path).expect("connect");
             let lead = db
-                .create_agent_role(account.as_str(), "lead", held.clone())
+                .create_agent_role(account.as_str(), "lead", held.clone(), false)
                 .expect("lead");
             let planner = db
-                .create_agent_role(account.as_str(), "planner", held.clone())
+                .create_agent_role(account.as_str(), "planner", held.clone(), false)
                 .expect("planner");
             let (record, _) = new_api_token_record(&account, "issued", AuthScope::Provision, None);
             db.create_api_token(&record).expect("token");
@@ -19679,12 +19688,14 @@ mod schema_version_tests {
         let (_dir, path) = temp_path();
         let (untouched, owned, other) = {
             let db = Db::connect(&path).expect("connect");
-            let untouched = db.create_agent_role("a", "lead", held(&[])).expect("lead");
+            let untouched = db
+                .create_agent_role("a", "lead", held(&[]), false)
+                .expect("lead");
             let owned = db
-                .create_agent_role("b", "lead", edited.clone())
+                .create_agent_role("b", "lead", edited.clone(), false)
                 .expect("lead");
             let other = db
-                .create_agent_role("a", "planner", held(&[]))
+                .create_agent_role("a", "planner", held(&[]), false)
                 .expect("planner");
             (untouched.id, owned.id, other.id)
         };
@@ -19740,7 +19751,7 @@ mod schema_version_tests {
             let reader = make(&[Permission::BoardsRead, Permission::SettingsRead]);
             let other = make(&[Permission::BoardsRead, Permission::TasksRead]);
             let role = db
-                .create_agent_role("a", "lead", lead_role_permissions())
+                .create_agent_role("a", "lead", lead_role_permissions(), false)
                 .expect("lead")
                 .id;
             (reader, other, role)
@@ -19881,6 +19892,7 @@ mod schema_version_tests {
                     account.as_str(),
                     "chief",
                     BTreeSet::from([Permission::TasksRead]),
+                    false,
                 )
                 .expect("role");
             let mut made = 0;
@@ -19984,7 +19996,7 @@ mod schema_version_tests {
             held.remove(&Permission::CommentsDecideLocked);
             held.remove(&Permission::EpicsManage);
             edit(&mut held);
-            db.update_agent_role(account.as_str(), &role.id, None, Some(held))
+            db.update_agent_role(account.as_str(), &role.id, None, Some(held), None)
                 .expect("update");
             role.id
         };
@@ -20054,7 +20066,7 @@ mod schema_version_tests {
             let mut held = lead_role_permissions();
             held.remove(&Permission::EpicsManage);
             edit(&mut held);
-            db.update_agent_role(account.as_str(), &role.id, None, Some(held))
+            db.update_agent_role(account.as_str(), &role.id, None, Some(held), None)
                 .expect("update");
             role.id
         };
@@ -20116,7 +20128,7 @@ mod schema_version_tests {
             held.remove(&Permission::CommentsDecideLocked);
             held.remove(&Permission::EpicsManage);
             edit(&mut held);
-            db.update_agent_role(account.as_str(), &role.id, None, Some(held))
+            db.update_agent_role(account.as_str(), &role.id, None, Some(held), None)
                 .expect("update");
             let (record, _) = new_api_token_record(&account, "lead-token", AuthScope::Work, None);
             let token = record.id.clone();
@@ -20317,6 +20329,7 @@ mod schema_version_tests {
                     account.as_str(),
                     "chief",
                     BTreeSet::from([Permission::TasksRead]),
+                    false,
                 )
                 .expect("role")
                 .id;
@@ -20377,7 +20390,9 @@ mod schema_version_tests {
             let (_dir, path) = temp_path();
             let id = {
                 let db = Db::connect(&path).expect("connect");
-                db.create_agent_role("a", "lead", held).expect("lead").id
+                db.create_agent_role("a", "lead", held, false)
+                    .expect("lead")
+                    .id
             };
             stamp(&path, version);
 
@@ -20451,7 +20466,9 @@ mod schema_version_tests {
                         .iter()
                         .map(|name| Permission::named(name).expect("permission"))
                         .collect();
-                    db.create_agent_role("a", name, held).expect("role").id
+                    db.create_agent_role("a", name, held, false)
+                        .expect("role")
+                        .id
                 };
                 (make("reviewer", &base), make("verifier", &verifier_names))
             };
@@ -20527,7 +20544,7 @@ mod schema_version_tests {
 
         fn seed_roles(db: &Db, account: &AccountId, edited: &BTreeSet<Permission>) -> UpgradeRoles {
             let role = |name: &str, held: BTreeSet<Permission>| {
-                db.create_agent_role(account.as_str(), name, held)
+                db.create_agent_role(account.as_str(), name, held, false)
                     .expect("role")
                     .id
             };
@@ -20634,7 +20651,7 @@ mod schema_version_tests {
             };
             let id = {
                 let db = Db::connect(&path).expect("connect");
-                db.create_agent_role("a", "lead", held.clone())
+                db.create_agent_role("a", "lead", held.clone(), false)
                     .expect("lead")
                     .id
             };
@@ -22260,7 +22277,7 @@ mod schema_fingerprint_tests {
         ApiTokenRecord {
             id, name, prefix, last4, token_hash, salt, scope, permissions, boards, created_at,
             last_used_at, last_used_network, last_used_agent, expires_at, account_id, parent_id,
-            parent_name, child_lifetime_hours, preset,
+            parent_name, child_lifetime_hours, preset, all,
         }
         BoardEventRow {
             kind, task_id, column_id, from_column_id, comment_id, name, size, labels_added,
@@ -23593,6 +23610,7 @@ mod device_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            all: true,
             grants: Vec::new(),
         };
         assert!(
@@ -23620,6 +23638,7 @@ mod device_tests {
             permissions: AuthScope::Work.permissions(),
             requested_role: None,
             role_id: None,
+            all: false,
         };
 
         // Store a request of two grants
@@ -23634,6 +23653,7 @@ mod device_tests {
         let approval = |role: Option<&str>| DeviceGrantApproval {
             permissions: AuthScope::Read.permissions(),
             role_id: role.map(str::to_string),
+            all: true,
         };
         let mut grant = DeviceGrant {
             scope: AuthScope::Read,
@@ -23641,6 +23661,7 @@ mod device_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            all: true,
             grants: vec![approval(None)],
         };
 
@@ -23699,6 +23720,7 @@ mod device_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            all: true,
             grants: Vec::new(),
         };
         assert!(
@@ -23793,6 +23815,7 @@ mod device_tests {
             permissions: AuthScope::Read.permissions(),
             requested_role: None,
             role_id: role.map(|role| role.id.clone()),
+            all: false,
         }
     }
 
@@ -23820,7 +23843,12 @@ mod device_tests {
         // Hold one token fewer than the cap
         let admin = db.create_user("admin").expect("admin");
         let role = db
-            .create_agent_role(admin.as_str(), "scout", AuthScope::Read.permissions())
+            .create_agent_role(
+                admin.as_str(),
+                "scout",
+                AuthScope::Read.permissions(),
+                false,
+            )
             .expect("role");
         for n in 0..MAX_API_TOKENS_PER_ACCOUNT - 1 {
             let (record, _) = new_api_token_record(&admin, &format!("t{n}"), AuthScope::Read, None);
@@ -23875,10 +23903,10 @@ mod device_tests {
         // Approve two grants, then delete the role of the second
         let admin = db.create_user("admin").expect("admin");
         let kept = db
-            .create_agent_role(admin.as_str(), "kept", AuthScope::Read.permissions())
+            .create_agent_role(admin.as_str(), "kept", AuthScope::Read.permissions(), false)
             .expect("role");
         let gone = db
-            .create_agent_role(admin.as_str(), "gone", AuthScope::Read.permissions())
+            .create_agent_role(admin.as_str(), "gone", AuthScope::Read.permissions(), false)
             .expect("role");
         let now = Utc::now().timestamp();
         let row = store_approved_grants(
@@ -23920,7 +23948,12 @@ mod device_tests {
         // Approve three grants, two of them as one role
         let admin = db.create_user("admin").expect("admin");
         let role = db
-            .create_agent_role(admin.as_str(), "scout", AuthScope::Read.permissions())
+            .create_agent_role(
+                admin.as_str(),
+                "scout",
+                AuthScope::Read.permissions(),
+                false,
+            )
             .expect("role");
         let now = Utc::now().timestamp();
         let row = store_approved_grants(
@@ -24499,6 +24532,7 @@ mod token_index_tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            all: true,
             grants: Vec::new(),
         };
         assert!(
@@ -25059,7 +25093,7 @@ mod role_key_upgrade_tests {
             let account = db.create_user("owner").expect("user");
             let held = BTreeSet::from([Permission::TasksRead]);
             let scribe = db
-                .create_agent_role(account.as_str(), "scribe", held)
+                .create_agent_role(account.as_str(), "scribe", held, false)
                 .expect("scribe");
             let reviewer = role_id(&db, &account, "reviewer");
             (account, reviewer, scribe.id)
@@ -25072,11 +25106,11 @@ mod role_key_upgrade_tests {
             Some(StandardKey::Reviewer)
         );
         assert_eq!(key_of(&db, &account, &scribe), None);
-        db.update_agent_role(account.as_str(), &reviewer, Some("checker"), None)
+        db.update_agent_role(account.as_str(), &reviewer, Some("checker"), None, None)
             .expect("rename");
         let held = BTreeSet::from([Permission::TasksRead]);
         let custom = db
-            .create_agent_role(account.as_str(), "reviewer", held)
+            .create_agent_role(account.as_str(), "reviewer", held, false)
             .expect("custom");
         drop(db);
         let db = Db::connect(path).expect("reopen");
@@ -25096,11 +25130,11 @@ mod role_key_upgrade_tests {
             let db = Db::connect(path).expect("connect");
             let account = db.create_user("owner").expect("user");
             let seeded = role_id(&db, &account, "reviewer");
-            db.update_agent_role(account.as_str(), &seeded, Some("checker"), None)
+            db.update_agent_role(account.as_str(), &seeded, Some("checker"), None, None)
                 .expect("rename");
             let held = BTreeSet::from([Permission::TasksRead]);
             let custom = db
-                .create_agent_role(account.as_str(), "reviewer", held)
+                .create_agent_role(account.as_str(), "reviewer", held, false)
                 .expect("custom");
             (account, seeded, custom.id)
         };

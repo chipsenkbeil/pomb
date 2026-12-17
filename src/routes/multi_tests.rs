@@ -542,6 +542,7 @@ async fn device_poll_should_deny_a_request_approved_before_a_recovery() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        all: true,
         grants: Vec::new(),
     };
     let now = chrono::Utc::now().timestamp();
@@ -757,6 +758,7 @@ async fn delete_account_should_remove_every_owned_row() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        all: true,
         grants: Vec::new(),
     };
     assert!(
@@ -1677,6 +1679,7 @@ fn member_child(fx: &Pair, bob: &AccountId) -> String {
         boards: parent.boards.clone(),
         child_lifetime_hours: parent.child_lifetime_hours,
         preset: None,
+        all: false,
     };
     let parent = ParentToken {
         id: parent.id,
@@ -2116,6 +2119,7 @@ async fn device_poll_should_deny_a_suspended_approver() {
         boards: BoardAccess::All,
         expires_at: None,
         role_id: None,
+        all: true,
         grants: Vec::new(),
     };
     let now = chrono::Utc::now().timestamp();
@@ -2461,6 +2465,125 @@ async fn admin_preset_token_should_be_refused_the_browser_only_admin_routes() {
         );
     }
     assert_eq!(status_of(&fx.instance, &bob), AccountStatus::Active);
+}
+
+#[tokio::test]
+async fn all_token_should_still_get_session_required_on_browser_routes() {
+    let fx = pair(None).await;
+    let app = &fx.instance.app;
+    let bob = fx.instance.account("bob");
+    let bearer = format!("Bearer {}", mint_preset_token(app, &fx.admin, "all").await);
+    let headers = [("authorization", bearer.as_str())];
+    let account = format!("/api/v1/admin/accounts/{}", bob.as_str());
+    let settings = admin_settings("request", InstanceSettings::DEFAULT_PENDING_CAP);
+
+    // Every browser-only route refuses the all token with session_required
+    for (method, uri, body) in [
+        ("POST", format!("{account}/suspend"), None),
+        ("POST", format!("{account}/unsuspend"), None),
+        ("DELETE", account.clone(), None),
+        ("PUT", "/api/v1/admin/settings".to_string(), Some(settings)),
+        ("DELETE", "/api/v1/admin/invites/anything".to_string(), None),
+        ("POST", "/api/v1/account/recovery-code".to_string(), None),
+        ("GET", "/api/v1/auth/tokens".to_string(), None),
+    ] {
+        let refused = call(app, method, &uri, &headers, body).await;
+        assert_eq!(
+            (refused.status, refused.code.as_deref()),
+            (StatusCode::FORBIDDEN, Some("session_required")),
+            "{method} {uri}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(status_of(&fx.instance, &bob), AccountStatus::Active);
+}
+
+#[tokio::test]
+async fn root_all_token_should_use_the_invite_routes_and_an_all_child_should_not() {
+    let Requested { fx, carol_id, .. } = requested().await;
+    let app = &fx.instance.app;
+    let root = mint_preset_token(app, &fx.admin, "all").await;
+    let root_bearer = format!("Bearer {root}");
+    let approve = format!("/api/v1/admin/accounts/{}/approve", carol_id.as_str());
+    let routes = [
+        ("GET", "/api/v1/admin/invites", None),
+        ("POST", "/api/v1/admin/invites", Some(json!({}))),
+        ("GET", "/api/v1/admin/accounts", None),
+    ];
+
+    // A root all token mints an all child, and a member token stands beside it
+    let minted = call(
+        app,
+        "POST",
+        "/api/v1/auth/tokens/children",
+        &[("authorization", root_bearer.as_str())],
+        Some(json!({"name": "kid", "preset": "all"})),
+    )
+    .await;
+    assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
+    assert_eq!(minted.body["all"], true);
+    let child = minted.body["raw_token"].as_str().expect("raw").to_string();
+    let member = mint_token(app, &fx.member).await;
+
+    // The root all token passes the invite and account listing routes
+    for (method, uri, body) in routes.clone() {
+        let reply = call(
+            app,
+            method,
+            uri,
+            &[("authorization", root_bearer.as_str())],
+            body,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "root all {method} {uri}: {}",
+            reply.body
+        );
+    }
+
+    // The all child and the member get 403 on those routes and on approve
+    for (who, secret) in [("child", child), ("member", member)] {
+        let bearer = format!("Bearer {secret}");
+        for (method, uri, body) in routes
+            .iter()
+            .cloned()
+            .chain([("POST", approve.as_str(), None)])
+        {
+            let refused = call(
+                app,
+                method,
+                uri,
+                &[("authorization", bearer.as_str())],
+                body,
+            )
+            .await;
+            assert_eq!(
+                refused.status,
+                StatusCode::FORBIDDEN,
+                "{who} {method} {uri}: {}",
+                refused.body
+            );
+        }
+    }
+    assert_eq!(status_of(&fx.instance, &carol_id), AccountStatus::Pending);
+
+    // A root Admin preset token still approves the pending account
+    let admin = format!(
+        "Bearer {}",
+        mint_preset_token(app, &fx.admin, "admin").await
+    );
+    let approved = call(
+        app,
+        "POST",
+        &approve,
+        &[("authorization", admin.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(status_of(&fx.instance, &carol_id), AccountStatus::Active);
 }
 
 #[tokio::test]

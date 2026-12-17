@@ -76,8 +76,9 @@ impl FromRequestParts<AppState> for SettingsDb {
 }
 
 /// The instance handle for the invite and sign-up approval routes: the admin's browser session or
-/// a root Admin preset token of the admin account, never the bootstrap token. A member, a token
-/// below the Admin preset and a child token get a 403 `permission_denied`.
+/// a root Admin preset token or all token of the admin account, never the bootstrap token. A
+/// member, a token below the Admin preset and a child token, an all child included, get a 403
+/// `permission_denied`.
 #[derive(Clone, Debug)]
 pub struct RootAdminDb(InstanceDb);
 
@@ -99,7 +100,7 @@ impl FromRequestParts<AppState> for RootAdminDb {
         };
         if user.role == AccountRole::Admin
             && user.kind != CredentialKind::Bootstrap
-            && user.scope == AuthScope::Admin
+            && (user.scope == AuthScope::Admin || user.all)
             && user.parent_token.is_none()
         {
             Ok(Self(InstanceDb {

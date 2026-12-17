@@ -110,7 +110,7 @@ use crate::passkey::{
     CEREMONY_TTL_SECONDS, CeremoniesFull, Enrollment, MAX_SETUP_CODE_GUESSES, PasskeyError,
     Registered, RelyingParty, SignedIn,
 };
-use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
+use crate::permissions::{ALL_PRESET, Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules::{self, ColumnLayout, ColumnRules, EntryRule, LabelMove, RoleMoves};
 use crate::webhook::{HostCheck, ProbeError};
 use crate::{AppState, image, markdown, search, webhook};
@@ -980,7 +980,7 @@ pub(crate) enum RouteClass {
     Admin,
     /// Instance settings, the invite routes and the sign-up approval routes, which need the admin's
     /// browser session or a token of the admin account: one that holds `settings.write` for the
-    /// backups, a root Admin preset token for the invites and approvals.
+    /// backups, a root Admin preset token or all token for the invites and approvals.
     Instance,
     /// No credential: sign-in, setup, device pairing for the client, the calendar feed and docs.
     Public,
@@ -8686,7 +8686,7 @@ struct CreatedInviteView {
     responses(
         (status = 200, description = "The invite and its link, shown once", body = CreatedInviteView),
         (status = 400, description = "`expires_in_days` outside 1 to 30"),
-        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset or a child token"),
+        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset and the all grant, or a child token"),
         (status = 404, description = "The server runs in single mode"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -8732,7 +8732,7 @@ async fn create_invite(
     tag = "Accounts",
     responses(
         (status = 200, description = "Unused invites", body = Vec<InviteView>),
-        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset or a child token"),
+        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset and the all grant, or a child token"),
         (status = 404, description = "The server runs in single mode"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -8842,7 +8842,7 @@ fn require_admin_session(state: &AppState, user: &AuthUser) -> Result<(), AppErr
     tag = "Accounts",
     responses(
         (status = 200, description = "Every account", body = Vec<AccountView>),
-        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset or a child token"),
+        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset and the all grant, or a child token"),
         (status = 404, description = "The server runs in single mode"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -8916,7 +8916,7 @@ fn admin_refusal(outcome: &AdminActionOutcome) -> Result<(), AppError> {
     params(("id" = String, Path, description = "Account id")),
     responses(
         (status = 200, description = "The approved account", body = AccountView),
-        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset or a child token"),
+        (status = 403, description = "`permission_denied` for a member, a token below the Admin preset and the all grant, or a child token"),
         (status = 404, description = "No account has that id, or the server runs in single mode"),
         (status = 409, description = "`conflict`: the account is not pending"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -29117,6 +29117,8 @@ struct RoleItem {
     name: String,
     /// The template's permission wire names, comma-separated, for the picker to start from.
     permissions: String,
+    /// Whether the role holds the all grant, which the role form offers.
+    all: bool,
     /// The permissions the role's standard template holds that the role lacks, comma-separated,
     /// or empty for a role with no standard key.
     missing: String,
@@ -29171,7 +29173,7 @@ fn issuer_chain(records: &[ApiTokenRecord], record: &ApiTokenRecord) -> String {
 impl RoleTokenItem {
     /// Describes `record`, a live token issued as `role`, against the role's current template.
     fn new(records: &[ApiTokenRecord], record: &ApiTokenRecord, role: &AgentRoleRow) -> Self {
-        let drift = Drift::of(&record.permissions, role);
+        let drift = Drift::of(&record.effective_permissions(), role);
         let join = |names: &[&'static str]| names.join(",");
         Self {
             id: record.id.clone(),
@@ -29239,7 +29241,7 @@ fn missing_template_permissions(role: &AgentRoleRow) -> String {
     else {
         return String::new();
     };
-    let held = Permission::with_required(&role.permissions);
+    let held = Permission::with_required(&role.effective_permissions());
     Permission::with_required(&standard.permissions())
         .difference(&held)
         .map(|permission| permission.name())
@@ -29285,6 +29287,7 @@ impl RolesPane {
                         .map(|permission| permission.name())
                         .collect::<Vec<_>>()
                         .join(","),
+                    all: role.all,
                     missing: missing_template_permissions(&role),
                     id: role.id,
                     name: role.name,
@@ -30309,6 +30312,19 @@ struct ApiTokenView {
     stamp: RoleStamp,
     /// The most hours a child of this token may live, from 1 to 8. A token edit cannot change it.
     child_lifetime_hours: i64,
+    /// Whether the token holds the all grant, which covers every permission except the grant-only
+    /// ones, the permissions added later included.
+    all: bool,
+}
+
+/// A token of the token list: its view and every permission it holds as of this answer.
+#[derive(serde::Serialize, ToSchema)]
+struct ListedToken {
+    /// The token without its secret.
+    #[serde(flatten)]
+    token: ApiTokenView,
+    /// The wire name of every permission the token holds, the all grant expanded.
+    permissions: Vec<&'static str>,
 }
 
 /// Writes the three keys of `stamp`, null for each one it lacks.
@@ -30340,6 +30356,20 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             parent_name: record.parent_name.clone(),
             stamp: record.stamp.clone(),
             child_lifetime_hours: record.child_lifetime_hours,
+            all: record.all,
+        }
+    }
+}
+
+impl From<&ApiTokenRecord> for ListedToken {
+    fn from(record: &ApiTokenRecord) -> Self {
+        Self {
+            token: ApiTokenView::from(record),
+            permissions: record
+                .effective_permissions()
+                .iter()
+                .map(|held| held.name())
+                .collect(),
         }
     }
 }
@@ -30378,7 +30408,9 @@ struct CreateTokenInput {
     /// token's permissions. Send exactly one of `scopes`, `preset` and `permissions`.
     #[serde(default)]
     scopes: Vec<String>,
-    /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin".
+    /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin", or "all",
+    /// which gives the token the all grant: every permission except the grant-only ones, the
+    /// permissions added later included.
     preset: Option<String>,
     /// A custom, non-empty set of permission wire names from `GET /api/v1/auth/permissions`.
     permissions: Option<Vec<String>>,
@@ -30421,9 +30453,11 @@ fn named_grant(
     permissions: Option<&[String]>,
 ) -> Result<(AuthScope, BTreeSet<Permission>), AppError> {
     match (preset, permissions) {
+        (Some(ALL_PRESET), None) => Ok((AuthScope::Admin, Permission::all_grant())),
         (Some(name), None) => {
-            let preset = Preset::named(name)
-                .ok_or_else(|| AppError::bad_request("preset must be read, work, lead or admin"))?;
+            let preset = Preset::named(name).ok_or_else(|| {
+                AppError::bad_request("preset must be read, work, lead, admin or all")
+            })?;
             Ok((AuthScope::of_preset(preset), preset.permissions()))
         }
         (None, Some(names)) => {
@@ -30453,6 +30487,12 @@ fn grant_preset<R, P>(
     permissions: Option<&P>,
 ) -> Option<Preset> {
     (role.is_none() && permissions.is_none()).then(|| scope.preset())
+}
+
+/// Returns whether `preset` names the all grant.
+#[must_use]
+fn is_all_preset(preset: Option<&str>) -> bool {
+    preset == Some(ALL_PRESET)
 }
 
 /// Reads the boards `input` names, each a board `account` owns or joined. Any other board is
@@ -30592,6 +30632,8 @@ struct DeviceTokenResponse {
     scope: Option<&'static str>,
     /// The wire name of every permission the token holds.
     permissions: Vec<&'static str>,
+    /// Whether the first token holds the all grant.
+    all: bool,
     /// Every token the request issued, one per grant in request order, or one token for a request
     /// without grants. The fields above repeat the first.
     tokens: Vec<DeviceIssuedToken>,
@@ -30608,6 +30650,8 @@ struct DeviceIssuedToken {
     scope: Option<&'static str>,
     /// The wire name of every permission the token holds.
     permissions: Vec<&'static str>,
+    /// Whether the token holds the all grant, which covers permissions added later.
+    all: bool,
 }
 
 /// Starts device pairing (RFC 8628). No auth: the device shows `user_code` and the person approves
@@ -30706,7 +30750,9 @@ async fn start_device_auth(
     }
     let now = Utc::now().timestamp();
     let device_code = auth::generate_device_code();
-    let preset = if grants.is_empty() {
+    let preset = if grants.is_empty() && is_all_preset(input.preset.as_deref()) {
+        Some(ALL_PRESET.to_string())
+    } else if grants.is_empty() {
         grant_preset(scope, input.role.as_ref(), input.permissions.as_ref())
             .map(|preset| preset.name().to_string())
     } else {
@@ -30830,6 +30876,7 @@ fn submitted_grants(grants: Vec<DeviceGrantInput>) -> Result<Vec<DeviceGrantRow>
             permissions,
             requested_role,
             role_id: None,
+            all: is_all_preset(grant.preset.as_deref()),
         });
     }
     Ok(rows)
@@ -30876,11 +30923,20 @@ fn device_token_records(row: &DeviceAuthRow) -> Vec<(ApiTokenRecord, String)> {
         .account_id
         .as_deref()
         .map_or_else(AccountId::ownerless, AccountId::new);
-    let mint = |name: &str, scope, permissions: &BTreeSet<Permission>, preset: Option<String>| {
+    let mint = |name: &str,
+                scope,
+                permissions: &BTreeSet<Permission>,
+                preset: Option<String>,
+                all: bool| {
         let (mut record, raw) =
             auth::new_api_token_record(&account, name, scope, row.token_expires_at);
         record.permissions = permissions.clone();
-        record.preset = preset;
+        record.preset = if all {
+            Some(ALL_PRESET.to_string())
+        } else {
+            preset
+        };
+        record.all = all;
         record.boards = row.boards.clone();
         (record, raw)
     };
@@ -30888,11 +30944,25 @@ fn device_token_records(row: &DeviceAuthRow) -> Vec<(ApiTokenRecord, String)> {
         let preset = row.preset.clone().filter(|name| {
             Preset::named(name).is_some_and(|preset| preset.permissions() == row.permissions)
         });
-        return vec![mint(&row.client_name, row.scope, &row.permissions, preset)];
+        return vec![mint(
+            &row.client_name,
+            row.scope,
+            &row.permissions,
+            preset,
+            row.holds_all(),
+        )];
     }
     row.grants
         .iter()
-        .map(|grant| mint(&grant.name, grant.scope, &grant.permissions, None))
+        .map(|grant| {
+            mint(
+                &grant.name,
+                grant.scope,
+                &grant.permissions,
+                None,
+                grant.holds_all(),
+            )
+        })
         .collect()
 }
 
@@ -30942,10 +31012,15 @@ async fn poll_device_token(
                 .into_iter()
                 .zip(raw_tokens)
                 .map(|(record, token)| DeviceIssuedToken {
+                    scope: AuthScope::exact_of(&record.permissions).map(AuthScope::as_str),
+                    permissions: record
+                        .effective_permissions()
+                        .iter()
+                        .map(|p| p.name())
+                        .collect(),
+                    all: record.all,
                     token,
                     name: record.name,
-                    scope: AuthScope::exact_of(&record.permissions).map(AuthScope::as_str),
-                    permissions: record.permissions.iter().map(|p| p.name()).collect(),
                 })
                 .collect();
             let Some(first) = tokens.first().cloned() else {
@@ -30958,6 +31033,7 @@ async fn poll_device_token(
                 name: first.name,
                 scope: first.scope,
                 permissions: first.permissions,
+                all: first.all,
                 tokens,
             }))
         }
@@ -31012,6 +31088,9 @@ struct DeviceTemplate {
     grant: Grant,
     /// Whether the request holds a permanent delete permission, which the page warns about.
     requested_admin: bool,
+    /// What the page says about the all grant when the request asks for it, which covers every
+    /// permission added later.
+    all_note: Option<&'static str>,
     /// The permissions the request holds, comma separated, which the picker offers.
     requested_names: String,
     /// The standard role the request named when the account holds a role of that name, which the
@@ -31058,6 +31137,9 @@ struct DeviceGrantLine {
     /// What each permission of the grant allows, in plain words.
     permission_lines: Vec<&'static str>,
 }
+
+/// What the approval page says about a request for the all grant.
+const ALL_GRANT_NOTE: &str = "This is the all grant: it also covers every permission added later, except the grant-only ones. Edit the request to narrow it to a fixed list, or pick a role that does not hold all.";
 
 /// Returns whether `permissions` holds a permanent delete (one only the admin preset holds), which
 /// leaves out `subtasks.delete` and `links.delete` of the lead preset.
@@ -31120,6 +31202,7 @@ impl DeviceTemplate {
             scopes: Vec::new(),
             grant: Grant::Preset,
             requested_admin: false,
+            all_note: None,
             requested_names: String::new(),
             role_name: String::new(),
             default_hours: 0,
@@ -31153,6 +31236,9 @@ impl DeviceTemplate {
                 Grant::Custom
             },
             requested_admin: holds_delete(&row.permissions),
+            all_note: (row.preset.as_deref() == Some(ALL_PRESET)
+                || row.grants.iter().any(|grant| grant.all))
+            .then_some(ALL_GRANT_NOTE),
             requested_names: row
                 .permissions
                 .iter()
@@ -31278,16 +31364,16 @@ fn device_grant(
     form: &DeviceApproveForm,
     now: i64,
 ) -> Result<DeviceGrant, String> {
-    let (permissions, role_id, grants) = if row.grants.is_empty() {
-        let (permissions, role_id) = device_permissions(db, row, form)?;
-        (permissions, role_id, Vec::new())
+    let (permissions, role_id, all, grants) = if row.grants.is_empty() {
+        let (permissions, role_id, all) = device_permissions(db, row, form)?;
+        (permissions, role_id, all, Vec::new())
     } else {
         let grants = approve_grants(db, &row.grants)?;
         let union = grants
             .iter()
             .flat_map(|grant| grant.permissions.iter().copied())
             .collect();
-        (union, None, grants)
+        (union, None, true, grants)
     };
     let requested = device_requested_boards(db, row)?;
     let boards = match &form.boards {
@@ -31333,6 +31419,7 @@ fn device_grant(
         boards,
         expires_at: hours.map(|hours| now + hours * SECONDS_PER_HOUR),
         role_id,
+        all,
         grants,
     })
 }
@@ -31358,9 +31445,10 @@ fn approve_grants(
                 return Ok(DeviceGrantApproval {
                     permissions: grant.permissions.clone(),
                     role_id: None,
+                    all: true,
                 });
             };
-            let template = Permission::with_required(&role.permissions);
+            let template = Permission::with_required(&role.effective_permissions());
             let permissions: BTreeSet<Permission> =
                 grant.permissions.intersection(&template).copied().collect();
             if permissions.is_empty() {
@@ -31372,18 +31460,19 @@ fn approve_grants(
             Ok(DeviceGrantApproval {
                 permissions,
                 role_id: Some(role.id.clone()),
+                all: role.all,
             })
         })
         .collect()
 }
 
-/// Returns the permissions and the role id that the approval form picks for a request of one
-/// token.
+/// Returns the permissions, the role id and whether the role leaves the all grant in place (true
+/// when no role is chosen) that the approval form picks for a request of one token.
 fn device_permissions(
     db: &AccountDb,
     row: &DeviceAuthRow,
     form: &DeviceApproveForm,
-) -> Result<(BTreeSet<Permission>, Option<String>), String> {
+) -> Result<(BTreeSet<Permission>, Option<String>, bool), String> {
     let role = match form.role_id.as_deref() {
         Some(id) => Some(
             db.agent_role(id)
@@ -31394,7 +31483,7 @@ fn device_permissions(
     };
     let template = role
         .as_ref()
-        .map(|role| Permission::with_required(&role.permissions));
+        .map(|role| Permission::with_required(&role.effective_permissions()));
     let permissions = match (&form.permissions, &template) {
         (None, None) => row.permissions.clone(),
         (None, Some(template)) => template.clone(),
@@ -31419,7 +31508,8 @@ fn device_permissions(
     if permissions.is_empty() {
         return Err("Grant at least one permission.".to_string());
     }
-    Ok((permissions, role.map(|role| role.id)))
+    let all = role.as_ref().is_none_or(|role| role.all);
+    Ok((permissions, role.map(|role| role.id), all))
 }
 
 /// The device page while too many wrong codes were typed recently.
@@ -31645,8 +31735,11 @@ struct Whoami {
     role_name: Option<String>,
     /// The `agent-N` label of the token's issue, null for a credential issued as no role.
     label: Option<String>,
-    /// The preset (`read`, `work`, `lead` or `admin`) the token was minted from, null for a token
-    /// minted from custom permissions or as a role and for any other credential.
+    /// Whether the credential holds the all grant, which a browser session and the bootstrap token
+    /// never do. `permissions` lists the grant expanded as of this answer.
+    all: bool,
+    /// The preset (`read`, `work`, `lead`, `admin` or `all`) the token was minted from, null for a
+    /// token minted from custom permissions or as a role and for any other credential.
     preset: Option<String>,
     /// The lead token that issued the token, with its name as it was then, null for any other
     /// credential.
@@ -31674,7 +31767,7 @@ impl Drift {
     /// Compares the permissions `held` with the current template of `role`.
     #[must_use]
     fn of(held: &BTreeSet<Permission>, role: &AgentRoleRow) -> Self {
-        let template = Permission::with_required(&role.permissions);
+        let template = Permission::with_required(&role.effective_permissions());
         let names = |side: &BTreeSet<Permission>, other: &BTreeSet<Permission>| {
             side.difference(other)
                 .map(|permission| permission.name())
@@ -31802,6 +31895,7 @@ async fn whoami(
         handle: user.handle,
         role_name: user.stamp.role_name,
         label: user.stamp.label,
+        all: user.all,
         preset: user.preset,
         parent_token: user.parent_token,
         drift,
@@ -31974,7 +32068,12 @@ async fn create_api_token(
     let unnamed = input.scopes.is_empty() && input.preset.is_none() && input.permissions.is_none();
     let template = role
         .as_ref()
-        .map(|role| Permission::with_required(&role.permissions));
+        .map(|role| Permission::with_required(&role.effective_permissions()));
+    let all = match &role {
+        Some(role) if unnamed => role.all,
+        Some(role) => role.all && is_all_preset(input.preset.as_deref()),
+        None => is_all_preset(input.preset.as_deref()),
+    };
     let (scope, permissions) = match &template {
         Some(template) if unnamed => (AuthScope::label_of(template), template.clone()),
         _ => submitted_permissions(
@@ -32002,6 +32101,7 @@ async fn create_api_token(
         boards,
         child_lifetime_hours: submitted_child_lifetime(input.child_lifetime_hours)?.get(),
         preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
+        all,
     };
     let (record, raw) = match &role {
         Some(role) => account
@@ -32014,7 +32114,11 @@ async fn create_api_token(
     };
     Ok(Json(CreateTokenResponse {
         token: ApiTokenView::from(&record),
-        grant: GrantView::new(Some(&account), &record.permissions, &record.boards)?,
+        grant: GrantView::new(
+            Some(&account),
+            &record.effective_permissions(),
+            &record.boards,
+        )?,
         raw_token: raw,
     }))
 }
@@ -32053,6 +32157,12 @@ struct CreateChildTokenInput {
 ///
 /// The child gets only permissions and boards the caller holds. Send one of `preset` and
 /// `permissions`, plus `boards`, which defaults to `all`.
+///
+/// The preset `all` needs a caller that holds the all grant, and the child holds it too (`all` is
+/// true) minus `tokens.issue`, which a token with a parent never gets through `all`. To give a
+/// first-level child `tokens.issue`, list it in `permissions`. A role that holds the all grant
+/// gives an all caller an all child, and any other caller a child with the caller's cut of the
+/// role's permissions and `all` false.
 ///
 /// Or send `role_id` to issue the child as an agent role. The child holds the role's template and
 /// the required permissions. They are cut to what the caller holds. They never include
@@ -32114,7 +32224,7 @@ async fn create_child_token(
         permissions: input.permissions.as_deref(),
         boards: input.boards,
     };
-    let (scope, permissions, boards) = match &role {
+    let (scope, permissions, boards, all) = match &role {
         Some(role) => role_child_grant(&account, &user, role, ask)?,
         None => plain_child_grant(&account, &user, ask)?,
     };
@@ -32128,6 +32238,7 @@ async fn create_child_token(
         boards,
         child_lifetime_hours: Hours::DEFAULT.get(),
         preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
+        all,
     };
     let parent = ParentToken {
         id: parent_id.to_string(),
@@ -32150,7 +32261,11 @@ async fn create_child_token(
     state.limits.spend_mint(&parent.id);
     Ok(Json(CreateTokenResponse {
         token: ApiTokenView::from(&record),
-        grant: GrantView::new(Some(&account), &record.permissions, &record.boards)?,
+        grant: GrantView::new(
+            Some(&account),
+            &record.effective_permissions(),
+            &record.boards,
+        )?,
         raw_token: raw,
     }))
 }
@@ -32204,14 +32319,27 @@ fn child_role(
         .transpose()
 }
 
+/// A child grant: its scope, permissions, boards and whether it holds the all grant.
+type ChildGrant = (AuthScope, BTreeSet<Permission>, BoardAccess, bool);
+
 /// Returns the grant of a child issued without a role: the named permissions, which the caller
-/// must hold, on the requested boards, which the caller must reach.
+/// must hold, on the requested boards, which the caller must reach. The preset `all` needs a caller
+/// that holds the all grant and leaves `tokens.issue` out of the child.
 fn plain_child_grant(
     account: &AccountDb,
     user: &AuthUser,
     ask: ChildAsk<'_>,
-) -> Result<(AuthScope, BTreeSet<Permission>, BoardAccess), AppError> {
-    let (scope, permissions) = named_grant(ask.preset, ask.permissions)?;
+) -> Result<ChildGrant, AppError> {
+    let all = is_all_preset(ask.preset);
+    if all && !user.all {
+        return Err(AppError::forbidden(
+            "the calling token does not hold the all grant",
+        ));
+    }
+    let (scope, mut permissions) = named_grant(ask.preset, ask.permissions)?;
+    if all {
+        permissions.remove(&Permission::TokensIssue);
+    }
     if let Some(extra) = permissions.difference(user.permissions()).next() {
         return Err(AppError::forbidden(format!(
             "the calling token does not hold {}",
@@ -32230,7 +32358,7 @@ fn plain_child_grant(
     if !boards.within(user.boards()) {
         return Err(unreachable());
     }
-    Ok((scope, permissions, boards))
+    Ok((scope, permissions, boards, all))
 }
 
 /// Returns the grant of a child issued as `role`: the role's template and the required permissions
@@ -32243,16 +32371,18 @@ fn role_child_grant(
     user: &AuthUser,
     role: &AgentRoleRow,
     ask: ChildAsk<'_>,
-) -> Result<(AuthScope, BTreeSet<Permission>, BoardAccess), AppError> {
+) -> Result<ChildGrant, AppError> {
     let ChildAsk {
         preset,
         permissions: listed,
         boards,
     } = ask;
-    let mut allowed: BTreeSet<Permission> = Permission::with_required(&role.permissions)
-        .intersection(user.permissions())
-        .copied()
-        .collect();
+    let all = user.all && role.all && preset.is_none() && listed.is_none();
+    let mut allowed: BTreeSet<Permission> =
+        Permission::with_required(&role.effective_permissions())
+            .intersection(user.permissions())
+            .copied()
+            .collect();
     allowed.remove(&Permission::TokensIssue);
     let named = if preset.is_some() || listed.is_some() {
         Some(named_grant(preset, listed)?.1)
@@ -32260,7 +32390,7 @@ fn role_child_grant(
         None
     };
     let template_works = role
-        .permissions
+        .effective_permissions()
         .iter()
         .any(|permission| !permission.is_required());
     let cut_works = allowed.iter().any(|permission| !permission.is_required());
@@ -32302,7 +32432,7 @@ fn role_child_grant(
         Some(BoardsInput::Every(_)) => return Err(outside_role_boards()),
         None => granted,
     };
-    Ok((AuthScope::label_of(&permissions), permissions, boards))
+    Ok((AuthScope::label_of(&permissions), permissions, boards, all))
 }
 
 /// Returns the refusal of a child issued as a role the account does not hold.
@@ -32483,7 +32613,11 @@ async fn inspect_api_token(
     let record = found(account.find_own_token(&input.token), "no such token")?;
     Ok(Json(InspectTokenResponse {
         token: ApiTokenView::from(&record),
-        grant: GrantView::new(Some(&account), &record.permissions, &record.boards)?,
+        grant: GrantView::new(
+            Some(&account),
+            &record.effective_permissions(),
+            &record.boards,
+        )?,
     }))
 }
 
@@ -32504,7 +32638,7 @@ struct IncludeExpiredQuery {
     tag = "Tokens",
     params(IncludeExpiredQuery),
     responses(
-        (status = 200, description = "Active tokens (no secrets), plus the expired ones when `include_expired` is true", body = Vec<ApiTokenView>),
+        (status = 200, description = "Active tokens (no secrets), plus the expired ones when `include_expired` is true. Each lists `all` and every permission it holds, the all grant expanded as of this answer", body = Vec<ListedToken>),
         (status = 403, description = "`session_required`: needs the browser session cookie"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -32513,7 +32647,7 @@ async fn list_api_tokens(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Query(query): Query<IncludeExpiredQuery>,
-) -> Result<Json<Vec<ApiTokenView>>, AppError> {
+) -> Result<Json<Vec<ListedToken>>, AppError> {
     require_cookie_auth(&user)?;
     let tokens = account.list_api_tokens().map_err(AppError::from)?;
     let now = Utc::now().timestamp();
@@ -32522,7 +32656,7 @@ async fn list_api_tokens(
         tokens
             .iter()
             .filter(|token| include_expired || !token.is_expired(now))
-            .map(ApiTokenView::from)
+            .map(ListedToken::from)
             .collect(),
     ))
 }
@@ -32571,7 +32705,11 @@ fn token_reply(
 ) -> Result<Json<InspectTokenResponse>, AppError> {
     Ok(Json(InspectTokenResponse {
         token: ApiTokenView::from(record),
-        grant: GrantView::new(Some(account), &record.permissions, &record.boards)?,
+        grant: GrantView::new(
+            Some(account),
+            &record.effective_permissions(),
+            &record.boards,
+        )?,
     }))
 }
 
@@ -32705,8 +32843,13 @@ struct AgentRoleView {
     id: String,
     /// The role's name: lowercase letters, digits and hyphens, 1 to 32 characters.
     name: String,
-    /// The permission wire names of the template, from `GET /api/v1/auth/permissions`.
+    /// The permission wire names of the template, from `GET /api/v1/auth/permissions`. A role that
+    /// holds the all grant lists every permission it holds as of this answer, `tokens.issue`
+    /// included.
     permissions: Vec<String>,
+    /// Whether the role holds the all grant, which covers every permission an all grant holds, the
+    /// ones added later included.
+    all: bool,
     /// The one-line text the token picker shows, set for a standard role even after a rename and
     /// null for a custom role. It comes from the server's table and is never stored.
     description: Option<String>,
@@ -32729,10 +32872,11 @@ impl AgentRoleView {
             description,
             boards: account.agent_role_boards(&role)?,
             permissions: role
-                .permissions
+                .effective_permissions()
                 .iter()
                 .map(|permission| permission.name().to_string())
                 .collect(),
+            all: role.all,
             id: role.id,
             name: role.name,
             created_at: role.created_at,
@@ -32746,8 +32890,14 @@ impl AgentRoleView {
 struct CreateAgentRoleInput {
     /// The role's name: 1 to 32 lowercase letters, digits and hyphens, unused on the account.
     name: String,
-    /// A non-empty set of permission wire names from `GET /api/v1/auth/permissions`.
+    /// A non-empty set of permission wire names from `GET /api/v1/auth/permissions`, which `all`
+    /// makes optional.
+    #[serde(default)]
     permissions: Vec<String>,
+    /// Send true to give the role the all grant, which covers every permission except the
+    /// grant-only ones, the permissions added later included. Defaults to false.
+    #[serde(default)]
+    all: bool,
 }
 
 /// The body of `PATCH /api/v1/agent-roles/{id}`.
@@ -32757,6 +32907,8 @@ struct EditAgentRoleInput {
     name: Option<String>,
     /// The new template, a non-empty set of permission wire names. Absent keeps the template.
     permissions: Option<Vec<String>>,
+    /// True gives the role the all grant and false takes it away. Absent keeps it.
+    all: Option<bool>,
 }
 
 /// Reads a role name, refusing one outside lowercase letters, digits and hyphens or longer than
@@ -32860,9 +33012,13 @@ async fn create_agent_role(
 ) -> Result<Json<AgentRoleView>, AppError> {
     let input: CreateAgentRoleInput = parse_body(&headers, body).await?;
     let name = submitted_role_name(&input.name)?;
-    let permissions = submitted_template(&input.permissions)?;
+    let permissions = if input.all && input.permissions.is_empty() {
+        BTreeSet::new()
+    } else {
+        submitted_template(&input.permissions)?
+    };
     let role = account
-        .create_agent_role(name, permissions)
+        .create_agent_role(name, permissions, input.all)
         .map_err(AppError::from)?;
     Ok(Json(AgentRoleView::new(&account, role)?))
 }
@@ -32893,9 +33049,9 @@ async fn update_agent_role(
     body: Bytes,
 ) -> Result<Json<AgentRoleView>, AppError> {
     let input: EditAgentRoleInput = parse_body(&headers, body).await?;
-    if input.name.is_none() && input.permissions.is_none() {
+    if input.name.is_none() && input.permissions.is_none() && input.all.is_none() {
         return Err(AppError::bad_request(
-            "send a name or permissions to change",
+            "send a name, permissions or all to change",
         ));
     }
     let name = input.name.as_deref().map(submitted_role_name).transpose()?;
@@ -32904,7 +33060,7 @@ async fn update_agent_role(
         .as_deref()
         .map(submitted_template)
         .transpose()?;
-    let role = role_or_404(account.update_agent_role(&id, name, permissions))?;
+    let role = role_or_404(account.update_agent_role(&id, name, permissions, input.all))?;
     Ok(Json(AgentRoleView::new(&account, role)?))
 }
 
@@ -35091,7 +35247,7 @@ account's API tokens and every other passkey, ends every session the account had
 approved device requests, counts what it revoked and shows a new code. A wrong handle and a wrong
 code both answer 400 `invalid_recovery`. Deleting an account needs its handle typed out, and one
 transaction removes everything it owns. The admin's account answers 409
-`admin_has_accounts` while other accounts exist. A root Admin preset token of the admin
+`admin_has_accounts` while other accounts exist. A root Admin preset token or all token of the admin
 account lists and creates invites and lists and approves pending accounts over Bearer, and a
 member, a Lead token, a child token or any token below the Admin preset gets 403
 `permission_denied`. Every other operation that changes an account or an invite, which is
@@ -35402,6 +35558,7 @@ them, which the Backups section of the settings page calls after a confirmation.
             TodayEntryView,
             TimerStatusView,
             ApiTokenView,
+            ListedToken,
             CreateTokenResponse,
             InspectTokenResponse,
             AgentRoleView,
@@ -35922,6 +36079,7 @@ mod tests {
                 "prefix": "pomb_",
                 "last4": "wxyz",
                 "scopes": ["admin"],
+                "all": false,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,
                 "last_used_network": null,
@@ -35951,6 +36109,7 @@ mod tests {
                 "prefix": "pomb_",
                 "last4": "wxyz",
                 "scopes": ["admin"],
+                "all": false,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,
                 "last_used_network": null,

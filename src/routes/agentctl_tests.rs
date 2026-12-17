@@ -3723,6 +3723,7 @@ async fn device_pairing_should_issue_a_named_revocable_token_once_after_approval
             "name": issued["name"],
             "scope": issued["scope"],
             "permissions": issued["permissions"],
+            "all": false,
         }])
     );
     assert!(token.starts_with("pomb_"));
@@ -6116,7 +6117,7 @@ async fn device_request_should_refuse_a_grants_list() {
         ),
         (
             json!([{"name": "a", "preset": "root"}]),
-            "preset must be read, work, lead or admin",
+            "preset must be read, work, lead, admin or all",
         ),
         (
             json!([{"name": "a", "role": "boss"}]),
@@ -6666,6 +6667,7 @@ async fn device_grant_should_refuse_a_grant_its_role_gives_nothing_of() {
             permissions: BTreeSet::from([Permission::TasksCreate]),
             requested_role: Some("planner".into()),
             role_id: None,
+            all: false,
         }],
     };
 
@@ -7281,7 +7283,7 @@ fn role_of(fx: &Fixture, name: &str, names: &[&str]) -> AgentRoleRow {
         .map(|name| Permission::named(name).expect("permission"))
         .collect();
     fx.db
-        .create_agent_role(fx.user_id.as_str(), name, permissions)
+        .create_agent_role(fx.user_id.as_str(), name, permissions, false)
         .expect("role")
 }
 
@@ -7424,6 +7426,7 @@ async fn approving_should_refuse_the_role_of_another_account() {
             bob.as_str(),
             "scout",
             BTreeSet::from([Permission::TasksRead]),
+            false,
         )
         .expect("role");
     let account = fx.db.account(&fx.user_id);
@@ -12266,7 +12269,7 @@ async fn time_spent_should_group_a_role_under_its_current_name_in_one_line() {
     assert_eq!(status, StatusCode::OK, "{reply}");
 
     fx.db
-        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None)
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None, None)
         .expect("rename")
         .expect("role");
     let after = role_token(&fx, &role, "after-rename");
@@ -12360,7 +12363,7 @@ async fn time_spent_should_label_a_deleted_role_by_its_newest_entry() {
 
     // Rename the role and log older entries under the new name
     fx.db
-        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None)
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None, None)
         .expect("rename")
         .expect("role");
     let after = role_token(&fx, &role, "after-rename");
@@ -12393,7 +12396,7 @@ async fn time_spent_should_break_a_tie_between_equal_start_times_on_the_greater_
     let before = role_token(&fx, &role, "before-rename");
     log_minutes_at(&fx, &before, &uri, started.clone()).await;
     fx.db
-        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None)
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None, None)
         .expect("rename")
         .expect("role");
     let after = role_token(&fx, &role, "after-rename");
@@ -14478,6 +14481,84 @@ async fn lowering_the_permissions_of_a_device_request_should_persist_in_the_toke
 
     assert_eq!(polled["permissions"], json!(["boards.read", "tasks.read"]));
     assert_eq!(whoami["permissions"], json!(["boards.read", "tasks.read"]));
+}
+
+#[tokio::test]
+async fn device_approval_should_keep_the_all_grant_only_when_nothing_narrows_it() {
+    let (_dir, fx) = fixture();
+    let everything = Permission::all_grant();
+    let all_role = fx
+        .db
+        .create_agent_role(fx.user_id.as_str(), "everything", everything.clone(), true)
+        .expect("all role");
+    let wide_role = role_of(&fx, "wide", &[]);
+    fx.db
+        .update_agent_role(
+            fx.user_id.as_str(),
+            &wide_role.id,
+            None,
+            Some(everything),
+            None,
+        )
+        .expect("wide role");
+    let ask = json!({"preset": "all"});
+
+    // Approved as asked, the one token holds all
+    let (status, page, device_code) = approve_request(&fx, ask.clone(), "").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (polled, whoami) = issued_grant(&fx, &device_code).await;
+    assert_eq!(polled["all"], true);
+    assert_eq!(whoami["all"], true);
+
+    // A role that holds all keeps it, and a role that holds the same list without all does not
+    let kept = format!("&role_id={}", all_role.id);
+    let (status, page, device_code) = approve_request(&fx, ask.clone(), &kept).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(issued_grant(&fx, &device_code).await.1["all"], true);
+    let lost = format!("&role_id={}", wide_role.id);
+    let (status, page, device_code) = approve_request(&fx, ask.clone(), &lost).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(issued_grant(&fx, &device_code).await.1["all"], false);
+
+    // A narrowed approval holds a fixed list
+    let (status, page, device_code) =
+        approve_request(&fx, ask, "&permissions_listed=1&permissions=tasks.read").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (polled, whoami) = issued_grant(&fx, &device_code).await;
+    assert_eq!(polled["all"], false);
+    assert_eq!(whoami["all"], false);
+
+    // A request of grants keeps all on the grant that asked for it
+    let body = grants_body(
+        json!([{"name": "Everything", "preset": "all"}, {"name": "Worker", "preset": "work"}]),
+        json!({}),
+    );
+    let (status, started) = start_device(&fx, body).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let user_code = started["user_code"].as_str().expect("user_code");
+    let (status, page) = form_post(
+        &fx,
+        As::Admin,
+        "/device/approve",
+        &format!("user_code={user_code}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let device_code = started["device_code"].as_str().expect("device_code");
+    let (status, text) = poll_device(&fx, device_code).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let polled: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(polled["tokens"][0]["all"], true, "{polled}");
+    assert_eq!(polled["tokens"][1]["all"], false, "{polled}");
+}
+
+#[tokio::test]
+async fn device_approval_page_should_name_the_all_grant() {
+    let (_dir, fx) = fixture();
+    let page = device_page_for(&fx, json!({"scopes": [], "preset": "all"})).await;
+    assert!(page.contains("device-all"), "{page}");
+    let plain = device_page_for(&fx, json!({"scopes": [], "preset": "work"})).await;
+    assert!(!plain.contains("device-all"), "{plain}");
 }
 
 #[tokio::test]

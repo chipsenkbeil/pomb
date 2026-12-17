@@ -158,6 +158,24 @@ catalog! {
     RolesGrant, "roles.grant", "roles", Lead, "Create the missing standard roles, and grant, revoke or end a role's tokens on boards this token holds.";
 }
 
+/// The wire name of the all grant, which a create request names as its `preset` and a token holding
+/// it carries as its `preset`.
+pub const ALL_PRESET: &str = "all";
+
+impl Permission {
+    /// Returns every permission an all grant holds: the whole catalog except the grant-only
+    /// permissions, which no preset holds and only the browser user holds. A permission added to
+    /// the catalog later joins the set by itself.
+    #[must_use]
+    pub fn all_grant() -> BTreeSet<Permission> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|permission| permission.lowest_preset().is_some())
+            .collect()
+    }
+}
+
 /// A named set of permissions, each holding everything the one before it holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Preset {

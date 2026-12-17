@@ -639,7 +639,7 @@ mod tests {
         let permissions = AuthScope::Read.permissions();
         let role = fx
             .db
-            .create_agent_role(fx.owner.as_str(), "night-shift", permissions)
+            .create_agent_role(fx.owner.as_str(), "night-shift", permissions, false)
             .expect("role");
         for board in [&fx.board, &kept_board] {
             assert!(

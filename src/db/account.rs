@@ -3079,21 +3079,24 @@ impl AccountDb {
         &self,
         name: &str,
         permissions: BTreeSet<Permission>,
+        all: bool,
     ) -> DbResult<AgentRoleRow> {
         self.db
-            .create_agent_role(self.account.as_str(), name, permissions)
+            .create_agent_role(self.account.as_str(), name, permissions, all)
     }
 
-    /// Renames agent role `id` and replaces its template where `name` and `permissions` are set.
-    /// Returns [`None`] when the account holds no such role.
+    /// Renames agent role `id` and replaces its template where `name` and `permissions` are set,
+    /// and sets or clears its all grant where `all` is set. Returns [`None`] when the account holds
+    /// no such role.
     pub fn update_agent_role(
         &self,
         id: &str,
         name: Option<&str>,
         permissions: Option<BTreeSet<Permission>>,
+        all: Option<bool>,
     ) -> DbResult<Option<AgentRoleRow>> {
         self.db
-            .update_agent_role(self.account.as_str(), id, name, permissions)
+            .update_agent_role(self.account.as_str(), id, name, permissions, all)
     }
 
     /// Grants agent role `role_id` on a board the account owns. Returns `false` when the account

@@ -1097,7 +1097,12 @@ async fn standard_roles_should_refuse_past_the_role_quota_and_write_nothing() {
     let fx = Fixture::new();
     for n in 0..=(MAX_AGENT_ROLES_PER_ACCOUNT - 5) {
         fx.db
-            .create_agent_role(fx.alice.as_str(), &format!("custom-{n}"), read_perms())
+            .create_agent_role(
+                fx.alice.as_str(),
+                &format!("custom-{n}"),
+                read_perms(),
+                false,
+            )
             .expect("role");
     }
     let held = MAX_AGENT_ROLES_PER_ACCOUNT - 4;
@@ -1127,7 +1132,7 @@ async fn standard_roles_should_leave_custom_roles_with_standard_names_alone() {
     ];
     for name in taken {
         fx.db
-            .create_agent_role(fx.alice.as_str(), name, read_perms())
+            .create_agent_role(fx.alice.as_str(), name, read_perms(), false)
             .expect("role");
     }
     let body = json!({"boards": [fx.boards[ALICE]]});
@@ -1163,7 +1168,7 @@ async fn ensure_standard_roles_should_refuse_a_double_name_clash() {
     let fx = Fixture::new();
     for name in ["reviewer", "reviewer (standard)"] {
         fx.db
-            .create_agent_role(fx.alice.as_str(), name, read_perms())
+            .create_agent_role(fx.alice.as_str(), name, read_perms(), false)
             .expect("role");
     }
     let body = json!({"boards": [fx.boards[ALICE]]});
@@ -1338,7 +1343,7 @@ async fn child_of_an_upgraded_lead_role_should_hold_links_delete() {
     held.remove(&Permission::CommentsDecideLocked);
     held.remove(&Permission::EpicsManage);
     fx.db
-        .update_agent_role(fx.alice.as_str(), &lead.id, None, Some(held))
+        .update_agent_role(fx.alice.as_str(), &lead.id, None, Some(held), None)
         .expect("update");
 
     let fx = fx.reopen_at(98);
@@ -1626,6 +1631,7 @@ async fn unknown_role_should_be_refused_at_issue() {
             fx.bob.as_str(),
             "planner",
             BTreeSet::from([Permission::TasksRead]),
+            false,
         )
         .expect("role");
     let before = token_total(&fx);
@@ -4413,4 +4419,228 @@ async fn child_of_a_members_token_on_a_joined_board_should_follow_the_members_ro
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     let row = fx.db.task(&task).expect("read").expect("task");
     assert_eq!(row.name, "Renamed");
+}
+
+#[must_use]
+fn all_grant_names() -> BTreeSet<String> {
+    Permission::all_grant()
+        .iter()
+        .map(|permission| permission.name().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn all_grant_should_cover_a_permission_added_later() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+
+    // Store an all token whose list predates every permission but one
+    let (mut record, raw) = new_api_token_record(&fx.alice, "all-old", AuthScope::Admin, None);
+    record.permissions = BTreeSet::from([Permission::BoardsRead]);
+    record.all = true;
+    fx.db.create_api_token(&record).expect("token");
+
+    // The check reads the grant, not the stored list
+    let held = permission_names(&whoami(&fx, &raw).await);
+    assert_eq!(held, all_grant_names());
+    let uri = format!("/api/tasks/{task}/comments");
+    let written = act(&raw, &fx, "POST", &uri, json!({"body": "added later"})).await;
+    assert_eq!(written.status, StatusCode::OK, "{}", written.body);
+
+    // The same list without the flag is refused the permission the list lacks
+    let (mut plain, plain_raw) =
+        new_api_token_record(&fx.alice, "plain-old", AuthScope::Admin, None);
+    plain.permissions = BTreeSet::from([Permission::BoardsRead]);
+    fx.db.create_api_token(&plain).expect("token");
+    let refused = act(&plain_raw, &fx, "POST", &uri, json!({"body": "refused"})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn all_grant_should_leave_out_the_grant_only_permissions() {
+    let fx = Fixture::new();
+    let task = acting_task(&fx);
+    let raw = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+
+    // The grant lists none of the three grant-only permissions
+    let held = permission_names(&whoami(&fx, &raw).await);
+    for grant_only in ["tasks.edit_locked", "comments.decide_locked", "bin.empty"] {
+        assert!(!held.contains(grant_only), "{grant_only}");
+    }
+
+    // A needs:human card refuses the token an escalation and a decision note
+    fx.db
+        .set_task_labels(&task, &["needs:human".to_string()])
+        .expect("labels");
+    let escalate = format!("/api/tasks/{task}/escalate");
+    let body = json!({"tier": "lead", "reason": "why"});
+    let escalated = act(&raw, &fx, "POST", &escalate, body).await;
+    assert_eq!(
+        escalated.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        escalated.body
+    );
+    assert_eq!(escalated.body["code"], "card_locked");
+    let comments = format!("/api/tasks/{task}/comments");
+    let decided = act(
+        &raw,
+        &fx,
+        "POST",
+        &comments,
+        json!({"body": "Chip chose A", "kind": "decision"}),
+    )
+    .await;
+    assert_eq!(decided.status, StatusCode::FORBIDDEN, "{}", decided.body);
+    assert_eq!(decided.body["code"], "card_locked");
+    let row = fx.db.task(&task).expect("read").expect("task");
+    assert!(row.comments.is_empty());
+
+    // Emptying the bin is refused for the missing permission
+    let bin = format!("/api/boards/{}/bin", fx.boards[ALICE]);
+    let emptied = act(&raw, &fx, "DELETE", &bin, json!({})).await;
+    assert_eq!(emptied.status, StatusCode::FORBIDDEN, "{}", emptied.body);
+    assert_eq!(emptied.body["code"], "permission_denied");
+    assert_eq!(emptied.body["permission"], "bin.empty");
+}
+
+#[tokio::test]
+async fn standard_roles_should_hold_all() {
+    let fx = Fixture::new();
+    let implementer = standard_role(&fx, "implementer").await;
+    let reviewer = standard_role(&fx, "reviewer").await;
+    assert_eq!(implementer["all"], false);
+
+    // A role set to all lists the expanded grant and keeps its id
+    let uri = format!(
+        "/api/v1/agent-roles/{}",
+        implementer["id"].as_str().expect("id")
+    );
+    let patched = fx
+        .browse(ALICE, "PATCH", &uri, Some(json!({"all": true})))
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.body["all"], true);
+    assert_eq!(patched.body["id"], implementer["id"]);
+    let expanded = permission_names(&patched.body);
+    assert!(all_grant_names().is_subset(&expanded), "{expanded:?}");
+    assert!(expanded.contains("tokens.issue"));
+
+    // A stored role left alone stays as it was
+    let untouched = standard_role(&fx, "reviewer").await;
+    assert_eq!(untouched["all"], false);
+    assert_eq!(permission_names(&untouched), permission_names(&reviewer));
+
+    // An all issuer and an all role make an all child without tokens.issue
+    let all_issuer = format!(
+        "Bearer {}",
+        browser_token(&fx, json!({"name": "all-issuer", "preset": "all"})).await
+    );
+    let made = issue_child(
+        &fx,
+        &all_issuer,
+        json!({"name": "all-kid", "role_id": implementer["id"]}),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["all"], true);
+    let kid = permission_names(&made.body);
+    assert!(
+        all_grant_names()
+            .difference(&kid)
+            .all(|name| name == "tokens.issue")
+    );
+    assert!(!kid.contains("tokens.issue"));
+    assert!(kid.contains("comments.write") && kid.contains("webhooks.manage"));
+
+    // An all issuer and a role that is not all make a child with the role's list
+    let plain = issue_child(
+        &fx,
+        &all_issuer,
+        json!({"name": "plain-kid", "role_id": reviewer["id"]}),
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    assert_eq!(plain.body["all"], false);
+    let mut role_list = permission_names(&reviewer);
+    role_list.remove("tokens.issue");
+    assert_eq!(permission_names(&plain.body), role_list);
+
+    // An issuer that is not all and an all role make a child with the issuer's cut and all false
+    let (_, lead) = issuer_token(&fx, None, BoardAccess::All, None);
+    let cut = issue_child(
+        &fx,
+        &lead,
+        json!({"name": "cut-kid", "role_id": implementer["id"]}),
+    )
+    .await;
+    assert_eq!(cut.status, StatusCode::OK, "{}", cut.body);
+    assert_eq!(cut.body["all"], false);
+    let held: BTreeSet<String> = Preset::Lead
+        .permissions()
+        .iter()
+        .map(|permission| permission.name().to_string())
+        .filter(|name| name != "tokens.issue")
+        .collect();
+    assert_eq!(permission_names(&cut.body), held);
+}
+
+#[tokio::test]
+async fn all_preset_should_be_refused_a_child_of_a_token_that_is_not_all() {
+    let fx = Fixture::new();
+    let (_, lead) = issuer_token(&fx, None, BoardAccess::All, None);
+    let refused = issue_child(&fx, &lead, json!({"name": "wide", "preset": "all"})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.body["code"], "forbidden");
+}
+
+#[tokio::test]
+async fn whoami_should_report_an_all_grant() {
+    let fx = Fixture::new();
+
+    // The create answer, the token list and whoami carry all and the expanded list
+    let made = post_token(&fx, ALICE, json!({"name": "everything", "preset": "all"})).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["all"], true);
+    assert_eq!(permission_names(&made.body), all_grant_names());
+    let raw = made.body["raw_token"].as_str().expect("raw").to_string();
+    let id = made.body["id"].as_str().expect("id");
+    let listed = listed_token(&fx, id).await;
+    assert_eq!(listed["all"], true);
+    assert_eq!(permission_names(&listed), all_grant_names());
+    let who = whoami(&fx, &raw).await;
+    assert_eq!(who["all"], true);
+    assert_eq!(who["preset"], "all");
+    assert_eq!(permission_names(&who), all_grant_names());
+
+    // A child of it answers all too, without tokens.issue
+    let child = issue_child(
+        &fx,
+        &format!("Bearer {raw}"),
+        json!({"name": "all-kid", "preset": "all"}),
+    )
+    .await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    assert_eq!(child.body["all"], true);
+    let child_raw = child.body["raw_token"].as_str().expect("raw");
+    let child_who = whoami(&fx, child_raw).await;
+    assert_eq!(child_who["all"], true);
+    assert!(!permission_names(&child_who).contains("tokens.issue"));
+
+    // A token that is not all answers false, and so does a role until it is set to all
+    let plain = browser_token(&fx, json!({"name": "plain", "preset": "work"})).await;
+    assert_eq!(whoami(&fx, &plain).await["all"], false);
+    let role = fx.create(ALICE, "everyone").await;
+    assert_eq!(role["all"], false);
+    let all_role = fx
+        .browse(
+            ALICE,
+            "POST",
+            "/api/v1/agent-roles",
+            Some(json!({"name": "all-role", "all": true})),
+        )
+        .await;
+    assert_eq!(all_role.status, StatusCode::OK, "{}", all_role.body);
+    assert_eq!(all_role.body["all"], true);
+    assert!(all_grant_names().is_subset(&permission_names(&all_role.body)));
 }

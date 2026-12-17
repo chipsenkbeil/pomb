@@ -898,6 +898,7 @@ mod tests {
             boards: BoardAccess::All,
             expires_at: None,
             role_id: None,
+            all: true,
             grants: Vec::new(),
         };
         assert!(
@@ -981,6 +982,7 @@ mod tests {
                         boards: BoardAccess::All,
                         child_lifetime_hours: Hours::DEFAULT.get(),
                         preset: None,
+                        all: false,
                     },
                     None,
                 )

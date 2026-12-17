@@ -36,7 +36,7 @@ use crate::models::{
     RoleStamp, UserRow,
 };
 use crate::passkey::RelyingParty;
-use crate::permissions::{Permission, Preset};
+use crate::permissions::{ALL_PRESET, Permission, Preset};
 
 /// How a browser signs in, chosen with `--auth`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -282,6 +282,9 @@ pub struct AuthUser {
     pub scope: AuthScope,
     /// Every permission the credential holds.
     permissions: BTreeSet<Permission>,
+    /// Whether the credential holds the all grant, which a browser session and the bootstrap token
+    /// never do.
+    pub all: bool,
     /// The boards the credential may reach: all for a browser session and the bootstrap token,
     /// and what the record names for an API token.
     boards: BoardAccess,
@@ -585,12 +588,19 @@ pub struct TokenGrant {
     pub child_lifetime_hours: i64,
     /// The preset the permissions were named by, absent for a custom set or a role.
     pub preset: Option<Preset>,
+    /// Whether the token holds the all grant, which also names its preset `all`.
+    pub all: bool,
 }
 
 impl TokenGrant {
-    /// Copies the permissions, preset, boards and child lifetime onto `record`.
+    /// Copies the permissions, preset, all grant, boards and child lifetime onto `record`.
     pub fn apply_to(self, record: &mut ApiTokenRecord) {
-        record.preset = self.preset.map(|preset| preset.name().to_string());
+        record.preset = if self.all {
+            Some(ALL_PRESET.to_string())
+        } else {
+            self.preset.map(|preset| preset.name().to_string())
+        };
+        record.all = self.all;
         record.permissions = self.permissions;
         record.boards = self.boards;
         record.child_lifetime_hours = self.child_lifetime_hours;
@@ -628,6 +638,7 @@ pub fn new_api_token_record(
         child_lifetime_hours: Hours::DEFAULT.get(),
         stamp: RoleStamp::default(),
         preset: None,
+        all: false,
     };
     (record, raw)
 }
@@ -1982,6 +1993,7 @@ fn browser_user(account: UserRow) -> AuthUser {
         preset: None,
         scope: AuthScope::Admin,
         permissions,
+        all: false,
         boards: BoardAccess::All,
         expires_at: None,
     }
@@ -2108,9 +2120,13 @@ pub async fn auth_middleware(
                         Ok(quota) => quota,
                         Err(response) => return *response,
                     };
-                if let Some(record) = &maybe_record
+                let permissions = match &maybe_record {
+                    Some(record) => record.effective_permissions(),
+                    None => Preset::Admin.permissions(),
+                };
+                if maybe_record.is_some()
                     && let Some(needed) = needed
-                    && !opens_route(req.method(), route, needed, &record.permissions)
+                    && !opens_route(req.method(), route, needed, &permissions)
                     && !open_to_every_token(route)
                 {
                     let mut denied = permission_denied(needed);
@@ -2135,10 +2151,7 @@ pub async fn auth_middleware(
                     Some(record) => record.scope,
                     None => AuthScope::Admin,
                 };
-                let permissions = match &maybe_record {
-                    Some(record) => record.permissions.clone(),
-                    None => Preset::Admin.permissions(),
-                };
+                let all = maybe_record.as_ref().is_some_and(|record| record.all);
                 let boards = match &maybe_record {
                     Some(record) => record.boards.clone(),
                     None => BoardAccess::All,
@@ -2182,6 +2195,7 @@ pub async fn auth_middleware(
                     token_id: maybe_record.map(|record| record.id),
                     scope,
                     permissions,
+                    all,
                     boards,
                     expires_at,
                 });
@@ -2389,6 +2403,7 @@ mod tests {
             preset: None,
             scope: AuthScope::Read,
             permissions: AuthScope::Read.permissions(),
+            all: false,
             boards: BoardAccess::All,
             expires_at: None,
         };
@@ -2448,6 +2463,7 @@ mod tests {
             child_lifetime_hours: Hours::DEFAULT.get(),
             stamp: RoleStamp::default(),
             preset: None,
+            all: false,
         };
         assert!(!raw.starts_with(API_TOKEN_PREFIX));
         assert!(verify_api_token(&record, raw));
@@ -3094,6 +3110,7 @@ mod tests {
             child_lifetime_hours: Hours::DEFAULT.get(),
             stamp: RoleStamp::default(),
             preset: None,
+            all: false,
         };
         assert!(!record.is_expired(now));
         record.expires_at = Some(now + 60);

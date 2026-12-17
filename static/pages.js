@@ -1586,10 +1586,13 @@
   };
 
   const RoleForm = {
-    body: (name, catalog, held) => ({
-      name: name.trim(),
-      permissions: catalog.map((item) => item.name).filter((permission) => held.includes(permission)),
-    }),
+    body: (name, catalog, held, all) => {
+      const body = { name: name.trim() };
+      const listed = catalog.map((item) => item.name).filter((permission) => held.includes(permission));
+      if (listed.length || !all) body.permissions = listed;
+      if (typeof all === 'boolean') body.all = all;
+      return body;
+    },
     withMissing: (stored, missing) => Array.from(new Set(stored.concat(missing).filter((name) => name !== ''))),
   };
 
@@ -2104,7 +2107,11 @@
         expiryDays: expiryMenu.value(),
         childLifetimeHours: lifetimeMenu.value(),
       });
-      if (!request.permissions.length) { showError('Tick at least one permission.'); return; }
+      if (document.getElementById('token-all').checked) {
+        delete request.permissions;
+        request.preset = 'all';
+      }
+      if (request.permissions && !request.permissions.length) { showError('Tick at least one permission.'); return; }
       if (only && !request.boards.length) { showError('Pick at least one board.'); return; }
       window.pombPasskey.fetch('/api/v1/auth/tokens', {
         method: 'POST',
@@ -2318,7 +2325,8 @@
         const loaded = rolePickers.new;
         if (!loaded) return;
         changeRole('POST', '/api/v1/agent-roles', RoleForm.body(
-          freshCard.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held()), undefined, true);
+          freshCard.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
+          freshCard.querySelector('.role-all-input').checked), undefined, true);
       });
       rolesPane.querySelectorAll('.role-card').forEach((card) => {
         const name = card.dataset.name;
@@ -2326,7 +2334,8 @@
           const loaded = rolePickers[card.dataset.roleId];
           if (!loaded) return;
           changeRole('PATCH', roleUrl(card), RoleForm.body(
-            card.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held()));
+            card.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
+            card.querySelector('.role-all-input').checked));
         });
         const addMissing = card.querySelector('.role-add-missing');
         if (addMissing) {

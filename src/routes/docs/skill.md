@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, grab, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "53"
+  version: "54"
 ---
 
 # Pomb
@@ -38,7 +38,7 @@ The environment names the server and the token: `POMB_URL`, the base URL such as
 `https://pomb.example.com`, and `POMB_API_TOKEN`, an API token starting with `pomb_`.
 Ask the user for `POMB_URL` when it is unset. Send the token on every call as
 `Authorization: Bearer $POMB_API_TOKEN`, and never log it or write it to a file. A token holds a
-set of permissions (a preset or a custom set) on every board of its account or an assigned few.
+set of permissions (a preset, `all` or custom) on every board of its account or an assigned few.
 `/docs/api.md` names the permission each operation needs, and `GET /api/v1/auth/permissions` lists
 them all. `work` covers every call below except creating boards and deleting a task, subtask or
 another's link (`lead` or `admin`; restore a task within 30 days with `POST /api/bin/{id}/restore`).
