@@ -653,6 +653,24 @@ local function review_problem(repo: string, wt: string, card: string, sha: strin
             )
         end
     end
+    local handle, why = card_in(wt, card)
+    if not handle then
+        found[#found + 1] = text.sentence(why or "The card could not be read.")
+    elseif type(handle.board.backend.seats) == "function" then
+        local seats, seats_why = handle.board.backend:seats(handle.card.id)
+        local seat_comments, comments_why = handle.board.backend:comments(handle.card.id)
+        if not seats or not seat_comments then
+            found[#found + 1] = text.sentence(
+                seats_why or comments_why or "The seats of the card could not be read."
+            )
+        else
+            for _, problem in
+                ipairs(land.seats_problem(seats, sha, { comments = seat_comments, root = wt }))
+            do
+                found[#found + 1] = problem
+            end
+        end
+    end
     if #found == 0 then
         return nil
     end

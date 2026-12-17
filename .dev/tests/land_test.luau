@@ -2200,6 +2200,53 @@ test("land should not check credentials when no reviewer token is set", function
     done(fix)
 end)
 
+local function answer_seat(fix: Fixture, seat: string, verdict: string, commit: string)
+    local found, card = board_card(fix)
+    local seat_verdict = assert(found.backend.seat_verdict, "the local backend keeps no seats")
+    local done, message = seat_verdict(
+        found.backend,
+        card.card.id,
+        seat,
+        `pomb/{seat}-reviewer/{fix.card}`,
+        verdict,
+        commit
+    )
+    assert(done, message)
+end
+
+test("land should refuse a seat that does not approve the commit", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local older = git(fix.work, "rev-parse", `{fix.name}/main`)
+    answer_seat(fix, "code", "approved", older)
+    answer_seat(fix, "style", "changes_needed", cand)
+    local before = remote_main(fix)
+    local _, code, err = land(fix, cand)
+    ok(code ~= 0)
+    ok(err:find("The reviewer seat code approved commit", 1, true), err)
+    ok(err:find("The reviewer seat style asks for changes.", 1, true), err)
+    ok(err:find("nothing was pushed", 1, true), err)
+    eq(#lines(fix, "calls"), 0)
+    eq(#lines(fix, "pushes"), 0)
+    eq(remote_main(fix), before)
+    ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+test("land should pass seats that approve the commit", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local older = git(fix.work, "rev-parse", `{fix.name}/main`)
+    answer_seat(fix, "code", "approved", older)
+    answer_seat(fix, "style", "approved", cand)
+    record_reviews(fix, cand, { { kind = "recheck", of = "code" } })
+    local _, code, err = land(fix, cand)
+    ok(code == 0, err)
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    eq_list(lines(fix, "calls"), { "lint", "test" })
+    done(fix)
+end)
+
 local function bare_land(fix: Fixture): (number, string)
     local worktree = card_worktree(fix, fix.card, "card")
     local _, code, err = land_in(fix, worktree, { "land" })
