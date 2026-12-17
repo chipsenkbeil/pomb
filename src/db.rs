@@ -146,13 +146,14 @@ use crate::models::{
     MAIN_SWIMLANE_KEY, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_EXPORT_TEMPLATES,
     MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER, MAX_NUMBERING_PREFIX_CHARS,
     MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL, NUMBERING_KEY, Numbering, Owner,
-    OwnerHolder, ParentToken, PasskeyRow, QUESTION_KIND, QuestionAnswer, Quota, Quotas, RateLimits,
-    RecoveryCodeRow, RepeatSchedule, ReportBookmark, Responsible, ReviewProposal, RoleStamp,
-    SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot, SessionRow, Settings, Subtask, SwimlaneRow,
-    TaskAttachment, TaskClaim, TaskComment, TaskEvent, TaskHead, TaskKind, TaskLink, TaskRow,
-    TextCap, TimeEntryRow, UnnamedFiles, UserRow, WebhookRow, column_work_tasks,
-    custom_color_hexes, custom_color_value, format_minutes, is_custom_color, lighter_hex,
-    normalize_hex, parse_due_time, repeat_or_legacy, standard_color, text_contrast,
+    OwnerHolder, ParentToken, PasskeyRow, ProposalResolution, ProposalStatus, QUESTION_KIND,
+    QuestionAnswer, Quota, Quotas, RateLimits, RecoveryCodeRow, RepeatSchedule, ReportBookmark,
+    Responsible, ReviewProposal, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot,
+    SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent,
+    TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
+    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
+    is_custom_color, lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color,
+    text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -1078,6 +1079,19 @@ pub enum QuestionWrite {
     AlreadyAnswered,
     /// When the question has no choice with that number.
     BadChoice,
+}
+
+/// Typed outcome for [`Db::claim_proposal`].
+#[derive(Clone, Debug)]
+pub enum ProposalClaim {
+    /// Claimed, carrying the proposal comment as the claiming write stored it.
+    Claimed(Box<TaskComment>),
+    /// When the task or the comment does not exist.
+    NotFound,
+    /// When the comment holds no proposal.
+    NoProposal,
+    /// When the proposal has a resolution already, one still applying included.
+    AlreadySettled,
 }
 
 impl QuestionWrite {
@@ -12486,6 +12500,91 @@ impl Db {
         };
         let moved = Self::move_for_question(&txn, task_id, to, actor)?;
         QuestionWrite::commit_if_moved(txn, moved, answered)
+    }
+
+    /// Stores `resolution` on the proposal of comment `comment_id` when the proposal has none, in
+    /// one write that no second claim passes. A settlement that is still applying counts as one.
+    pub fn claim_proposal(
+        &self,
+        task_id: &str,
+        comment_id: &str,
+        resolution: ProposalResolution,
+        actor: Actor<'_>,
+    ) -> DbResult<ProposalClaim> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the proposal claim")?;
+        let claimed;
+        {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
+                return Ok(ProposalClaim::NotFound);
+            };
+            let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
+                return Ok(ProposalClaim::NotFound);
+            };
+            let Some(proposal) = comment.proposal.as_mut() else {
+                return Ok(ProposalClaim::NoProposal);
+            };
+            if proposal.resolution.is_some() {
+                return Ok(ProposalClaim::AlreadySettled);
+            }
+            proposal.resolution = Some(resolution);
+            claimed = comment.clone();
+            task.updated_at = Some(Utc::now().to_rfc3339());
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+        }
+        txn.commit()
+            .context("Failed to commit the proposal claim")?;
+        Ok(ProposalClaim::Claimed(Box::new(claimed)))
+    }
+
+    /// Replaces the resolution of the proposal of comment `comment_id` with `resolution`, which
+    /// records what an apply did, and returns the comment. Only a proposal that is still applying
+    /// takes it, and any other comment, or a task that is gone, returns [`None`].
+    pub fn finish_proposal(
+        &self,
+        task_id: &str,
+        comment_id: &str,
+        resolution: ProposalResolution,
+        actor: Actor<'_>,
+    ) -> DbResult<Option<TaskComment>> {
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the proposal finish")?;
+        let finished;
+        {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
+                return Ok(None);
+            };
+            let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
+                return Ok(None);
+            };
+            let applying = comment
+                .proposal
+                .as_ref()
+                .and_then(|proposal| proposal.resolution.as_ref())
+                .is_some_and(|held| held.status == ProposalStatus::Applying);
+            if !applying {
+                return Ok(None);
+            }
+            if let Some(proposal) = comment.proposal.as_mut() {
+                proposal.resolution = Some(resolution);
+            }
+            finished = comment.clone();
+            task.updated_at = Some(Utc::now().to_rfc3339());
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+        }
+        txn.commit()
+            .context("Failed to commit the proposal finish")?;
+        Ok(Some(finished))
     }
 
     /// Moves a task into `column_id` inside the caller's transaction with the history event a

@@ -136,6 +136,7 @@
                 <p class="tm-proposal-brief">{{ p.brief }}</p>
                 <p class="tm-proposal-untrusted">{{ p.untrusted }}</p>
                 <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span></li>{% endfor %}</ol>
+                {% if let Some(line) = p.resolution %}<p class="tm-proposal-resolution">{{ line }}</p>{% endif %}
               </div>
               {% endif %}
               {% if let Some(q) = c.question %}

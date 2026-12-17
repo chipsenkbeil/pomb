@@ -1937,6 +1937,9 @@ pub(crate) fn payload(method: &Method, path: &str, body_ids: &Ids) -> Option<Pay
         (&Method::POST, "/api/tasks/:id/comments/:comment_id/answer") => {
             json!({"choice": 1, "quote": "go"})
         }
+        (&Method::POST, "/api/tasks/:id/comments/:comment_id/proposal") => {
+            json!({"status": "dismissed", "applied": []})
+        }
         (&Method::POST, "/api/tasks/:id/escalate") => {
             json!({"tier": "lead", "reason": "stuck"})
         }

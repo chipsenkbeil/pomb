@@ -25,9 +25,9 @@ use super::{
     LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome,
     MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry,
     NewWebhook, NewWidget, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, PurgeOutcome, QuestionGuard, QuestionMove,
-    QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES,
-    SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
+    PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim, PurgeOutcome, QuestionGuard,
+    QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows,
+    SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
     SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
     TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
     TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered,
@@ -42,10 +42,10 @@ use crate::models::{
     BoardAccess, BoardRole, BoardRow, BoardTemplateRow, ColorRow, ColumnRow, CommentQuestion,
     CoverChange, DashboardRow, DashboardWidget, DeviceAuthRow, EntryKind, EscalationTier,
     EventKind, ExportTemplate, FieldDefRow, Hours, InboundAddressRow, LimitGroup, LinkKind,
-    Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow, PruneNotice, QuestionAnswer,
-    RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow, TaskAttachment, TaskBrief,
-    TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow, TimeEntryRow, UserRow,
-    WebhookRow,
+    Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow, ProposalResolution,
+    PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow,
+    TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow,
+    TimeEntryRow, UserRow, WebhookRow,
 };
 use crate::permissions::Permission;
 
@@ -2482,6 +2482,32 @@ impl AccountDb {
             for_owner,
             actor,
         )
+    }
+
+    /// Stores `resolution` on the proposal of comment `comment_id` in one write, unless the
+    /// proposal has a resolution already.
+    pub fn claim_proposal(
+        &self,
+        task: &OwnedTask,
+        comment_id: &str,
+        resolution: ProposalResolution,
+        actor: Actor<'_>,
+    ) -> DbResult<ProposalClaim> {
+        self.db
+            .claim_proposal(&task.row().id, comment_id, resolution, actor)
+    }
+
+    /// Records what an apply did on the proposal of comment `comment_id` and returns the comment,
+    /// when the proposal is still applying.
+    pub fn finish_proposal(
+        &self,
+        task: &OwnedTask,
+        comment_id: &str,
+        resolution: ProposalResolution,
+        actor: Actor<'_>,
+    ) -> DbResult<Option<TaskComment>> {
+        self.db
+            .finish_proposal(&task.row().id, comment_id, resolution, actor)
     }
 
     /// Deletes a comment from a task, logging the deletion in the same write. With an `owner`,

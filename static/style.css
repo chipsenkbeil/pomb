@@ -10173,6 +10173,7 @@ body:has(#modal-root .task-modal) .dlg-overlay:not(.cal-overlay, .dlg-overlay-to
 .tm-proposal p { margin: 0 0 6px; white-space: pre-wrap; }
 .tm-proposal-untrusted, .tm-proposal-reason { color: var(--muted); }
 .tm-proposal-actions { margin: 0; padding-left: 1.4rem; }
+.tm-proposal-resolution { margin: 6px 0 0; font-weight: 600; }
 .tm-proposal-effect { display: block; font-weight: 600; white-space: pre-wrap; }
 .tm-proposal-reason { white-space: pre-wrap; }
 body.dark .tm-question-choice { background: #2a2a2a; border-color: #555555; color: #eeeeee; }

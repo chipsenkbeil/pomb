@@ -113,6 +113,7 @@ fn spec_should_expose_exactly_the_operation_ids_the_annotations_set() {
         .collect();
 
     let mut annotations = annotated_handlers(include_str!("../routes.rs"));
+    annotations.extend(annotated_handlers(include_str!("ai_review.rs")));
     annotations.extend(annotated_handlers(include_str!("inbound.rs")));
     annotations.extend(annotated_handlers(include_str!("limit_groups.rs")));
     annotations.extend(annotated_handlers(include_str!("reports.rs")));
@@ -262,6 +263,7 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
             "revoke_api_token",
             "revoke_children_of_token",
             "revoke_invite",
+            "settle_proposal",
             "sign_out_other_sessions",
             "start_passkey_registration",
             "start_reauth",
@@ -303,7 +305,7 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(scheme["name"], "session");
     assert_eq!(
         reference.matches("Auth: the browser session only.").count(),
-        29
+        30
     );
 }
 

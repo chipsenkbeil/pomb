@@ -1,22 +1,36 @@
 use std::fmt;
 use std::time::Instant;
 
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::Path;
+use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::task;
+use utoipa::ToSchema;
+use uuid::Uuid;
 
-use super::{AppError, ProposalInput, proposal_from_input, untrusted_inputs};
+use super::{
+    AppError, ProposalInput, board_rules, card_locked, ensure_entry_allowed,
+    ensure_epic_close_allowed, ensure_lane_open, ensure_not_worse, entry_rule_of, found,
+    moved_or_refused, new_task_placement, outcomes_locked_error, parse_body, placement_index,
+    proposal_from_input, require_cookie_auth, subtask_change, untrusted_inputs,
+};
 use crate::AppState;
 use crate::ai::{
     AiClient, AiError, CARD_COOLDOWN, GPU_POLL, GPU_WAIT, JobSlot, Message, Phase,
     REVIEWS_PER_HOUR, Reply, Role, Turned, extract_object,
 };
 use crate::auth::{AuthUser, CredentialKind};
-use crate::db::{AccountDb, NewComment, OwnedBoard, OwnedTask};
+use crate::db::{
+    AccountDb, MoveGuards, NewComment, OwnedBoard, OwnedTask, ProposalClaim, push_change_event,
+};
 use crate::models::{
-    AI_AUTHOR, AI_FAILED_KIND, AccountRole, Actor, ActorKind, PROPOSAL_KIND, ReviewProposal,
-    TaskComment, is_ai_comment_kind,
+    AI_AUTHOR, AI_FAILED_KIND, AI_NOTE_KIND, AccountRole, Actor, ActorKind, HistoryKind,
+    PROPOSAL_KIND, ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, Subtask,
+    TaskComment, TextCap, is_ai_comment_kind,
 };
 
 /// The version of the prompt layout and wording, which the prompt carries.
@@ -860,4 +874,325 @@ where
         spent.completion_tokens,
         started.elapsed().as_millis(),
     );
+}
+
+/// How the owner settles a proposal: `applied` runs the accepted actions as Pomb AI, and
+/// `dismissed` turns the proposal down and runs nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SettleStatus {
+    Applied,
+    Dismissed,
+}
+
+/// The body of a proposal settlement.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct SettleProposalInput {
+    /// `applied` to run the accepted actions, or `dismissed` to turn the proposal down.
+    status: SettleStatus,
+    /// The numbers, counting from 0, of the proposed actions to run. `applied` needs at least one
+    /// and none may be past the last action. `dismissed` takes none.
+    #[serde(default)]
+    applied: Vec<u32>,
+}
+
+/// Returns the actions `input` accepts out of `total`, in the order they run, or the 400 that
+/// names what is wrong with the request.
+fn accepted_actions(input: &SettleProposalInput, total: usize) -> Result<Vec<usize>, AppError> {
+    if input.status == SettleStatus::Dismissed {
+        if !input.applied.is_empty() {
+            return Err(AppError::bad_request("a dismissal lists no applied action"));
+        }
+        return Ok(Vec::new());
+    }
+    let mut accepted = Vec::with_capacity(input.applied.len());
+    for number in &input.applied {
+        let index = usize::try_from(*number).unwrap_or(usize::MAX);
+        if index >= total {
+            return Err(AppError::bad_request(format!(
+                "applied action {number} is past the {total} actions of the proposal"
+            )));
+        }
+        accepted.push(index);
+    }
+    accepted.sort_unstable();
+    accepted.dedup();
+    if accepted.is_empty() {
+        return Err(AppError::bad_request(
+            "applied needs at least one action, and a dismissal turns the proposal down",
+        ));
+    }
+    Ok(accepted)
+}
+
+/// Refuses Pomb AI a write to `task` while its swimlane is archived or a label locks it, as the
+/// board's rules refuse a token without `tasks.edit_locked`.
+fn ensure_ai_may_write(account: &AccountDb, task: &OwnedTask) -> Result<(), AppError> {
+    ensure_lane_open(account, task.row())?;
+    if board_rules(account, task.board_id())?.locks(&task.row().labels) {
+        return Err(card_locked());
+    }
+    Ok(())
+}
+
+/// Moves the card `task` to the column `column_id` as Pomb AI, through the checks the move route
+/// runs, and refuses the board's Done and Blocked columns.
+fn apply_move(
+    account: &AccountDb,
+    user: &AuthUser,
+    task: &OwnedTask,
+    column_id: &str,
+) -> Result<(), AppError> {
+    let column = account
+        .column(column_id)
+        .map_err(AppError::from)?
+        .filter(|column| column.row().board_id == task.board_id())
+        .ok_or_else(|| AppError::conflict("the column of this move is gone"))?;
+    let board = found(account.board(task.board_id()), "board not found")?;
+    if column.row().is_done || board.row().is_blocked_column(&column.row().id) {
+        return Err(AppError::bad_request(format!(
+            "Pomb AI does not move a card into the column \"{}\", which the owner moves it to",
+            column.row().name
+        )));
+    }
+    if task.row().column_id == column.row().id {
+        return Ok(());
+    }
+
+    // Run the checks of the move route
+    let from = account
+        .column(&task.row().column_id)
+        .map_err(AppError::from)?;
+    ensure_epic_close_allowed(
+        user,
+        task.row(),
+        from.as_ref().map(|from| from.row()),
+        column.row(),
+    )?;
+    ensure_entry_allowed(account, column.row(), task.board_id(), task.row())?;
+
+    // Move the card in one write that enforces the limits
+    let from_name = from
+        .as_ref()
+        .map_or("a column", |from| from.row().name.as_str());
+    let detail = format!("Moved from {from_name} to {}", column.row().name);
+    let guards = MoveGuards {
+        event: Some(&detail),
+        fence: None,
+        enforce_wip: true,
+        batch: &[],
+        skip_epic_guard: false,
+        allow_over_quota: false,
+    };
+    let position = placement_index(new_task_placement(account, task.board_id())?);
+    let outcome = account
+        .move_task_logged(task, &column, None, position, guards, Actor::AI)
+        .map_err(AppError::from)?;
+    moved_or_refused(outcome).map(|_| ())
+}
+
+/// Adds the note `text` to the card `task` as a comment by Pomb AI.
+fn apply_note(account: &AccountDb, task: &OwnedTask, text: &str) -> Result<(), AppError> {
+    post(account, task, AI_NOTE_KIND, text, None).map_err(AppError::conflict)
+}
+
+/// Adds the outcome `text` to the card `task` as an unticked outcome that Pomb AI wrote.
+fn apply_outcome(account: &AccountDb, task: &OwnedTask, text: &str) -> Result<(), AppError> {
+    // Refuse text over the cap and a column that locks its outcomes
+    TextCap::SUBTASK_NAME.check(text).map_err(AppError::from)?;
+    let entry_rule = entry_rule_of(account, task.board_id(), &task.row().column_id)?;
+    if let Some((column_name, rule)) = &entry_rule
+        && rule.outcomes_locked
+    {
+        return Err(outcomes_locked_error(column_name));
+    }
+
+    // Build the unticked outcome that Pomb AI wrote
+    let outcome = Subtask {
+        id: Uuid::new_v4().to_string(),
+        name: text.to_string(),
+        done: false,
+        due_at: None,
+        ai: true,
+    };
+
+    // The outcome and its history event are one write
+    account
+        .apply_task_change(task, Actor::AI, |row| {
+            let before = row.clone();
+            row.subtasks.push(outcome.clone());
+            if let Some((column_name, rule)) = &entry_rule
+                && let Err(error) = ensure_not_worse(column_name, rule, &before, row)
+            {
+                return (Err(error), false);
+            }
+            let detail = format!("Added subtask \"{}\"", outcome.name);
+            let change = subtask_change(&before.subtasks, &row.subtasks);
+            push_change_event(row, HistoryKind::SubtaskAdded, detail, Actor::AI, change);
+            (Ok(()), true)
+        })
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("task not found"))?
+}
+
+/// Runs one proposed action on the card `task_id` as Pomb AI, on a fresh read of the card.
+fn apply_action(
+    account: &AccountDb,
+    user: &AuthUser,
+    task_id: &str,
+    action: &ProposedAction,
+) -> Result<(), AppError> {
+    let task = found(account.task(task_id), "task not found")?;
+    ensure_ai_may_write(account, &task)?;
+    match action {
+        ProposedAction::Move { column_id, .. } => apply_move(account, user, &task, column_id),
+        ProposedAction::Note { text, .. } => apply_note(account, &task, text),
+        ProposedAction::AddOutcome { text, .. } => apply_outcome(account, &task, text),
+    }
+}
+
+/// Returns the resolution that gives `status` with the actions that ran and the refusal that
+/// stopped the rest.
+#[must_use]
+fn resolution(
+    status: ProposalStatus,
+    applied: Vec<usize>,
+    refusal: Option<String>,
+) -> ProposalResolution {
+    ProposalResolution {
+        status,
+        applied: applied
+            .into_iter()
+            .filter_map(|index| u32::try_from(index).ok())
+            .collect(),
+        refusal,
+        at: Utc::now().to_rfc3339(),
+    }
+}
+
+/// Runs the accepted actions of the claimed proposal in order, and returns the numbers of those
+/// that ran with the refusal that stopped the rest.
+fn run_accepted(
+    account: &AccountDb,
+    user: &AuthUser,
+    task: &OwnedTask,
+    stored: &ReviewProposal,
+    accepted: &[usize],
+) -> (Vec<usize>, Option<String>) {
+    // Check the stored proposal again against the card as it stands now
+    let input = ProposalInput {
+        brief: stored.brief.clone(),
+        actions: stored.actions.clone(),
+    };
+    let untrusted = stored.untrusted.unwrap_or_default();
+    let valid = match proposal_from_input(account, task.board_id(), &input, untrusted) {
+        Ok(valid) => valid,
+        Err(error) => return (Vec::new(), Some(error.message().to_string())),
+    };
+
+    // Run each accepted action and stop at the first refusal
+    let mut ran = Vec::with_capacity(accepted.len());
+    for &index in accepted {
+        match apply_action(account, user, &task.row().id, &valid.actions[index]) {
+            Ok(()) => ran.push(index),
+            Err(error) => return (ran, Some(error.message().to_string())),
+        }
+    }
+    (ran, None)
+}
+
+/// Settles a review proposal in one request. `dismissed` turns it down and runs nothing. `applied`
+/// claims the proposal, runs the actions at the listed numbers in order as Pomb AI, and records
+/// the numbers that ran and the refusal that stopped the rest, if one did. A note becomes a
+/// comment of kind `ai_note` by Pomb AI, an outcome becomes an unticked outcome that Pomb AI
+/// wrote, and a move runs the checks and limits of the move route. A move into the board's Done or
+/// Blocked column is refused, and so is any action on a card with a locking label, whose
+/// settlement answers 403 `card_locked` with the proposal still open. A proposal settles once:
+/// another settlement, or one while the first still applies, answers 409. Only the browser
+/// session settles a proposal.
+#[utoipa::path(
+    post,
+    path = "/api/tasks/{id}/comments/{comment_id}/proposal",
+    operation_id = "settle_proposal",
+    tag = "Tasks",
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("comment_id" = String, Path, description = "Id of the proposal comment"),
+    ),
+    request_body = SettleProposalInput,
+    responses(
+        (status = 200, description = "The proposal comment with its resolution. A refused action is in the resolution's `refusal` and the numbers of the actions that ran are in `applied`", body = TaskComment),
+        (status = 400, description = "The comment holds no proposal, an applied number is past the proposal's actions, `applied` lists none, or a dismissal lists any"),
+        (status = 403, description = "`session_required`: a token settles nothing. `card_locked`: the task carries a locking label. `permission_denied`: the token lacks `tasks.edit`"),
+        (status = 404, description = "Task or comment not found"),
+        (status = 409, description = "The proposal is settled already or is being applied, or the task sits in an archived swimlane (`lane_archived`)"),
+        (status = 401, description = "Missing or invalid credentials"),
+    ),
+)]
+pub(crate) async fn settle_proposal(
+    account: AccountDb,
+    Extension(user): Extension<AuthUser>,
+    Path((id, comment_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<TaskComment>, AppError> {
+    // Resolve the task for its owner first, then refuse a token and read what the request asks
+    let task = found(account.task(&id), "task not found")?;
+    require_cookie_auth(&user)?;
+    let input: SettleProposalInput = parse_body(&headers, body).await?;
+    let comment = task
+        .row()
+        .comments
+        .iter()
+        .find(|comment| comment.id == comment_id)
+        .ok_or_else(|| AppError::not_found("comment not found"))?;
+    let actions = comment
+        .proposal
+        .as_ref()
+        .map(|proposal| proposal.actions.len())
+        .ok_or_else(|| AppError::bad_request("the comment holds no proposal"))?;
+    let accepted = accepted_actions(&input, actions)?;
+
+    // Claim the proposal in one write, which no second settlement passes
+    let first = match input.status {
+        SettleStatus::Dismissed => {
+            ensure_lane_open(&account, task.row())?;
+            resolution(ProposalStatus::Dismissed, Vec::new(), None)
+        }
+        SettleStatus::Applied => {
+            ensure_ai_may_write(&account, &task)?;
+            resolution(ProposalStatus::Applying, Vec::new(), None)
+        }
+    };
+    let claimed = match account
+        .claim_proposal(&task, &comment_id, first, user.actor())
+        .map_err(AppError::from)?
+    {
+        ProposalClaim::Claimed(claimed) => claimed,
+        ProposalClaim::NotFound => return Err(AppError::not_found("comment not found")),
+        ProposalClaim::NoProposal => {
+            return Err(AppError::bad_request("the comment holds no proposal"));
+        }
+        ProposalClaim::AlreadySettled => {
+            return Err(AppError::conflict(
+                "this proposal is settled already or is being applied",
+            ));
+        }
+    };
+    if input.status == SettleStatus::Dismissed {
+        return Ok(Json(*claimed));
+    }
+
+    // Run the accepted actions and record what ran
+    let stored = claimed
+        .proposal
+        .as_ref()
+        .ok_or_else(|| AppError::internal("the claimed comment holds no proposal"))?;
+    let (ran, refusal) = run_accepted(&account, &user, &task, stored, &accepted);
+    let done = resolution(ProposalStatus::Applied, ran, refusal);
+    account
+        .finish_proposal(&task, &comment_id, done, user.actor())
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::internal("the proposal was not applying when it finished"))
+        .map(Json)
 }

@@ -7,10 +7,11 @@ use super::test_support::{
     ProposalFixture as Fixture, proposal_card as card, proposal_fixture_with as fixture_with,
     proposal_post as post, proposal_send as send,
 };
-use crate::db::{Db, NewComment, NewInbound, push_event};
+use crate::db::{Db, NewComment, NewInbound, ProposalClaim, push_event};
 use crate::models::{
-    AI_AUTHOR, AI_COMMENT_KINDS, Actor, ActorKind, HistoryKind, InstanceMode, PROPOSAL_KIND,
-    ProposedAction, ReviewProposal, TaskRow,
+    AI_AUTHOR, AI_COMMENT_KINDS, AI_NOTE_KIND, Actor, ActorKind, HistoryKind, InstanceMode,
+    LimitMode, NEEDS_HUMAN_LABEL, PROPOSAL_KIND, ProposalResolution, ProposalStatus,
+    ProposedAction, ReviewProposal, TaskComment, TaskRow,
 };
 
 fn fixture() -> Fixture {
@@ -1015,5 +1016,694 @@ async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
     assert_eq!(
         modal(&fx, &task).await.matches(badge).count(),
         AI_COMMENT_KINDS.len() - 1
+    );
+}
+
+/// Posts a proposal of `actions` as the browser and returns its comment id.
+async fn post_proposal(fx: &Fixture, task: &str, actions: Vec<Value>) -> String {
+    let (status, comment) = post(
+        fx,
+        Caller::Browser,
+        task,
+        json!({"proposal": {"brief": "Check it", "actions": actions}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{comment}");
+    comment["id"].as_str().expect("comment id").to_string()
+}
+
+/// Settles the proposal `comment` of `task` as `caller` with `body`.
+async fn settle(
+    fx: &Fixture,
+    caller: Caller,
+    task: &str,
+    comment: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    send(
+        fx,
+        caller,
+        "POST",
+        &format!("/api/tasks/{task}/comments/{comment}/proposal"),
+        Some(body),
+    )
+    .await
+}
+
+/// Returns the resolution `comment` of `task` holds, or `None` while it is open.
+fn resolution(fx: &Fixture, task: &str, comment: &str) -> Option<ProposalResolution> {
+    row(fx, task)
+        .comments
+        .into_iter()
+        .find(|stored| stored.id == comment)
+        .and_then(|stored| stored.proposal)
+        .and_then(|proposal| proposal.resolution)
+}
+
+/// Returns the comments of `task` that Pomb AI wrote as notes.
+fn ai_notes(fx: &Fixture, task: &str) -> Vec<TaskComment> {
+    row(fx, task)
+        .comments
+        .into_iter()
+        .filter(|comment| comment.kind.as_deref() == Some(AI_NOTE_KIND))
+        .collect()
+}
+
+/// Makes a column of `name` on the board of `fx` that the board treats as Done.
+async fn done_column(fx: &Fixture, name: &str) -> String {
+    let column = fx
+        .db
+        .create_column(&fx.board, name, None)
+        .expect("done column");
+    let (status, view) = send(
+        fx,
+        Caller::Browser,
+        "PATCH",
+        &format!("/api/columns/{column}"),
+        Some(json!({"is_done": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    column
+}
+
+/// Makes a column of `name` on the board of `fx` that the board treats as Blocked.
+async fn blocked_column(fx: &Fixture, name: &str) -> String {
+    let column = fx
+        .db
+        .create_column(&fx.board, name, None)
+        .expect("blocked column");
+    let (status, view) = send(
+        fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{}/config", fx.board),
+        Some(json!({"blocked_column_id": column})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    column
+}
+
+fn move_to(column: &str) -> Value {
+    json!({"move": {"column_id": column, "reason": "It belongs there"}})
+}
+
+#[tokio::test]
+async fn settled_proposal_should_refuse_a_second_settlement() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    // The first settlement applies the note
+    let first = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0]}),
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+
+    // A second one of either kind is a 409 that changes nothing
+    for body in [
+        json!({"status": "applied", "applied": [0]}),
+        json!({"status": "dismissed", "applied": []}),
+    ] {
+        let again = settle(&fx, Caller::Browser, &task, &comment, body).await;
+        assert_refused_as(&again, StatusCode::CONFLICT, "settled");
+    }
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+    let kept = resolution(&fx, &task, &comment).expect("resolution");
+    assert_eq!(kept.status, ProposalStatus::Applied);
+    assert_eq!(kept.applied, vec![0]);
+
+    // A proposal another request still applies is a 409 too
+    let busy = post_proposal(&fx, &task, vec![note_action()]).await;
+    let owned = fx
+        .db
+        .account(&fx.user_id)
+        .task(&task)
+        .expect("read")
+        .expect("task");
+    let claim = ProposalResolution {
+        status: ProposalStatus::Applying,
+        applied: Vec::new(),
+        refusal: None,
+        at: "2026-12-17T00:00:00+00:00".to_string(),
+    };
+    let claimed = fx
+        .db
+        .account(&fx.user_id)
+        .claim_proposal(&owned, &busy, claim, Actor::AI)
+        .expect("claim");
+    assert!(matches!(claimed, ProposalClaim::Claimed(_)));
+    let while_applying = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &busy,
+        json!({"status": "applied", "applied": [0]}),
+    )
+    .await;
+    assert_eq!(
+        while_applying.0,
+        StatusCode::CONFLICT,
+        "{}",
+        while_applying.1
+    );
+    let still = resolution(&fx, &task, &busy).expect("resolution");
+    assert_eq!(still.status, ProposalStatus::Applying);
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+}
+
+#[tokio::test]
+async fn proposal_settlement_should_refuse_a_bearer_token() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    // A token is refused for either kind of settlement
+    for body in [
+        json!({"status": "applied", "applied": [0]}),
+        json!({"status": "dismissed", "applied": []}),
+    ] {
+        let reply = settle(&fx, Caller::Token, &task, &comment, body).await;
+        assert_refused_as(&reply, StatusCode::FORBIDDEN, "session_required");
+    }
+
+    // The proposal is still open
+    assert_eq!(resolution(&fx, &task, &comment), None);
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn applied_proposal_should_write_notes_and_outcomes_as_pomb_ai() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action(), outcome_action()]).await;
+
+    // Apply both actions
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 1]}),
+    )
+    .await;
+
+    // The reply and the stored proposal record both actions
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["status"], "applied");
+    assert_eq!(reply["proposal"]["resolution"]["applied"], json!([0, 1]));
+    assert_eq!(reply["proposal"]["resolution"]["refusal"], Value::Null);
+    let kept = resolution(&fx, &task, &comment).expect("resolution");
+    assert_eq!(kept.applied, vec![0, 1]);
+
+    // The note is Pomb AI's comment of kind ai_note
+    let notes = ai_notes(&fx, &task);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "The migration has no rollback");
+    assert_eq!(notes[0].author, AI_AUTHOR);
+    assert_eq!(notes[0].actor_kind, ActorKind::System);
+    assert_eq!(notes[0].token_id, None);
+    assert_eq!(notes[0].account_id, None);
+
+    // The outcome is unticked and marked as written by the AI
+    let stored = row(&fx, &task);
+    assert_eq!(stored.subtasks.len(), 1);
+    assert_eq!(stored.subtasks[0].name, "A rollback test exists");
+    assert!(stored.subtasks[0].ai);
+    assert!(!stored.subtasks[0].done);
+    let added = stored
+        .history
+        .iter()
+        .find(|event| event.kind == HistoryKind::SubtaskAdded)
+        .expect("subtask event");
+    assert_eq!(added.actor, Actor::AI.name);
+    assert_eq!(added.token_name, None);
+}
+
+#[tokio::test]
+async fn applied_proposal_should_run_only_the_accepted_actions_in_order() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(
+        &fx,
+        &task,
+        vec![move_action(&fx), note_action(), outcome_action()],
+    )
+    .await;
+
+    // Accept the outcome and the move, and leave the note out
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [2, 0]}),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["applied"], json!([0, 2]));
+    let stored = row(&fx, &task);
+    assert_eq!(stored.column_id, fx.review);
+    assert_eq!(stored.subtasks.len(), 1);
+    assert!(ai_notes(&fx, &task).is_empty());
+
+    // The move is Pomb AI's in the history
+    let moved = stored
+        .history
+        .iter()
+        .find(|event| event.kind == HistoryKind::Moved)
+        .expect("move event");
+    assert_eq!(moved.actor, Actor::AI.name);
+}
+
+#[tokio::test]
+async fn applied_proposal_should_run_a_repeated_number_once() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 0]}),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["applied"], json!([0]));
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+}
+
+#[tokio::test]
+async fn applied_proposal_move_should_stop_at_a_full_column() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![move_action(&fx), note_action()]).await;
+
+    // Fill the Review column up to its limit with another card
+    let (status, patched) = send(
+        &fx,
+        Caller::Browser,
+        "PATCH",
+        &format!("/api/columns/{}", fx.review),
+        Some(json!({"wip_limit": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let (status, other) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": fx.review, "name": "Holder"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+
+    // Make the board refuse a move past a limit
+    let (status, config) = send(
+        &fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{}/config", fx.board),
+        Some(json!({"limit_mode": LimitMode::Refuse.as_str()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+
+    // Apply both actions
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 1]}),
+    )
+    .await;
+
+    // The move is refused and the note after it never runs
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let kept = resolution(&fx, &task, &comment).expect("resolution");
+    assert!(kept.applied.is_empty());
+    assert!(kept.refusal.is_some(), "{reply}");
+    assert_eq!(row(&fx, &task).column_id, fx.todo);
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn applied_proposal_move_should_stop_at_an_entry_rule() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![move_action(&fx), note_action()]).await;
+
+    // Require a Plan section before a card enters Review
+    let rules = json!({"columns": {fx.review.clone(): {"sections": ["Plan"]}}});
+    let (status, put) = send(
+        &fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{}/rules", fx.board),
+        Some(rules),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+
+    // Apply both actions
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 1]}),
+    )
+    .await;
+
+    // The card has no Plan section, so the move is refused with the rule's reason
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let kept = resolution(&fx, &task, &comment).expect("resolution");
+    assert!(kept.applied.is_empty());
+    assert!(kept.refusal.expect("refusal").contains("Plan"));
+    assert_eq!(row(&fx, &task).column_id, fx.todo);
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn applied_proposal_outcome_should_stop_at_a_column_that_locks_outcomes() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![outcome_action(), note_action()]).await;
+
+    // Lock the outcomes of the column the card sits in
+    let rules = json!({"columns": {fx.todo.clone(): {"outcomes_locked": true}}});
+    let (status, put) = send(
+        &fx,
+        Caller::Browser,
+        "PUT",
+        &format!("/api/boards/{}/rules", fx.board),
+        Some(rules),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+
+    // Apply both actions
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 1]}),
+    )
+    .await;
+
+    // The outcome is refused and the note after it never runs
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let kept = resolution(&fx, &task, &comment).expect("resolution");
+    assert!(kept.applied.is_empty());
+    assert!(kept.refusal.is_some(), "{reply}");
+    assert!(row(&fx, &task).subtasks.is_empty());
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn proposal_settlement_should_refuse_a_card_in_an_archived_lane() {
+    let fx = fixture();
+
+    // Put a card with a proposal in the second lane
+    for name in ["First", "Second"] {
+        fx.db.create_swimlane(&fx.board, name).expect("lane");
+    }
+    let lane = fx.db.list_swimlanes(&fx.board).expect("lanes")[1]
+        .id
+        .clone();
+    let (status, created) = send(
+        &fx,
+        Caller::Browser,
+        "POST",
+        "/api/tasks",
+        Some(json!({"column_id": fx.todo, "name": "Laned", "swimlane_id": lane})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let task = created["id"].as_str().expect("id").to_string();
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    // Archive the lane
+    let (status, archived) = send(
+        &fx,
+        Caller::Browser,
+        "PATCH",
+        &format!("/api/swimlanes/{lane}"),
+        Some(json!({"archived": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{archived}");
+
+    // Neither kind of settlement writes to the card
+    for body in [
+        json!({"status": "applied", "applied": [0]}),
+        json!({"status": "dismissed", "applied": []}),
+    ] {
+        let reply = settle(&fx, Caller::Browser, &task, &comment, body).await;
+        assert_eq!(reply.0, StatusCode::CONFLICT, "{}", reply.1);
+        assert_eq!(resolution(&fx, &task, &comment), None);
+    }
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn proposal_move_into_done_or_blocked_should_be_refused() {
+    let fx = fixture();
+    let done = done_column(&fx, "Done").await;
+    let blocked = blocked_column(&fx, "Blocked").await;
+
+    for (column, name) in [(done, "Done"), (blocked, "Blocked")] {
+        let task = card(&fx).await;
+        let comment = post_proposal(&fx, &task, vec![move_to(&column), note_action()]).await;
+
+        let (status, reply) = settle(
+            &fx,
+            Caller::Browser,
+            &task,
+            &comment,
+            json!({"status": "applied", "applied": [0, 1]}),
+        )
+        .await;
+
+        // The refusal is recorded, the card stays and the note after the move never runs
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let kept = resolution(&fx, &task, &comment).expect("resolution");
+        assert_eq!(kept.status, ProposalStatus::Applied);
+        assert!(kept.applied.is_empty());
+        let refusal = kept.refusal.expect("refusal");
+        assert!(refusal.contains(name), "{refusal}");
+        assert_eq!(row(&fx, &task).column_id, fx.todo);
+        assert!(ai_notes(&fx, &task).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn proposal_apply_should_stop_at_the_first_refusal_and_record_what_ran() {
+    let fx = fixture();
+    let done = done_column(&fx, "Done").await;
+    let task = card(&fx).await;
+    let comment = post_proposal(
+        &fx,
+        &task,
+        vec![note_action(), move_to(&done), outcome_action()],
+    )
+    .await;
+
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0, 1, 2]}),
+    )
+    .await;
+
+    // Only the note ran, and the refusal names the Done column
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["applied"], json!([0]));
+    let refusal = reply["proposal"]["resolution"]["refusal"]
+        .as_str()
+        .expect("refusal");
+    assert!(refusal.contains("Done"), "{refusal}");
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+    let stored = row(&fx, &task);
+    assert!(stored.subtasks.is_empty());
+    assert_eq!(stored.column_id, fx.todo);
+
+    // A refused proposal is settled all the same
+    let again = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_refused_as(&again, StatusCode::CONFLICT, "settled");
+}
+
+#[tokio::test]
+async fn proposal_settlement_should_refuse_an_applied_index_past_the_actions() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action(), outcome_action()]).await;
+
+    for (body, part) in [
+        (json!({"status": "applied", "applied": [2]}), "past"),
+        (json!({"status": "applied", "applied": [0, 9]}), "past"),
+        (json!({"status": "applied", "applied": []}), "at least one"),
+        (json!({"status": "dismissed", "applied": [0]}), "dismissal"),
+    ] {
+        let reply = settle(&fx, Caller::Browser, &task, &comment, body.clone()).await;
+        assert_refused(&reply, part);
+        assert_eq!(resolution(&fx, &task, &comment), None, "{body}");
+    }
+    assert!(ai_notes(&fx, &task).is_empty());
+    assert!(row(&fx, &task).subtasks.is_empty());
+
+    // A comment without a proposal is a 400 and a missing one a 404
+    let (status, plain) = post(&fx, Caller::Browser, &task, json!({"body": "Plain"})).await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let plain_id = plain["id"].as_str().expect("id");
+    let reply = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        plain_id,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_refused(&reply, "no proposal");
+    let missing = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        "missing",
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND, "{}", missing.1);
+}
+
+#[tokio::test]
+async fn applied_proposal_on_a_locked_card_should_be_refused_and_stay_open() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    // Lock the card with the label that locks every board by default
+    let (status, labelled) = send(
+        &fx,
+        Caller::Browser,
+        "PATCH",
+        &format!("/api/tasks/{task}"),
+        Some(json!({"labels": [NEEDS_HUMAN_LABEL]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{labelled}");
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/tasks/{task}/comments/{comment}/proposal"))
+        .header("cookie", &fx.cookie)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"status": "applied", "applied": [0]}).to_string(),
+        ))
+        .expect("request");
+    let response = fx.app.clone().oneshot(request).await.expect("oneshot");
+
+    // A browser reads the error code from the header, and the lock refuses before the claim
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-pomb-error-code")
+            .and_then(|value| value.to_str().ok()),
+        Some("card_locked")
+    );
+    assert_eq!(resolution(&fx, &task, &comment), None);
+    assert!(ai_notes(&fx, &task).is_empty());
+
+    // The owner may still dismiss it, which changes nothing on the card
+    let (status, dismissed) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dismissed}");
+    assert_eq!(dismissed["proposal"]["resolution"]["status"], "dismissed");
+}
+
+#[tokio::test]
+async fn dismissed_proposal_should_run_nothing_and_show_in_the_modal() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action(), outcome_action()]).await;
+    let line = "<p class=\"tm-proposal-resolution\">";
+
+    // An open proposal shows no resolution
+    assert!(!modal(&fx, &task).await.contains(line));
+
+    // Dismiss it
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+
+    // Nothing ran and the modal says so
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["status"], "dismissed");
+    assert!(ai_notes(&fx, &task).is_empty());
+    assert!(row(&fx, &task).subtasks.is_empty());
+    assert!(
+        modal(&fx, &task)
+            .await
+            .contains(&format!("{line}Dismissed</p>"))
+    );
+}
+
+#[tokio::test]
+async fn applied_proposal_should_show_how_many_actions_ran_in_the_modal() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action(), outcome_action()]).await;
+
+    // Apply one of the two actions
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [1]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    // The modal counts what ran
+    assert!(
+        modal(&fx, &task)
+            .await
+            .contains("<p class=\"tm-proposal-resolution\">Applied 1 of 2 actions</p>")
     );
 }

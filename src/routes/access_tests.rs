@@ -586,9 +586,10 @@ const LOCK_STEPS: &[&str] = &[
 /// The shared handler preludes a task route may delegate to, each of which must make a lock step.
 const LOCK_DELEGATES: &[&str] = &["seat_change", "set_epic_closed", "change_cover"];
 
-/// The token-writable task handlers that write nothing to their task, so need no lock step: one
-/// reads the task's subtask names and saves them as an account's template.
-const LOCK_EXEMPT: &[&str] = &["save_subtask_template"];
+/// The task handlers that need no lock step: one reads the task's subtask names and saves them as
+/// an account's template, and one settles a review proposal. That one is browser-only, so no token
+/// reaches it, and its browser path checks the lock itself before it applies an action.
+const LOCK_EXEMPT: &[&str] = &["save_subtask_template", "settle_proposal"];
 
 /// Returns the name of the handler the router registers for `method` on `path`, read from its
 /// source.
@@ -643,16 +644,17 @@ fn token_writable_task_routes_should_reach_the_lock_check() {
             continue;
         }
         let handler = handler_of(source, path, &method.as_str().to_lowercase());
-        let body = fn_body(source, &handler);
-        let reaches = LOCK_STEPS.iter().any(|step| body.contains(step));
-        let delegated = LOCK_DELEGATES
-            .iter()
-            .any(|delegate| body.contains(&format!("{delegate}(")));
-        let exempt = LOCK_EXEMPT.contains(&handler.as_str());
-        assert!(
-            reaches || delegated || exempt,
-            "{method} {path} runs {handler}, which takes no lock check"
-        );
+        if !LOCK_EXEMPT.contains(&handler.as_str()) {
+            let body = fn_body(source, &handler);
+            let reaches = LOCK_STEPS.iter().any(|step| body.contains(step));
+            let delegated = LOCK_DELEGATES
+                .iter()
+                .any(|delegate| body.contains(&format!("{delegate}(")));
+            assert!(
+                reaches || delegated,
+                "{method} {path} runs {handler}, which takes no lock check"
+            );
+        }
         checked += 1;
     }
     assert!(

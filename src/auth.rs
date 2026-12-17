@@ -1089,6 +1089,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     ),
     (
         Method::POST,
+        "/api/tasks/:id/comments/:comment_id/proposal",
+        Permission::TasksEdit,
+    ),
+    (
+        Method::POST,
         "/api/tasks/:id/escalate",
         Permission::CommentsWrite,
     ),
@@ -2610,6 +2615,11 @@ mod tests {
         (
             Method::POST,
             "/api/tasks/:id/comments/:comment_id/answer",
+            AuthScope::Work,
+        ),
+        (
+            Method::POST,
+            "/api/tasks/:id/comments/:comment_id/proposal",
             AuthScope::Work,
         ),
         (Method::POST, "/api/tasks/:id/escalate", AuthScope::Work),

@@ -57,7 +57,9 @@ use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential, Url};
 
-use self::ai_review::{Admission, AiModal, REQUEST_KIND as AI_REQUEST_KIND};
+use self::ai_review::{
+    Admission, AiModal, REQUEST_KIND as AI_REQUEST_KIND, SettleProposalInput, SettleStatus,
+};
 use self::calendar_export::{Format, Level, Range};
 use self::export::{ArchiveStream, TaskStream};
 use self::local_time::{LocalTime, Shape};
@@ -254,6 +256,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/tasks/:id/comments/:comment_id/answer",
             post(answer_comment_question),
+        )
+        .route(
+            "/api/tasks/:id/comments/:comment_id/proposal",
+            post(ai_review::settle_proposal),
         )
         .route("/api/tasks/:id/escalate", post(escalate_task));
 
@@ -1219,6 +1225,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::POST,
             "/api/tasks/:id/comments/:comment_id/answer",
+            Rc::Task,
+            Wr::Grows,
+        ),
+        (
+            Method::POST,
+            "/api/tasks/:id/comments/:comment_id/proposal",
             Rc::Task,
             Wr::Grows,
         ),
@@ -3412,6 +3424,8 @@ struct ProposalView {
     actions: Vec<ProposalActionView>,
     /// The line that says how many untrusted inputs the card held when the proposal was written.
     untrusted: String,
+    /// The line that says how the owner settled the proposal, or `None` while it is open.
+    resolution: Option<String>,
 }
 
 /// One action of a proposal shaped for the modal.
@@ -11772,8 +11786,8 @@ async fn move_task(
         skip_epic_guard: false,
         allow_over_quota: false,
     };
-    let wip_warning = match db
-        .move_task_logged(
+    let wip_warning = moved_or_refused(
+        db.move_task_logged(
             &before,
             &to_column,
             swimlane_id.as_deref(),
@@ -11781,18 +11795,8 @@ async fn move_task(
             guards,
             user.actor(),
         )
-        .map_err(AppError::from)?
-    {
-        MoveOutcome::Moved => None,
-        MoveOutcome::MovedOver(over) => Some(WipWarning::from(over)),
-        MoveOutcome::NotFound => return Err(AppError::not_found("task not found")),
-        MoveOutcome::StaleFence => return Err(stale_fence()),
-        MoveOutcome::OpenChildren { count } => return Err(epic_has_open_children(count)),
-        MoveOutcome::WipLimit { held, limit } => return Err(column_wip_limit(held, limit)),
-        MoveOutcome::GroupLimit { count, limit } => {
-            return Err(WipRefused::Group { count, limit }.into());
-        }
-    };
+        .map_err(AppError::from)?,
+    )?;
 
     // Return the refreshed card so the Done stamp changes without a reload
     // The client reloads when a move crosses the Done boundary, to regroup dates
@@ -11804,6 +11808,20 @@ async fn move_task(
     }
     let view = TaskView::from_row_in_board(db, task.board_id(), task.row(), &user.handle)?;
     Ok(TaskCardTemplate { task: view }.into_response())
+}
+
+/// Returns the warning a move past a limit carries, none for a move within every limit, or the
+/// refusal `outcome` stands for.
+fn moved_or_refused(outcome: MoveOutcome) -> Result<Option<WipWarning>, AppError> {
+    match outcome {
+        MoveOutcome::Moved => Ok(None),
+        MoveOutcome::MovedOver(over) => Ok(Some(WipWarning::from(over))),
+        MoveOutcome::NotFound => Err(AppError::not_found("task not found")),
+        MoveOutcome::StaleFence => Err(stale_fence()),
+        MoveOutcome::OpenChildren { count } => Err(epic_has_open_children(count)),
+        MoveOutcome::WipLimit { held, limit } => Err(column_wip_limit(held, limit)),
+        MoveOutcome::GroupLimit { count, limit } => Err(WipRefused::Group { count, limit }.into()),
+    }
 }
 
 /// The most rows one import request creates tasks from.
@@ -16952,6 +16970,26 @@ fn proposal_view(
             Some(count) => format!("Read {count} untrusted inputs"),
             None => "The number of untrusted inputs it read was not recorded".to_string(),
         },
+        resolution: resolution_line(proposal),
+    })
+}
+
+/// Returns the line that says how the owner settled `proposal`, or `None` while it is open.
+#[must_use]
+fn resolution_line(proposal: &ReviewProposal) -> Option<String> {
+    let resolution = proposal.resolution.as_ref()?;
+    Some(match resolution.status {
+        ProposalStatus::Applying => "Being applied".to_string(),
+        ProposalStatus::Dismissed => "Dismissed".to_string(),
+        ProposalStatus::Applied => {
+            let total = proposal.actions.len();
+            let noun = if total == 1 { "action" } else { "actions" };
+            let mut line = format!("Applied {} of {total} {noun}", resolution.applied.len());
+            if let Some(refusal) = &resolution.refusal {
+                line.push_str(&format!(", then stopped: {refusal}"));
+            }
+            line
+        }
     })
 }
 
@@ -34237,6 +34275,7 @@ const SESSION_ONLY_OWNED: &[(Method, &str)] = &[
     (Method::GET, "/api/webhooks/:id/secret"),
     (Method::POST, "/api/boards/:id/webhooks/test-dns"),
     (Method::POST, "/api/boards/:id/webhooks/test-request"),
+    (Method::POST, "/api/tasks/:id/comments/:comment_id/proposal"),
 ];
 
 /// Adds the `bearerAuth` HTTP bearer security scheme for the `pomb_...` API tokens and the
@@ -35126,6 +35165,7 @@ them, which the Backups section of the settings page calls after a confirmation.
         edit_comment,
         react_to_comment,
         answer_comment_question,
+        ai_review::settle_proposal,
         escalate_task,
         delete_comment,
         upload_attachment,
@@ -35405,6 +35445,8 @@ them, which the Backups section of the settings page calls after a confirmation.
             ProposedAction,
             ProposalResolution,
             ProposalStatus,
+            SettleProposalInput,
+            SettleStatus,
             AnswerInput,
             EditCommentInput,
             UploadAttachmentInput,
