@@ -28,6 +28,10 @@ const BUSY_POLL: Duration = Duration::from_millis(100);
 
 const STALL_TOTAL: Duration = Duration::from_millis(300);
 
+const STALL_BOUND: Duration = Duration::from_millis(500);
+
+const STALL_SLACK: Duration = Duration::from_secs(2);
+
 const ROOMY_TOTAL: Duration = Duration::from_secs(10);
 
 const TINY_CAP_BYTES: u64 = 1024;
@@ -391,6 +395,27 @@ fn ai_client_should_fail_when_the_gpu_stays_busy_past_the_bound() {
 }
 
 #[test]
+fn wait_for_gpu_should_end_within_its_bound_when_a_call_stalls() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, RUNNING_BUSY), Answer::Stall]);
+    let roomy = Limits {
+        total: ROOMY_TOTAL,
+        ..Limits::default()
+    };
+    let client = endpoint.client(&[BUSY_MODEL], roomy);
+
+    // Cut the stalled second call off at the bound and name the model the first call saw
+    let started = Instant::now();
+    let failure = client
+        .wait_for_gpu(STALL_BOUND, BUSY_POLL)
+        .expect_err("busy past the bound");
+    assert_eq!(failure, AiError::Busy(BUSY_MODEL.to_string()));
+
+    // Finish well before the stalled call's own timeout
+    assert!(started.elapsed() < STALL_BOUND + STALL_SLACK);
+    assert_eq!(endpoint.requests().len(), 2);
+}
+
+#[test]
 fn ai_client_should_not_exist_without_a_url() {
     assert!(
         AiClient::from_config(None, "review", &[])
@@ -473,6 +498,28 @@ fn extract_object_should_strip_think_blocks_before_reading() {
     // Content that is only thought holds no object
     let only_thought = "<think>{\"brief\": \"ok\"}</think>";
     assert_eq!(extract_object(only_thought), Err(AiError::NoObject));
+}
+
+#[test]
+fn strip_think_should_drop_text_before_a_lone_closing_tag() {
+    // The text before a closing tag with no opener is dropped
+    assert_eq!(strip_think("reasoning</think>answer"), "answer");
+
+    // A lone closing tag before a later block composes with it
+    assert_eq!(strip_think("a</think>b<think>c</think>d"), "bd");
+    assert_eq!(strip_think("a</think>b<think>c"), "b");
+
+    // A lone closing tag after a closed block drops what came before it too
+    assert_eq!(strip_think("a<think>c</think>b</think>d"), "d");
+
+    // The object that follows the tag is read
+    let object =
+        extract_object("I think {\"draft\": 1}</think>{\"brief\": \"ok\"}").expect("object");
+    assert_eq!(object["brief"], "ok");
+
+    // Text with no closing tag reads as before
+    assert_eq!(strip_think("a<think>c</think>b"), "ab");
+    assert_eq!(strip_think("plain"), "plain");
 }
 
 #[test]

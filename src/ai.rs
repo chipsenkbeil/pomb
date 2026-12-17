@@ -427,9 +427,15 @@ impl AiClient {
     }
 
     /// Returns the first busy model the endpoint has loaded, if there is one. A missing
-    /// `/running` route counts as nothing loaded.
-    fn loaded_busy_model(&self) -> Result<Option<String>, AiError> {
-        let response = self.agent.get(format!("{}/running", self.origin)).call();
+    /// `/running` route counts as nothing loaded. The call is cut off after `cap`.
+    fn loaded_busy_model(&self, cap: Duration) -> Result<Option<String>, AiError> {
+        let response = self
+            .agent
+            .get(format!("{}/running", self.origin))
+            .config()
+            .timeout_global(Some(cap))
+            .build()
+            .call();
         if response
             .as_ref()
             .is_ok_and(|response| response.status().as_u16() == 404)
@@ -457,29 +463,50 @@ impl AiClient {
             return Ok(());
         }
         let started = Instant::now();
+        let mut last: Option<String> = None;
         loop {
-            let Some(model) = self.loaded_busy_model()? else {
+            let left = bound.saturating_sub(started.elapsed());
+            let cap = left.min(self.limits.total);
+            let loaded = match self.loaded_busy_model(cap) {
+                Err(AiError::Timeout) if left <= self.limits.total => match last {
+                    Some(model) => return Err(AiError::Busy(model)),
+                    None => return Err(AiError::Timeout),
+                },
+                other => other?,
+            };
+            let Some(model) = loaded else {
                 return Ok(());
             };
             if started.elapsed() + poll > bound {
                 return Err(AiError::Busy(model));
             }
+            last = Some(model);
             thread::sleep(poll);
         }
     }
 }
 
-/// Returns `content` without its reasoning blocks. A block that never closes runs to the end.
+/// Returns `content` without its reasoning blocks. A block that never closes runs to the end, and
+/// a closing tag with no opener drops everything before it.
 #[must_use]
 fn strip_think(content: &str) -> String {
     let mut kept = String::new();
     let mut rest = content;
     while let Some(start) = rest.find(THINK_OPEN) {
+        if let Some(stray) = rest[..start].rfind(THINK_CLOSE) {
+            kept.clear();
+            rest = &rest[stray + THINK_CLOSE.len()..];
+            continue;
+        }
         kept.push_str(&rest[..start]);
         match rest[start..].find(THINK_CLOSE) {
             Some(end) => rest = &rest[start + end + THINK_CLOSE.len()..],
             None => return kept,
         }
+    }
+    if let Some(stray) = rest.rfind(THINK_CLOSE) {
+        kept.clear();
+        rest = &rest[stray + THINK_CLOSE.len()..];
     }
     kept.push_str(rest);
     kept
