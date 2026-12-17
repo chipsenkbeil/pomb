@@ -6,13 +6,13 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_DOING_COLUMN, TEST_SHIPPED_COLUMN, held_disk};
+use super::test_support::{TEST_DOING_COLUMN, TEST_SHIPPED_COLUMN, held_disk, make_epic};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
 use crate::db::{
     BulkWrite, ChangeOutcome, ColumnKind, ColumnPatch, Commit, Db, EventRead, FieldCreateOutcome,
-    LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
+    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, RestoreOutcome, WipCheck,
 };
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BLOCKED_COLUMN_KEY, BoardEventRow, BoardRole,
@@ -198,6 +198,15 @@ impl Fixture {
 
     fn history(&self, id: &str) -> Vec<TaskEvent> {
         self.db.task(id).expect("read").expect("task").history
+    }
+
+    fn bounces(&self, id: &str) -> Vec<TaskEvent> {
+        self.history(id)
+            .into_iter()
+            .filter(|event| {
+                event.kind == HistoryKind::Moved && event.detail.contains(": blocked by")
+            })
+            .collect()
     }
 
     fn moves_of(&self, id: &str) -> Vec<(u64, BoardEventRow)> {
@@ -730,4 +739,313 @@ async fn ready_task_gaining_a_blocker_should_move_to_waiting_unless_stacked() {
     let holder = fx.task(&ready, "Bare holder");
     fx.block(&holder, &blocker);
     assert_eq!(fx.column_of(&holder), ready);
+}
+
+#[tokio::test]
+async fn ready_task_should_move_to_waiting_when_it_is_moved_in_with_an_open_blocker() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let key = "agentctl.stack_on";
+    fx.define_stacking_field(key);
+    let (status, text) = fx.put_config(json!({"stacking_field": key})).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let blocker = fx.task(&fx.column, "Upstream");
+
+    // A task moved into Ready with an open blocker goes to the bottom of Waiting, naming it
+    let resident = fx.task(&flow.waiting, "Resident");
+    let holder = fx.task(&fx.column, "Holder");
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), fx.column);
+    fx.db
+        .move_task(&holder, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+    let bounces = fx.bounces(&holder);
+    assert_eq!(bounces.len(), 1, "{bounces:?}");
+    assert_eq!(bounces[0].actor, Actor::SYSTEM.name);
+    assert!(bounces[0].detail.contains("Upstream"), "{:?}", bounces[0]);
+    let moves = fx.moves_of(&holder);
+    let last = &moves.last().expect("a move").1;
+    assert_eq!(last.from_column_id.as_deref(), Some(flow.ready.as_str()));
+    assert_eq!(last.column_id.as_deref(), Some(flow.waiting.as_str()));
+    let position = |id: &str| fx.db.task(id).expect("read").expect("task").position;
+    assert!(position(&holder) > position(&resident));
+
+    // A task stacked on the blocker stays in Ready
+    let stacked = fx.task(&fx.column, "Stacked");
+    fx.set_field(&stacked, key, &blocker[..8]);
+    fx.block(&stacked, &blocker);
+    fx.db
+        .move_task(&stacked, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&stacked), flow.ready);
+
+    // A task stacked on one blocker and held by another open one still goes to Waiting
+    let second = fx.task(&fx.column, "Second");
+    let mixed = fx.task(&fx.column, "Mixed");
+    fx.set_field(&mixed, key, &blocker[..8]);
+    fx.block(&mixed, &blocker);
+    fx.block(&mixed, &second);
+    fx.db
+        .move_task(&mixed, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&mixed), flow.waiting);
+    assert!(fx.bounces(&mixed)[0].detail.contains("Second"));
+
+    // A locked task stays, and so does one whose blocker is done
+    let locked = fx.task(&fx.column, "Locked");
+    fx.block(&locked, &blocker);
+    fx.db
+        .set_task_labels(&locked, &[NEEDS_HUMAN_LABEL.to_string()])
+        .expect("label");
+    fx.db
+        .move_task(&locked, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&locked), flow.ready);
+    let finished = fx.task(&flow.done, "Finished");
+    let clear = fx.task(&fx.column, "Clear");
+    fx.block(&clear, &finished);
+    fx.db
+        .move_task(&clear, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&clear), flow.ready);
+
+    // A reorder inside Ready leaves a task that stayed there where it is
+    fx.db.set_task_labels(&locked, &[]).expect("unlabel");
+    fx.db
+        .move_task(&locked, &flow.ready, None, 0.0)
+        .expect("reorder");
+    assert_eq!(fx.column_of(&locked), flow.ready);
+
+    // A board with no Waiting-stage column moves nothing
+    let bare = fx.db.create_board(&fx.owner, "Bare").expect("board");
+    let ready = fx.staged_column(&bare, "Ready", ColumnStage::Ready);
+    let open = fx.db.create_column(&bare, "Open", None).expect("column");
+    let upstream = fx.task(&open, "Bare blocker");
+    let held = fx.task(&open, "Bare holder");
+    fx.block(&held, &upstream);
+    fx.db.move_task(&held, &ready, None, 0.0).expect("move");
+    assert_eq!(fx.column_of(&held), ready);
+}
+
+#[tokio::test]
+async fn ready_task_should_move_to_waiting_when_its_blocker_leaves_done() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let shipped = fx
+        .db
+        .create_column(&fx.board, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
+    let clears = ColumnPatch {
+        clears_blockers: Some(true),
+        ..ColumnPatch::default()
+    };
+    fx.db.update_column(&shipped, &clears).expect("clears");
+
+    // A blocker leaving Done sends its Ready dependent to Waiting, and one elsewhere stays
+    let blocker = fx.task(&flow.done, "Reopened");
+    let holder = fx.task(&flow.ready, "Ready holder");
+    let bystander = fx.task(&fx.column, "Doing holder");
+    fx.block(&holder, &blocker);
+    fx.block(&bystander, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    fx.db
+        .move_task(&blocker, &fx.column, None, 0.0)
+        .expect("reopen");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+    assert_eq!(fx.column_of(&bystander), fx.column);
+    let bounces = fx.bounces(&holder);
+    assert_eq!(bounces.len(), 1, "{bounces:?}");
+    assert_eq!(bounces[0].actor, Actor::SYSTEM.name);
+    assert!(bounces[0].detail.contains("Reopened"), "{:?}", bounces[0]);
+
+    // A blocker leaving a clears-blockers column does the same
+    let blocker = fx.task(&shipped, "Unshipped");
+    let holder = fx.task(&flow.ready, "Shipped holder");
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    fx.db
+        .move_task(&blocker, &fx.column, None, 0.0)
+        .expect("unship");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+
+    // A column that loses clears_blockers re-blocks its blockers' dependents
+    let blocker = fx.task(&shipped, "Kept shipped");
+    let holder = fx.task(&flow.ready, "Kept holder");
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    let loses = ColumnPatch {
+        clears_blockers: Some(false),
+        ..ColumnPatch::default()
+    };
+    fx.db.update_column(&shipped, &loses).expect("loses");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+
+    // A column that loses is_done does too
+    let finished = fx
+        .db
+        .create_column_as(&fx.board, "Closed out", None, ColumnKind::Done)
+        .expect("done");
+    let blocker = fx.task(&finished, "Closed blocker");
+    let holder = fx.task(&flow.ready, "Closed holder");
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    let open = ColumnPatch {
+        is_done: Some(false),
+        ..ColumnPatch::default()
+    };
+    fx.db.update_column(&finished, &open).expect("reopen");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+}
+
+#[tokio::test]
+async fn ready_task_should_move_to_waiting_when_a_blocking_epic_reopens() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+
+    // A closed epic that reopens sends its Ready dependent to Waiting
+    let epic = fx.task(&fx.column, "Umbrella");
+    make_epic(&fx.db, &[&epic]);
+    fx.db
+        .set_epic_closed(&epic, true, Actor::SYSTEM)
+        .expect("close");
+    let holder = fx.task(&flow.ready, "Epic holder");
+    fx.block(&holder, &epic);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    fx.db
+        .set_epic_closed(&epic, false, Actor::SYSTEM)
+        .expect("reopen");
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+    let bounces = fx.bounces(&holder);
+    assert_eq!(bounces.len(), 1, "{bounces:?}");
+    assert!(bounces[0].detail.contains("Umbrella"), "{:?}", bounces[0]);
+
+    // A blocker restored from the bin sends its dependent back to Waiting
+    let blocker = fx.task(&fx.column, "Binned blocker");
+    let waits = fx.task(&flow.ready, "Binned holder");
+    fx.block(&waits, &blocker);
+    assert_eq!(fx.column_of(&waits), flow.waiting);
+    assert!(fx.db.delete_task(&blocker, Actor::SYSTEM).expect("delete"));
+    assert_eq!(fx.column_of(&waits), flow.ready);
+    let now = chrono::Utc::now().timestamp();
+    let outcome = fx
+        .db
+        .restore_task(&blocker, now, WipCheck::Force, Actor::SYSTEM)
+        .expect("restore");
+    assert!(matches!(outcome, RestoreOutcome::Restored { .. }));
+    assert_eq!(fx.column_of(&waits), flow.waiting);
+    let bounces = fx.bounces(&waits);
+    assert_eq!(bounces.len(), 2, "{bounces:?}");
+    assert!(
+        bounces[1].detail.contains("Binned blocker"),
+        "{:?}",
+        bounces[1]
+    );
+
+    // Restoring a done blocker leaves a dependent that another open blocker holds where it is
+    let finished = fx.task(&flow.done, "Finished blocker");
+    let stale = fx.task(&flow.ready, "Stale holder");
+    let upstream = fx.task(&fx.column, "Unrelated blocker");
+    fx.block(&stale, &finished);
+    fx.db
+        .set_task_labels(&stale, &[NEEDS_HUMAN_LABEL.to_string()])
+        .expect("label");
+    fx.block(&stale, &upstream);
+    fx.db.set_task_labels(&stale, &[]).expect("unlabel");
+    assert_eq!(fx.column_of(&stale), flow.ready);
+    assert!(fx.db.delete_task(&finished, Actor::SYSTEM).expect("delete"));
+    let outcome = fx
+        .db
+        .restore_task(&finished, now, WipCheck::Force, Actor::SYSTEM)
+        .expect("restore");
+    assert!(matches!(outcome, RestoreOutcome::Restored { .. }));
+    assert_eq!(fx.column_of(&stale), flow.ready);
+
+    // A done epic that gains an open child reopens, and sends its Ready dependent to Waiting
+    let done_epic = fx.task(&flow.done, "Done umbrella");
+    make_epic(&fx.db, &[&done_epic]);
+    let dependent = fx.task(&flow.ready, "Umbrella dependent");
+    fx.block(&dependent, &done_epic);
+    assert_eq!(fx.column_of(&dependent), flow.ready);
+    let child = fx.task(&fx.column, "Late child");
+    let outcome = fx
+        .db
+        .add_task_link(&child, LinkKind::Parent, &done_epic, None, Actor::SYSTEM)
+        .expect("parent");
+    assert!(matches!(outcome, LinkAddOutcome::Added(_)), "{outcome:?}");
+    assert_eq!(fx.column_of(&dependent), flow.waiting);
+}
+
+#[tokio::test]
+async fn promoted_task_should_stay_in_ready_after_its_blocker_clears() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+    let blocker = fx.task(&fx.column, "Upstream");
+    let holder = fx.task(&flow.ready, "Holder");
+
+    // The block and the clear each move the task once, and the promotion is not bounced back
+    fx.block(&holder, &blocker);
+    assert_eq!(fx.column_of(&holder), flow.waiting);
+    fx.finish(&blocker, &flow);
+    assert_eq!(fx.column_of(&holder), flow.ready);
+    let moved: Vec<TaskEvent> = fx
+        .history(&holder)
+        .into_iter()
+        .filter(|event| event.kind == HistoryKind::Moved)
+        .collect();
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert!(moved.iter().all(|event| event.actor == Actor::SYSTEM.name));
+    let events = fx.moves_of(&holder);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|(_, event)| event.actor_kind == ActorKind::System)
+    );
+}
+
+#[tokio::test]
+async fn ready_task_should_stay_in_ready_when_the_waiting_column_is_done() {
+    let fx = Fixture::new();
+    let flow = fx.flow();
+
+    // Give the board a done Waiting column and a clears-blockers column
+    let done_waiting = ColumnPatch {
+        is_done: Some(true),
+        ..ColumnPatch::default()
+    };
+    fx.db
+        .update_column(&flow.waiting, &done_waiting)
+        .expect("done");
+    let shipped = fx
+        .db
+        .create_column(&fx.board, TEST_SHIPPED_COLUMN, None)
+        .expect("column");
+    let clears = ColumnPatch {
+        clears_blockers: Some(true),
+        ..ColumnPatch::default()
+    };
+    fx.db.update_column(&shipped, &clears).expect("clears");
+
+    // A child that waits on its own open epic stays in Ready, with no loop through Waiting
+    let epic = fx.task(&shipped, "Umbrella");
+    make_epic(&fx.db, &[&epic]);
+    let child = fx.task(&fx.column, "Child");
+    let outcome = fx
+        .db
+        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        .expect("parent");
+    assert!(matches!(outcome, LinkAddOutcome::Added(_)), "{outcome:?}");
+    fx.block(&child, &epic);
+    fx.db
+        .move_task(&child, &flow.ready, None, 0.0)
+        .expect("move");
+    assert_eq!(fx.column_of(&child), flow.ready);
+    assert!(fx.bounces(&child).is_empty());
+
+    // A task gaining an open blocker on such a board stays in Ready too
+    let blocker = fx.task(&fx.column, "Upstream");
+    let held = fx.task(&flow.ready, "Held");
+    fx.block(&held, &blocker);
+    assert_eq!(fx.column_of(&held), flow.ready);
 }

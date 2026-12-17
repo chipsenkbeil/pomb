@@ -12,11 +12,12 @@ use super::{
     BIN, BIN_BY_BOARD, BOARDS, BulkDeleted, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Db, DbContext,
     DbResult, ENTRIES_BY_TASK, LINKS_BY_TARGET, SETTINGS, SWIMLANES, SWIMLANES_BY_BOARD,
     TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, USERS, WipCheck, WipRefused, WriteTxn,
-    blocked_before, blocked_by_reaches, bump_flipped, index_in, link_event_detail, mmap_insert,
-    mmap_remove, parent_chain_reaches, push_column_event, push_event, read_in, read_one,
-    remove_label, rename_label, row_board_bytes, task_in, task_owner_in, txn_board_accounts,
-    txn_board_task_count, txn_clear_timer_if, txn_limit_mode, txn_mmap_get, txn_read_one,
-    txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal, unlink_deleted_tasks, write_one,
+    blocked_before, blocked_by_reaches, bump_flipped, demote_to_waiting, index_in,
+    link_event_detail, mmap_insert, mmap_remove, parent_chain_reaches, push_column_event,
+    push_event, read_in, read_one, remove_label, rename_label, row_board_bytes, task_in,
+    task_owner_in, txn_board_accounts, txn_board_task_count, txn_clear_timer_if, txn_limit_mode,
+    txn_mmap_get, txn_read_one, txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal,
+    unlink_deleted_tasks, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
@@ -598,6 +599,18 @@ impl Db {
         mmap_insert(&txn, TASKS_BY_COLUMN, &column.id, id)?;
         restore_links_in(&txn, &row.links, actor)?;
         bump_flipped(&txn, &before, &[id.to_string()])?;
+
+        // Move each dependent the restored blocker holds back to Waiting
+        let mut blocking: Vec<&BinLink> = row
+            .links
+            .iter()
+            .filter(|bin_link| bin_link.link.kind.blocks_holder())
+            .collect();
+        blocking.sort_by_key(|bin_link| (&bin_link.holder_id, &bin_link.link.target_id));
+        for bin_link in blocking {
+            let only = (bin_link.holder_id != id).then_some(&bin_link.link);
+            demote_to_waiting(&txn, &bin_link.holder_id, only)?;
+        }
         for entry in &row.entries {
             if read_in::<UserRow>(&txn, USERS, &entry.account_id)?.is_none() {
                 continue;

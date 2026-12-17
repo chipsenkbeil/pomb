@@ -4925,27 +4925,40 @@ fn links_blocked_in(
 }
 
 /// Stamps `updated_at` on each task whose `blocked` value differs from `before`, inside the same
-/// write transaction as the change, and promotes each task that waits in a Waiting-stage column
-/// and is no longer blocked. `cleared` holds the ids of the tasks whose change freed them.
+/// write transaction as the change, promotes each task that waits in a Waiting-stage column and is
+/// no longer blocked, and demotes each task that sits in a Ready-stage column and is newly blocked.
+/// `cleared` holds the ids of the tasks whose change freed them.
 fn bump_flipped(
     txn: &WriteTxn<'_>,
     before: &HashMap<String, bool>,
     cleared: &[String],
 ) -> DbResult<()> {
-    let freed = stamp_flipped(txn, before).context("Failed to stamp the flipped tasks")?;
-    for id in &freed {
+    let flipped = stamp_flipped(txn, before).context("Failed to stamp the flipped tasks")?;
+    for id in &flipped.freed {
         promote_waiting(txn, id, cleared).context("Failed to promote a waiting task")?;
+    }
+    for id in &flipped.blocked {
+        demote_to_waiting(txn, id, None).context("Failed to demote a blocked task")?;
     }
     Ok(())
 }
 
+/// The tasks whose `blocked` value flipped, each list in id order.
+#[derive(Debug, Default)]
+struct Flipped {
+    /// The tasks that were blocked and no longer are.
+    freed: Vec<String>,
+    /// The tasks that were not blocked and now are.
+    blocked: Vec<String>,
+}
+
 /// Stamps `updated_at` on each task whose `blocked` value differs from `before` and returns the
-/// ids of the ones that were blocked and no longer are, in id order.
-fn stamp_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult<Vec<String>> {
-    // Stamp every task whose blocked value flipped and note the ones that were freed
+/// ids of the ones that were freed and the ones that became blocked.
+fn stamp_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult<Flipped> {
+    // Stamp every task whose blocked value flipped and note which way it went
     let ids: Vec<String> = before.keys().cloned().collect();
     let after = blocked_states(txn, &ids).context("Failed to read the blocked states")?;
-    let mut freed = Vec::new();
+    let mut flipped = Flipped::default();
     {
         let mut tasks = txn
             .open_table(TASKS)
@@ -4959,15 +4972,18 @@ fn stamp_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult
                 txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)
                     .context("Failed to stamp a flipped task")?;
                 if *was_blocked {
-                    freed.push(id.clone());
+                    flipped.freed.push(id.clone());
+                } else {
+                    flipped.blocked.push(id.clone());
                 }
             }
         }
     }
 
-    // Sort the freed ids so promoting them in order gives the same board on a rerun
-    freed.sort();
-    Ok(freed)
+    // Sort the ids so moving them in order gives the same board on a rerun
+    flipped.freed.sort();
+    flipped.blocked.sort();
+    Ok(flipped)
 }
 
 /// Tasks a link edit freed, each with the blockers its removal cleared, whose promotion waits
@@ -5129,11 +5145,13 @@ fn stacked_on(
     Ok(!text.is_empty() && blocker_id.starts_with(text))
 }
 
-/// Moves a task that sits in a Ready-stage column and gained the open blocker `blocker_id` to the
-/// bottom of the board's first Waiting-stage column, unless the board's stacking field marks it as
-/// stacked on that blocker. A locked task and a board with no Waiting-stage column leave it where
-/// it is.
-fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, link: &TaskLink) -> DbResult<()> {
+/// Moves a task that sits in a Ready-stage column and has an open blocker to the bottom of the
+/// board's first Waiting-stage column, unless the board's stacking field marks it as stacked on
+/// that blocker. `only` names the one link to judge, and `None` judges every `blocked_by` link the
+/// task stores and moves it for the first open one it is not stacked on. A locked task, a board
+/// with no Waiting-stage column and a board whose first Waiting-stage column is a done column
+/// leave it where it is.
+fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, only: Option<&TaskLink>) -> DbResult<()> {
     let Some(holder) =
         txn_read_one::<TaskRow>(txn, TASKS, holder_id).context("Failed to read the holder")?
     else {
@@ -5147,9 +5165,19 @@ fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, link: &TaskLink) -> Db
     if column.stage != Some(ColumnStage::Ready) {
         return Ok(());
     }
-    if !links_blocked_in(txn, std::slice::from_ref(link), &mut HashMap::new())
-        .context("Failed to check whether the new blocker is open")?
-    {
+
+    // Collect the links that hold the task on an open blocker
+    let links = only.map_or(holder.links.as_slice(), std::slice::from_ref);
+    let mut open = HashMap::new();
+    let mut blocking = Vec::new();
+    for link in links.iter().filter(|link| link.kind.blocks_holder()) {
+        if links_blocked_in(txn, std::slice::from_ref(link), &mut open)
+            .context("Failed to check whether the blocker is open")?
+        {
+            blocking.push(link);
+        }
+    }
+    if blocking.is_empty() {
         return Ok(());
     }
     let Some(waiting) = first_stage_column(txn, &column.board_id, ColumnStage::Waiting)
@@ -5157,18 +5185,33 @@ fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, link: &TaskLink) -> Db
     else {
         return Ok(());
     };
+    if waiting.is_done {
+        return Ok(());
+    }
     let Some(board) = txn_read_one::<BoardRow>(txn, BOARDS, &column.board_id)
         .context("Failed to read the board")?
     else {
         return Ok(());
     };
-    let stacked = stacked_on(txn, &board, &holder, &link.target_id)
-        .context("Failed to check the stacking field")?;
-    if stacked || rules::ColumnRules::from_config(&board.config_json).locks(&holder.labels) {
+    if rules::ColumnRules::from_config(&board.config_json).locks(&holder.labels) {
         return Ok(());
     }
+
+    // Pick the first blocker the task is not stacked on
+    let mut unstacked = None;
+    for link in blocking {
+        if !stacked_on(txn, &board, &holder, &link.target_id)
+            .context("Failed to check the stacking field")?
+        {
+            unstacked = Some(link);
+            break;
+        }
+    }
+    let Some(link) = unstacked else {
+        return Ok(());
+    };
     let name = read_in::<TaskHead>(txn, TASKS, &link.target_id)
-        .context("Failed to read the new blocker")?
+        .context("Failed to read the blocker")?
         .map_or_else(|| link.target_id.clone(), |blocker| blocker.name);
     move_as_system(
         txn,
@@ -12714,7 +12757,7 @@ impl Db {
         bump_flipped(txn, &before, &[stored_target.to_string()])
             .context("Failed to update the tasks the link changed")?;
         if stored_kind == LinkKind::BlockedBy {
-            demote_to_waiting(txn, holder_id, &link)
+            demote_to_waiting(txn, holder_id, Some(&link))
                 .context("Failed to move the blocked task to Waiting")?;
         }
         Ok(LinkAddOutcome::Added(as_requested(&link)))
@@ -13155,11 +13198,11 @@ impl Db {
         }
         match defer {
             Some(deferred) => {
-                let freed =
+                let flipped =
                     stamp_flipped(txn, &before).context("Failed to stamp the flipped tasks")?;
                 deferred
                     .freed
-                    .extend(freed.into_iter().map(|id| (id, cleared.clone())));
+                    .extend(flipped.freed.into_iter().map(|id| (id, cleared.clone())));
             }
             None => {
                 bump_flipped(txn, &before, &cleared).context("Failed to bump the flipped tasks")?
@@ -15637,6 +15680,10 @@ impl Db {
         }
         bump_flipped(txn, &before, &[id.to_string()])
             .context("Failed to update the blocked tasks")?;
+        if column_id != old_column_id {
+            demote_to_waiting(txn, id, None)
+                .context("Failed to move the blocked task to Waiting")?;
+        }
         Ok(over.map_or(MoveOutcome::Moved, MoveOutcome::MovedOver))
     }
 

@@ -34594,8 +34594,13 @@ moves it to the bottom of the board's first `ready` column and names the blocker
 event. A task with a locking label, a task the `ready` column's entry rule refuses and a board with
 no `ready` column leave it where it is. When a task in a `ready` column gains an open `blocked_by`
 link, the system moves it to the bottom of the board's first `waiting` column the same way, unless
-the board's `stacking_field` holds the start of the blocker's id on the task. A board with no
-`waiting` column moves nothing.
+the board's `stacking_field` holds the start of the blocker's id on the task. So does a task moved
+into a `ready` column while it has an open blocker, and a task left in a `ready` column when a
+blocker reopens: the blocker leaves a done or `clears_blockers` column, a column loses
+`clears_blockers` or `is_done`, an epic reopens (a done epic that gains an open child counts), or
+a blocker comes back from the bin. A task moved within one `ready` column stays. A new task holds no
+blocker, so creating one moves nothing. A board with no `waiting` column, or whose first `waiting`
+column is a done column, moves nothing.
 
 Umbrellas. A `parent` link makes its target the umbrella of the task that holds it, and `child` is
 its inverse: a `child` link is stored as `parent` on its target. A task has at most one umbrella,
