@@ -485,14 +485,14 @@ local function check_rust_tools(state: State)
     else
         lint:missing(
             "nightly rustfmt",
-            "rustup toolchain install nightly --component rustfmt",
+            "Install the nightly toolchain with its rustfmt component.",
             "cargo fmt"
         )
     end
 
     -- Format and type-check the Lua under .dev and .ci
     local dev_lua = lint:dev_lua()
-    if #dev_lua > 0 and lint:have("stylua", "brew install stylua") then
+    if #dev_lua > 0 and lint:have("stylua", "Install stylua and put it on PATH.") then
         lint:check(
             "stylua",
             lintset.with_files({ "stylua", "--check", "--config-path", "stylua.toml" }, dev_lua)
@@ -521,7 +521,7 @@ local function check_rust_tools(state: State)
     end
 
     -- Scan the sources with the ast-grep rules and run the rule tests
-    if lint:have("ast-grep", "brew install ast-grep", "ast-grep scan") then
+    if lint:have("ast-grep", "Install ast-grep and put it on PATH.", "ast-grep scan") then
         if #state.rs_files > 0 then
             local scan = { "ast-grep", "scan", "--config", "sgconfig.yml" }
             lint:check("ast-grep scan", lintset.with_files(scan, state.rs_files))
@@ -530,12 +530,12 @@ local function check_rust_tools(state: State)
     end
 
     -- Check that the manifests are sorted
-    if lint:have("cargo-sort", "cargo install cargo-sort --locked", "cargo sort") then
+    if lint:have("cargo-sort", "Install cargo-sort and put it on PATH.", "cargo sort") then
         lint:check("cargo sort", { "cargo", "sort", "--check", "--workspace" })
     end
 
     -- Check the dependencies with cargo deny, offline when the environment says so
-    if lint:have("cargo-deny", "cargo install cargo-deny --locked", "cargo deny") then
+    if lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "cargo deny") then
         local argv = { "cargo", "deny" }
         if os.getenv("CARGO_NET_OFFLINE") == "true" then
             argv[#argv + 1] = "--offline"
@@ -549,7 +549,7 @@ end
 
 local function check_manifests(state: State)
     local lint = state.lint
-    if lint:have("yq", "brew install yq", "manifests") then
+    if lint:have("yq", "Install yq and put it on PATH.", "manifests") then
         local manifests = lint:files({ "Cargo.toml" })
         table.sort(manifests)
         lint:step("manifests")
@@ -561,7 +561,7 @@ end
 
 local function check_sources(state: State)
     local lint = state.lint
-    if lint:have("rg", "brew install ripgrep", "source patterns") then
+    if lint:have("rg", "Install rg and put it on PATH.", "source patterns") then
         check_derive_order(state)
 
         lint:step("module docs")
@@ -615,8 +615,8 @@ local function check_sources(state: State)
     end
 
     if
-        lint:have("rg", "brew install ripgrep", "unsafe")
-        and lint:have("yq", "brew install yq", "unsafe")
+        lint:have("rg", "Install rg and put it on PATH.", "unsafe")
+        and lint:have("yq", "Install yq and put it on PATH.", "unsafe")
     then
         check_unsafe(state)
     end
@@ -649,7 +649,7 @@ return command({
         lint.skip_hidden = false
         check_luau_docs(state, luau_files)
 
-        if lint:have("rg", "brew install ripgrep", "luau annotations") then
+        if lint:have("rg", "Install rg and put it on PATH.", "luau annotations") then
             lint:step("luau annotations")
             for _, hit in ipairs(lint:grep(ANNOTATION, luau_files)) do
                 lint:fail(

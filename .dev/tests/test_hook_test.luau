@@ -60,8 +60,34 @@ test("a filtered run runs the matching luau suite", function()
     ok(out:find("ok - gamma case", 1, true), out)
     ok(not out:find("delta case", 1, true), out)
     eq(testenv.calls(root, "node"), {})
-    eq(testenv.calls(root, "cargo"), { "nextest run --all-features --no-tests=pass gamma" })
+    eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
 end)
+
+test("a filtered run whose nextest finds no test still runs the matching luau suite", function()
+    local root = project({ cargo = { 4 } })
+    local out, code, err = testenv.command(root, { "test", "--", "gamma" }, LOCAL)
+    eq(code, 0, err)
+    ok(out:find("ok - gamma case", 1, true), out)
+    eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
+end)
+
+test("a run with no filter word keeps the exit code of a nextest that finds no test", function()
+    local root = project({ cargo = { 4 } })
+    local _, code = testenv.command(root, { "test", "--", "--no-fail-fast" }, LOCAL)
+    eq(code, 4)
+    eq(testenv.calls(root, "cargo"), { "nextest run --all-features --no-fail-fast" })
+end)
+
+test(
+    "a filtered run with no project module keeps the exit code of a nextest that finds no test",
+    function()
+        local root = project({ cargo = { 4 } })
+        assert(fs.remove(`{root}/.dev/project`))
+        local _, code = testenv.command(root, { "test", "--", "gamma" }, LOCAL)
+        eq(code, 4)
+        eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
+    end
+)
 
 test("a filtered run fails a luau suite whose case fails", function()
     local root = project()
@@ -87,7 +113,7 @@ test("a filter that matches no test fails", function()
     ok(err:find("No test matches the filter nothing.", 1, true), err)
     eq(testenv.calls(root, "node"), {})
     eq(testenv.calls(root, "cargo"), {
-        "nextest run --all-features --no-tests=pass nothing",
+        "nextest run --all-features nothing",
         "nextest list --all-features --message-format oneline nothing",
     })
 end)
@@ -99,7 +125,7 @@ test("a filter that matches only rust tests passes", function()
     ok(not out:find("ok - ", 1, true), out)
     eq(testenv.calls(root, "node"), {})
     eq(testenv.calls(root, "cargo"), {
-        "nextest run --all-features --no-tests=pass renders",
+        "nextest run --all-features renders",
         "nextest list --all-features --message-format oneline renders",
     })
 end)

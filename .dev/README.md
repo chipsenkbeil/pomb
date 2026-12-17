@@ -58,7 +58,7 @@ local dev_command = require("@dev/command")
 return dev_command({
     summary = "Search the project",
     run = function(_opts, _args, ctx)
-        dev_command.need("rg", "brew install ripgrep")
+        dev_command.need("rg", "Install ripgrep and put it on PATH.")
         dev_command.note("searching " .. ctx.root)
         return 0
     end,

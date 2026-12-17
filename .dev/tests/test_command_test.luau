@@ -52,7 +52,7 @@ test("the test command skips the doc tests and the JavaScript suites with argume
     local _, code, err = testenv.command(root, { "test", "--", "-j", "1", "module" }, LOCAL)
     eq(code, 0, err)
     eq(testenv.calls(root, "cargo"), {
-        "nextest run --all-features --no-tests=pass -j 1 module",
+        "nextest run --all-features -j 1 module",
         "nextest list --all-features --message-format oneline module",
     })
     eq(testenv.calls(root, "node"), {})

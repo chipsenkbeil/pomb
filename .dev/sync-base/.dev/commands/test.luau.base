@@ -8,9 +8,14 @@ local LONG = [[
 nextest skips doctests, so they get their own step. Arguments go to nextest (`dev test -- -j 1
 module`), and doctests run only when there are none. A run with a filter word (one that does not
 start with `-` and is not the value of a nextest flag such as `-j 1`) in a project with a
-`.dev/project/test.luau` passes `--no-tests=pass`, so words that match only project suites do not
-fail nextest. A run with no filter word still fails when nextest finds no tests. nextest runs with
-`INSTA_UPDATE=new`, so a failed run prints the path and text of each pending `.snap.new` file.]]
+`.dev/project/test.luau` accepts a nextest run that finds no tests, so words that match only project
+suites do not fail nextest, but it fails unless the project module selected a suite. The filter
+works on nextest test names, so to narrow a run to one file's tests, name a test (`dev test --
+lintset::`) or give a suite path (`dev test -- tests/lua/vcs_test.luau`). A run with no filter word
+still fails when nextest finds no tests. nextest runs with `INSTA_UPDATE=new`, so a failed run
+prints the path and text of each pending `.snap.new` file.]]
+
+local NO_TESTS_RUN = 4
 
 ---Flags that take a separate value word
 local VALUE_FLAGS: { [string]: boolean } = {}
@@ -136,9 +141,6 @@ return command({
         local words = args.nextest or {}
         local run_project: lintset.TestProject? = lintset.project_module(root, "test")
         local argv = { "cargo", "nextest", "run", "--all-features" }
-        if has_filter(words) and run_project then
-            argv[#argv + 1] = "--no-tests=pass"
-        end
         for _, word in ipairs(words) do
             argv[#argv + 1] = word
         end
@@ -146,6 +148,11 @@ return command({
         clear_pending_snapshots(root)
         local env: { [string]: string | number } = { INSTA_UPDATE = "new" }
         local code = os.run(argv, { cwd = root, env = env }) or 1
+        local nextest_empty = false
+        if code == NO_TESTS_RUN and run_project and has_filter(words) then
+            nextest_empty = true
+            code = 0
+        end
         if code ~= 0 then
             print_pending_snapshots(root)
             return code
@@ -159,7 +166,14 @@ return command({
         end
 
         if run_project then
-            code = run_project(ctx, words) or 0
+            local project_code, selected = run_project(ctx, words)
+            code = project_code or 0
+            if nextest_empty and selected == false then
+                command.say(
+                    "The filter matched nothing: nextest filters by test name, so name a test or give a suite path."
+                )
+                code = 1
+            end
         end
 
         -- --- project-specific tests below ---

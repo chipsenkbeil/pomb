@@ -162,6 +162,19 @@ let second = run_simulation(SEED, &INPUTS);
 assert_eq!(first, second);
 ```
 
+### T-X9. Test and pin on the platforms ci can place, build for the rest, and never stop for a missing one
+
+Only C dependencies and per-platform filesystem paths differ, so a Linux run
+proves the rest. Record the untested platform in a card note. A feature that
+needs one architecture or platform gets its own card, blocked on that hardware.
+
+Review
+
+```text
+Good: pin on the ci targets, note "aarch64 not tested", file a blocked card
+Bad:  hold the pin and ask the owner for a machine ci lacks
+```
+
 ## Rust
 
 ### T-R1. Put unit tests at the bottom of the file
