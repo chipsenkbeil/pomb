@@ -15365,7 +15365,9 @@ impl Db {
     /// the move, both cells' renumbering, the field carry, the readiness bump, and the history
     /// event share one write transaction. A move into a done column whose history events alone
     /// push the task row past [`MAX_TASK_ROW_BYTES`] (plus the done reserve) stores the move
-    /// without those events, and any other row growth stays refused.
+    /// without those events. When the row is still past the bound on the fields the move sets
+    /// itself, a move that stays on the task's board is stored anyway, so it is never refused on
+    /// the task's row bytes. Any other row growth stays refused.
     pub fn move_task_logged(
         &self,
         id: &str,
@@ -15780,7 +15782,18 @@ impl Db {
                         .is_some_and(|refusal| refusal.bound == Bound::TaskRowBytes) =>
                 {
                     moved.history = history;
-                    txn_store_task(txn, &mut tbl, &moved, quota, actor)?;
+                    let retried = txn_store_task(txn, &mut tbl, &moved, quota, actor);
+                    match retried {
+                        Err(error)
+                            if !crosses_boards
+                                && in_chain::<QuotaExceeded>(&*error).is_some_and(|refusal| {
+                                    refusal.bound == Bound::TaskRowBytes
+                                }) =>
+                        {
+                            txn_store_task(txn, &mut tbl, &moved, OverQuota::Allow, actor)?;
+                        }
+                        retried => retried?,
+                    }
                 }
                 (stored, _) => stored?,
             }

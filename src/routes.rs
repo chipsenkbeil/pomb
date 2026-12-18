@@ -11641,9 +11641,10 @@ struct MoveTaskInput {
 /// either mode and carries no `wip_warning`.
 ///
 /// A task at its byte cap takes no write that grows it, with one exception: a move into a Done
-/// column whose history event alone would push the row past the cap is stored without that event,
-/// and the answer holds `history_dropped` as true. Any other move of such a task is refused with
-/// 409 `quota_exceeded`.
+/// column on the task's own board is never refused on the row's bytes: it is stored without its
+/// history event when that event would push the row past the cap, and the answer holds
+/// `history_dropped` as true. Any other move of such a task, into an open column or onto another
+/// board, is refused with 409 `quota_exceeded`.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/move",

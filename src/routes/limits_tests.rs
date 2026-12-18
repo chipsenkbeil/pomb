@@ -34,7 +34,8 @@ use crate::archive::MAX_ACCOUNT_JSON_BYTES;
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{PatternCursor, patterned};
 use crate::db::support::{
-    list_api_tokens, set_board_usage, stamp_schema_version, with_disk, with_limits,
+    list_api_tokens, pad_task_history, set_board_usage, stamp_schema_version, with_disk,
+    with_limits,
 };
 use crate::db::{
     AccountDb, AccountSlot, Bound, ColumnKind, Db, DeviceCodeLockout, FencedWrite,
@@ -5483,6 +5484,86 @@ async fn a_move_into_done_past_the_reserve_should_drop_its_history_event() {
     assert_eq!(newest_event(&fx, &task), newest);
     let stored = fx.db.task(&task).expect("read").expect("task");
     assert_eq!(stored.column_id, second);
+}
+
+fn task_past_the_done_limit(fx: &Fixture) -> (String, String, String, String) {
+    // A board with a done column and a task in its open column
+    let (board, open) = fx.board(&fx.member, "Board");
+    let done = fx
+        .db
+        .create_column_as(&board, "Closed", None, ColumnKind::Done)
+        .expect("done column");
+    let task = fx
+        .db
+        .create_task(&open, None, "Task", 1, None)
+        .expect("task");
+
+    // Pad the task's history past the done reserve
+    let padded = pad_task_history(
+        &fx.db,
+        &task,
+        MAX_TASK_ROW_BYTES + CLOSED_RESERVE_BYTES + RESERVE_SLACK_BYTES,
+    )
+    .expect("pad");
+    assert!(padded);
+    let bytes = task_snapshot(&fx.db, &task).len();
+    assert!(
+        bytes > MAX_TASK_ROW_BYTES + CLOSED_RESERVE_BYTES,
+        "{bytes} bytes"
+    );
+    (board, open, done, task)
+}
+
+#[tokio::test]
+async fn a_task_already_past_the_done_limit_should_still_move_into_done() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (_, _, done, task) = task_past_the_done_limit(&fx);
+    let before = fx.db.task(&task).expect("read").expect("task");
+    let newest = newest_event(&fx, &task);
+
+    // Move the task into the done column of its board
+    let uri = format!("/api/tasks/{task}/move");
+    let moved = fx
+        .member("POST", &uri, Some(json!({"column_id": done})))
+        .await;
+
+    // The move is stored without its event and the answer says so
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["history_dropped"], json!(true));
+    let stored = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(stored.column_id, done);
+    assert_eq!(stored.history.len(), before.history.len());
+    assert_eq!(newest_event(&fx, &task), newest);
+}
+
+#[tokio::test]
+async fn a_task_already_past_the_done_limit_should_get_a_409_outside_a_done_move() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (board, open, _, task) = task_past_the_done_limit(&fx);
+
+    // An open column here and a done column on another board
+    let other = fx
+        .db
+        .create_column(&board, "Other", None)
+        .expect("other column");
+    let (elsewhere, _) = fx.board(&fx.member, "Elsewhere");
+    let foreign = fx
+        .db
+        .create_column_as(&elsewhere, "Foreign done", None, ColumnKind::Done)
+        .expect("foreign done column");
+
+    // Each move is refused and the task stays put
+    let uri = format!("/api/tasks/{task}/move");
+    for target in [other, foreign] {
+        let refused = fx
+            .member("POST", &uri, Some(json!({"column_id": target})))
+            .await;
+
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(refused.code.as_deref(), Some("quota_exceeded"));
+        let stored = fx.db.task(&task).expect("read").expect("task");
+        assert_eq!(stored.column_id, open);
+    }
 }
 
 #[tokio::test]

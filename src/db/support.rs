@@ -6,9 +6,9 @@ use std::time::Instant;
 use redb::Database;
 
 use super::{
-    API_TOKENS, AccountId, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY, BOARD_USAGE,
-    Backups, Db, DbResult, DiskGuard, Limits, META, Prober, RepeatSchedule, SCHEMA_VERSION_KEY,
-    mutate_task, rows_in,
+    API_TOKENS, AccountId, Actor, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY,
+    BOARD_USAGE, Backups, Db, DbResult, DiskGuard, HistoryKind, Limits, META, OverQuota, Prober,
+    RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task, mutate_task_as, push_event, rows_in,
 };
 use crate::disk::DiskProbe;
 
@@ -117,6 +117,17 @@ pub(crate) fn set_task_due(
         if due_at.is_none() {
             task.due_done = false;
             task.due_target_column_id = None;
+        }
+    })
+}
+
+/// Appends a history event whose detail is `bytes` bytes long. Returns false when the task does
+/// not exist.
+pub fn pad_task_history(db: &Db, task_id: &str, bytes: usize) -> DbResult<bool> {
+    mutate_task_as(&db.db, task_id, OverQuota::Allow, Actor::SYSTEM, |task| {
+        push_event(task, HistoryKind::Moved, String::new(), Actor::SYSTEM);
+        if let Some(event) = task.history.last_mut() {
+            event.detail = "h".repeat(bytes);
         }
     })
 }
