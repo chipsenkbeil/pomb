@@ -127,6 +127,10 @@ api.openDescriptionEditor();
 check('escape discards the open editor', [api.discardModalDrafts(), els['desc-editor'].hidden], [true, true]);
 check('escape with nothing open discards nothing', api.discardModalDrafts(), false);
 
+els['modal-chat-input'] = { value: 'half a question' };
+check('escape discards an unsent chat message', [api.discardModalDrafts(), els['modal-chat-input'].value], [true, '']);
+delete els['modal-chat-input'];
+
 reset();
 let event = key({ ctrlKey: true });
 api.descEditorEnter(Object.assign(event, { target: els['desc-editor-input'] }));

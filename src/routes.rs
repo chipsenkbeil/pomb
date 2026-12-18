@@ -4473,6 +4473,14 @@ impl TaskView {
         kinds
     }
 
+    /// Returns the comments of kind `chat` and `ai_chat`, in order, for the Chat tab.
+    fn chat_comments(&self) -> Vec<&CommentView> {
+        self.comments
+            .iter()
+            .filter(|c| matches!(c.kind.as_deref(), Some("chat" | "ai_chat")))
+            .collect()
+    }
+
     /// Returns whether any comment has no kind.
     fn has_untagged_comments(&self) -> bool {
         self.comments.iter().any(|c| c.kind.is_none())
@@ -15964,7 +15972,8 @@ struct CreateCommentInput {
     /// token gets 403, a member account gets an `ai_failed` comment that says only the admin asks,
     /// and the kind is refused with 400 while the server runs with AI off. The review runs after
     /// the response, one at a time on the whole instance, and ends as a `proposal` comment or an
-    /// `ai_failed` comment by Pomb AI.
+    /// `ai_failed` comment by Pomb AI. The kind `chat` is a message in the Chat tab of the card
+    /// page, which lists the comments of kind `chat` and `ai_chat` in order.
     kind: Option<String>,
     /// Makes the comment an AI review proposal, which only the browser session may post: any API
     /// token gets 403. The server stores it as the owner's comment, with no AI badge, and a

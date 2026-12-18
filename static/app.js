@@ -3260,6 +3260,7 @@
     const focusTarget = kept.focusId && document.getElementById(kept.focusId);
     if (focusTarget) focusTarget.focus();
     if (modalTab === 'comments') fitOpenCommentBox();
+    if (modalTab === 'chat') fitOpenChatBox();
     document.querySelectorAll(MODAL_SCROLLERS).forEach((el, i) => {
       if (i < kept.scrolls.length) el.scrollTop = kept.scrolls[i];
     });
@@ -3290,7 +3291,7 @@
 
   var modalSubviewOpen = false;
 
-  const MODAL_TABS = ['description', 'children', 'comments', 'subtasks', 'relations', 'attachments', 'history'];
+  const MODAL_TABS = ['description', 'children', 'comments', 'chat', 'subtasks', 'relations', 'attachments', 'history'];
   var modalTab = 'description';
 
   function selectModalTab(name) {
@@ -3309,10 +3310,16 @@
     });
     if (name === 'history') loadModalHistory();
     if (name === 'comments') fitOpenCommentBox();
+    if (name === 'chat') fitOpenChatBox();
   }
 
   const fitOpenCommentBox = () => {
     const box = document.getElementById('modal-comment-input');
+    if (box) fitCommentBox(box);
+  };
+
+  const fitOpenChatBox = () => {
+    const box = document.getElementById('modal-chat-input');
     if (box) fitCommentBox(box);
   };
 
@@ -6707,6 +6714,11 @@
       commentInput.addEventListener('keydown', onCommentKeydown);
       commentInput.addEventListener('input', () => fitCommentBox(commentInput));
       fitCommentBox(commentInput);
+    }
+    const chatInput = document.getElementById('modal-chat-input');
+    if (chatInput) {
+      chatInput.addEventListener('keydown', onChatKeydown);
+      chatInput.addEventListener('input', () => fitCommentBox(chatInput));
     }
     var closeBtn = overlay.querySelector('[data-close-modal]');
     if (closeBtn) closeBtn.addEventListener('click', closeModal);
@@ -10995,6 +11007,37 @@
     return true;
   };
 
+  const addChatMessage = () => {
+    const id = modalTaskId();
+    const box = document.getElementById('modal-chat-input');
+    if (!id || !box) return Promise.resolve(false);
+    const body = box.value.trim();
+    if (!body) {
+      box.focus();
+      return Promise.resolve(false);
+    }
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments', 'POST', { body: body, kind: 'chat' })
+      .then((res) => {
+        if (res.ok) return true;
+        return res.text().then((text) => { throw new Error(errorMessage(text)); });
+      })
+      .then(() => {
+        box.value = '';
+        modalTab = 'chat';
+        return refreshModal().then(() => true);
+      })
+      .catch((error) => {
+        toast(error.message || 'Could not send the message.');
+        return false;
+      });
+  };
+
+  const onChatKeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    addChatMessage();
+  };
+
   function hasFiles(e) {
     var types = e.dataTransfer && e.dataTransfer.types;
     return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
@@ -12055,6 +12098,8 @@
     }
     var commentTa = document.getElementById('modal-comment-input');
     if (commentTa && commentTa.value.trim() !== '') { commentTa.value = ''; fitCommentBox(commentTa); discarded = true; }
+    const chatTa = document.getElementById('modal-chat-input');
+    if (chatTa && chatTa.value.trim() !== '') { chatTa.value = ''; fitCommentBox(chatTa); discarded = true; }
     var subInput = document.getElementById('modal-subtask-input');
     if (subInput && subInput.value.trim() !== '') { subInput.value = ''; discarded = true; }
     return discarded;

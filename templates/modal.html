@@ -28,6 +28,7 @@
       {% if task.children_total > 0 || is_epic %}<button type="button" class="tm-tab" role="tab" id="tm-tab-children" data-tm-tab="children" aria-controls="tm-panel-children" aria-selected="false" tabindex="-1">{% if is_epic %}Cards{% else %}Children{% endif %} &middot; {{ task.children_done }}/{{ task.children_total }}</button>{% endif %}
       {% if is_epic %}<button type="button" class="tm-tab" role="tab" id="tm-tab-subtasks" data-tm-tab="subtasks" aria-controls="tm-panel-subtasks" aria-selected="false" tabindex="-1"{% if task.subtasks.is_empty() %} hidden{% endif %}>Acceptance &middot; <span id="modal-subtask-tabcount">{{ task.subtasks.len() }}</span></button>{% endif %}
       <button type="button" class="tm-tab" role="tab" id="tm-tab-comments" data-tm-tab="comments" aria-controls="tm-panel-comments" aria-selected="false" tabindex="-1">Comments &middot; {{ task.comments.len() }}</button>
+      <button type="button" class="tm-tab" role="tab" id="tm-tab-chat" data-tm-tab="chat" aria-controls="tm-panel-chat" aria-selected="false" tabindex="-1">Chat &middot; {{ task.chat_comments().len() }}</button>
       {% if !is_epic %}<button type="button" class="tm-tab" role="tab" id="tm-tab-subtasks" data-tm-tab="subtasks" aria-controls="tm-panel-subtasks" aria-selected="false" tabindex="-1">Subtasks &middot; <span id="modal-subtask-tabcount">{{ task.subtasks.len() }}</span></button>{% endif %}
       <button type="button" class="tm-tab" role="tab" id="tm-tab-relations" data-tm-tab="relations" aria-controls="tm-panel-relations" aria-selected="false" tabindex="-1">Relations &middot; {{ relation_count }}</button>
       <button type="button" class="tm-tab" role="tab" id="tm-tab-attachments" data-tm-tab="attachments" aria-controls="tm-panel-attachments" aria-selected="false" tabindex="-1">Attachments &middot; {{ task.attachments.len() }}</button>
@@ -198,6 +199,29 @@
             </template>
           </form>
         </div>
+      </section>
+
+      <section class="tm-panel tm-chat-sect" id="tm-panel-chat" role="tabpanel" aria-labelledby="tm-tab-chat" hidden>
+        <div class="tm-panel-head">
+          <h3 class="tm-section-title">Chat <span class="tm-sect-count">{{ task.chat_comments().len() }}</span></h3>
+        </div>
+        <div id="modal-chat-list" class="tm-chat-list">
+          {% for c in task.chat_comments() %}
+          <div class="tm-chat-msg{% if c.by_ai %} tm-chat-msg-ai{% endif %}">
+            <div class="tm-chat-top">
+              <strong class="tm-comment-author">{{ c.author }}</strong>
+              {% if c.by_ai %}<span class="tm-comment-kind tm-ai-badge">Pomb AI</span>{% endif %}
+              <span class="tm-comment-date">{{ c.created_display|safe }}</span>
+            </div>
+            <div class="tm-chat-body">{% if c.plain %}<div class="tm-md tm-md-plain">{{ c.body }}</div>{% else %}<div class="tm-md tm-md-rendered">{{ c.body_html|safe }}</div>{% endif %}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {% if role.writes() %}
+        <div class="tm-comment-composer">
+          <textarea id="modal-chat-input" class="tm-comment-input" rows="1" placeholder="Message Pomb AI..." maxlength="5000" aria-label="Chat message" autocomplete="off"></textarea>
+        </div>
+        {% endif %}
       </section>
 
       <section class="tm-panel tm-subtasks-sect" id="tm-panel-subtasks" role="tabpanel" aria-labelledby="tm-tab-subtasks" hidden>

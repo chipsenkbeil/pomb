@@ -12,6 +12,7 @@ const makeModalPage = () => {
     openEditors: [],
     wired: 0,
     fits: 0,
+    chatFits: 0,
     fetched: [],
     replies: {},
     gate: undefined,
@@ -140,6 +141,7 @@ const loadModalRefresh = (page) => {
     descEditorRestore: () => {},
     revealComment: () => {},
     fitOpenCommentBox: () => { page.fits++; },
+    fitOpenChatBox: () => { page.chatFits++; },
   };
   return new Function(...Object.keys(stubs), body)(...Object.values(stubs));
 };

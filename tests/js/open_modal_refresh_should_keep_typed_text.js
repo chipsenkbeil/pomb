@@ -7,6 +7,7 @@ const fieldsOf = (name, extra) => [
   { id: 'modal-subtask-input', value: '', type: 'text' },
   { id: 'tm-picker-input', value: '', type: 'search' },
   { id: '', value: '', type: 'text', question: 'c9' },
+  { id: 'modal-chat-input', value: '' },
 ].concat(extra || []);
 
 const run = async () => {
@@ -23,6 +24,7 @@ const run = async () => {
   });
   page.scrollers.forEach((el, i) => { el.scrollTop = 10 * (i + 1); });
   page.fields[4].value = 'Other: ship it';
+  page.type('modal-chat-input', 'a half-typed question', 6);
   page.type('modal-comment-input', 'half a reply', 4);
   page.replies.t1 = {
     task: 't1',
@@ -41,6 +43,7 @@ const run = async () => {
   check('the typed text is still in the comment box', box.value, 'half a reply');
   check('the caret is where the owner left it', [box.selectionStart, box.selectionEnd], [4, 4]);
   check('the comment box keeps focus', page.active === box, true);
+  check('the typed text is still in the chat box', page.field('modal-chat-input').value, 'a half-typed question');
   check('a typed answer in a question form survives', page.fields[4].value, 'Other: ship it');
   check('a box the owner did not touch shows the fresh text', page.field('modal-name').value, 'Card renamed by an agent');
   check('every scroll position is kept', page.scrollers.map((el) => el.scrollTop), [10, 20, 30]);
@@ -79,6 +82,11 @@ const run = async () => {
   page.active = page.buttons['tm-tab-comments'];
   await modal.refreshOpenModal('t1');
   check('a focused tab keeps focus', page.active === page.buttons['tm-tab-comments'], true);
+
+  const commentFits = page.fits;
+  modal.setTab('chat');
+  await modal.refreshOpenModal('t1');
+  check('a redraw on the Chat tab fits the chat box', [page.chatFits, page.fits], [1, commentFits]);
 
   modal.setDirty(false);
   await modal.refreshOpenModal('t1');

@@ -1,7 +1,7 @@
 const { slice } = require('./support/slice.js');
 const tabCode = slice('  var modalSubviewOpen = false;', '\n  var LINK_PICKER_DEBOUNCE_MS');
 
-const TAB_NAMES = ['description', 'children', 'subtasks', 'comments', 'relations', 'attachments', 'history'];
+const TAB_NAMES = ['description', 'children', 'subtasks', 'comments', 'chat', 'relations', 'attachments', 'history'];
 let document = null;
 
 const load = (dom) => {
@@ -62,6 +62,10 @@ check('selecting the hidden Acceptance tab deselects the others', selectDom.tabs
   .filter((t) => t !== acceptance)
   .every((t) => t.getAttribute('aria-selected') === 'false'), true);
 
+selectUi.selectModalTab('chat');
+check('selecting the Chat tab shows its panel', selectDom.panels['tm-panel-chat'].hidden, false);
+check('selecting the Chat tab marks it selected', selectDom.getElementById('tm-tab-chat').getAttribute('aria-selected'), 'true');
+
 const keyDom = makeDom();
 const keyUi = load(keyDom);
 keyUi.wireModalTabs();
@@ -69,6 +73,8 @@ const keyAcceptance = keyDom.getElementById('tm-tab-subtasks');
 const landings = [
   ['ArrowRight from Children skips the hidden Acceptance tab', press(keyDom, 'children', 'ArrowRight'), ['comments']],
   ['ArrowLeft from Comments skips the hidden Acceptance tab', press(keyDom, 'comments', 'ArrowLeft'), ['children']],
+  ['ArrowRight from Comments lands on Chat', press(keyDom, 'comments', 'ArrowRight'), ['chat']],
+  ['ArrowLeft from Chat lands on Comments', press(keyDom, 'chat', 'ArrowLeft'), ['comments']],
   ['ArrowLeft from Children goes to Description', press(keyDom, 'children', 'ArrowLeft'), ['description']],
   ['ArrowLeft from Description wraps to History', press(keyDom, 'description', 'ArrowLeft'), ['history']],
   ['ArrowRight from History wraps to Description', press(keyDom, 'history', 'ArrowRight'), ['description']],

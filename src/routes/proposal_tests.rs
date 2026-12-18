@@ -1004,7 +1004,14 @@ async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
     fx.db
         .add_comment(&task, by_user, Actor::AI, None)
         .expect("user comment of an AI kind");
-    assert_eq!(modal(&fx, &task).await.matches(badge).count(), 0);
+    let comments_tab = |html: String| {
+        html.split(r#"id="tm-panel-chat""#)
+            .next()
+            .expect("the comments panel")
+            .matches(badge)
+            .count()
+    };
+    assert_eq!(comments_tab(modal(&fx, &task).await), 0);
 
     // Each kind the server writes draws one
     for kind in AI_COMMENT_KINDS
@@ -1014,7 +1021,7 @@ async fn ai_badge_should_show_only_on_comments_the_server_wrote() {
         server_comment(&fx, &task, kind, "Reviewed");
     }
     assert_eq!(
-        modal(&fx, &task).await.matches(badge).count(),
+        comments_tab(modal(&fx, &task).await),
         AI_COMMENT_KINDS.len() - 1
     );
 }

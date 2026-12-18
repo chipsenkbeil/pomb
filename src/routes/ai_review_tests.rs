@@ -929,9 +929,13 @@ async fn settings(fx: &Fixture) -> String {
 }
 
 fn store(fx: &Fixture, task: &str, kind: &str, actor_kind: ActorKind) {
+    store_text(fx, task, kind, actor_kind, "A comment.");
+}
+
+fn store_text(fx: &Fixture, task: &str, kind: &str, actor_kind: ActorKind, body: &str) {
     let new = NewComment {
         author: "author",
-        body: "A comment.",
+        body,
         actor_kind,
         token_name: None,
         token_id: None,
@@ -1176,6 +1180,75 @@ async fn modal_should_show_a_running_review_and_an_interrupted_one() {
     assert!(!page.contains("data-ai-status"), "{page}");
     assert!(page.contains("Review with AI"), "{page}");
     assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn modal_should_list_chat_and_ai_chat_comments_in_the_chat_tab() {
+    let fx = fixture_with(InstanceMode::Single, None);
+    let task = card(&fx).await;
+    store_text(&fx, &task, "chat", ActorKind::User, "First owner question");
+    store_text(&fx, &task, "agent", ActorKind::User, "Unrelated agent note");
+    store_text(
+        &fx,
+        &task,
+        "ai_chat",
+        ActorKind::System,
+        "Model reply <b>with markup</b>",
+    );
+    let page = modal(&fx, &task).await;
+
+    // The Chat tab counts and lists the chat comments in order, with the badge on the reply only
+    assert!(page.contains("Chat &middot; 2</button>"), "{page}");
+    let chat = page
+        .split(r#"id="modal-chat-list""#)
+        .nth(1)
+        .and_then(|rest| rest.split(r#"id="modal-chat-input""#).next())
+        .expect("the chat panel");
+    let question = chat
+        .find("First owner question")
+        .expect("the owner message");
+    let reply = chat.find("Model reply").expect("the reply");
+    assert!(question < reply, "{chat}");
+    assert!(!chat.contains("Unrelated agent note"), "{chat}");
+    assert_eq!(chat.matches(r#"class="tm-chat-msg"#).count(), 2, "{chat}");
+    assert_eq!(chat.matches("tm-chat-msg-ai").count(), 1, "{chat}");
+    assert_eq!(chat.matches("tm-ai-badge").count(), 1, "{chat}");
+
+    // The reply is escaped plain text, never markup
+    assert!(!chat.contains("<b>"), "{chat}");
+    assert!(chat.contains("tm-md-plain"), "{chat}");
+
+    // The Comments tab still lists every comment
+    let comments = page
+        .split(r#"id="modal-comments""#)
+        .nth(1)
+        .and_then(|rest| rest.split("tm-comment-composer").next())
+        .expect("the comments panel");
+    for body in [
+        "First owner question",
+        "Unrelated agent note",
+        "Model reply",
+    ] {
+        assert!(comments.contains(body), "{body}: {comments}");
+    }
+}
+
+#[tokio::test]
+async fn modal_should_leave_a_viewer_the_chat_list_but_no_chat_box() {
+    let mut fx = fixture_with(InstanceMode::Multi, None);
+    let task = card(&fx).await;
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("modal-chat-input"), "{page}");
+
+    let viewer = fx.db.create_user("viewer").expect("viewer");
+    fx.db
+        .set_board_member(&fx.board, "viewer", BoardRole::Viewer)
+        .expect("join");
+    let session = fx.db.create_session(&viewer, "").expect("session");
+    fx.cookie = format!("session={session}");
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("modal-chat-list"), "{page}");
+    assert!(!page.contains("modal-chat-input"), "{page}");
 }
 
 #[tokio::test]

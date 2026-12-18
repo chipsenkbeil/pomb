@@ -10169,6 +10169,11 @@ body:has(#modal-root .task-modal) .dlg-overlay:not(.cal-overlay, .dlg-overlay-to
 .tm-question-answer { margin-bottom: 0; }
 .tm-md-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tm-ai-badge { border: 1px solid var(--reaction-mine-border); border-radius: 8px; padding: 0 5px; }
+.tm-chat-list { display: flex; flex-direction: column; gap: 8px; }
+.tm-chat-msg { padding: 8px 10px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-white); overflow-wrap: anywhere; }
+.tm-chat-msg-ai { background: var(--surface-faint); }
+.tm-chat-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px; }
+.tm-chat-body { margin: 0; }
 .tm-proposal { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface-faint); font-size: 0.9rem; overflow-wrap: anywhere; }
 .tm-proposal p { margin: 0 0 6px; white-space: pre-wrap; }
 .tm-proposal-untrusted, .tm-proposal-reason { color: var(--muted); }
