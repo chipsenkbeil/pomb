@@ -35,7 +35,7 @@ local FILES = {
 
 local STUB_DEV = [[
 case "$1" in -l) case "$2" in */release_gate.luau) echo "$PWD" >>'@dir@/gate_cwd.log';; esac; exec '@dev@' "$@";; esac
-if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
+if [ "$1" = sync ]; then echo "$PWD" >>'@dir@/sync_cwd.log'; [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
 case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
 [ "$1" != --remote ] || shift
 echo "$1" >>'@dir@/gates.log'
@@ -271,6 +271,30 @@ jjenv.case(
         done(fix)
     end
 )
+
+test("release should run the sync gate in the release worktree", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local _, code, err = release(fix, RELEASE)
+    eq(code, 0, err)
+    eq(fs.read(`{fix.dir}/sync_cwd.log`), `{fix.repo}/.dev/worktrees/release-7\n`)
+    done(fix)
+end)
+
+test("release should leave the worktree uncommitted when its sync gate refuses", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local before = remote_ref(fix, "main")
+    local wt = `{fix.repo}/.dev/worktrees/release-7`
+    local _, code, err = release(fix, RELEASE, { SYNC_DRIFT = "This project is behind" })
+    ok(code ~= 0)
+    ok(err:find("(sync-rev unknown)", 1, true), err)
+    ok(err:find(`The worktree is left at {wt}.`, 1, true), err)
+    eq(git(wt, "rev-parse", "HEAD"), before)
+    eq(git(wt, "status", "--porcelain"), "")
+    eq(gates(fix), "")
+    eq(remote_ref(fix, "main"), before)
+    eq(tags(fix.remote), `v0.5.85`)
+    done(fix)
+end)
 
 jjenv.case("release should refuse a version equal to the last tag", function(kind: jjenv.Kind)
     local fix = fixture("0.5.85", "0.5.84", 1, kind)
