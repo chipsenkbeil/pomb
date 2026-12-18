@@ -1360,7 +1360,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 140;
+pub const SCHEMA_VERSION: u64 = 141;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1507,6 +1507,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "7543af5ea54d99f8dda819b8eeb65061e8a488608324bbec9adf43f136c49138",
     "3263e1cb6016b58296761346c06bb7b838e5dba1dce2fdc808bbf3a7c0264344",
     "51d9ae45e9da2a47f68d1ead5b653516704824a81f6579cdf3d35a750b947ef7",
+    "fe8756da00e6a5e1c67651ada140924324a680ad5008547d976920668dff3e2c",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -22381,6 +22382,7 @@ mod schema_fingerprint_tests {
             shape::<ColorRow>("ColorRow"),
             shape::<ColumnDisplay>("ColumnDisplay"),
             shape::<ColumnRow>("ColumnRow"),
+            shape::<rules::ColumnRules>("ColumnRules"),
             shape::<ColumnStage>("ColumnStage"),
             shape::<DashboardRow>("DashboardRow"),
             shape::<DashboardWidget>("DashboardWidget"),
@@ -22389,6 +22391,7 @@ mod schema_fingerprint_tests {
             shape::<DeviceGrantRow>("DeviceGrantRow"),
             shape::<DiskLimits>("DiskLimits"),
             shape::<DisplayMode>("DisplayMode"),
+            shape::<rules::EntryRule>("EntryRule"),
             shape::<ExportTemplate>("ExportTemplate"),
             shape::<FieldColumn>("FieldColumn"),
             shape::<FieldDefRow>("FieldDefRow"),

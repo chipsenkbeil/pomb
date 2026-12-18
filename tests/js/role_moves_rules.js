@@ -96,9 +96,9 @@ if (sent.length) {
   check('Save rules trims the locked labels', body.locked_labels, ['lock-a', 'lock-b']);
   check('Save rules holds only the column fieldsets', Object.keys(body.columns), ['c1', 'c2']);
   check('Save rules sends the first column rules', body.columns.c1,
-    { sections: ['Goal', 'Plan'], outcomes_min: 1, outcomes_max: 3, outcomes_locked: true, fields: ['due'] });
+    { sections: ['Goal', 'Plan'], outcomes_min: 1, outcomes_max: 3, outcomes_locked: true, fields: ['due'], forbidden_fields: [] });
   check('Save rules sends the second column rules', body.columns.c2,
-    { sections: [], outcomes_min: null, outcomes_max: null, outcomes_locked: false, fields: [] });
+    { sections: [], outcomes_min: null, outcomes_max: null, outcomes_locked: false, fields: [], forbidden_fields: [] });
   check('Save rules sends the limited role moves only', body.role_moves, { r1: { c1: ['c2'] } });
   check('Save rules sends the ticked closed roles only', body.closed_roles, ['r2']);
 }

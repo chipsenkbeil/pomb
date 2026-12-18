@@ -656,6 +656,7 @@ mod rules_api {
                 "outcomes_max": 5,
                 "outcomes_locked": false,
                 "fields": ["owner"],
+                "forbidden_fields": [],
             }},
         });
         let (status, text) = fx
@@ -727,6 +728,7 @@ mod rules_api {
                     "outcomes_max": null,
                     "outcomes_locked": false,
                     "fields": [],
+                    "forbidden_fields": [],
                 }},
             })
         );
@@ -2342,6 +2344,7 @@ mod stored {
                 "outcomes_max": null,
                 "outcomes_locked": false,
                 "fields": [],
+                "forbidden_fields": [],
             }})
         );
     }
@@ -2817,5 +2820,305 @@ mod label_moves {
         let row = fx.db.task(&task).expect("read").expect("task");
         assert_eq!(row.column_id, fx.stages["blocked"]);
         assert_eq!(row.labels, vec!["needs:human".to_string()]);
+    }
+}
+
+mod forbidden {
+    use super::*;
+    use crate::models::LinkKind;
+
+    async fn add_field(fx: &Fixture, key: &str, default: Option<&str>) -> String {
+        let mut field = json!({"key": key, "label": key, "kind": "text"});
+        if let Some(default) = default {
+            field["default"] = json!(default);
+        }
+        let uri = format!("/api/boards/{}/fields", fx.board);
+        let (status, text) = fx.json(Who::Session, "POST", &uri, field).await;
+        assert!(status.is_success(), "{text}");
+        parse(&text)["id"].as_str().expect("field id").to_string()
+    }
+
+    async fn forbid_on_ready(fx: &Fixture, key: &str) {
+        let rules = json!({"columns": {fx.ready.clone(): {"forbidden_fields": [key]}}});
+        assert_eq!(fx.put_rules(rules).await, StatusCode::OK);
+    }
+
+    fn assert_refused(status: StatusCode, text: &str, key: &str) {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains(key), "{text}");
+    }
+
+    #[tokio::test]
+    async fn forbidden_fields_should_be_validated_and_dropped_with_the_field() {
+        let fx = Fixture::new();
+        let field_id = add_field(&fx, "action", None).await;
+
+        // Refuses an unknown key and a key that is both required and forbidden
+        let ghost = json!({"columns": {fx.ready.clone(): {"forbidden_fields": ["ghost"]}}});
+        assert_eq!(fx.put_rules(ghost).await, StatusCode::BAD_REQUEST);
+        let both = json!({"columns": {
+            fx.ready.clone(): {"fields": ["action"], "forbidden_fields": ["action"]},
+        }});
+        assert_eq!(fx.put_rules(both).await, StatusCode::BAD_REQUEST);
+
+        // Stores the cleaned list
+        let rules = json!({"columns": {
+            fx.ready.clone(): {"forbidden_fields": [" action ", "action"]},
+            fx.backlog.clone(): {"sections": ["Done when"], "forbidden_fields": ["action"]},
+        }});
+        assert_eq!(fx.put_rules(rules).await, StatusCode::OK);
+        let (_, text) = fx
+            .call(Who::Session, "GET", &fx.rules_uri(), Body::Empty)
+            .await;
+        assert_eq!(
+            parse(&text)["columns"][&fx.ready]["forbidden_fields"],
+            json!(["action"])
+        );
+
+        // Drops the key and the emptied rule with the deleted field
+        let (status, text) = fx
+            .call(
+                Who::Session,
+                "DELETE",
+                &format!("/api/fields/{field_id}"),
+                Body::Empty,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (_, text) = fx
+            .call(Who::Session, "GET", &fx.rules_uri(), Body::Empty)
+            .await;
+        assert_eq!(
+            parse(&text)["columns"],
+            json!({fx.backlog.clone(): {
+                "sections": ["Done when"],
+                "outcomes_min": null,
+                "outcomes_max": null,
+                "outcomes_locked": false,
+                "fields": [],
+                "forbidden_fields": [],
+            }})
+        );
+    }
+
+    #[tokio::test]
+    async fn rules_tab_should_tick_only_the_forbidden_field_of_a_column() {
+        let fx = Fixture::new();
+        add_field(&fx, "action", None).await;
+        forbid_on_ready(&fx, "action").await;
+
+        let uri = format!("/b/{}/settings/rules", fx.board);
+        let (status, text) = fx.call(Who::Session, "GET", &uri, Body::Empty).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let marker = format!("data-column-id=\"{}\"", fx.ready);
+        let from = text.find(&marker).expect("ready fieldset");
+        let rest = &text[from..];
+        let ready = &rest[..rest.find("</fieldset>").expect("end of fieldset")];
+        assert!(
+            ready.contains("class=\"br-forbidden-field\" value=\"action\" checked>"),
+            "{ready}"
+        );
+        assert!(
+            ready.contains("class=\"br-field\" value=\"action\">"),
+            "{ready}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ready_entry_should_refuse_a_task_with_a_forbidden_field() {
+        let fx = Fixture::new();
+        add_field(&fx, "action", None).await;
+        forbid_on_ready(&fx, "action").await;
+        let held = json!({"fields": {"action": "decision"}});
+
+        // Refuses a create with the value and still takes it in Backlog
+        for who in [Who::Session, Who::Token] {
+            let (status, text) = fx.create(who, &fx.ready, held.clone()).await;
+            assert_refused(status, &text, "action");
+        }
+        let (status, text) = fx.create(Who::Token, &fx.ready, held.clone()).await;
+        assert_eq!(parse(&text)["code"], "column_rule", "{status}: {text}");
+        let (status, text) = fx.create(Who::Token, &fx.backlog, held.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+
+        // Refuses a move of a task that holds the value and takes one that does not
+        let id = fx.task(&fx.backlog, held).await;
+        let uri = format!("/api/tasks/{id}/move");
+        let to_ready = json!({"column_id": fx.ready, "position": 0});
+        for who in [Who::Session, Who::Token] {
+            let (status, text) = fx.json(who, "POST", &uri, to_ready.clone()).await;
+            assert_refused(status, &text, "action");
+        }
+        let clean = fx.task(&fx.backlog, json!({})).await;
+        let uri = format!("/api/tasks/{clean}/move");
+        let (status, text) = fx.json(Who::Token, "POST", &uri, to_ready).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // Refuses a create whose value comes from the field default
+        add_field(&fx, "mode", Some("manual")).await;
+        forbid_on_ready(&fx, "mode").await;
+        let (status, text) = fx.create(Who::Token, &fx.ready, json!({})).await;
+        assert_refused(status, &text, "mode");
+        let (status, text) = fx.create(Who::Token, &fx.backlog, json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+    }
+
+    #[tokio::test]
+    async fn forbidden_field_should_refuse_ready_on_bulk_restore_convert_and_answer() {
+        let fx = Fixture::new();
+        add_field(&fx, "action", Some("decision")).await;
+        forbid_on_ready(&fx, "action").await;
+
+        // Refuses a bulk move
+        let bulk = fx.task(&fx.backlog, json!({})).await;
+        let uri = format!("/api/boards/{}/tasks/bulk", fx.board);
+        let body = json!({"task_ids": [bulk], "action": "move", "column_id": fx.ready});
+        let (status, text) = fx.json(Who::Session, "POST", &uri, body).await;
+        assert_refused(status, &text, "action");
+
+        // Refuses a subtask conversion
+        let parent = fx.task(&fx.backlog, json!({})).await;
+        let subtasks = format!("/api/tasks/{parent}/subtasks");
+        let (_, text) = fx
+            .json(Who::Session, "POST", &subtasks, json!({"name": "One"}))
+            .await;
+        let one = parse(&text)["id"].as_str().expect("subtask id").to_string();
+        let (status, text) = fx
+            .json(
+                Who::Session,
+                "POST",
+                &format!("{subtasks}/{one}/convert"),
+                json!({"column_id": fx.ready}),
+            )
+            .await;
+        assert_refused(status, &text, "action");
+
+        // Refuses an answer whose choice names Ready
+        let asked = fx.task(&fx.backlog, json!({})).await;
+        let question = json!({"question": {
+            "text": "Start it?",
+            "choices": [
+                {"label": "Start", "column_id": fx.ready},
+                {"label": "Finish", "column_id": fx.stages["done"]},
+            ],
+            "recommended": 1,
+            "why": "Because",
+        }});
+        let uri = format!("/api/tasks/{asked}/comments");
+        let (status, text) = fx.json(Who::Token, "POST", &uri, question).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let comment = parse(&text)["id"].as_str().expect("id").to_string();
+        let uri = format!("/api/tasks/{asked}/comments/{comment}/answer");
+        let start = json!({"choice": 1, "quote": "start it"});
+        let (status, text) = fx.json(Who::Session, "POST", &uri, start).await;
+        assert_refused(status, &text, "action");
+
+        // Refuses a restore that falls back to Ready once Backlog is gone
+        let binned = fx.task(&fx.backlog, json!({})).await;
+        for id in [&bulk, &parent, &binned] {
+            let (status, text) = fx
+                .call(
+                    Who::Session,
+                    "DELETE",
+                    &format!("/api/tasks/{id}"),
+                    Body::Empty,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+        }
+        let (status, text) = fx
+            .call(
+                Who::Session,
+                "DELETE",
+                &format!("/api/columns/{}", fx.backlog),
+                Body::Empty,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = fx
+            .call(
+                Who::Session,
+                "POST",
+                &format!("/api/bin/{binned}/restore"),
+                Body::Empty,
+            )
+            .await;
+        assert_refused(status, &text, "action");
+    }
+
+    #[tokio::test]
+    async fn forbidden_field_edit_should_refuse_a_task_already_in_ready() {
+        let fx = Fixture::new();
+        add_field(&fx, "action", None).await;
+        let held = fx
+            .task(&fx.ready, json!({"fields": {"action": "decision"}}))
+            .await;
+        let clean = fx.task(&fx.ready, json!({})).await;
+        forbid_on_ready(&fx, "action").await;
+
+        // Refuses an edit that sets the field on a task that lacked it
+        for who in [Who::Session, Who::Token] {
+            let (status, text) = fx
+                .json(
+                    who,
+                    "PATCH",
+                    &format!("/api/tasks/{clean}"),
+                    json!({"fields": {"action": "decision"}}),
+                )
+                .await;
+            assert_refused(status, &text, "action");
+        }
+
+        // Allows edits to a task that already held the value
+        let uri = format!("/api/tasks/{held}");
+        let (status, text) = fx
+            .json(Who::Token, "PATCH", &uri, json!({"name": "Renamed"}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = fx
+            .json(
+                Who::Token,
+                "PATCH",
+                &uri,
+                json!({"fields": {"action": "another"}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+
+    #[tokio::test]
+    async fn waiting_task_with_a_forbidden_field_should_stay_in_waiting_when_its_blocker_clears() {
+        let fx = Fixture::new();
+
+        // Sets up a Waiting column with one holder that has the field and one that has not
+        add_field(&fx, "action", None).await;
+        let waiting = fx.db.create_column(&fx.board, "Hold", None).expect("hold");
+        let patch = ColumnPatch {
+            stage: Some(Some(ColumnStage::Waiting)),
+            ..ColumnPatch::default()
+        };
+        fx.db.update_column(&waiting, &patch).expect("stage");
+        let held = fx
+            .task(&waiting, json!({"fields": {"action": "decision"}}))
+            .await;
+        let clean = fx.task(&waiting, json!({})).await;
+        forbid_on_ready(&fx, "action").await;
+        let blocker = fx.task(&fx.stages["progress"], json!({})).await;
+        for holder in [&held, &clean] {
+            fx.db
+                .add_task_link(holder, LinkKind::BlockedBy, &blocker, None, Actor::SYSTEM)
+                .expect("link");
+        }
+
+        // Promotes only the holder without the field once the blocker is Done
+        fx.db
+            .move_task(&blocker, &fx.stages["done"], None, 0.0)
+            .expect("finish");
+
+        let column_of = |id: &str| fx.db.task(id).expect("read").expect("task").column_id;
+        assert_eq!(column_of(&held), waiting);
+        assert_eq!(column_of(&clean), fx.ready);
     }
 }

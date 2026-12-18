@@ -596,6 +596,14 @@
               {% endfor %}
             </div>
             {% endif %}
+            {% if !c.forbidden_fields.is_empty() %}
+            <p class="settings-hint">Fields a task here must have no value for:</p>
+            <div class="br-forbidden-fields">
+              {% for f in c.forbidden_fields %}
+              <label class="check-label"><input type="checkbox" class="br-forbidden-field" value="{{ f.key }}"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>
+              {% endfor %}
+            </div>
+            {% endif %}
           </fieldset>
           {% endfor %}
           <h3>Role moves</h3>

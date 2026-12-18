@@ -95,6 +95,15 @@ pub struct EntryRule {
     /// Keys of the board fields the task must have a value for.
     #[serde(default)]
     pub fields: Vec<String>,
+    /// Keys of the board fields the task must have no value for. A blank text, an empty list, a
+    /// null and a false checkbox count as no value. A write refuses a task that
+    /// holds a value for one of them, which covers creating a task here, moving, restoring or
+    /// converting one in, answering a question that moves one here, and bulk moves of those. A
+    /// field edit is refused only when it sets a forbidden field the task did not already hold,
+    /// so a task that held the value before may still be edited. A waiting task that holds a
+    /// forbidden field stays in Waiting when its blockers clear.
+    #[serde(default)]
+    pub forbidden_fields: Vec<String>,
     /// Whether the outcomes (subtasks) of a task sitting here are locked: adding, renaming,
     /// reordering and deleting them needs `outcomes.edit_locked`. Ticking and a subtask's due
     /// date stay open.
@@ -127,6 +136,7 @@ impl EntryRule {
             && self.outcomes_min.is_none()
             && self.outcomes_max.is_none()
             && self.fields.is_empty()
+            && self.forbidden_fields.is_empty()
             && !self.outcomes_locked
     }
 }
@@ -147,6 +157,7 @@ impl ColumnRules {
     fn drop_field(&mut self, field_key: &str) {
         for rule in self.columns.values_mut() {
             rule.fields.retain(|key| key != field_key);
+            rule.forbidden_fields.retain(|key| key != field_key);
         }
         self.columns.retain(|_, rule| !rule.is_empty());
     }
@@ -314,7 +325,8 @@ impl ColumnRules {
     ///
     /// # Errors
     ///
-    /// Returns the reason when a column id or a field key is not one of the board's, a list
+    /// Returns the reason when a column id or a field key is not one of the board's, a field is
+    /// both required and forbidden in one column, a list
     /// holds too many items or an item is too long, the fewest outcomes exceed the most, or a role
     /// move names a role that is not one of the account's, or a label move names an unknown
     /// column, strips no label, names no `from` or `to` column and not `into_done`, or is one of
@@ -333,12 +345,23 @@ impl ColumnRules {
             }
             rule.sections = clean_list("sections", &rule.sections)?;
             rule.fields = clean_list("fields", &rule.fields)?;
+            rule.forbidden_fields = clean_list("forbidden_fields", &rule.forbidden_fields)?;
             if let Some(key) = rule
                 .fields
                 .iter()
+                .chain(&rule.forbidden_fields)
                 .find(|key| !field_keys.contains(key.as_str()))
             {
                 return Err(format!("unknown field \"{key}\""));
+            }
+            if let Some(key) = rule
+                .fields
+                .iter()
+                .find(|key| rule.forbidden_fields.contains(key))
+            {
+                return Err(format!(
+                    "field \"{key}\" is both required and forbidden for column \"{column_id}\""
+                ));
             }
             if let (Some(min), Some(max)) = (rule.outcomes_min, rule.outcomes_max)
                 && min > max
@@ -603,11 +626,12 @@ pub fn config_without_field(config_json: &str, field_key: &str) -> Option<String
     let mut bag: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(config_json).ok()?;
     let mut rules: ColumnRules = serde_json::from_value(bag.get(CONFIG_KEY)?.clone()).ok()?;
-    if !rules
-        .columns
-        .values()
-        .any(|rule| rule.fields.iter().any(|key| key == field_key))
-    {
+    if !rules.columns.values().any(|rule| {
+        rule.fields
+            .iter()
+            .chain(&rule.forbidden_fields)
+            .any(|key| key == field_key)
+    }) {
         return None;
     }
     rules.drop_field(field_key);
@@ -660,6 +684,14 @@ pub fn violations(
     for key in &rule.fields {
         if fields.get(key).is_none_or(is_blank) {
             found.push(format!("the field \"{key}\" needs a value"));
+        }
+    }
+    for key in &rule.forbidden_fields {
+        if fields
+            .get(key)
+            .is_some_and(|value| !is_blank(value) && *value != serde_json::Value::Bool(false))
+        {
+            found.push(format!("the field \"{key}\" must have no value"));
         }
     }
     found
@@ -796,6 +828,38 @@ mod tests {
             let found = violations(&rule, "", 0, &values);
             assert_eq!(found, vec!["the field \"owner\" needs a value"]);
         }
+
+        #[test]
+        fn should_name_each_forbidden_field_that_holds_a_value() {
+            let rule = EntryRule {
+                forbidden_fields: vec![
+                    "action".to_string(),
+                    "owner".to_string(),
+                    "notes".to_string(),
+                    "tags".to_string(),
+                    "absent".to_string(),
+                    "flag".to_string(),
+                    "done".to_string(),
+                ],
+                ..EntryRule::default()
+            };
+            let mut values = none();
+            values.insert("flag".to_string(), serde_json::json!(false));
+            values.insert("done".to_string(), serde_json::json!(true));
+            values.insert("action".to_string(), serde_json::json!("decision"));
+            values.insert("owner".to_string(), serde_json::json!("  "));
+            values.insert("notes".to_string(), serde_json::Value::Null);
+            values.insert("tags".to_string(), serde_json::json!(["a"]));
+            let found = violations(&rule, "", 0, &values);
+            assert_eq!(
+                found,
+                vec![
+                    "the field \"action\" must have no value",
+                    "the field \"tags\" must have no value",
+                    "the field \"done\" must have no value",
+                ]
+            );
+        }
     }
 
     mod validated {
@@ -848,6 +912,22 @@ mod tests {
                 .validated(&known(&["c1"]), &known(&[]), &known(&[]))
                 .unwrap_err();
             assert!(error.contains("unknown field"), "{error}");
+        }
+
+        #[test]
+        fn should_refuse_a_field_both_required_and_forbidden() {
+            let rules = rules_for(
+                "c1",
+                EntryRule {
+                    fields: vec!["owner".to_string()],
+                    forbidden_fields: vec!["owner".to_string()],
+                    ..EntryRule::default()
+                },
+            );
+            let error = rules
+                .validated(&known(&["c1"]), &known(&["owner"]), &known(&[]))
+                .unwrap_err();
+            assert!(error.contains("both required and forbidden"), "{error}");
         }
 
         #[test]
@@ -1332,6 +1412,28 @@ mod tests {
                         "c1".to_string(),
                         EntryRule {
                             fields: vec!["owner".to_string()],
+                            ..EntryRule::default()
+                        },
+                    ),
+                    ("c2".to_string(), rule()),
+                ]),
+                ..ColumnRules::default()
+            };
+            let bag = serde_json::json!({ CONFIG_KEY: rules.to_config_value() });
+            let config = config_without_field(&bag.to_string(), "owner").expect("changed");
+            let stored = ColumnRules::from_config(&config);
+            assert_eq!(stored.columns, BTreeMap::from([("c2".to_string(), rule())]));
+        }
+
+        #[test]
+        fn should_drop_a_key_a_rule_only_forbids() {
+            let rules = ColumnRules {
+                locked_labels: Vec::new(),
+                columns: BTreeMap::from([
+                    (
+                        "c1".to_string(),
+                        EntryRule {
+                            forbidden_fields: vec!["owner".to_string()],
                             ..EntryRule::default()
                         },
                     ),

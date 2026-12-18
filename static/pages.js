@@ -3834,6 +3834,7 @@
           outcomes_max: count(box.querySelector('.br-max')),
           outcomes_locked: box.querySelector('.br-outcomes-locked').checked,
           fields: Array.prototype.map.call(box.querySelectorAll('.br-field:checked'), function (input) { return input.value; }),
+          forbidden_fields: Array.prototype.map.call(box.querySelectorAll('.br-forbidden-field:checked'), (input) => input.value),
         };
       });
       fetch('/api/boards/' + encodeURIComponent(boardId) + '/rules', {

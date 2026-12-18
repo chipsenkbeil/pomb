@@ -28105,6 +28105,8 @@ struct RulesColumnView {
     outcomes_locked: bool,
     /// Every field of the board, ticked when the rule requires it.
     fields: Vec<RulesFieldView>,
+    /// Every field of the board, ticked when the rule forbids a value.
+    forbidden_fields: Vec<RulesFieldView>,
 }
 
 /// One agent role's moves as the Column rules tab shows them.
@@ -28190,7 +28192,7 @@ struct RulesFieldView {
     key: String,
     /// The label the tab shows.
     label: String,
-    /// Whether the rule requires a value.
+    /// Whether the rule requires or forbids a value, by the list it sits in.
     checked: bool,
 }
 
@@ -28326,6 +28328,14 @@ fn board_settings_context(
                         key: field.key.clone(),
                         label: field.label.clone(),
                         checked: rule.fields.contains(&field.key),
+                    })
+                    .collect(),
+                forbidden_fields: board_fields
+                    .iter()
+                    .map(|field| RulesFieldView {
+                        key: field.key.clone(),
+                        label: field.label.clone(),
+                        checked: rule.forbidden_fields.contains(&field.key),
                     })
                     .collect(),
                 id: column.id,
