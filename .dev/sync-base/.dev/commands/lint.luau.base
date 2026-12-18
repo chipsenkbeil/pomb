@@ -19,6 +19,8 @@ local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
 checks. Every failed check is named at the end, and the exit code is non-zero when any failed.]]
 
+local FETCH_ATTEMPTS = 4
+local FETCH_WAIT_SECS = 5
 local EDITION = "2024"
 local CANONICAL =
     { "Copy", "Clone", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash" }
@@ -473,6 +475,24 @@ local function check_unsafe(state: State)
     end
 end
 
+local function fetch_advisory_db(state: State): boolean
+    local lint = state.lint
+    lint:step("cargo deny fetch")
+    for attempt = 1, FETCH_ATTEMPTS do
+        if os.run({ "cargo", "deny", "fetch", "all" }, { cwd = state.root }) == 0 then
+            return true
+        end
+        if attempt < FETCH_ATTEMPTS then
+            os.nap(FETCH_WAIT_SECS)
+        end
+    end
+    lint:fail(
+        "cargo deny fetch",
+        `The cargo-deny data could not be fetched after {FETCH_ATTEMPTS} attempts.`
+    )
+    return false
+end
+
 local function check_rust_tools(state: State)
     -- Check formatting with nightly rustfmt, or note that it is missing
     local lint = state.lint
@@ -534,16 +554,16 @@ local function check_rust_tools(state: State)
         lint:check("cargo sort", { "cargo", "sort", "--check", "--workspace" })
     end
 
-    -- Check the dependencies with cargo deny, offline when the environment says so
+    -- Check the dependencies with cargo deny, fetching the advisory database first with retries
     if lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "cargo deny") then
-        local argv = { "cargo", "deny" }
-        if os.getenv("CARGO_NET_OFFLINE") == "true" then
-            argv[#argv + 1] = "--offline"
+        local fetched = true
+        if os.getenv("CARGO_NET_OFFLINE") ~= "true" then
+            fetched = fetch_advisory_db(state)
         end
-        for _, word in ipairs({ "check", "-W", "unmaintained" }) do
-            argv[#argv + 1] = word
+        if fetched then
+            local check = { "cargo", "deny", "--offline", "check", "-W", "unmaintained" }
+            lint:check("cargo deny", check)
         end
-        lint:check("cargo deny", argv)
     end
 end
 
