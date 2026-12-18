@@ -105,8 +105,12 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   child of an all issuer made with preset `all`, or as an all role, is an all token minus
   `tokens.issue`; a child of a non-all issuer made as an all role holds the issuer's cut and `all`
   false. Answers that list permissions carry `all` beside the expanded list.
-  Only the owner edits, renames or deletes an agent role, in the browser. A
-  Bearer token only creates the standard roles the account lacks and grants or revokes a role on
+  Only the owner in the browser, or a root token that holds the all grant (`RoleWriter` in
+  `src/routes.rs`; a child token and a root token without all get 403 `session_required`, or
+  the permission refusal when they lack `settings.write`), creates, edits, renames or deletes an
+  agent role, under the same name rules and role limit. A token never writes a permission it lacks
+  into a role template, so the grant-only ones stay with the browser (403 `exceeds_grant`). Any
+  other Bearer token only creates the standard roles the account lacks and grants or revokes a role on
   boards it holds, and with `roles.grant` it revokes a role's tokens that reach a board it holds.
   A token acts as a role when it is issued from the Settings form or by device
   approval, or as the child of a token holding `tokens.issue` made with `role_id`. A token edit

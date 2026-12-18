@@ -271,6 +271,41 @@ async fn editing_an_api_token_should_need_a_fresh_passkey_check() {
 }
 
 #[tokio::test]
+async fn writing_an_agent_role_should_need_a_fresh_passkey_check() {
+    let mut fx = pair(None).await;
+    let t = tiers(fx.instance, &mut fx.member_key).await;
+    let cookie = [("cookie", t.fresh.as_str())];
+
+    // Create a role
+    let create = json!({"name": "night-shift", "permissions": ["tasks.read"]});
+    assert_unchecked_refused(&t, "POST", "/api/v1/agent-roles", Some(create.clone())).await;
+    let made = call(
+        &t.instance.app,
+        "POST",
+        "/api/v1/agent-roles",
+        &cookie,
+        Some(create),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let uri = format!(
+        "/api/v1/agent-roles/{}",
+        made.body["id"].as_str().expect("id")
+    );
+
+    // Rename it
+    let rename = json!({"name": "day-shift"});
+    assert_unchecked_refused(&t, "PATCH", &uri, Some(rename.clone())).await;
+    let edited = call(&t.instance.app, "PATCH", &uri, &cookie, Some(rename)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+
+    // Delete it
+    assert_unchecked_refused(&t, "DELETE", &uri, None).await;
+    let deleted = call(&t.instance.app, "DELETE", &uri, &cookie, None).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+}
+
+#[tokio::test]
 async fn approving_a_device_should_need_a_fresh_passkey_check() {
     let mut fx = pair(None).await;
     let t = tiers(fx.instance, &mut fx.member_key).await;

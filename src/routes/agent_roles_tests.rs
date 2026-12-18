@@ -4644,3 +4644,175 @@ async fn whoami_should_report_an_all_grant() {
     assert_eq!(all_role.body["all"], true);
     assert!(all_grant_names().is_subset(&permission_names(&all_role.body)));
 }
+
+#[tokio::test]
+async fn all_root_token_should_manage_agent_roles() {
+    let fx = Fixture::new();
+    let raw = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+
+    // Create a custom role, and one that holds the all grant
+    let create = json!({"name": "planner", "permissions": ["tasks.read", "tasks.claim"]});
+    let made = act(&raw, &fx, "POST", "/api/v1/agent-roles", create).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["name"], "planner");
+    assert_eq!(made.body["all"], false);
+    let uri = role_uri(&made.body);
+    let wide = json!({"name": "wide", "all": true});
+    let wide = act(&raw, &fx, "POST", "/api/v1/agent-roles", wide).await;
+    assert_eq!(wide.status, StatusCode::OK, "{}", wide.body);
+    assert_eq!(wide.body["all"], true);
+
+    // Edit the template and the all flag
+    let edit = json!({"permissions": ["tasks.read", "tasks.edit"], "all": true});
+    let edited = act(&raw, &fx, "PATCH", &uri, edit).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["all"], true);
+    assert!(all_grant_names().is_subset(&permission_names(&edited.body)));
+    let edit = json!({"permissions": ["tasks.read", "tasks.edit"], "all": false});
+    let edited = act(&raw, &fx, "PATCH", &uri, edit).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["all"], false);
+    assert_eq!(
+        edited.body["permissions"],
+        json!(["tasks.read", "tasks.edit"])
+    );
+
+    // Rename it, keeping its id, under the same name rules as the browser
+    let renamed = act(&raw, &fx, "PATCH", &uri, json!({"name": "shaper"})).await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(renamed.body["name"], "shaper");
+    assert_eq!(renamed.body["id"], made.body["id"]);
+    for name in ["wide", "Bad Name"] {
+        let refused = act(&raw, &fx, "PATCH", &uri, json!({"name": name})).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{name}: {}",
+            refused.body
+        );
+    }
+
+    // Delete it
+    let deleted = act(&raw, &fx, "DELETE", &uri, json!({})).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], made.body["id"]);
+    let gone = fx.bearer(ALICE, "GET", &uri, None).await;
+    assert_eq!(
+        (gone.status, gone.code.as_deref()),
+        (StatusCode::NOT_FOUND, Some("unknown_role"))
+    );
+}
+
+#[tokio::test]
+async fn all_root_token_should_not_write_another_accounts_role() {
+    let fx = Fixture::new();
+    let raw = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+    let foreign = fx.create(BOB, "planner").await;
+    let uri = role_uri(&foreign);
+
+    // Edit and delete the other account's role with an all root token
+    let edited = act(&raw, &fx, "PATCH", &uri, json!({"name": "taken-over"})).await;
+    let deleted = act(&raw, &fx, "DELETE", &uri, json!({})).await;
+
+    // Both answer as for a missing role
+    for refused in [edited, deleted] {
+        assert_eq!(
+            (refused.status, refused.code.as_deref()),
+            (StatusCode::NOT_FOUND, Some("unknown_role")),
+            "{}",
+            refused.body
+        );
+    }
+
+    // The role is unchanged
+    let after = fx.browse(BOB, "GET", &uri, None).await;
+    assert_eq!(after.body, foreign);
+}
+
+#[tokio::test]
+async fn all_root_token_should_not_write_a_grant_only_permission_into_a_role() {
+    let fx = Fixture::new();
+    let raw = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+    let role = fx.create(ALICE, "planner").await;
+    let uri = role_uri(&role);
+
+    // The token holds none of the grant-only permissions, so it cannot write them
+    for grant_only in ["tasks.edit_locked", "comments.decide_locked", "bin.empty"] {
+        let permissions = json!(["tasks.read", grant_only]);
+        let create = json!({"name": "sneaky", "permissions": permissions});
+        let made = act(&raw, &fx, "POST", "/api/v1/agent-roles", create).await;
+        let edited = act(
+            &raw,
+            &fx,
+            "PATCH",
+            &uri,
+            json!({"permissions": permissions}),
+        )
+        .await;
+        for refused in [made, edited] {
+            assert_eq!(
+                (refused.status, refused.code.as_deref()),
+                (StatusCode::FORBIDDEN, Some("exceeds_grant")),
+                "{grant_only}: {}",
+                refused.body
+            );
+        }
+    }
+
+    // The role is unchanged
+    let after = fx.browse(ALICE, "GET", &uri, None).await;
+    assert_eq!(after.body, role);
+
+    // The browser keeps writing them
+    let body = json!({"permissions": ["tasks.read", "bin.empty"]});
+    let owner = fx.browse(ALICE, "PATCH", &uri, Some(body)).await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+}
+
+#[tokio::test]
+async fn role_writes_should_refuse_a_token_without_root_all() {
+    let fx = Fixture::new();
+    let role = fx.create(ALICE, "planner").await;
+    let uri = role_uri(&role);
+
+    // Mint an all child, a root admin token and a root lead token
+    let all_root = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+    let child = issue_child(
+        &fx,
+        &format!("Bearer {all_root}"),
+        json!({"name": "all-kid", "preset": "all"}),
+    )
+    .await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    assert_eq!(child.body["all"], true);
+    let child = child.body["raw_token"].as_str().expect("raw").to_string();
+    let admin = browser_token(&fx, json!({"name": "admin", "preset": "admin"})).await;
+    let lead = browser_token(&fx, json!({"name": "lead", "preset": "lead"})).await;
+
+    // Each token is refused every role write
+    let create = json!({"name": "sneaky", "permissions": ["tasks.read"]});
+    for (who, raw) in [("child", &child), ("admin", &admin), ("lead", &lead)] {
+        for (method, target, body) in [
+            ("POST", "/api/v1/agent-roles", create.clone()),
+            ("PATCH", uri.as_str(), json!({"name": "renamed"})),
+            ("DELETE", uri.as_str(), json!({})),
+        ] {
+            let refused = act(raw, &fx, method, target, body).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::FORBIDDEN,
+                "{who} {method} {target}: {}",
+                refused.body
+            );
+            if who != "lead" {
+                assert_eq!(refused.code.as_deref(), Some("session_required"), "{who}");
+            }
+        }
+    }
+
+    // Nothing changed
+    let after = fx.browse(ALICE, "GET", &uri, None).await;
+    assert_eq!(after.body, role);
+    let roles = fx.bearer(ALICE, "GET", "/api/v1/agent-roles", None).await;
+    assert_eq!(roles.body.as_array().expect("list").len(), 1);
+}

@@ -1745,19 +1745,14 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::DELETE,
             "/api/v1/agent-roles/:id",
-            Rc::AccountSession,
+            Rc::Account,
             Wr::Exempt,
         ),
-        (
-            Method::POST,
-            "/api/v1/agent-roles",
-            Rc::AccountSession,
-            Wr::Grows,
-        ),
+        (Method::POST, "/api/v1/agent-roles", Rc::Account, Wr::Grows),
         (
             Method::PATCH,
             "/api/v1/agent-roles/:id",
-            Rc::AccountSession,
+            Rc::Account,
             Wr::Grows,
         ),
         (
@@ -32034,6 +32029,54 @@ impl FromRequestParts<AppState> for FreshSession {
     }
 }
 
+/// Proof that the request may write an agent role: the browser with a fresh session, as
+/// [`FreshSession`] checks, or a root token holding the all grant. A token has no session to
+/// refresh, so the token itself is the proof, and a child token never passes it.
+struct RoleWriter {
+    /// What a token holds, which a template it writes may not pass, and none for the browser.
+    held: Option<BTreeSet<Permission>>,
+}
+
+impl RoleWriter {
+    /// Refuses a template with a permission the writing token lacks, so a role never carries a
+    /// grant-only permission its writer could not hold.
+    fn ensure_covers(&self, template: &BTreeSet<Permission>) -> Result<(), AppError> {
+        match &self.held {
+            Some(held) if !template.is_subset(held) => Err(AppError::forbidden(
+                "the role template holds a permission the calling token lacks",
+            )
+            .with_code(ErrorCode::ExceedsGrant)),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for RoleWriter {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let user = parts
+            .extensions
+            .get::<AuthUser>()
+            .ok_or_else(|| AppError::internal("no signed-in account").into_response())?;
+        if user.kind == CredentialKind::Session {
+            FreshSession::from_request_parts(parts, state).await?;
+            return Ok(Self { held: None });
+        }
+        if user.kind == CredentialKind::Token && user.all && user.parent_token.is_none() {
+            return Ok(Self {
+                held: Some(user.permissions().clone()),
+            });
+        }
+        Err(AppError::forbidden(
+            "writing an agent role needs the browser session or a root token that holds the all grant",
+        )
+        .with_code(ErrorCode::SessionRequired)
+        .into_response())
+    }
+}
+
 /// Returns the 403 `reauth_required` whose JSON body the browser script reads, since an error to
 /// a browser request is otherwise plain text.
 fn reauth_required() -> Response {
@@ -33015,8 +33058,9 @@ fn role_or_404(
         .ok_or_else(|| AppError::not_found("no such agent role").with_code(ErrorCode::UnknownRole))
 }
 
-/// Creates an agent role. Only the owner's browser session creates one, so an API token cannot:
-/// it needs the browser session, not a token permission.
+/// Creates an agent role. Only the owner's browser session or a root token that holds the all
+/// grant creates one: any other token, a child of an all token included, needs the browser
+/// session. Needs `settings.write`.
 #[utoipa::path(
     post,
     path = "/api/v1/agent-roles",
@@ -33026,14 +33070,14 @@ fn role_or_404(
     responses(
         (status = 200, description = "The new role", body = AgentRoleView),
         (status = 400, description = "A name outside lowercase letters, digits and hyphens, longer than 32 characters or used by another role, or an unknown or empty `permissions`"),
-        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot create roles, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 403, description = "`session_required`: a token that is not a root all token needs the browser session, `exceeds_grant`: a root all token sent a permission it lacks, the grant-only ones, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 409, description = format!("`quota_exceeded`: the account holds {} roles already", MAX_AGENT_ROLES_PER_ACCOUNT)),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
 async fn create_agent_role(
     account: AccountDb,
-    _: FreshSession,
+    writer: RoleWriter,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<AgentRoleView>, AppError> {
@@ -33044,6 +33088,7 @@ async fn create_agent_role(
     } else {
         submitted_template(&input.permissions)?
     };
+    writer.ensure_covers(&permissions)?;
     let role = account
         .create_agent_role(name, permissions, input.all)
         .map_err(AppError::from)?;
@@ -33051,8 +33096,9 @@ async fn create_agent_role(
 }
 
 /// Renames an agent role or replaces its permission template, keeping its id and grants. A change
-/// reaches only the tokens issued afterwards. Only the owner's browser session edits a role, so
-/// it needs the browser session, not a token permission.
+/// reaches only the tokens issued afterwards. Only the owner's browser session or a root token
+/// that holds the all grant edits a role, and a token needs the browser session otherwise. Needs
+/// `settings.write`.
 #[utoipa::path(
     patch,
     path = "/api/v1/agent-roles/{id}",
@@ -33063,14 +33109,14 @@ async fn create_agent_role(
     responses(
         (status = 200, description = "The role as stored", body = AgentRoleView),
         (status = 400, description = "A name outside lowercase letters, digits and hyphens, longer than 32 characters or used by another role, an unknown or empty `permissions`, or a body with neither field"),
-        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot edit roles, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 403, description = "`session_required`: a token that is not a root all token needs the browser session, `exceeds_grant`: a root all token sent a permission it lacks, the grant-only ones, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 404, description = "`unknown_role`: the account has no such role"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
 async fn update_agent_role(
     account: AccountDb,
-    _: FreshSession,
+    writer: RoleWriter,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -33087,6 +33133,9 @@ async fn update_agent_role(
         .as_deref()
         .map(submitted_template)
         .transpose()?;
+    if let Some(template) = &permissions {
+        writer.ensure_covers(template)?;
+    }
     let role = role_or_404(account.update_agent_role(&id, name, permissions, input.all))?;
     Ok(Json(AgentRoleView::new(&account, role)?))
 }
@@ -33327,8 +33376,8 @@ struct DeletedAgentRole {
 
 /// Deletes an agent role with its grants and revokes, in the same write, every live token issued
 /// as it with the tokens they issued. History keeps the role name stored on each entry. Only the
-/// owner's browser session does this, so an API token cannot: it needs the browser session, not
-/// a token permission.
+/// owner's browser session or a root token that holds the all grant does this, and a token needs
+/// the browser session otherwise. Needs `settings.write`.
 #[utoipa::path(
     delete,
     path = "/api/v1/agent-roles/{id}",
@@ -33337,14 +33386,14 @@ struct DeletedAgentRole {
     params(("id" = String, Path, description = "Agent role id")),
     responses(
         (status = 200, description = "The deleted role id and how many live tokens were revoked", body = DeletedAgentRole),
-        (status = 403, description = "`session_required`: needs the browser session cookie"),
+        (status = 403, description = "`session_required`: a token that is not a root all token needs the browser session"),
         (status = 404, description = "`unknown_role`: the account has no such role"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
 async fn delete_agent_role(
     account: AccountDb,
-    _: FreshSession,
+    _: RoleWriter,
     Path(id): Path<String>,
 ) -> Result<Json<DeletedAgentRole>, AppError> {
     let role = role_or_404(account.agent_role(&id))?;

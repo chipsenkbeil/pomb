@@ -244,10 +244,8 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(
         cookie_only,
         vec![
-            "create_agent_role",
             "create_api_token",
             "delete_account",
-            "delete_agent_role",
             "delete_member_account",
             "end_session",
             "finish_reauth",
@@ -272,7 +270,6 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
             "test_webhook_request",
             "unsuspend_account",
             "update_admin_settings",
-            "update_agent_role",
             "update_api_token",
         ]
     );
@@ -305,7 +302,7 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(scheme["name"], "session");
     assert_eq!(
         reference.matches("Auth: the browser session only.").count(),
-        30
+        27
     );
 }
 

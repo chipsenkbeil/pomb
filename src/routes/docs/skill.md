@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, grab, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "54"
+  version: "55"
 ---
 
 # Pomb
@@ -94,7 +94,7 @@ credentials gets every 4xx that way. Match on `code` and show `message` to the u
 A token may be issued as an agent role: from the owner's Settings form, by device approval, or as
 a lead token's child. `GET /api/v1/auth/whoami` shows your `role_name`, `label`, `parent_token`
 (the issuer chain) and `drift`. Your comments and owner grabs carry the role and label, so leave
-`role` unset.
+`role` unset. A root `all` token also creates, edits and deletes roles at `/api/v1/agent-roles`.
 
 A role is copied when a token is issued. A non-empty `drift` means the role changed after the
 token was issued, or the token was issued with fewer permissions than the role: report it, and
