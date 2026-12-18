@@ -18,13 +18,13 @@ use super::test_support::{
 };
 use crate::ai::tests::{Answer, Endpoint, FAST_REPLY};
 use crate::ai::{
-    AiClient, AiError, AiJobs, AiUrlProblem, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply,
-    Turned,
+    AiClient, AiError, AiJobs, AiUrlProblem, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply, Role,
+    Turned, extract_object,
 };
 use crate::db::NewComment;
 use crate::models::{
     AI_AUTHOR, AI_CHAT_KIND, AI_FAILED_KIND, Actor, ActorKind, BoardRole, CHAT_KIND, InstanceMode,
-    PROPOSAL_KIND, RoleStamp, TaskComment, is_ai_comment_kind,
+    PROPOSAL_KIND, ProposedAction, RoleStamp, TaskComment, is_ai_comment_kind,
 };
 
 const GOLDEN: &str = include_str!("../../tests/golden/ai_review/prompt.txt");
@@ -1595,19 +1595,30 @@ async fn review_job_should_revalidate_on_a_fresh_read() {
     assert_eq!(proposal.untrusted, Some(1));
 }
 
-const CHAT_REPLY_TEXT: &str = "The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.";
+const CHAT_PLAIN: &str = include_str!("../../tests/golden/ai_chat/plain_01.json");
 
-const CHAT_PLAIN: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"```json\n{\n  \"reply\": \"The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.\",\n  \"actions\": []\n}\n```","reasoning_content":"1. Analyze the request. 2. Draft the JSON."}}],"model":"review-model","usage":{"completion_tokens":1238,"prompt_tokens":634,"total_tokens":1872}}"#;
+const CHAT_REPLY_TEXT: &str =
+    "No, it is not ready yet. The 'Quoted fields import' outcome is not checked off.";
 
-const CHAT_WITH_ACTIONS: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"```json\n{\n  \"reply\": \"The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.\",\n  \"actions\": [\n    {\n      \"add_outcome\": {\n        \"text\": \"All task IDs in template and static comments have been replaced with principles.\",\n        \"reason\": \"Confirms the specific change requested in the card description.\"\n      }\n    }\n  ]\n}\n```","reasoning_content":"1. Analyze the request. 2. Draft the JSON."}}],"model":"review-model","usage":{"completion_tokens":1238,"prompt_tokens":634,"total_tokens":1872}}"#;
+const CHAT_WITH_ACTIONS: &str = include_str!("../../tests/golden/ai_chat/actions_01.json");
 
-const CHAT_WITH_URL: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"{\"reply\": \"The scope is limited to comments containing IDs, as https://example.com/guide explains.\", \"actions\": []}"}}],"model":"review-model","usage":{"completion_tokens":40,"prompt_tokens":634,"total_tokens":674}}"#;
+const CHAT_ACTIONS_TEXT: &str = "I added the outcome for the docs.";
 
-const OUTCOME_OBJECT: &str = r#"{"reply": "The scope is limited to comments containing IDs.", "actions": [{"add_outcome": {"text": "All task IDs in template and static comments have been replaced with principles.", "reason": "Confirms the specific change requested in the card description."}}]}"#;
+const CHAT_WITH_URL: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"{\"reply\": \"Not yet. The checks are at https://example.com/guide.\", \"actions\": []}"}}],"model":"review-model","usage":{"completion_tokens":40,"prompt_tokens":634,"total_tokens":674}}"#;
 
-const GONE_COLUMN_OBJECT: &str = r#"{"reply": "The task is clearly defined.", "actions": [{"move": {"column_id": "col-gone", "reason": "The task is clearly defined with a specific scope."}}]}"#;
+const OUTCOME_OBJECT: &str = r#"{"reply": "I added the outcome for the docs.", "actions": [{"add_outcome": {"text": "Docs describe the format", "reason": "Owner requested to add an outcome for the docs."}}]}"#;
 
-const URL_ACTION_OBJECT: &str = r#"{"reply": "The task is clearly defined.", "actions": [{"note": {"text": "Read www.example.com first.", "reason": "It explains the format."}}]}"#;
+const GONE_COLUMN_OBJECT: &str = r#"{"reply": "Moved to Done.", "actions": [{"move": {"column_id": "col-gone", "reason": "Owner requested move to Done."}}]}"#;
+
+const URL_ACTION_OBJECT: &str = r#"{"reply": "Moved to Done.", "actions": [{"note": {"text": "Read www.example.com first.", "reason": "Owner requested a note."}}]}"#;
+
+const RECORDED_CHATS: [&str; 5] = [
+    CHAT_PLAIN,
+    CHAT_WITH_ACTIONS,
+    include_str!("../../tests/golden/ai_chat/actions_02.json"),
+    include_str!("../../tests/golden/ai_chat/move_01.json"),
+    include_str!("../../tests/golden/ai_chat/move_02.json"),
+];
 
 #[must_use]
 fn message() -> Value {
@@ -1758,7 +1769,7 @@ async fn chat_reply_with_actions_should_post_a_separate_proposal_comment() {
         [Some(CHAT_KIND), Some(AI_CHAT_KIND), Some(PROPOSAL_KIND)],
         "{comments:?}"
     );
-    assert_eq!(comments[1].body, CHAT_REPLY_TEXT);
+    assert_eq!(comments[1].body, CHAT_ACTIONS_TEXT);
     assert!(comments[1].proposal.is_none());
     assert_eq!(comments[2].author, AI_AUTHOR);
     assert_eq!(comments[2].actor_kind, ActorKind::System);
@@ -1920,6 +1931,107 @@ async fn chat_reply_that_cannot_be_read_should_post_ai_failed() {
         &task,
         "The chat reply failed because the endpoint answered with status 503",
     );
+}
+
+#[tokio::test]
+async fn chat_parser_should_read_each_recorded_chat_reply() {
+    // What each recorded reply should read as
+    let outcome = |text: &str, reason: &str| ProposedAction::AddOutcome {
+        text: text.to_string(),
+        reason: reason.to_string(),
+    };
+    let to_done = || ProposedAction::Move {
+        column_id: "col-done".to_string(),
+        reason: "Owner requested move to Done.".to_string(),
+    };
+    let note = |text: &str, reason: &str| ProposedAction::Note {
+        text: text.to_string(),
+        reason: reason.to_string(),
+    };
+    let recorded = [
+        (
+            "No, it is not ready yet. The 'Quoted fields import' outcome is not checked off.",
+            Vec::new(),
+        ),
+        (
+            "I added the outcome for the docs.",
+            vec![outcome(
+                "Docs describe the format",
+                "Owner requested to add an outcome for the docs.",
+            )],
+        ),
+        (
+            "I have added the requested outcome regarding documentation.",
+            vec![outcome(
+                "Documentation added",
+                "Owner asked to add an outcome for the docs.",
+            )],
+        ),
+        (
+            "Card moved to Done based on passing tests.",
+            vec![
+                to_done(),
+                note(
+                    "Import fixed, tests passing.",
+                    "Summary of task completion.",
+                ),
+            ],
+        ),
+        (
+            "Moved to Done. The CSV import issue with quoted fields is resolved.",
+            vec![
+                to_done(),
+                note(
+                    "Quoted fields import is fixed. Docs updated.",
+                    "Card completion details.",
+                ),
+            ],
+        ),
+    ];
+
+    // One board holds every recorded chat
+    let fx = fixture_with(InstanceMode::Single, None);
+
+    for (body, (text, actions)) in RECORDED_CHATS.into_iter().zip(recorded) {
+        let endpoint = Endpoint::start(vec![Answer::Json(200, body)]);
+        let client = endpoint.client(&[], Limits::default());
+
+        // The object the model gave holds the reply text and the actions
+        let asked = [Message {
+            role: Role::User,
+            content: "Is this card ready to start?".to_string(),
+        }];
+        let object =
+            extract_object(&client.complete(&asked).expect("a reply").content).expect("one object");
+        assert_eq!(object["reply"], text);
+        let read: Vec<ProposedAction> =
+            serde_json::from_value(object["actions"].clone()).expect("actions");
+        assert_eq!(read, actions, "{text}");
+
+        // The chat stores that reply, and the actions as a proposal unless a move names a column
+        // this board does not hold
+        let task = new_task(&fx);
+        run_chat(
+            job(&fx, &task),
+            || Ok(()),
+            move |sent: &[Message]| client.complete(sent),
+        )
+        .await;
+        let comments = comments_of(&fx, &task);
+        assert_eq!(comments[0].kind.as_deref(), Some(AI_CHAT_KIND), "{text}");
+        assert_eq!(comments[0].body, text);
+        if actions.is_empty() {
+            assert_eq!(comments.len(), 1, "{comments:?}");
+        } else if actions.contains(&to_done()) {
+            assert_eq!(comments.len(), 2, "{comments:?}");
+            assert_failed(&fx, &task, "not on this board");
+        } else {
+            assert_eq!(comments.len(), 2, "{comments:?}");
+            assert_eq!(comments[1].kind.as_deref(), Some(PROPOSAL_KIND));
+            let proposal = comments[1].proposal.as_ref().expect("a proposal");
+            assert_eq!(proposal.actions, actions);
+        }
+    }
 }
 
 #[tokio::test]
