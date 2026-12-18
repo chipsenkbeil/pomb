@@ -10176,6 +10176,9 @@ body:has(#modal-root .task-modal) .dlg-overlay:not(.cal-overlay, .dlg-overlay-to
 .tm-proposal-resolution { margin: 6px 0 0; font-weight: 600; }
 .tm-proposal-effect { display: block; font-weight: 600; white-space: pre-wrap; }
 .tm-proposal-reason { white-space: pre-wrap; }
+.tm-proposal-pick { display: block; margin-top: 2px; }
+.tm-proposal-buttons { display: flex; gap: 8px; margin-top: 8px; }
+.tm-proposal-collapsed > summary { cursor: pointer; color: var(--muted); }
 body.dark .tm-question-choice { background: #2a2a2a; border-color: #555555; color: #eeeeee; }
 .tm-ai-review { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
 .tm-ai-status { color: var(--muted); font-size: 0.9rem; }

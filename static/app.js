@@ -10925,6 +10925,51 @@
     answerQuestionSubmit(form);
   };
 
+  const settleProposal = (commentId, status, pickApplied) => {
+    const id = modalTaskId();
+    if (!id || !commentId) return Promise.resolve(false);
+    const block = document.querySelector('[data-proposal="' + commentId + '"]');
+    if (!block) return Promise.resolve(false);
+    const applied = pickApplied(block);
+    lockQuestion(block, true);
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments/' + encodeURIComponent(commentId) + '/proposal', 'POST', { status, applied })
+      .then((res) => {
+        if (res.ok) return true;
+        return res.text().then((text) => { throw new Error(errorMessage(text)); });
+      })
+      .catch((error) => {
+        lockQuestion(block, false);
+        toast(error.message || 'Could not settle the proposal.');
+        return false;
+      })
+      .then((settled) => {
+        modalDirty = true;
+        refreshModal();
+        return settled;
+      });
+  };
+
+  const tickedProposalActions = (block) => Array.from(block.querySelectorAll('[data-proposal-action]'))
+    .filter((box) => box.checked)
+    .map((box) => Number(box.getAttribute('data-proposal-action')));
+
+  const applyProposal = (commentId) => settleProposal(commentId, 'applied', tickedProposalActions);
+
+  const dismissProposal = (commentId) => settleProposal(commentId, 'dismissed', () => []);
+
+  const proposalClick = (target) => {
+    const apply = target.closest('[data-proposal-apply]');
+    const dismiss = apply ? null : target.closest('[data-proposal-dismiss]');
+    const button = apply || dismiss;
+    if (!button) return false;
+    if (button.disabled) return true;
+    const block = button.closest('[data-proposal]');
+    const commentId = block && block.getAttribute('data-proposal');
+    if (apply) applyProposal(commentId);
+    else dismissProposal(commentId);
+    return true;
+  };
+
   const AI_REVIEW_REQUEST = 'Please review this card.';
 
   const requestAiReview = (button) => {
@@ -11831,6 +11876,7 @@
       if (answerQuestionClick(e.target)) return;
       if (questionComposeClick(e.target)) return;
       if (aiReviewClick(e.target)) return;
+      if (proposalClick(e.target)) return;
       var pill = e.target.closest('[data-comment-react]');
       if (pill && !document.querySelector('.board-wrap[data-role="viewer"]')) { closeEmojiPop(); reactToComment(pill.getAttribute('data-comment-react'), pill.getAttribute('data-emoji')); return; }
       if (!e.target.closest('.tm-emoji-pop')) closeEmojiPop();

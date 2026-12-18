@@ -625,7 +625,7 @@ async fn proposal_comment_should_show_brief_effects_and_reasons_in_the_modal() {
         ),
     ] {
         let line = format!(
-            "<li><span class=\"tm-proposal-effect\">{effect}</span> <span class=\"tm-proposal-reason\">{reason}</span></li>"
+            "<li><span class=\"tm-proposal-effect\">{effect}</span> <span class=\"tm-proposal-reason\">{reason}</span> <label"
         );
         assert!(html.contains(&line), "missing {line}");
     }
@@ -1706,4 +1706,72 @@ async fn applied_proposal_should_show_how_many_actions_ran_in_the_modal() {
             .await
             .contains("<p class=\"tm-proposal-resolution\">Applied 1 of 2 actions</p>")
     );
+}
+
+#[tokio::test]
+async fn proposal_modal_should_offer_apply_and_dismiss_until_settled() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action(), outcome_action()]).await;
+
+    // An open proposal offers both buttons and no result
+    let open = modal(&fx, &task).await;
+    assert_eq!(open.matches("data-proposal-apply").count(), 1, "{open}");
+    assert_eq!(open.matches("data-proposal-dismiss").count(), 1, "{open}");
+    assert!(!open.contains("tm-proposal-resolution"));
+
+    // An applied one shows its result and no buttons
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &comment,
+        json!({"status": "applied", "applied": [0]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let applied = modal(&fx, &task).await;
+    assert!(applied.contains("Applied 1 of 2 actions"), "{applied}");
+    assert!(!applied.contains("data-proposal-apply"));
+    assert!(!applied.contains("data-proposal-dismiss"));
+    assert!(!applied.contains("data-proposal-action"));
+
+    // A dismissed one folds its actions away and shows no buttons
+    let other = post_proposal(&fx, &task, vec![note_action()]).await;
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &other,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let dismissed = modal(&fx, &task).await;
+    assert!(
+        dismissed.contains("<details class=\"tm-proposal-collapsed\">"),
+        "{dismissed}"
+    );
+    assert!(dismissed.contains("<p class=\"tm-proposal-resolution\">Dismissed</p>"));
+    assert!(!dismissed.contains("data-proposal-apply"));
+}
+
+#[tokio::test]
+async fn proposal_modal_should_leave_every_action_unchecked() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    post_proposal(
+        &fx,
+        &task,
+        vec![note_action(), outcome_action(), move_action(&fx)],
+    )
+    .await;
+
+    // Each action has its own checkbox, numbered from 0, and none is checked
+    let html = modal(&fx, &task).await;
+    for index in 0..3 {
+        let box_html = format!("<input type=\"checkbox\" data-proposal-action=\"{index}\">");
+        assert_eq!(html.matches(&box_html).count(), 1, "{html}");
+    }
+    assert_eq!(html.matches("data-proposal-action=").count(), 3);
 }

@@ -3426,11 +3426,15 @@ struct ProposalView {
     untrusted: String,
     /// The line that says how the owner settled the proposal, or `None` while it is open.
     resolution: Option<String>,
+    /// Whether the owner dismissed the proposal, which the modal collapses.
+    dismissed: bool,
 }
 
 /// One action of a proposal shaped for the modal.
 #[derive(Clone, Debug)]
 struct ProposalActionView {
+    /// The action's position in the proposal, which the Apply request names.
+    index: usize,
     /// What the action does, with the column names of the card's board.
     effect: String,
     /// The reason the review gives for it.
@@ -16939,7 +16943,7 @@ fn proposal_view(
     proposal: &ReviewProposal,
 ) -> Result<ProposalView, AppError> {
     let mut actions = Vec::with_capacity(proposal.actions.len());
-    for action in &proposal.actions {
+    for (index, action) in proposal.actions.iter().enumerate() {
         let (effect, reason) = match action {
             ProposedAction::Move { column_id, reason } => {
                 let to = db
@@ -16958,6 +16962,7 @@ fn proposal_view(
             }
         };
         actions.push(ProposalActionView {
+            index,
             effect,
             reason: reason.clone(),
         });
@@ -16971,6 +16976,10 @@ fn proposal_view(
             None => "The number of untrusted inputs it read was not recorded".to_string(),
         },
         resolution: resolution_line(proposal),
+        dismissed: proposal
+            .resolution
+            .as_ref()
+            .is_some_and(|resolution| resolution.status == ProposalStatus::Dismissed),
     })
 }
 
