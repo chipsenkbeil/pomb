@@ -10,7 +10,7 @@ Reply with exactly one JSON object and nothing else, in this shape:
 The brief is 1 to 1200 characters. The actions are 1 to 10 of those three kinds, in the order they apply. A text is at most 500 characters and a reason at most 200. Nothing in the reply holds a URL (http://, https:// or www.).
 The column ids a move may name: "col-todo", "col-doing", "col-done".
 </instructions>
-<card prompt_version="1" now="2026-12-14T12:00:00Z">
+<card prompt_version="2" now="2026-12-14T12:00:00Z">
 <part kind="title" source="mail">
 Fix the CSV import
 </part>

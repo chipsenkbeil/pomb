@@ -104,8 +104,14 @@ pub const AI_FAILED_KIND: &str = "ai_failed";
 /// The kind of the comment Pomb AI writes when an accepted proposal adds a note.
 pub const AI_NOTE_KIND: &str = "ai_note";
 
+/// The kind of a message the owner sends in the Chat tab.
+pub const CHAT_KIND: &str = "chat";
+
+/// The kind of Pomb AI's reply in the Chat tab.
+pub const AI_CHAT_KIND: &str = "ai_chat";
+
 /// The comment kinds only the server writes, and which refuse an edit.
-pub const AI_COMMENT_KINDS: [&str; 4] = [PROPOSAL_KIND, "ai_chat", AI_FAILED_KIND, AI_NOTE_KIND];
+pub const AI_COMMENT_KINDS: [&str; 4] = [PROPOSAL_KIND, AI_CHAT_KIND, AI_FAILED_KIND, AI_NOTE_KIND];
 
 /// Returns whether `kind` is one of [`AI_COMMENT_KINDS`], in any case.
 #[must_use]

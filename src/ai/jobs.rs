@@ -59,6 +59,8 @@ struct Live {
     card: String,
     /// Where it stands.
     phase: Phase,
+    /// Whether it answers a chat message, which a review is not.
+    chat: bool,
 }
 
 /// Why the newest review failed, and when.
@@ -124,6 +126,15 @@ impl AiJobs {
             .as_ref()
             .filter(|live| live.card == card)
             .map(|live| live.phase)
+    }
+
+    /// Returns whether the live job on `card` answers a chat message.
+    #[must_use]
+    pub fn chat_live(&self, card: &str) -> bool {
+        self.book()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.card == card && live.chat)
     }
 
     /// Returns the card the live review reads and where it stands, or none when no review runs.
@@ -202,6 +213,7 @@ impl AiJobs {
         book.live = Some(Live {
             card: card.to_string(),
             phase: Phase::WaitingForGpu,
+            chat: false,
         });
         Ok(JobSlot {
             jobs: self.clone(),
@@ -241,6 +253,13 @@ impl JobSlot {
             reason: reason.to_string(),
             at: Utc::now().timestamp(),
         });
+    }
+
+    /// Records that the job answers a chat message and is no review.
+    pub fn mark_chat(&self) {
+        if let Some(live) = self.jobs.book().live.as_mut() {
+            live.chat = true;
+        }
     }
 
     /// Records that the review reached `phase`.

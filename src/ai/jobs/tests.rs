@@ -51,6 +51,23 @@ fn phase_of_should_follow_the_live_review_of_that_card_only() {
 }
 
 #[test]
+fn chat_live_should_hold_for_a_marked_job_of_that_card_only() {
+    let jobs = AiJobs::new();
+    let slot = jobs.start("account", "card").expect("a first job");
+    assert!(!jobs.chat_live("card"));
+
+    slot.mark_chat();
+    assert!(jobs.chat_live("card"));
+    assert!(!jobs.chat_live("other"));
+
+    drop(slot);
+    assert!(!jobs.chat_live("card"));
+    let next = jobs.start("account", "second").expect("a review");
+    assert!(!jobs.chat_live("second"));
+    drop(next);
+}
+
+#[test]
 fn start_should_accept_a_card_at_exactly_the_end_of_its_cooldown() {
     let jobs = AiJobs::new();
     let ended = Instant::now();

@@ -217,6 +217,7 @@
           </div>
           {% endfor %}
         </div>
+        {% if ai.replying %}<div class="tm-ai-status" role="status" data-ai-replying>Pomb AI is replying</div>{% endif %}
         {% if role.writes() %}
         <div class="tm-comment-composer">
           <textarea id="modal-chat-input" class="tm-comment-input" rows="1" placeholder="Message Pomb AI..." maxlength="5000" aria-label="Chat message" autocomplete="off"></textarea>

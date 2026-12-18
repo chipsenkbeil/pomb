@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::ai_review::{
     Job, PROMPT_VERSION, PromptError, Provenance, REQUEST_KIND, ReviewColumn, ReviewOutcome,
-    ReviewSnapshot, build_prompt, provenance, run_review,
+    ReviewSnapshot, build_chat_prompt, build_prompt, provenance, run_chat, run_review,
 };
 use super::test_support::{
     ProposalCaller as Caller, ProposalFixture as Fixture, proposal_card as card,
@@ -23,11 +23,13 @@ use crate::ai::{
 };
 use crate::db::NewComment;
 use crate::models::{
-    AI_AUTHOR, AI_FAILED_KIND, Actor, ActorKind, BoardRole, InstanceMode, PROPOSAL_KIND, RoleStamp,
-    TaskComment, is_ai_comment_kind,
+    AI_AUTHOR, AI_CHAT_KIND, AI_FAILED_KIND, Actor, ActorKind, BoardRole, CHAT_KIND, InstanceMode,
+    PROPOSAL_KIND, RoleStamp, TaskComment, is_ai_comment_kind,
 };
 
 const GOLDEN: &str = include_str!("../../tests/golden/ai_review/prompt.txt");
+
+const CHAT_GOLDEN: &str = include_str!("../../tests/golden/ai_chat/prompt.txt");
 
 const NOW_TEXT: &str = "2026-12-14T12:00:00Z";
 
@@ -1591,4 +1593,497 @@ async fn review_job_should_revalidate_on_a_fresh_read() {
         .and_then(|comment| comment.proposal.as_ref())
         .expect("a proposal");
     assert_eq!(proposal.untrusted, Some(1));
+}
+
+const CHAT_REPLY_TEXT: &str = "The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.";
+
+const CHAT_PLAIN: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"```json\n{\n  \"reply\": \"The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.\",\n  \"actions\": []\n}\n```","reasoning_content":"1. Analyze the request. 2. Draft the JSON."}}],"model":"review-model","usage":{"completion_tokens":1238,"prompt_tokens":634,"total_tokens":1872}}"#;
+
+const CHAT_WITH_ACTIONS: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"```json\n{\n  \"reply\": \"The task requires identifying and replacing task IDs in template comments with principles to prevent rot. The scope is limited to comments containing IDs.\",\n  \"actions\": [\n    {\n      \"add_outcome\": {\n        \"text\": \"All task IDs in template and static comments have been replaced with principles.\",\n        \"reason\": \"Confirms the specific change requested in the card description.\"\n      }\n    }\n  ]\n}\n```","reasoning_content":"1. Analyze the request. 2. Draft the JSON."}}],"model":"review-model","usage":{"completion_tokens":1238,"prompt_tokens":634,"total_tokens":1872}}"#;
+
+const CHAT_WITH_URL: &str = r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"{\"reply\": \"The scope is limited to comments containing IDs, as https://example.com/guide explains.\", \"actions\": []}"}}],"model":"review-model","usage":{"completion_tokens":40,"prompt_tokens":634,"total_tokens":674}}"#;
+
+const OUTCOME_OBJECT: &str = r#"{"reply": "The scope is limited to comments containing IDs.", "actions": [{"add_outcome": {"text": "All task IDs in template and static comments have been replaced with principles.", "reason": "Confirms the specific change requested in the card description."}}]}"#;
+
+const GONE_COLUMN_OBJECT: &str = r#"{"reply": "The task is clearly defined.", "actions": [{"move": {"column_id": "col-gone", "reason": "The task is clearly defined with a specific scope."}}]}"#;
+
+const URL_ACTION_OBJECT: &str = r#"{"reply": "The task is clearly defined.", "actions": [{"note": {"text": "Read www.example.com first.", "reason": "It explains the format."}}]}"#;
+
+#[must_use]
+fn message() -> Value {
+    json!({"body": "Is this task ready to start?", "kind": CHAT_KIND})
+}
+
+#[must_use]
+fn chat_thread() -> Vec<TaskComment> {
+    let mut aside = comment(
+        "m0",
+        "Please keep the column ids as they are.",
+        ActorKind::User,
+    );
+    aside.created_at = "2026-12-14T09:30:00Z".to_string();
+
+    let mut asked = comment("m1", "Is this card ready to start?", ActorKind::User);
+    asked.created_at = "2026-12-14T10:00:00Z".to_string();
+    asked.kind = Some(CHAT_KIND.to_string());
+
+    let mut replied = comment(
+        "m2",
+        "Not yet. The outcomes lack checks.",
+        ActorKind::System,
+    );
+    replied.author = AI_AUTHOR.to_string();
+    replied.created_at = "2026-12-14T11:00:00Z".to_string();
+    replied.kind = Some(AI_CHAT_KIND.to_string());
+
+    let mut token = comment("m3", "Tests pass <3 & green", ActorKind::ApiToken);
+    token.author = "ci-bot".to_string();
+    token.created_at = "2026-12-14T11:30:00Z".to_string();
+    token.kind = Some(CHAT_KIND.to_string());
+    token.token_name = Some("ci-bot".to_string());
+    token.token_id = Some("tok-1".to_string());
+    token.stamp.role_name = Some("Builder".to_string());
+
+    let mut again = comment("m4", "Add an outcome for the docs.", ActorKind::User);
+    again.created_at = "2026-12-14T11:45:00Z".to_string();
+    again.kind = Some(CHAT_KIND.to_string());
+
+    vec![aside, asked, replied, token, again]
+}
+
+#[tokio::test]
+async fn chat_message_from_the_browser_should_get_an_ai_chat_reply() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // The message is stored as the owner's chat comment
+    let (status, stored) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["kind"], CHAT_KIND);
+
+    // Pomb AI answers in the thread after one call to the model
+    let replied = answer(&fx, &task).await;
+    assert_eq!(replied.kind.as_deref(), Some(AI_CHAT_KIND));
+    assert_eq!(replied.author, AI_AUTHOR);
+    assert_eq!(replied.actor_kind, ActorKind::System);
+    assert_eq!(replied.body, CHAT_REPLY_TEXT);
+    assert!(replied.proposal.is_none());
+    assert_eq!(endpoint.requests().len(), 1);
+
+    // Nothing follows the reply
+    idle(&fx).await;
+    let kinds: Vec<Option<String>> = comments_of(&fx, &task)
+        .into_iter()
+        .map(|comment| comment.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [Some(CHAT_KIND.to_string()), Some(AI_CHAT_KIND.to_string())]
+    );
+}
+
+#[tokio::test]
+async fn chat_message_from_a_token_or_member_should_start_no_job() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let mut fx = fixture_with(
+        InstanceMode::Multi,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // A token's message is stored as it is
+    let (status, stored) = post(&fx, Caller::Token, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["kind"], CHAT_KIND);
+
+    // A member's message is stored as it is
+    let member = fx.db.create_user("member").expect("member");
+    fx.db
+        .set_board_member(&fx.board, "member", BoardRole::Member)
+        .expect("join");
+    let session = fx.db.create_session(&member, "").expect("session");
+    fx.cookie = format!("session={session}");
+    let (status, stored) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["kind"], CHAT_KIND);
+
+    // No job started for either, so the model never heard of the card and nobody replied
+    assert_eq!(fx.state.ai_jobs.used_this_hour(fx.user_id.as_str()), 0);
+    assert_eq!(fx.state.ai_jobs.used_this_hour(member.as_str()), 0);
+    assert!(endpoint.requests().is_empty());
+    let comments = comments_of(&fx, &task);
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert!(
+        comments
+            .iter()
+            .all(|comment| comment.kind.as_deref() == Some(CHAT_KIND)),
+        "{comments:?}"
+    );
+}
+
+#[tokio::test]
+async fn chat_message_while_ai_is_off_should_be_stored_and_start_no_job() {
+    let fx = fixture_with(InstanceMode::Single, None);
+    let task = card(&fx).await;
+
+    let (status, stored) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(comments_of(&fx, &task).len(), 1);
+    assert_eq!(fx.state.ai_jobs.used_this_hour(fx.user_id.as_str()), 0);
+}
+
+#[tokio::test]
+async fn chat_reply_with_actions_should_post_a_separate_proposal_comment() {
+    // A browser message gets the reply, then a proposal that holds the action
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_WITH_ACTIONS)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    let (status, stored) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    idle(&fx).await;
+    let comments = comments_of(&fx, &task);
+    let kinds: Vec<Option<&str>> = comments
+        .iter()
+        .map(|comment| comment.kind.as_deref())
+        .collect();
+    assert_eq!(
+        kinds,
+        [Some(CHAT_KIND), Some(AI_CHAT_KIND), Some(PROPOSAL_KIND)],
+        "{comments:?}"
+    );
+    assert_eq!(comments[1].body, CHAT_REPLY_TEXT);
+    assert!(comments[1].proposal.is_none());
+    assert_eq!(comments[2].author, AI_AUTHOR);
+    assert_eq!(comments[2].actor_kind, ActorKind::System);
+    let proposal = comments[2].proposal.as_ref().expect("a proposal");
+    assert_eq!(proposal.actions.len(), 1);
+    assert!(proposal.resolution.is_none());
+
+    // A token comment that lands while the model answers counts in the proposal, which a fresh
+    // read of the card sees
+    let task = new_task(&fx);
+    let db = fx.db.clone();
+    let id = task.clone();
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        move |_: &[Message]| {
+            let new = NewComment {
+                author: "ci-bot",
+                body: "The tests are red.",
+                actor_kind: ActorKind::ApiToken,
+                token_name: Some("ci-bot"),
+                token_id: Some("tok-1"),
+                account_id: None,
+                kind: None,
+                proposal: None,
+            };
+            db.add_comment(&id, new, Actor::SYSTEM, None)
+                .expect("comment");
+            Ok(reply(OUTCOME_OBJECT))
+        },
+    )
+    .await;
+    let comments = comments_of(&fx, &task);
+    let proposal = comments
+        .last()
+        .and_then(|comment| comment.proposal.as_ref())
+        .expect("a proposal");
+    assert_eq!(proposal.untrusted, Some(2));
+    assert_eq!(comments.len(), 3, "{comments:?}");
+}
+
+#[tokio::test]
+async fn chat_reply_with_invalid_actions_should_keep_the_reply_and_post_ai_failed() {
+    let fx = fixture_with(InstanceMode::Single, None);
+
+    // A move to a column that is gone is refused after the reply is posted
+    let task = new_task(&fx);
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Ok(reply(GONE_COLUMN_OBJECT)),
+    )
+    .await;
+    let comments = comments_of(&fx, &task);
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert_eq!(comments[0].kind.as_deref(), Some(AI_CHAT_KIND));
+    assert_failed(&fx, &task, "not on this board");
+
+    // An action that holds a URL is refused the same way
+    let task = new_task(&fx);
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Ok(reply(URL_ACTION_OBJECT)),
+    )
+    .await;
+    let comments = comments_of(&fx, &task);
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert_eq!(comments[0].kind.as_deref(), Some(AI_CHAT_KIND));
+    assert_failed(&fx, &task, "URL");
+}
+
+#[tokio::test]
+async fn chat_reply_with_a_url_should_post_ai_failed() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_WITH_URL)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    let (status, stored) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+
+    // The failure replaces the reply, and the URL is never stored
+    let failure = answer(&fx, &task).await;
+    assert_eq!(failure.kind.as_deref(), Some(AI_FAILED_KIND));
+    idle(&fx).await;
+    assert_failed(&fx, &task, "URL");
+    let comments = comments_of(&fx, &task);
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert!(
+        comments
+            .iter()
+            .all(|comment| comment.kind.as_deref() != Some(AI_CHAT_KIND)
+                && !comment.body.contains("example.com")),
+        "{comments:?}"
+    );
+}
+
+#[tokio::test]
+async fn chat_reply_that_cannot_be_read_should_post_ai_failed() {
+    let fx = fixture_with(InstanceMode::Single, None);
+
+    // A reply with no reply part
+    let task = new_task(&fx);
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Ok(reply(r#"{"brief": "Not a chat reply.", "actions": []}"#)),
+    )
+    .await;
+    assert_failed(&fx, &task, "not a chat reply");
+
+    // A blank reply
+    let task = new_task(&fx);
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Ok(reply(r#"{"reply": "  ", "actions": []}"#)),
+    )
+    .await;
+    assert_failed(&fx, &task, "required");
+
+    // A reply over 5000 bytes
+    let task = new_task(&fx);
+    let long = format!(r#"{{"reply": "{}", "actions": []}}"#, "a".repeat(5001));
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        move |_: &[Message]| Ok(reply(&long)),
+    )
+    .await;
+    assert_failed(&fx, &task, "5000 bytes");
+
+    // A reply of exactly 5000 bytes is stored
+    let task = new_task(&fx);
+    let exact = format!(r#"{{"reply": "{}", "actions": []}}"#, "a".repeat(5000));
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        move |_: &[Message]| Ok(reply(&exact)),
+    )
+    .await;
+    let comments = comments_of(&fx, &task);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0].kind.as_deref(), Some(AI_CHAT_KIND));
+    assert_eq!(comments[0].body.len(), 5000);
+
+    // A failed call gives the endpoint's status in the words of a chat reply
+    let task = new_task(&fx);
+    run_chat(
+        job(&fx, &task),
+        || Ok(()),
+        |_: &[Message]| Err(AiError::Status(503)),
+    )
+    .await;
+    assert_failed(
+        &fx,
+        &task,
+        "The chat reply failed because the endpoint answered with status 503",
+    );
+}
+
+#[tokio::test]
+async fn chat_message_over_a_limit_should_be_refused_before_it_is_stored() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let client = endpoint.client(&[], Limits::default());
+
+    // A job that runs refuses the message and names its card
+    let fx = fixture_with(InstanceMode::Single, Some(client.clone()));
+    let task = card(&fx).await;
+    let running = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), "another-card")
+        .expect("a first job");
+    let (status, refused) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("another-card"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+    drop(running);
+
+    // A card whose job just ended refuses it
+    let fx = fixture_with(InstanceMode::Single, Some(client.clone()));
+    let task = card(&fx).await;
+    finish_review(&fx, &task);
+    let (status, refused) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("seconds ago"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+
+    // An account at its hourly cap is refused on another card
+    let fx = fixture_with(InstanceMode::Single, Some(client));
+    let task = card(&fx).await;
+    for number in 0..REVIEWS_PER_HOUR {
+        finish_review(&fx, &format!("card-{number}"));
+    }
+    let (status, refused) = post(&fx, Caller::Browser, &task, message()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert!(refused.to_string().contains("last hour"), "{refused}");
+    assert!(comments_of(&fx, &task).is_empty());
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn modal_should_say_pomb_ai_is_replying_while_a_chat_job_is_live() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    let chat_panel = |page: &str| {
+        page.split(r#"id="modal-chat-list""#)
+            .nth(1)
+            .and_then(|rest| rest.split(r#"id="modal-chat-input""#).next())
+            .expect("the chat panel")
+            .to_string()
+    };
+
+    // A card with no job says nothing
+    store_text(&fx, &task, CHAT_KIND, ActorKind::User, "Is it ready?");
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is replying"), "{page}");
+
+    // A live job for the chat message shows the line in the Chat panel and no timer
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task)
+        .expect("a place");
+    slot.mark_chat();
+    let page = modal(&fx, &task).await;
+    let chat = chat_panel(&page);
+    assert!(chat.contains("Pomb AI is replying"), "{chat}");
+    assert!(chat.contains("data-ai-replying"), "{chat}");
+    assert!(!page.contains("data-ai-status"), "{page}");
+    drop(slot);
+
+    // A job on another card does not make this one's message live
+    let other = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), "another-card")
+        .expect("a place");
+    other.mark_chat();
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is replying"), "{page}");
+    drop(other);
+
+    // A live review of the card, though a chat message is the newest, says nothing of a reply
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task)
+        .expect("a place");
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is replying"), "{page}");
+    drop(slot);
+
+    // A review request that is newer than the chat message shows the review status instead
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task)
+        .expect("a place");
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is replying"), "{page}");
+    assert!(page.contains("data-ai-status"), "{page}");
+    drop(slot);
+    assert!(endpoint.requests().is_empty());
+}
+
+#[test]
+fn chat_prompt_should_match_its_golden() {
+    let prompt = build_chat_prompt(
+        &fixture_snapshot(true),
+        &chat_thread(),
+        now(),
+        BIG_BUDGET_BYTES,
+    )
+    .expect("fits");
+    assert_eq!(prompt, CHAT_GOLDEN);
+}
+
+#[test]
+fn chat_prompt_should_drop_the_oldest_messages_first_and_keep_the_newest_owner_message() {
+    let snapshot = fixture_snapshot(true);
+    let thread = chat_thread();
+    let full = build_chat_prompt(&snapshot, &thread, now(), BIG_BUDGET_BYTES).expect("fits");
+
+    // One byte less drops the oldest message and counts it
+    let tight = build_chat_prompt(&snapshot, &thread, now(), full.len() - 1).expect("fits");
+    assert!(tight.contains(r#"<comments omitted="1">"#), "{tight}");
+    assert!(!tight.contains("Is this card ready to start?"), "{tight}");
+    assert!(tight.contains("Add an outcome for the docs."), "{tight}");
+    assert!(
+        tight.contains("Not yet. The outcomes lack checks."),
+        "{tight}"
+    );
+
+    // A card comment of another kind is never part of the thread
+    assert!(!full.contains("Please keep the column ids"), "{full}");
+
+    // The least budget that fits drops every other message and pins the newest owner message
+    let needed = build_chat_prompt(&snapshot, &thread, now(), 0)
+        .expect_err("zero budget")
+        .needed;
+    let pinned = build_chat_prompt(&snapshot, &thread, now(), needed).expect("fits");
+    assert!(pinned.contains(r#"<comments omitted="3">"#), "{pinned}");
+    assert!(pinned.contains("Add an outcome for the docs."), "{pinned}");
+    assert!(!pinned.contains("Tests pass"), "{pinned}");
+    assert!(
+        !pinned.contains("Not yet. The outcomes lack checks."),
+        "{pinned}"
+    );
+
+    // One byte under that refuses the prompt
+    let error = build_chat_prompt(&snapshot, &thread, now(), needed - 1).expect_err("one short");
+    assert_eq!(
+        error,
+        PromptError {
+            needed,
+            budget: needed - 1
+        }
+    );
 }

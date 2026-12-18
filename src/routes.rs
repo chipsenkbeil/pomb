@@ -4472,7 +4472,7 @@ impl TaskView {
     fn chat_comments(&self) -> Vec<&CommentView> {
         self.comments
             .iter()
-            .filter(|c| matches!(c.kind.as_deref(), Some("chat" | "ai_chat")))
+            .filter(|c| matches!(c.kind.as_deref(), Some(CHAT_KIND | AI_CHAT_KIND)))
             .collect()
     }
 
@@ -15969,7 +15969,13 @@ struct CreateCommentInput {
     /// and the kind is refused with 400 while the server runs with AI off. The review runs after
     /// the response, one at a time on the whole instance, and ends as a `proposal` comment or an
     /// `ai_failed` comment by Pomb AI. The kind `chat` is a message in the Chat tab of the card
-    /// page, which lists the comments of kind `chat` and `ai_chat` in order.
+    /// page, which lists the comments of kind `chat` and `ai_chat` in order. A `chat` message from
+    /// the browser session of the admin account, while the server runs with AI on, starts a reply
+    /// job under the limits of a review: the reply is a comment of kind `ai_chat` by Pomb AI, at
+    /// most 5000 bytes with no URL, or an `ai_failed` comment gives the reason, and any change the
+    /// reply suggests arrives as a separate `proposal` comment. A `chat` message from an API token
+    /// or a member account, or while AI is off, is stored and starts no job. The kind `ai_chat` is
+    /// written by the server only.
     kind: Option<String>,
     /// Makes the comment an AI review proposal, which only the browser session may post: any API
     /// token gets 403. The server stores it as the owner's comment, with no AI badge, and a
@@ -16272,7 +16278,7 @@ async fn list_comments(
         (status = 403, description = "A proposal or a comment of kind `ai_request` from any API token: only the browser session posts one, and a proposal is stored as the owner's comment. `card_locked`: the task carries a locking label and the comment is a decision note (kind `decision`) from a token that holds neither `comments.decide_locked` nor `tasks.edit_locked`, or a question for the owner while the task's newest comment is not the board owner's, meaning one written from the board owner's own browser session (a board member's session comment does not count). A question passes when it is and does not move the task, and a question for a role or a member needs only `comments.write`. Any other comment on a locked task passes with `comments.write`, and `comments.decide_locked` grants no move or edit of the task"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. For a question for the owner on a card without a locking label: the board has no Blocked column, `wip_limit_reached` on a board whose limit mode is `refuse`, or `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column"),
-        (status = 429, description = "`rate_limited`: a comment of kind `ai_request` while an AI review runs on the instance, within 30 seconds of the card's last review, or after the account started 30 reviews in the last hour. The comment is not stored"),
+        (status = 429, description = "`rate_limited`: a comment of kind `ai_request`, or a `chat` message that starts a reply, while an AI job runs on the instance, within 30 seconds of the card's last job, or after the account started 30 jobs in the last hour. The comment is not stored"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -16410,6 +16416,13 @@ async fn create_comment(
         None
     };
 
+    // Admit a chat message that Pomb AI answers before the comment is stored
+    let chat_start = if kind == Some(CHAT_KIND) {
+        ai_review::admit_chat(&state, &user, &id)?
+    } else {
+        None
+    };
+
     // API callers can attribute the comment to a display name, and blank falls back to the
     // authenticated username
     let author: &str = label.unwrap_or(&user.username);
@@ -16482,12 +16495,15 @@ async fn create_comment(
         .map_err(AppError::from)?
     {
         FencedWrite::Written(comment) => {
-            match admission {
-                Some(Admission::Start(started)) => {
+            match (admission, chat_start) {
+                (Some(Admission::Start(started)), _) => {
                     ai_review::spawn(*started, account, id, single_mode);
                 }
-                Some(Admission::AdminOnly) => ai_review::refuse_member(&account, &task),
-                None => {}
+                (Some(Admission::AdminOnly), _) => ai_review::refuse_member(&account, &task),
+                (None, Some(started)) => {
+                    ai_review::spawn_chat(*started, account, id, single_mode);
+                }
+                (None, None) => {}
             }
             Ok(Json(comment))
         }
