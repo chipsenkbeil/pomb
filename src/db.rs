@@ -15363,7 +15363,9 @@ impl Db {
 
     /// [`Db::move_task`] with the checks in `guards`. Every read the move depends on, the checks,
     /// the move, both cells' renumbering, the field carry, the readiness bump, and the history
-    /// event share one write transaction.
+    /// event share one write transaction. A move into a done column whose history events alone
+    /// push the task row past [`MAX_TASK_ROW_BYTES`] (plus the done reserve) stores the move
+    /// without those events, and any other row growth stays refused.
     pub fn move_task_logged(
         &self,
         id: &str,
@@ -15608,6 +15610,7 @@ impl Db {
             _ => task.closed,
         };
         let closed_changed = closed != task.closed;
+        let history_before = target.is_done.then(|| task.history.clone());
         let mut moved = TaskRow {
             closed,
             column_id: column_id.to_string(),
@@ -15770,7 +15773,17 @@ impl Db {
             } else {
                 OverQuota::Refuse
             };
-            txn_store_task(txn, &mut tbl, &moved, quota, actor)?;
+            let stored = txn_store_task(txn, &mut tbl, &moved, quota, actor);
+            match (stored, history_before) {
+                (Err(error), Some(history))
+                    if in_chain::<QuotaExceeded>(&*error)
+                        .is_some_and(|refusal| refusal.bound == Bound::TaskRowBytes) =>
+                {
+                    moved.history = history;
+                    txn_store_task(txn, &mut tbl, &moved, quota, actor)?;
+                }
+                (stored, _) => stored?,
+            }
             for (index, mut sibling) in siblings.into_iter().enumerate() {
                 let dense = (if index >= at { index + 1 } else { index }) as f64;
                 if sibling.position == dense {

@@ -5421,6 +5421,242 @@ async fn attachments_in_done_should_keep_the_plain_row_cap() {
     assert_eq!(stored.code.as_deref(), Some("quota_exceeded"));
 }
 
+fn full_task(fx: &Fixture) -> (String, String, String) {
+    let (board, open) = fx.board(&fx.member, "Board");
+    let task = fx
+        .db
+        .create_task(&open, None, "Task", 1, None)
+        .expect("task");
+    let refused = fill_task_row(
+        fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        MAX_TASK_ROW_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let refused = fill_task_row(fx, &task, 1, MAX_TASK_ROW_BYTES);
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    (board, open, task)
+}
+
+fn newest_event(fx: &Fixture, task: &str) -> Option<String> {
+    let stored = fx.db.task(task).expect("read").expect("task");
+    stored.history.last().map(|event| event.id.clone())
+}
+
+#[tokio::test]
+async fn a_move_into_done_past_the_reserve_should_drop_its_history_event() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (board, _, task) = full_task(&fx);
+    let first = fx
+        .db
+        .create_column_as(&board, &"a".repeat(200), None, ColumnKind::Done)
+        .expect("first done column");
+    let second = fx
+        .db
+        .create_column_as(&board, &"b".repeat(200), None, ColumnKind::Done)
+        .expect("second done column");
+    fx.db.move_task(&task, &first, None, 1.0).expect("the move");
+
+    // Fill the done row up to its reserve
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        CLOSED_RESERVE_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let refused = fill_task_row(&fx, &task, 1, CLOSED_RESERVE_BYTES);
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let newest = newest_event(&fx, &task);
+
+    // Move the full task into the other done column
+    let uri = format!("/api/tasks/{task}/move");
+    let moved = fx
+        .member("POST", &uri, Some(json!({"column_id": second})))
+        .await;
+
+    // The move is stored without its event and the answer says so
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.body["history_dropped"], json!(true));
+    assert_eq!(moved.body["column_id"], json!(second));
+    assert_eq!(newest_event(&fx, &task), newest);
+    let stored = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(stored.column_id, second);
+}
+
+#[tokio::test]
+async fn a_move_into_done_with_room_should_keep_its_history_event() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (task, _, done) = task_with_done_column(&fx);
+    let newest = newest_event(&fx, &task);
+
+    // Move a task with room into done
+    let uri = format!("/api/tasks/{task}/move");
+    let moved = fx
+        .member("POST", &uri, Some(json!({"column_id": done})))
+        .await;
+
+    // The move keeps its event and reports no drop
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert!(
+        moved.body.get("history_dropped").is_none(),
+        "{}",
+        moved.body
+    );
+    assert_ne!(newest_event(&fx, &task), newest);
+}
+
+#[tokio::test]
+async fn a_move_at_the_cap_into_an_open_column_should_still_get_a_409() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (board, open, task) = full_task(&fx);
+    let other = fx
+        .db
+        .create_column(&board, &"o".repeat(200), None)
+        .expect("other column");
+
+    let uri = format!("/api/tasks/{task}/move");
+    let refused = fx
+        .member("POST", &uri, Some(json!({"column_id": other})))
+        .await;
+
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code.as_deref(), Some("quota_exceeded"));
+    let stored = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(stored.column_id, open);
+}
+
+#[tokio::test]
+async fn a_swimlane_move_inside_done_at_the_reserve_should_say_it_dropped_its_event() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (board, _, task) = full_task(&fx);
+    let done = fx
+        .db
+        .create_column_as(&board, "Closed", None, ColumnKind::Done)
+        .expect("done column");
+    let lanes = [
+        fx.db.create_swimlane(&board, "Lane A").expect("lane"),
+        fx.db.create_swimlane(&board, "Lane B").expect("lane"),
+    ];
+    fx.db.move_task(&task, &done, None, 1.0).expect("the move");
+
+    // Fill the done row up to its reserve
+    let refused = fill_task_row(
+        &fx,
+        &task,
+        FILL_COMMENT_BYTES,
+        CLOSED_RESERVE_BYTES / FILL_COMMENT_BYTES + 1,
+    );
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+    let refused = fill_task_row(&fx, &task, 1, CLOSED_RESERVE_BYTES);
+    assert_eq!(refused, Some(Bound::TaskRowBytes));
+
+    // Swap lanes until the reserve has no room for the next event
+    let uri = format!("/api/tasks/{task}/move");
+    let mut dropped = None;
+    for (attempt, lane) in lanes.iter().cycle().take(10).enumerate() {
+        let newest = newest_event(&fx, &task);
+        let moved = fx
+            .member(
+                "POST",
+                &uri,
+                Some(json!({"column_id": done, "swimlane_id": lane})),
+            )
+            .await;
+        assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        let reported = moved.body.get("history_dropped") == Some(&json!(true));
+        assert_eq!(
+            newest_event(&fx, &task) == newest,
+            reported,
+            "attempt {attempt}: the flag follows the stored history: {}",
+            moved.body
+        );
+        if reported {
+            dropped = Some(attempt);
+            break;
+        }
+    }
+
+    assert!(
+        dropped.is_some(),
+        "no swimlane move was reported as dropped"
+    );
+}
+
+#[tokio::test]
+async fn a_note_at_the_cap_should_still_get_a_409() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (_, _, task) = full_task(&fx);
+
+    let note = fx
+        .member(
+            "POST",
+            &format!("/api/tasks/{task}/comments"),
+            Some(json!({"body": "A closing note."})),
+        )
+        .await;
+
+    assert_eq!(note.status, StatusCode::CONFLICT, "{}", note.body);
+    assert_eq!(note.code.as_deref(), Some("quota_exceeded"));
+}
+
+#[tokio::test]
+async fn an_edit_at_the_cap_should_still_get_a_409() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (_, _, task) = full_task(&fx);
+
+    let edit = fx
+        .member(
+            "PATCH",
+            &format!("/api/tasks/{task}"),
+            Some(json!({"description": "e".repeat(FILL_COMMENT_BYTES)})),
+        )
+        .await;
+
+    assert_eq!(edit.status, StatusCode::CONFLICT, "{}", edit.body);
+    assert_eq!(edit.code.as_deref(), Some("quota_exceeded"));
+}
+
+#[tokio::test]
+async fn a_delete_at_the_cap_should_move_the_task_into_the_bin() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (board, _, task) = full_task(&fx);
+
+    let deleted = fx
+        .member("DELETE", &format!("/api/tasks/{task}"), None)
+        .await;
+
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert!(fx.db.task(&task).expect("read").is_none());
+    let binned = fx.db.binned_tasks(&board).expect("bin");
+    assert_eq!(binned.len(), 1);
+    assert_eq!(binned[0].task.id, task);
+}
+
+#[tokio::test]
+async fn a_restore_at_the_cap_should_return_the_task_to_its_column() {
+    let fx = Fixture::new(InstanceMode::Multi, unthrottled_limits(), held_disk);
+    let (_, open, task) = full_task(&fx);
+
+    // Bin the full task
+    let deleted = fx
+        .member("DELETE", &format!("/api/tasks/{task}"), None)
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+
+    // Restore it from the bin
+    let restored = fx
+        .member("POST", &format!("/api/bin/{task}/restore"), None)
+        .await;
+
+    // It lands in its old column
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    assert_eq!(restored.body["column_id"], json!(open));
+    let stored = fx.db.task(&task).expect("read").expect("task");
+    assert_eq!(stored.column_id, open);
+}
+
 #[tokio::test]
 async fn quota_should_count_board_layout_against_the_stored_limit() {
     const LIMIT_MIB: u32 = 1;

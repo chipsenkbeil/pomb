@@ -11636,6 +11636,11 @@ struct MoveTaskInput {
 /// with the `kind` of limit (`column` or `group`), what it held before the move and the limit.
 /// On `refuse` the move is refused with 409 `wip_limit_reached`. `force=true` moves the task on
 /// either mode and carries no `wip_warning`.
+///
+/// A task at its byte cap takes no write that grows it, with one exception: a move into a Done
+/// column whose history event alone would push the row past the cap is stored without that event,
+/// and the answer holds `history_dropped` as true. Any other move of such a task is refused with
+/// 409 `quota_exceeded`.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/move",
@@ -11648,11 +11653,11 @@ struct MoveTaskInput {
     ),
     request_body = MoveTaskInput,
     responses(
-        (status = 200, description = "Moved task detail, with `wip_warning` when the move went over a limit on a board whose limit mode is `warn`", body = TaskDetail),
+        (status = 200, description = "Moved task detail, with `wip_warning` when the move went over a limit on a board whose limit mode is `warn`, and `history_dropped` when the move's history event was left out at the task's byte cap", body = TaskDetail),
         (status = 400, description = "Unknown column"),
         (status = 403, description = "`role_move_forbidden`: the token was issued as a role and the board's column rules do not let that role move a task out of its column into this one. `permission_denied`: the task is an epic, the move crosses a Done column boundary and the token lacks `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the move stays in the task's column and swimlane"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`, only on a board whose limit mode is `refuse`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live owner lease holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. Without a code: the target board's numbering has no number left"),
+        (status = 409, description = "`lane_archived`: the task sits in an archived swimlane, or `swimlane_id` names one. `wip_limit_reached`, only on a board whose limit mode is `refuse`: column WIP limit reached (n/limit, or held/limit time for an hours limit), or the limit group of the column is full (n/limit). `stale_fence`: a live owner lease holds another fence. `epic_has_open_children`: an epic with a child that is not Done may not enter a WIP-limited or Done column. `quota_exceeded`: the task row is at its byte cap and the move grows it. Without a code: the target board's numbering has no number left"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -11806,8 +11811,16 @@ async fn move_task(
     // The client reloads when a move crosses the Done boundary, to regroup dates
     let task = found(db.task(&id), "task not found")?;
     if wants_json(&headers, &user) {
+        let relocated = event.is_some()
+            || swimlane_id
+                .as_deref()
+                .is_some_and(|lane| before.row().swimlane_id.as_deref() != Some(lane));
+        let history_dropped = relocated
+            && before.row().history.last().map(|last| &last.id)
+                == task.row().history.last().map(|last| &last.id);
         let mut detail = TaskDetail::load(db, task.into_row())?;
         detail.wip_warning = wip_warning;
+        detail.history_dropped = history_dropped;
         return Ok(Json(detail).into_response());
     }
     let view = TaskView::from_row_in_board(db, task.board_id(), task.row(), &user.handle)?;
@@ -13702,6 +13715,10 @@ struct TaskDetail {
     /// Present only in the answer of a move that went over a limit its board only warns about.
     #[serde(skip_serializing_if = "Option::is_none")]
     wip_warning: Option<WipWarning>,
+    /// Present, and true, only in the answer of a move into a Done column whose history event did
+    /// not fit in a task row at its byte cap, so the move was stored without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    history_dropped: bool,
 }
 
 /// The limit a move went over on a board whose limit mode is `warn`.
@@ -13899,6 +13916,7 @@ impl TaskDetail {
             fields: task.fields,
             seats: task.seats,
             wip_warning: None,
+            history_dropped: false,
         })
     }
 }
