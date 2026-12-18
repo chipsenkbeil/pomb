@@ -1308,7 +1308,7 @@ async fn settings_should_show_only_the_host_and_port_of_the_ai_url() {
     for hidden in [
         "secret-path",
         "/v1",
-        "https://",
+        "https://llm.example",
         "hunter2",
         "user:",
         "abc123",

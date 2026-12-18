@@ -410,8 +410,10 @@ dev --remote nixbuild
 
 Emulate the Nix build: run the test archive in user, mount and network
 namespaces with only the tools the Nix derivation provides on `PATH`, so a
-missing tool fails before release. Linux only. Arguments after `--` go to
-nextest. `dev nixbuild` is the real build.
+missing tool fails before release. The archive is built with `POMB_BUILD_SHA`
+set to the commit under test, as the derivation does, or to a placeholder
+where the tree has no history, as on ci. Linux only. Arguments
+after `--` go to nextest. `dev nixbuild` is the real build.
 
 Example:
 

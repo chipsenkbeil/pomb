@@ -1,6 +1,7 @@
 --!strict
 local command = require("@dev/command")
 local os = require("@dev/os")
+local vcs = require("@lib/pomb/vcs")
 
 type Args = {
     ---words for cargo nextest
@@ -12,7 +13,7 @@ local function trimmed(out: string): string
 end
 
 return command({
-    summary = "Emulate the Nix build in user, mount and network namespaces, Linux only. The real, sandboxed build is dev nixbuild.",
+    summary = "Emulate the Nix build in user, mount and network namespaces, Linux only. The archive is built with POMB_BUILD_SHA set. The real, sandboxed build is dev nixbuild.",
     positional = true,
     pass_unknown = true,
     args = { { name = "args", list = true, rest = true, help = "words for cargo nextest" } },
@@ -44,10 +45,13 @@ return command({
             return 1
         end
 
+        -- Name the commit under test, or a placeholder where the tree has no history
+        local sha = vcs.head(ctx.root) or string.rep("0", 40)
+
         -- Build the nextest archive
         local status = os.run(
             { "cargo", "nextest", "archive", "--all-features", "--archive-file", archive },
-            { cwd = ctx.root }
+            { cwd = ctx.root, env = { POMB_BUILD_SHA = sha } }
         )
         if status ~= 0 then
             return status
