@@ -21,7 +21,7 @@ use super::{
 use crate::AppState;
 use crate::ai::{
     AiClient, AiError, CARD_COOLDOWN, GPU_POLL, GPU_WAIT, JobSlot, Message, Phase,
-    REVIEWS_PER_HOUR, Reply, Role, Turned, extract_object,
+    REVIEWS_PER_HOUR, Reply, Role, Turned, Work, extract_object,
 };
 use crate::auth::{AuthUser, CredentialKind};
 use crate::db::{
@@ -41,14 +41,6 @@ pub(crate) const REQUEST_KIND: &str = "ai_request";
 
 /// What Pomb AI writes as the brief of the proposal that holds the actions of a chat reply.
 const CHAT_BRIEF: &str = "Actions that the chat reply suggests.";
-
-/// The kind of work a job does, which words its failures: a review of the card that ends in a
-/// proposal, or a reply to the owner's message in the Chat tab.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Work {
-    Review,
-    Chat,
-}
 
 impl Work {
     /// Returns what the failure sentences call this work.
@@ -496,7 +488,7 @@ pub(crate) fn admit(
     // Take the one place for reviews
     let slot = state
         .ai_jobs
-        .start(user.account_id().as_str(), task_id)
+        .start(user.account_id().as_str(), task_id, Work::Review)
         .map_err(|turned| AppError::with_status(StatusCode::TOO_MANY_REQUESTS, refusal(&turned)))?;
     Ok(Admission::Start(Box::new(Started { slot, client })))
 }
@@ -524,9 +516,8 @@ pub(crate) fn admit_chat(
     };
     let slot = state
         .ai_jobs
-        .start(user.account_id().as_str(), task_id)
+        .start(user.account_id().as_str(), task_id, Work::Chat)
         .map_err(|turned| AppError::with_status(StatusCode::TOO_MANY_REQUESTS, refusal(&turned)))?;
-    slot.mark_chat();
     Ok(Some(Box::new(Started { slot, client })))
 }
 
@@ -667,17 +658,15 @@ pub(crate) fn modal_state(
                 .any(|known| kind.eq_ignore_ascii_case(known))
         })
         .is_some_and(|kind| kind.eq_ignore_ascii_case(REQUEST_KIND));
-    let replying = state.ai_jobs.chat_live(task_id);
-    let live_review = if replying {
-        None
-    } else {
-        state.ai_jobs.phase_of(task_id)
+    let live = state.ai_jobs.phase_of(task_id);
+    let replying = matches!(live, Some((Work::Chat, _)));
+    let status = match live {
+        Some((Work::Chat, _)) => None,
+        _ if !unanswered => None,
+        Some((Work::Review, Phase::WaitingForGpu)) => Some(AiStatus::Waiting),
+        Some((Work::Review, Phase::Generating)) => Some(AiStatus::Working),
+        None => Some(AiStatus::Interrupted),
     };
-    let status = unanswered.then_some(match live_review {
-        Some(Phase::WaitingForGpu) => AiStatus::Waiting,
-        Some(Phase::Generating) => AiStatus::Working,
-        None => AiStatus::Interrupted,
-    });
     let running = status.is_some_and(|status| !status.is_interrupted());
     AiModal {
         button: writes && user.role == AccountRole::Admin && !running,
@@ -686,8 +675,10 @@ pub(crate) fn modal_state(
     }
 }
 
-/// The live review as the Settings page names it.
+/// The live job as the Settings page names it.
 pub(crate) struct AiLive {
+    /// The kind of work it does, in words.
+    pub(crate) work: &'static str,
     /// The id of the card it reads.
     pub(crate) card: String,
     /// Where it stands, in words.
@@ -738,7 +729,8 @@ pub(crate) fn settings_pane(state: &AppState, user: &AuthUser) -> Option<AiPane>
         endpoint: client.endpoint(),
         model: client.model().to_string(),
         busy: client.busy().to_vec(),
-        live: state.ai_jobs.live().map(|(card, phase)| AiLive {
+        live: state.ai_jobs.live().map(|(card, work, phase)| AiLive {
+            work: work.noun(),
             card,
             phase: match phase {
                 Phase::WaitingForGpu => "waiting for the GPU",

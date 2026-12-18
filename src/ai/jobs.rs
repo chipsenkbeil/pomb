@@ -24,6 +24,14 @@ pub enum Phase {
     Generating,
 }
 
+/// The kind of work a job does: a review of the card that ends in a proposal, or a reply to the
+/// owner's message in the Chat tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Work {
+    Review,
+    Chat,
+}
+
 /// Why a review may not start now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Turned {
@@ -52,15 +60,15 @@ impl fmt::Display for Turned {
 
 impl std::error::Error for Turned {}
 
-/// The review that runs now.
+/// The job that runs now.
 #[derive(Clone, Debug)]
 struct Live {
     /// The id of the card it reads.
     card: String,
     /// Where it stands.
     phase: Phase,
-    /// Whether it answers a chat message, which a review is not.
-    chat: bool,
+    /// The kind of work it does.
+    work: Work,
 }
 
 /// Why the newest review failed, and when.
@@ -118,32 +126,24 @@ impl AiJobs {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns where the live review of `card` stands, or none when no review of it runs.
+    /// Returns the kind and the phase of the live job on `card`, or none when no job of it runs.
     #[must_use]
-    pub fn phase_of(&self, card: &str) -> Option<Phase> {
+    pub fn phase_of(&self, card: &str) -> Option<(Work, Phase)> {
         self.book()
             .live
             .as_ref()
             .filter(|live| live.card == card)
-            .map(|live| live.phase)
+            .map(|live| (live.work, live.phase))
     }
 
-    /// Returns whether the live job on `card` answers a chat message.
+    /// Returns the card the live job reads, its kind and where it stands, or none when no job
+    /// runs.
     #[must_use]
-    pub fn chat_live(&self, card: &str) -> bool {
+    pub fn live(&self) -> Option<(String, Work, Phase)> {
         self.book()
             .live
             .as_ref()
-            .is_some_and(|live| live.card == card && live.chat)
-    }
-
-    /// Returns the card the live review reads and where it stands, or none when no review runs.
-    #[must_use]
-    pub fn live(&self) -> Option<(String, Phase)> {
-        self.book()
-            .live
-            .as_ref()
-            .map(|live| (live.card.clone(), live.phase))
+            .map(|live| (live.card.clone(), live.work, live.phase))
     }
 
     /// Returns how many reviews `account` started in the last hour.
@@ -164,19 +164,25 @@ impl AiJobs {
         self.book().failure.clone()
     }
 
-    /// Starts a review of `card` for `account`, and returns the slot that holds it.
+    /// Starts the `work` on `card` for `account`, and returns the slot that holds it.
     ///
     /// # Errors
     ///
-    /// Returns why the review may not start: another review runs, the card's last review ended
-    /// less than [`CARD_COOLDOWN`] ago, or the account started [`REVIEWS_PER_HOUR`] in the last
-    /// hour. A refusal counts against nothing.
-    pub fn start(&self, account: &str, card: &str) -> Result<JobSlot, Turned> {
-        self.start_at(account, card, Instant::now())
+    /// Returns why the job may not start: another job runs, the card's last job ended less than
+    /// [`CARD_COOLDOWN`] ago, or the account started [`REVIEWS_PER_HOUR`] in the last hour. A
+    /// refusal counts against nothing.
+    pub fn start(&self, account: &str, card: &str, work: Work) -> Result<JobSlot, Turned> {
+        self.start_at(account, card, work, Instant::now())
     }
 
-    /// Starts a review as [`AiJobs::start`] does, with the limits counted at `now`.
-    fn start_at(&self, account: &str, card: &str, now: Instant) -> Result<JobSlot, Turned> {
+    /// Starts a job as [`AiJobs::start`] does, with the limits counted at `now`.
+    fn start_at(
+        &self,
+        account: &str,
+        card: &str,
+        work: Work,
+        now: Instant,
+    ) -> Result<JobSlot, Turned> {
         let mut guard = self.book();
         let book = &mut *guard;
 
@@ -213,7 +219,7 @@ impl AiJobs {
         book.live = Some(Live {
             card: card.to_string(),
             phase: Phase::WaitingForGpu,
-            chat: false,
+            work,
         });
         Ok(JobSlot {
             jobs: self.clone(),
@@ -253,13 +259,6 @@ impl JobSlot {
             reason: reason.to_string(),
             at: Utc::now().timestamp(),
         });
-    }
-
-    /// Records that the job answers a chat message and is no review.
-    pub fn mark_chat(&self) {
-        if let Some(live) = self.jobs.book().live.as_mut() {
-            live.chat = true;
-        }
     }
 
     /// Records that the review reached `phase`.

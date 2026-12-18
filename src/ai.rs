@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
-pub use jobs::{AiJobs, CARD_COOLDOWN, JobSlot, Phase, REVIEWS_PER_HOUR, Turned};
+pub use jobs::{AiJobs, CARD_COOLDOWN, JobSlot, Phase, REVIEWS_PER_HOUR, Turned, Work};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use ureq::http::{Response, Uri};

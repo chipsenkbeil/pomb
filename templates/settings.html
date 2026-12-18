@@ -489,7 +489,7 @@
       <dt>Busy models</dt>
       <dd>{% if on.busy.is_empty() %}None{% else %}{% for name in on.busy %}{% if !loop.first %}, {% endif %}<code>{{ name }}</code>{% endfor %}{% endif %}</dd>
       <dt>Running now</dt>
-      <dd>{% if let Some(live) = on.live %}The review of card <code>{{ live.card }}</code> is {{ live.phase }}{% else %}No review runs{% endif %}</dd>
+      <dd>{% if let Some(live) = on.live %}The {{ live.work }} of card <code>{{ live.card }}</code> is {{ live.phase }}{% else %}No review runs{% endif %}</dd>
       <dt>Reviews this hour</dt><dd>{{ on.used }} of {{ on.cap }}</dd>
       <dt>Last failure</dt>
       <dd>{% if let Some(failure) = on.failure %}{{ failure.reason }} At {{ failure.at }}, since the last start.{% else %}None since the last start{% endif %}</dd>

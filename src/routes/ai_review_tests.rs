@@ -19,7 +19,7 @@ use super::test_support::{
 use crate::ai::tests::{Answer, Endpoint, FAST_REPLY};
 use crate::ai::{
     AiClient, AiError, AiJobs, AiUrlProblem, Limits, Message, Phase, REVIEWS_PER_HOUR, Reply, Role,
-    Turned, extract_object,
+    Turned, Work, extract_object,
 };
 use crate::db::NewComment;
 use crate::models::{
@@ -842,7 +842,7 @@ fn finish_review(fx: &Fixture, task: &str) {
     let mut slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), task)
+        .start(fx.user_id.as_str(), task, Work::Review)
         .expect("a review under the limits");
     slot.begin();
 }
@@ -855,7 +855,7 @@ fn job(fx: &Fixture, task: &str) -> Job {
         single_mode: true,
         model: "review".to_string(),
         slot: AiJobs::new()
-            .start(fx.user_id.as_str(), task)
+            .start(fx.user_id.as_str(), task, Work::Review)
             .expect("a place"),
     }
 }
@@ -870,7 +870,7 @@ fn shared_job(fx: &Fixture, card: &str) -> Job {
         slot: fx
             .state
             .ai_jobs
-            .start(fx.user_id.as_str(), card)
+            .start(fx.user_id.as_str(), card, Work::Review)
             .expect("a place"),
     }
 }
@@ -891,7 +891,12 @@ async fn answer(fx: &Fixture, task: &str) -> TaskComment {
 
 async fn idle(fx: &Fixture) {
     let started = Instant::now();
-    while fx.state.ai_jobs.start("probe", "probe").is_err() {
+    while fx
+        .state
+        .ai_jobs
+        .start("probe", "probe", Work::Review)
+        .is_err()
+    {
         assert!(started.elapsed() < ANSWER_WAIT, "the review never ended");
         tokio::time::sleep(ANSWER_POLL).await;
     }
@@ -1012,7 +1017,12 @@ async fn ai_request_from_a_token_or_member_should_start_no_job() {
     // No job ran for either, so the model never heard of the card and the place is free
     assert!(endpoint.requests().is_empty());
     assert_eq!(comments_of(&fx, &task).len(), 2);
-    assert!(fx.state.ai_jobs.start(fx.user_id.as_str(), &task).is_ok());
+    assert!(
+        fx.state
+            .ai_jobs
+            .start(fx.user_id.as_str(), &task, Work::Review)
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -1026,7 +1036,7 @@ async fn ai_request_should_answer_429_while_a_job_runs() {
     let running = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), "another-card")
+        .start(fx.user_id.as_str(), "another-card", Work::Review)
         .expect("a first review");
 
     // The second request is refused with the card that runs, and nothing is stored
@@ -1098,7 +1108,12 @@ async fn ai_request_should_answer_400_and_store_nothing_while_ai_is_off() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert!(refused.to_string().contains("AI is off"), "{refused}");
     assert!(comments_of(&fx, &task).is_empty());
-    assert!(fx.state.ai_jobs.start(fx.user_id.as_str(), &task).is_ok());
+    assert!(
+        fx.state
+            .ai_jobs
+            .start(fx.user_id.as_str(), &task, Work::Review)
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -1144,7 +1159,7 @@ async fn modal_should_show_a_running_review_and_an_interrupted_one() {
     let slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), &task)
+        .start(fx.user_id.as_str(), &task, Work::Review)
         .expect("a place");
     let page = modal(&fx, &task).await;
     assert!(page.contains("Pomb AI is waiting for the GPU"), "{page}");
@@ -1161,7 +1176,7 @@ async fn modal_should_show_a_running_review_and_an_interrupted_one() {
     let other = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), "another-card")
+        .start(fx.user_id.as_str(), "another-card", Work::Review)
         .expect("a place");
     let page = modal(&fx, &task).await;
     assert!(page.contains("Interrupted"), "{page}");
@@ -1315,14 +1330,14 @@ async fn settings_should_show_the_ai_endpoint_model_and_hourly_use() {
     let mut other = fx
         .state
         .ai_jobs
-        .start("someone-else", "other-card")
+        .start("someone-else", "other-card", Work::Review)
         .expect("a place");
     other.begin();
     drop(other);
     let slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), "live-card")
+        .start(fx.user_id.as_str(), "live-card", Work::Review)
         .expect("a place");
     let page = settings(&fx).await;
     assert!(page.contains(&format!("3 of {REVIEWS_PER_HOUR}")), "{page}");
@@ -1468,7 +1483,9 @@ async fn review_job_should_enter_generating_before_it_calls_the_model() {
     let task = new_task(&fx);
     let jobs = AiJobs::new();
     let seen = Arc::new(Mutex::new(None));
-    let slot = jobs.start(fx.user_id.as_str(), &task).expect("a place");
+    let slot = jobs
+        .start(fx.user_id.as_str(), &task, Work::Review)
+        .expect("a place");
     let review = Job {
         account: fx.db.account(&fx.user_id),
         task_id: task.clone(),
@@ -1484,7 +1501,9 @@ async fn review_job_should_enter_generating_before_it_calls_the_model() {
         review,
         || Ok(()),
         move |_: &[Message]| {
-            *record.lock().expect("lock") = probe.start("other-account", "other-card").err();
+            *record.lock().expect("lock") = probe
+                .start("other-account", "other-card", Work::Review)
+                .err();
             Ok(reply(NOTE_PROPOSAL))
         },
     )
@@ -2045,7 +2064,7 @@ async fn chat_message_over_a_limit_should_be_refused_before_it_is_stored() {
     let running = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), "another-card")
+        .start(fx.user_id.as_str(), "another-card", Work::Review)
         .expect("a first job");
     let (status, refused) = post(&fx, Caller::Browser, &task, message()).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
@@ -2100,9 +2119,8 @@ async fn modal_should_say_pomb_ai_is_replying_while_a_chat_job_is_live() {
     let slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), &task)
+        .start(fx.user_id.as_str(), &task, Work::Chat)
         .expect("a place");
-    slot.mark_chat();
     let page = modal(&fx, &task).await;
     let chat = chat_panel(&page);
     assert!(chat.contains("Pomb AI is replying"), "{chat}");
@@ -2114,9 +2132,8 @@ async fn modal_should_say_pomb_ai_is_replying_while_a_chat_job_is_live() {
     let other = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), "another-card")
+        .start(fx.user_id.as_str(), "another-card", Work::Chat)
         .expect("a place");
-    other.mark_chat();
     let page = modal(&fx, &task).await;
     assert!(!page.contains("Pomb AI is replying"), "{page}");
     drop(other);
@@ -2125,7 +2142,7 @@ async fn modal_should_say_pomb_ai_is_replying_while_a_chat_job_is_live() {
     let slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), &task)
+        .start(fx.user_id.as_str(), &task, Work::Review)
         .expect("a place");
     let page = modal(&fx, &task).await;
     assert!(!page.contains("Pomb AI is replying"), "{page}");
@@ -2136,12 +2153,127 @@ async fn modal_should_say_pomb_ai_is_replying_while_a_chat_job_is_live() {
     let slot = fx
         .state
         .ai_jobs
-        .start(fx.user_id.as_str(), &task)
+        .start(fx.user_id.as_str(), &task, Work::Review)
         .expect("a place");
     let page = modal(&fx, &task).await;
     assert!(!page.contains("Pomb AI is replying"), "{page}");
     assert!(page.contains("data-ai-status"), "{page}");
     drop(slot);
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn live_chat_job_should_never_read_as_a_review() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // A chat job runs on a card whose review request has no answer
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    store_text(&fx, &task, CHAT_KIND, ActorKind::User, "Is it ready?");
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task, Work::Chat)
+        .expect("a place");
+
+    // The modal says a reply runs and shows no review status for the older request
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Pomb AI is replying"), "{page}");
+    assert!(!page.contains("data-ai-status"), "{page}");
+    assert!(!page.contains("Pomb AI is waiting for the GPU"), "{page}");
+    assert!(!page.contains("Pomb AI is working"), "{page}");
+
+    // Settings names the job as a chat reply in each phase
+    let page = settings(&fx).await;
+    assert!(
+        page.contains(&format!(
+            "The chat reply of card <code>{task}</code> is waiting for the GPU"
+        )),
+        "{page}"
+    );
+    slot.enter(Phase::Generating);
+    let page = settings(&fx).await;
+    assert!(
+        page.contains(&format!(
+            "The chat reply of card <code>{task}</code> is generating"
+        )),
+        "{page}"
+    );
+    assert!(!page.contains("The review of card"), "{page}");
+    drop(slot);
+
+    // A live review is still worded as a review
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task, Work::Review)
+        .expect("a place");
+    let page = settings(&fx).await;
+    assert!(
+        page.contains(&format!(
+            "The review of card <code>{task}</code> is waiting for the GPU"
+        )),
+        "{page}"
+    );
+    drop(slot);
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn modal_should_not_say_pomb_ai_is_replying_while_a_review_runs_on_a_token_chat_message() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, FAST_REPLY)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task, Work::Review)
+        .expect("a place");
+    store_text(&fx, &task, CHAT_KIND, ActorKind::ApiToken, "A token asks.");
+
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is replying"), "{page}");
+    assert!(page.contains("Pomb AI is waiting for the GPU"), "{page}");
+    drop(slot);
+    assert!(endpoint.requests().is_empty());
+}
+
+#[tokio::test]
+async fn modal_should_show_no_review_status_for_an_unanswered_request_while_a_chat_job_runs() {
+    let endpoint = Endpoint::start(vec![Answer::Json(200, CHAT_PLAIN)]);
+    let fx = fixture_with(
+        InstanceMode::Single,
+        Some(endpoint.client(&[], Limits::default())),
+    );
+    let task = card(&fx).await;
+
+    // A chat job generates on a card whose review request has no answer
+    store(&fx, &task, REQUEST_KIND, ActorKind::User);
+    let slot = fx
+        .state
+        .ai_jobs
+        .start(fx.user_id.as_str(), &task, Work::Chat)
+        .expect("a place");
+    slot.enter(Phase::Generating);
+
+    // The modal shows no review status while it runs
+    let page = modal(&fx, &task).await;
+    assert!(!page.contains("Pomb AI is working"), "{page}");
+    assert!(!page.contains("Interrupted"), "{page}");
+    assert!(!page.contains("data-ai-status"), "{page}");
+    drop(slot);
+
+    // The request shows as interrupted once the chat job ends
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Interrupted"), "{page}");
     assert!(endpoint.requests().is_empty());
 }
 
