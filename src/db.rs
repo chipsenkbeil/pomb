@@ -142,7 +142,7 @@ use crate::models::{
     ColumnRow, ColumnStage, ColumnTask, CommentQuestion, CommentReaction, CoverChange,
     DeviceAuthRow, DeviceAuthStatus, EMAIL_ACTOR, ESTIMATE_IN_POINTS_KEY, EntryKind,
     EscalationTier, EventChange, ExportTemplate, FieldDefRow, HistoryKind, Hours,
-    InboundAddressRow, InstanceMode, InstanceSettings, LaneLimit, LimitMode, LinkKind,
+    InboundAddressRow, InstanceMode, InstanceSettings, Issuance, LaneLimit, LimitMode, LinkKind,
     MAIN_SWIMLANE_KEY, MAX_BOARD_FEEDS, MAX_CUSTOM_COLORS, MAX_EXPORT_TEMPLATES,
     MAX_NUMBERING_NAME_CHARS, MAX_NUMBERING_NUMBER, MAX_NUMBERING_PREFIX_CHARS,
     MAX_REPORT_BOOKMARKS, MIN_TEXT_CONTRAST, NEEDS_HUMAN_LABEL, NUMBERING_KEY, Numbering, Owner,
@@ -1230,6 +1230,9 @@ pub struct DeviceGrant {
     /// What the owner approved for each grant of a request that asks for several tokens, in
     /// request order. Empty for a request that asks for one token.
     pub grants: Vec<DeviceGrantApproval>,
+    /// Whether the tokens issued opt in to issuing root tokens, or name the token that approved
+    /// them as their maker.
+    pub issuance: Issuance,
 }
 
 /// What the owner approved for one grant of a device request.
@@ -1360,7 +1363,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 141;
+pub const SCHEMA_VERSION: u64 = 142;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1508,6 +1511,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "3263e1cb6016b58296761346c06bb7b838e5dba1dce2fdc808bbf3a7c0264344",
     "51d9ae45e9da2a47f68d1ead5b653516704824a81f6579cdf3d35a750b947ef7",
     "fe8756da00e6a5e1c67651ada140924324a680ad5008547d976920668dff3e2c",
+    "c68bef80451a70904a510289e3d4f111656db5f75272290f75644667384e66e4",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -6581,13 +6585,39 @@ fn issue_as_role(record: &mut ApiTokenRecord, role: &mut AgentRoleRow) {
 
 /// Stores the `records` an approved device request minted, in grant order, inside an open write
 /// transaction. Answers [`DevicePoll::TooManyTokens`] when they would pass the per-account token
-/// cap and [`DevicePoll::Denied`] when any grant's role is gone, writing nothing in either case.
+/// cap and [`DevicePoll::Denied`] when any grant's role is gone, or the token that approved the
+/// request is gone, expired, no longer opted in or holds less than a grant, writing nothing in
+/// either case. A request a token approved stamps each record with it in `issued_by` and cuts the
+/// expiry to the approving token's.
 fn txn_issue_device_tokens(
     txn: &WriteTxn<'_>,
     row: &DeviceAuthRow,
     account: &AccountId,
     mut records: Vec<ApiTokenRecord>,
+    now: i64,
 ) -> DbResult<DevicePoll> {
+    // Name the maker on each token, or refuse when it lost its opt-in or is gone
+    if let Issuance::MadeBy(maker_id) = &row.issuance {
+        let maker = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, maker_id)
+            .context("Failed to read the approving token")?
+            .filter(|maker| maker.account_id == account.as_str() && !maker.is_expired(now))
+            .filter(ApiTokenRecord::may_issue_roots);
+        let Some(maker) = maker else {
+            return Ok(DevicePoll::Denied);
+        };
+        for record in &mut records {
+            if !record
+                .effective_permissions()
+                .is_subset(&maker.effective_permissions())
+                || !record.boards.within(&maker.boards)
+            {
+                return Ok(DevicePoll::Denied);
+            }
+            record.issued_by = Some(maker.id.clone());
+            record.expires_at = capped_expiry(record.expires_at, &maker);
+        }
+    }
+
     // Refuse past the cap and list each token's role
     if let Some(refusal) = txn_token_cap_reached(txn, account.as_str(), records.len())
         .context("Failed to check the token cap")?
@@ -6705,6 +6735,52 @@ fn txn_check_child_token(
         txn_remove_token(txn, &record.account_id, &holder_id)
             .context("Failed to remove an expired holder of the token name")?;
     }
+    Ok(Ok(()))
+}
+
+/// Returns `requested`, the expiry of a token a maker issues, cut to the expiry of `maker`, so the
+/// token never outlives it.
+#[must_use]
+fn capped_expiry(requested: Option<i64>, maker: &ApiTokenRecord) -> Option<i64> {
+    match (requested, maker.expires_at) {
+        (Some(requested), Some(ends)) => Some(requested.min(ends)),
+        (None, ends) => ends,
+        (requested, None) => requested,
+    }
+}
+
+/// Runs the checks a root token made by an opted-in token passes inside an open write transaction,
+/// and caps the expiry of `record`, which names its maker in `issued_by`. Returns the refusal,
+/// storing nothing, when the maker is gone, expired or not opted in, or `record` holds a permission
+/// or a board the maker lacks.
+fn txn_check_issued_root_token(
+    txn: &WriteTxn<'_>,
+    record: &mut ApiTokenRecord,
+    now: i64,
+) -> DbResult<Result<(), IssuedRootRefusal>> {
+    let Some(maker_id) = record.issued_by.as_deref() else {
+        return Err("a made token must name its maker".into());
+    };
+    let maker = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, maker_id)
+        .context("Failed to read the making token")?;
+    let Some(maker) = maker.filter(|maker| maker.account_id == record.account_id) else {
+        return Ok(Err(IssuedRootRefusal::MakerGone));
+    };
+    if maker.is_expired(now) {
+        return Ok(Err(IssuedRootRefusal::MakerGone));
+    }
+    if !maker.may_issue_roots() {
+        return Ok(Err(IssuedRootRefusal::NotOptedIn));
+    }
+    if !record
+        .effective_permissions()
+        .is_subset(&maker.effective_permissions())
+        || !record.boards.within(&maker.boards)
+    {
+        return Ok(Err(IssuedRootRefusal::ExceedsMaker));
+    }
+    record.issues_roots = false;
+    record.expires_at = capped_expiry(record.expires_at, &maker);
     Ok(Ok(()))
 }
 
@@ -6836,8 +6912,8 @@ fn txn_remove_token_from(
     Ok(removed)
 }
 
-/// Returns `id` and the ids of every token `tokens` holds beneath it, found in one pass over the
-/// list.
+/// Returns `id` and the ids of every token `tokens` holds beneath it, the children it issued and
+/// the root tokens it made, found in one pass over the list.
 #[must_use]
 fn token_subtree_ids(tokens: &[ApiTokenRecord], id: &str) -> Vec<String> {
     let mut ids = vec![id.to_string()];
@@ -6845,7 +6921,10 @@ fn token_subtree_ids(tokens: &[ApiTokenRecord], id: &str) -> Vec<String> {
     while let Some(parent) = ids.get(next) {
         let children: Vec<String> = tokens
             .iter()
-            .filter(|token| token.parent_id.as_deref() == Some(parent.as_str()))
+            .filter(|token| {
+                token.parent_id.as_deref() == Some(parent.as_str())
+                    || token.issued_by.as_deref() == Some(parent.as_str())
+            })
             .map(|token| token.id.clone())
             .collect();
         ids.extend(children);
@@ -7317,6 +7396,19 @@ pub enum ChildTokenRefusal {
         /// Most hours a child of the issuing token may live.
         allowed_hours: Hours,
     },
+}
+
+/// Why a root token an opted-in token made was not stored.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum IssuedRootRefusal {
+    /// When the making token was revoked, expired or never existed on the account.
+    MakerGone,
+    /// When the making token holds no opt-in, or is itself a child or a made token.
+    NotOptedIn,
+    /// When the token would hold a permission or a board its maker lacks.
+    ExceedsMaker,
+    /// When the token is made as an agent role and the account holds no such role.
+    UnknownRole,
 }
 
 /// Why a token was not stored as a child issued as an agent role.
@@ -9181,6 +9273,30 @@ impl Db {
         txn_create_token(&txn, record)?;
         txn.commit()?;
         Ok(())
+    }
+
+    /// Stores `record` as a root token made by the opted-in token it names in `issued_by`, living
+    /// no longer than that token, and returns the stored record. Returns the refusal, storing
+    /// nothing, when that token is gone, expired or not opted in, or `record` holds a permission or
+    /// a board it lacks. The token counts toward the account's token cap like one made in the
+    /// browser, and another token's name is refused as for any token.
+    ///
+    /// # Errors
+    ///
+    /// The inner result holds an [`IssuedRootRefusal`] when the token is refused. The outer one
+    /// holds the database error, a name already taken or the token cap.
+    pub fn create_issued_root_token(
+        &self,
+        mut record: ApiTokenRecord,
+        now: i64,
+    ) -> DbResult<Result<ApiTokenRecord, IssuedRootRefusal>> {
+        let txn = self.db.begin_write()?;
+        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)? {
+            return Ok(Err(refusal));
+        }
+        txn_create_token(&txn, &record)?;
+        txn.commit()?;
+        Ok(Ok(record))
     }
 
     /// Stores `record` as a child of the token it names in `parent_id`, living `hours` from `now`
@@ -13734,6 +13850,7 @@ impl Db {
                             row.boards = grant.boards.clone();
                             row.token_expires_at = grant.expires_at;
                             row.role_id = grant.role_id.clone();
+                            row.issuance = grant.issuance.clone();
                             row.account_id = Some(account.as_str().to_string());
                             mmap_insert(&txn, DEVICES_BY_ACCOUNT, account.as_str(), &key)
                                 .context("Failed to index the approved device")?;
@@ -13813,7 +13930,7 @@ impl Db {
                     }
                     DeviceAuthStatus::Approved => {
                         let records = mint(&row);
-                        let poll = txn_issue_device_tokens(&txn, &row, &approver, records)
+                        let poll = txn_issue_device_tokens(&txn, &row, &approver, records, now)
                             .context("Failed to issue the device tokens")?;
                         match poll {
                             DevicePoll::Issued(_) => row.status = DeviceAuthStatus::Issued,
@@ -19235,6 +19352,7 @@ mod schema_version_tests {
             device_code_hash: "hash".to_string(),
             user_code: "CODE0000".to_string(),
             client_name: "device".to_string(),
+            issuance: Issuance::default(),
             scope: AuthScope::Provision,
             permissions: AuthScope::Provision.permissions(),
             boards: BoardAccess::All,
@@ -20320,6 +20438,7 @@ mod schema_version_tests {
             device_code_hash: "hash".to_string(),
             user_code: "CODE0000".to_string(),
             client_name: "device".to_string(),
+            issuance: Issuance::default(),
             scope,
             permissions,
             boards: BoardAccess::All,
@@ -20763,6 +20882,7 @@ mod schema_version_tests {
             device_code_hash: "hash".to_string(),
             user_code: "CODE0001".to_string(),
             client_name: "device".to_string(),
+            issuance: Issuance::default(),
             scope: AuthScope::Read,
             permissions: BTreeSet::new(),
             boards: BoardAccess::All,
@@ -20844,6 +20964,7 @@ mod schema_version_tests {
                 device_code_hash: format!("hash-{n}"),
                 user_code: format!("CODE{n:04}"),
                 client_name: format!("device-{n}"),
+                issuance: Issuance::default(),
                 scope,
                 permissions: scope.permissions(),
                 boards: BoardAccess::All,
@@ -22304,7 +22425,7 @@ mod schema_fingerprint_tests {
         ApiTokenRecord {
             id, name, prefix, last4, token_hash, salt, scope, permissions, boards, created_at,
             last_used_at, last_used_network, last_used_agent, expires_at, account_id, parent_id,
-            parent_name, child_lifetime_hours, preset, all,
+            parent_name, child_lifetime_hours, preset, all, issues_roots, issued_by,
         }
         BoardEventRow {
             kind, task_id, column_id, from_column_id, comment_id, name, size, labels_added,
@@ -23495,6 +23616,7 @@ mod device_tests {
             device_code_hash: format!("hash-{n}"),
             user_code: format!("CODE{n:04}"),
             client_name: "agent".to_string(),
+            issuance: Issuance::default(),
             scope: AuthScope::Read,
             permissions: AuthScope::Read.permissions(),
             boards: BoardAccess::All,
@@ -23641,6 +23763,7 @@ mod device_tests {
             role_id: None,
             all: true,
             grants: Vec::new(),
+            issuance: Issuance::default(),
         };
         assert!(
             db.decide_device_auth(&admin, &asked.user_code, Some(&grant), now)
@@ -23692,6 +23815,7 @@ mod device_tests {
             role_id: None,
             all: true,
             grants: vec![approval(None)],
+            issuance: Issuance::default(),
         };
 
         // One approval for two grants is refused and the request stays pending
@@ -23751,6 +23875,7 @@ mod device_tests {
             role_id: None,
             all: true,
             grants: Vec::new(),
+            issuance: Issuance::default(),
         };
         assert!(
             db.decide_device_auth(&admin, &approved.user_code, Some(&grant), now)
@@ -24060,6 +24185,7 @@ mod token_index_tests {
             device_code_hash: key.to_string(),
             user_code: code.to_string(),
             client_name: "agent".to_string(),
+            issuance: Issuance::default(),
             scope: AuthScope::Read,
             permissions: AuthScope::Read.permissions(),
             boards: BoardAccess::All,
@@ -24563,6 +24689,7 @@ mod token_index_tests {
             role_id: None,
             all: true,
             grants: Vec::new(),
+            issuance: Issuance::default(),
         };
         assert!(
             db.decide_device_auth(&admin, "BCDFGHJK", Some(&grant), now)

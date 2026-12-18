@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Instance, Pair, Reply, SoftAuthenticator, add_passkey, admin_settings, call, dump, enroll,
-    finish, held_disk, mint_invite, mint_token, pair, recovery_code, register, seed, session_of,
-    set_up_admin, sign_in, start,
+    Instance, Pair, Reply, SoftAuthenticator, add_passkey, admin_settings, call, call_form, dump,
+    enroll, finish, held_disk, mint_invite, mint_token, pair, recovery_code, register, seed,
+    session_of, set_up_admin, sign_in, start,
 };
 use super::{ACCOUNTS_DOC, ROUTE_ACCESS, RouteClass, router};
 use crate::AppState;
@@ -19,8 +19,8 @@ use crate::db::{
 };
 use crate::models::{
     AccountId, AccountStatus, ActiveTimer, AuthScope, BoardAccess, BoardRole, EntryKind, Hours,
-    InstanceSettings, InviteRow, NEEDS_HUMAN_LABEL, ParentToken, Quotas, SECONDS_PER_DAY, Settings,
-    TimerMode,
+    InstanceSettings, InviteRow, Issuance, NEEDS_HUMAN_LABEL, ParentToken, Quotas, SECONDS_PER_DAY,
+    Settings, TimerMode,
 };
 
 /// Days since its last use for a board well past the default inactivity limit.
@@ -544,6 +544,7 @@ async fn device_poll_should_deny_a_request_approved_before_a_recovery() {
         role_id: None,
         all: true,
         grants: Vec::new(),
+        issuance: Issuance::default(),
     };
     let now = chrono::Utc::now().timestamp();
     assert!(
@@ -760,6 +761,7 @@ async fn delete_account_should_remove_every_owned_row() {
         role_id: None,
         all: true,
         grants: Vec::new(),
+        issuance: Issuance::default(),
     };
     assert!(
         owned
@@ -1142,6 +1144,49 @@ async fn regenerating_a_recovery_code_should_spend_the_old_one_and_need_the_sess
     .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     assert_eq!(refused.body["code"], "session_required");
+}
+
+#[tokio::test]
+async fn opted_in_token_should_still_get_session_required() {
+    let fx = pair(None).await;
+    let app = &fx.instance.app;
+    let body = json!({"name": "maker", "preset": "all", "issues_roots": true});
+    let cookie = [("cookie", fx.member.as_str())];
+    let made = call(app, "POST", "/api/v1/auth/tokens", &cookie, Some(body)).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["issues_roots"], true);
+    let bearer = format!("Bearer {}", made.body["raw_token"].as_str().expect("raw"));
+    let headers = [("authorization", bearer.as_str())];
+    let routes = [
+        ("POST", "/api/v1/auth/passkeys/options"),
+        ("POST", "/api/v1/auth/passkeys"),
+        ("GET", "/api/v1/auth/passkeys"),
+        ("DELETE", "/api/v1/auth/passkeys/none"),
+        ("POST", "/api/v1/auth/reauth/options"),
+        ("POST", "/api/v1/auth/reauth"),
+        ("GET", "/api/v1/auth/sessions"),
+        ("POST", "/api/v1/auth/sessions/sign-out-others"),
+        ("DELETE", "/api/v1/auth/sessions/none"),
+        ("POST", "/api/v1/account/recovery-code"),
+        ("POST", "/api/v1/account/delete"),
+        ("GET", "/api/v1/auth/tokens"),
+        ("GET", "/api/v1/auth/tokens/none"),
+        ("DELETE", "/api/v1/auth/tokens/none"),
+        ("PATCH", "/api/v1/auth/tokens/none"),
+        ("POST", "/api/v1/auth/tokens/inspect"),
+        ("GET", "/device"),
+    ];
+    for (method, uri) in routes {
+        let body = (method != "GET").then(|| json!({"handle": "bob"}));
+        let refused = call(app, method, uri, &headers, body).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(refused.body["code"], "session_required", "{method} {uri}");
+    }
+    let form = [("host", "pomb.test"), ("authorization", bearer.as_str())];
+    let lookup = call_form(app, "/device", &form, "user_code=ABCDEFGH").await;
+    assert_eq!(lookup.status, StatusCode::FORBIDDEN, "{}", lookup.body);
+    assert_eq!(lookup.body["code"], "session_required");
+    assert_eq!(whoami(app, &fx.member).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1680,6 +1725,7 @@ fn member_child(fx: &Pair, bob: &AccountId) -> String {
         child_lifetime_hours: parent.child_lifetime_hours,
         preset: None,
         all: false,
+        issues_roots: false,
     };
     let parent = ParentToken {
         id: parent.id,
@@ -2121,6 +2167,7 @@ async fn device_poll_should_deny_a_suspended_approver() {
         role_id: None,
         all: true,
         grants: Vec::new(),
+        issuance: Issuance::default(),
     };
     let now = chrono::Utc::now().timestamp();
     assert!(

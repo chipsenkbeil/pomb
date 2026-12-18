@@ -140,6 +140,10 @@ check('a chosen child lifetime posts as child_lifetime_hours',
   TokenForm.body(catalog, { name: 'x', ticked: ['tasks.read'], boards: null, expiryDays: 0, childLifetimeHours: 4 }).child_lifetime_hours, 4);
 check('no chosen child lifetime posts no child_lifetime_hours',
   'child_lifetime_hours' in TokenForm.body(catalog, { name: 'x', ticked: ['tasks.read'], boards: null, expiryDays: 0 }), false);
+check('a ticked opt-in posts issues_roots true',
+  TokenForm.body(catalog, { name: 'x', ticked: ['tasks.read'], boards: null, expiryDays: 0, issuesRoots: true }).issues_roots, true);
+check('no ticked opt-in posts no issues_roots',
+  'issues_roots' in TokenForm.body(catalog, { name: 'x', ticked: ['tasks.read'], boards: null, expiryDays: 0 }), false);
 check('a role posts its id with the permissions',
   TokenForm.body(catalog, { name: 'x', ticked: ['tasks.read'], roleId: 'r1', boards: null, expiryDays: 0 }).role_id, 'r1');
 check('no role posts no role id',
@@ -220,6 +224,14 @@ check('the device grant fields post the boards and the expiry and no permission 
 check('the device grant fields post never for zero hours and no boards for all boards',
   TokenForm.deviceGrantFields({ userCode: 'X', boards: null, expiryHours: 0 }),
   [['user_code', 'X'], ['expires_in_hours', 'never']]);
+const optedFields = TokenForm.deviceFields(catalog, { userCode: 'X', ticked: [], boards: null, roleId: null, expiryHours: 24, issuesRoots: true });
+const optedGrantFields = TokenForm.deviceGrantFields({ userCode: 'X', boards: null, expiryHours: 24, issuesRoots: true });
+check('a ticked opt-in posts issues_roots with the device fields and the device grant fields',
+  [optedFields.pop(), optedGrantFields.pop()],
+  [['issues_roots', 'on'], ['issues_roots', 'on']]);
+check('the opt-in counts only while the all grant is ticked',
+  [TokenForm.optIn(true, true), TokenForm.optIn(false, true), TokenForm.optIn(true, false)],
+  [true, false, false]);
 const deviceChoices = (requested, defaultHours = 2160, maxHours = 8760) => TokenForm
   .deviceExpiryChoices(requested, defaultHours, maxHours)(day)
   .map((choice) => [choice.value, choice.label, choice.ends]);

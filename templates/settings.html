@@ -169,6 +169,7 @@
       </label>
       <div id="token-picker" class="perm-picker"><p class="settings-hint">Loading permissions&hellip;</p></div>
       <label class="token-all"><input type="checkbox" id="token-all"> All permissions, the ones added later too (not the grant-only ones)</label>
+      <label class="token-all" id="token-issues-roots-label" hidden><input type="checkbox" id="token-issues-roots"> Let this token create root tokens and approve device pairings over the API. Revoking it revokes every token it makes.</label>
       <div id="token-boards-status"></div>
       <div id="token-boards" class="perm-picker"></div>
       <div id="token-expiry" class="perm-picker"></div>
@@ -208,7 +209,7 @@
         <tbody>
           {% for token in tokens %}
           <tr data-id="{{ token.id }}" data-parent="{{ token.parent_id }}"{% if token.child %} class="token-child"{% endif %}>
-            <td>{{ token.name }}</td>
+            <td>{{ token.name }}{% if token.issues_roots %} <span class="settings-hint">can issue root tokens</span>{% endif %}{% if !token.maker.is_empty() %} <span class="settings-hint">made by {{ token.maker }}</span>{% endif %}</td>
             <td><code>{{ token.prefix }}&hellip;{{ token.last4 }}</code></td>
             <td>{{ token.scopes }}</td>
             <td data-sort="{{ token.created_sort }}">{{ token.created }}</td>

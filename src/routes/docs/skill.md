@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, grab, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "55"
+  version: "56"
 ---
 
 # Pomb
@@ -95,14 +95,14 @@ A token may be issued as an agent role: from the owner's Settings form, by devic
 a lead token's child. `GET /api/v1/auth/whoami` shows your `role_name`, `label`, `parent_token`
 (the issuer chain) and `drift`. Your comments and owner grabs carry the role and label, so leave
 `role` unset. A root `all` token also creates, edits and deletes roles at `/api/v1/agent-roles`.
-
 A role is copied when a token is issued. A non-empty `drift` means the role changed after the
-token was issued, or the token was issued with fewer permissions than the role: report it, and
-don't assume the template.
-
+token was issued, or the token holds less than the role: report it, and don't assume the template.
 A lead token issues a subagent with `POST /api/v1/auth/tokens/children` and a `role_id`. On 403
 `exceeds_grant`, ask for less. On 401 `token_expired` a role child asks its lead for a new one,
 else the user. `POST /api/v1/auth/tokens/revoke-self` revokes your token and its children.
+An all token the owner opted in (`whoami` shows `issues_roots`) also creates root tokens with
+`POST /api/v1/auth/tokens` and approves pairings with a form post of `user_code` to
+`/device/approve`. A token it makes stays within it and dies with it. Others get 403 there.
 
 ## Swimlanes
 

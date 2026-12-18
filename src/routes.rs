@@ -83,22 +83,22 @@ use crate::db::{
     DeviceGrantApproval, DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead,
     ExportTemplateAdd, ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome,
     FirstPasskeyOutcome, GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming,
-    InstanceDb, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename, LargestUse, LinkAddOutcome,
-    LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetypeOutcome,
-    MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT,
-    MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NumberingExhausted, OpenQuestion,
-    OwnedBoard, OwnedColumn, OwnedTask, OwnerChange, OwnerOutcome, PaletteStrandsColor,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb, PurgeOutcome, QuestionGuard, QuestionMove,
-    QuestionReader, QuestionWrite, QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome,
-    Revoked, RoleDenied, RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing,
-    SessionRefused, SessionToken, SettingsDb, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome,
-    TokenEdit, TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange, UmbrellaPart, UmbrellaRef,
-    WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck,
-    WipHeld, WipRefused, board_delete_refusal, carry_fields, clean_labels,
-    first_unarchived_lane_id, in_chain, labels_event, local_day, merge_metadata, push_change_event,
-    push_column_event, push_event, release_for_owner, round_estimate,
+    InstanceDb, IssuedRootRefusal, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename,
+    LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
+    LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
+    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
+    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
+    NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
+    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
+    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
+    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
+    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
+    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
+    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange,
+    UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit,
+    WidgetsReordered, WipCheck, WipHeld, WipRefused, board_delete_refusal, carry_fields,
+    clean_labels, first_unarchived_lane_id, in_chain, labels_event, local_day, merge_metadata,
+    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::egress::count_egress;
@@ -974,7 +974,7 @@ pub(crate) enum RouteClass {
     Entity,
     /// The signed-in account's own data, with any ids in the body or the query.
     Account,
-    /// The account's credentials and device approvals, which need the browser session.
+    /// The account's credentials and the device approval page, which need the browser session.
     AccountSession,
     /// Instance administration, which needs the admin's browser session.
     Admin,
@@ -1728,12 +1728,7 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             Rc::Board,
             Wr::Grows,
         ),
-        (
-            Method::POST,
-            "/api/v1/auth/tokens",
-            Rc::AccountSession,
-            Wr::Grows,
-        ),
+        (Method::POST, "/api/v1/auth/tokens", Rc::Account, Wr::Grows),
         (
             Method::POST,
             "/api/v1/auth/tokens/inspect",
@@ -1970,13 +1965,8 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (Method::GET, "/pending", Rc::Account, Wr::No),
         (Method::GET, "/device", Rc::AccountSession, Wr::No),
         (Method::POST, "/device", Rc::AccountSession, Wr::Grows),
-        (
-            Method::POST,
-            "/device/approve",
-            Rc::AccountSession,
-            Wr::Exempt,
-        ),
-        (Method::POST, "/device/deny", Rc::AccountSession, Wr::Exempt),
+        (Method::POST, "/device/approve", Rc::Account, Wr::Exempt),
+        (Method::POST, "/device/deny", Rc::Account, Wr::Exempt),
         (Method::GET, "/login", Rc::Public, Wr::No),
         (
             Method::POST,
@@ -29056,50 +29046,74 @@ struct ApiTokenListItem {
     last_used_sort: String,
     /// Unix seconds of expiry, empty when it never expires.
     expires_sort: String,
-    /// Whether another token issued this one.
+    /// Whether another token issued or made this one.
     child: bool,
-    /// The id of the token that issued this one, empty for a root.
+    /// The id of the token that issued or made this one, empty for a token made in the browser.
     parent_id: String,
-    /// How many live tokens this one issued.
+    /// How many live tokens this one issued as children.
     children: usize,
+    /// Whether the token holds the opt-in to create root tokens and approve device pairings.
+    issues_roots: bool,
+    /// The name of the opted-in token that made this one, empty for any other token.
+    maker: String,
 }
 
-/// Returns the settings rows of `records`, each token followed by the children it issued, which
-/// are followed by theirs.
+/// Returns the settings rows of `records`, each token followed by the children it issued and the
+/// root tokens it made, which are followed by theirs.
 #[must_use]
 fn token_list_items(records: &[ApiTokenRecord]) -> Vec<ApiTokenListItem> {
     let mut rows = Vec::new();
-    for root in records.iter().filter(|record| record.parent_id.is_none()) {
+    for root in records
+        .iter()
+        .filter(|record| record.parent_id.is_none() && record.issued_by.is_none())
+    {
         push_token_rows(records, root, &mut rows);
     }
     rows
 }
 
-/// Pushes the settings row of `token`, then the rows of the tokens it issued, each followed by its
-/// own.
+/// Pushes the settings row of `token`, then the rows of the tokens it issued or made, each
+/// followed by its own.
 fn push_token_rows(
     records: &[ApiTokenRecord],
     token: &ApiTokenRecord,
     rows: &mut Vec<ApiTokenListItem>,
 ) {
-    let children: Vec<_> = records
+    let id = Some(token.id.as_str());
+    let beneath: Vec<_> = records
         .iter()
-        .filter(|record| record.parent_id.as_deref() == Some(token.id.as_str()))
+        .filter(|record| record.parent_id.as_deref() == id || record.issued_by.as_deref() == id)
         .collect();
     let mut row = ApiTokenListItem::from(token);
-    row.children = children.len();
+    row.children = beneath
+        .iter()
+        .filter(|record| record.parent_id.as_deref() == id)
+        .count();
+    if token.issued_by.is_some() {
+        row.maker = records
+            .iter()
+            .find(|record| Some(record.id.as_str()) == token.issued_by.as_deref())
+            .map(|maker| maker.name.clone())
+            .unwrap_or_default();
+    }
     rows.push(row);
-    for child in children {
-        push_token_rows(records, child, rows);
+    for next in beneath {
+        push_token_rows(records, next, rows);
     }
 }
 
 impl From<&ApiTokenRecord> for ApiTokenListItem {
     fn from(token: &ApiTokenRecord) -> Self {
         Self {
-            child: token.parent_id.is_some(),
-            parent_id: token.parent_id.clone().unwrap_or_default(),
+            child: token.parent_id.is_some() || token.issued_by.is_some(),
+            parent_id: token
+                .parent_id
+                .clone()
+                .or_else(|| token.issued_by.clone())
+                .unwrap_or_default(),
             children: 0,
+            issues_roots: token.issues_roots,
+            maker: String::new(),
             id: token.id.clone(),
             name: token.name.clone(),
             prefix: token.prefix.clone(),
@@ -30364,6 +30378,12 @@ struct ApiTokenView {
     /// Whether the token holds the all grant, which covers every permission except the grant-only
     /// ones, the permissions added later included.
     all: bool,
+    /// Whether the owner opted the token in to create root tokens and approve device pairings over
+    /// Bearer. Only a root token that holds the all grant can hold it.
+    issues_roots: bool,
+    /// The id of the opted-in token that made this root token, null for a token made in the
+    /// browser or by a person's approval. Revoking that token revokes this one.
+    issued_by: Option<String>,
 }
 
 /// A token of the token list: its view and every permission it holds as of this answer.
@@ -30406,6 +30426,8 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             stamp: record.stamp.clone(),
             child_lifetime_hours: record.child_lifetime_hours,
             all: record.all,
+            issues_roots: record.issues_roots,
+            issued_by: record.issued_by.clone(),
         }
     }
 }
@@ -30476,6 +30498,10 @@ struct CreateTokenInput {
     /// The most hours a child of this token may live, from 1 to 8. Defaults to 1. It is fixed at
     /// creation (a token edit changes only the name).
     child_lifetime_hours: Option<i64>,
+    /// Whether the token may create root tokens and approve device pairings over Bearer. Needs
+    /// the all grant. Only the browser sets it: a Bearer request that sends true is 403
+    /// `session_required`. A token edit cannot change it.
+    issues_roots: Option<bool>,
 }
 
 /// Reads the one grant of permissions that `scopes`, `preset` and `permissions` name between them.
@@ -30828,6 +30854,7 @@ async fn start_device_auth(
         reason,
         preset,
         grants,
+        issuance: Issuance::default(),
     };
 
     // A user-code collision among live requests is astronomically rare;
@@ -30986,6 +31013,7 @@ fn device_token_records(row: &DeviceAuthRow) -> Vec<(ApiTokenRecord, String)> {
             preset
         };
         record.all = all;
+        record.issues_roots = all && row.issuance == Issuance::OptedIn;
         record.boards = row.boards.clone();
         (record, raw)
     };
@@ -31470,6 +31498,7 @@ fn device_grant(
         role_id,
         all,
         grants,
+        issuance: Issuance::default(),
     })
 }
 
@@ -31587,6 +31616,9 @@ struct DeviceApproveForm {
     /// A whole number of hours from 1 to 8760, or `never` for a request that names no hours; absent
     /// means the default for the requested permissions.
     expires_in_hours: Option<String>,
+    /// Whether the person ticked the opt-in box, which lets a token that holds the all grant
+    /// create root tokens and approve device pairings. Only the browser form sets it.
+    issues_roots: bool,
 }
 
 impl DeviceApproveForm {
@@ -31599,6 +31631,7 @@ impl DeviceApproveForm {
             match key.as_str() {
                 "user_code" => form.user_code = value,
                 "expires_in_hours" => form.expires_in_hours = Some(value),
+                "issues_roots" => form.issues_roots = matches!(value.as_str(), "on" | "true"),
                 "permissions_listed" => {
                     form.permissions.get_or_insert_with(Vec::new);
                 }
@@ -31663,7 +31696,7 @@ async fn device_lookup(
 async fn device_approve(
     State(state): State<AppState>,
     account: AccountDb,
-    _: FreshSession,
+    _: RootIssuer,
     Extension(user): Extension<AuthUser>,
     client: ClientIp,
     body: Bytes,
@@ -31703,8 +31736,21 @@ struct Decider<'a> {
     network: IpAddr,
 }
 
+/// Returns whether approving `row` as `grant` leaves a token that holds the all grant.
+fn grant_holds_all(row: &DeviceAuthRow, grant: &DeviceGrant) -> bool {
+    if row.grants.is_empty() {
+        row.holds_all() && grant.all && grant.permissions == Permission::all_grant()
+    } else {
+        grant
+            .grants
+            .iter()
+            .any(|approved| approved.all && approved.permissions == Permission::all_grant())
+    }
+}
+
 /// Approve a pending request on the terms of `approval`, or deny it when that is None. Needs the
-/// browser session: an API token can never approve a device, since that would mint a token.
+/// browser session or a root token that holds the opt-in, which then names itself the maker of
+/// the tokens and may grant no more than it holds. Only the browser sets the opt-in on them.
 fn device_decide(
     state: &AppState,
     decider: &Decider<'_>,
@@ -31712,7 +31758,11 @@ fn device_decide(
     approval: Option<&DeviceApproveForm>,
 ) -> Result<Response, AppError> {
     let Decider { db, user, network } = *decider;
-    require_cookie_auth(user)?;
+    let issuer = RootIssuer::of(user)?;
+    if matches!(issuer, RootIssuer::Token { .. }) && approval.is_some_and(|form| form.issues_roots)
+    {
+        return Err(opt_in_is_browser_only());
+    }
     let now = Utc::now().timestamp();
 
     // The lockout covers approve and deny too, so codes cannot be guessed
@@ -31724,7 +31774,27 @@ fn device_decide(
     let pending = db.pending_device_auth(&code, now).map_err(AppError::from)?;
     let grant = match (&pending, approval) {
         (Some(row), Some(form)) => match device_grant(db, row, form, now) {
-            Ok(grant) => Some(grant),
+            Ok(mut grant) => {
+                match &issuer {
+                    RootIssuer::Token { id } => {
+                        issuer.ensure_covers(user, &grant.permissions, &grant.boards)?;
+                        grant.issuance = Issuance::MadeBy(id.clone());
+                    }
+                    RootIssuer::Browser if form.issues_roots => {
+                        if !grant_holds_all(row, &grant) {
+                            let page = DeviceTemplate::with("confirm", row)
+                                .with_role(db, row)?
+                                .with_boards(db, row)?
+                                .with_joined_owners(db)?
+                                .with_error("Only a token with the all grant can hold the opt-in.");
+                            return Ok((StatusCode::BAD_REQUEST, page).into_response());
+                        }
+                        grant.issuance = Issuance::OptedIn;
+                    }
+                    RootIssuer::Browser => {}
+                }
+                Some(grant)
+            }
             Err(message) => {
                 let page = DeviceTemplate::with("confirm", row)
                     .with_role(db, row)?
@@ -31787,6 +31857,9 @@ struct Whoami {
     /// Whether the credential holds the all grant, which a browser session and the bootstrap token
     /// never do. `permissions` lists the grant expanded as of this answer.
     all: bool,
+    /// Whether the credential holds the opt-in to create root tokens and approve device pairings
+    /// over Bearer, which only a root token that holds the all grant can.
+    issues_roots: bool,
     /// The preset (`read`, `work`, `lead`, `admin` or `all`) the token was minted from, null for a
     /// token minted from custom permissions or as a role and for any other credential.
     preset: Option<String>,
@@ -31945,6 +32018,7 @@ async fn whoami(
         role_name: user.stamp.role_name,
         label: user.stamp.label,
         all: user.all,
+        issues_roots: user.issues_roots,
         preset: user.preset,
         parent_token: user.parent_token,
         drift,
@@ -32104,6 +32178,82 @@ impl FromRequestParts<AppState> for RoleWriter {
     }
 }
 
+/// Proof that the request may create a root token or decide a device pairing: the browser with a
+/// fresh session, as [`FreshSession`] checks, or a root token that holds the all grant and the
+/// opt-in. A child, a made token and a token without the opt-in never pass it.
+enum RootIssuer {
+    /// The browser, with a fresh session where passkeys apply.
+    Browser,
+    /// The opted-in token with this id, which becomes the maker of what it issues.
+    Token {
+        /// The id the issued tokens name in `issued_by`.
+        id: String,
+    },
+}
+
+impl RootIssuer {
+    /// Reads who `user` is, refusing a credential that is neither the browser nor an opted-in root
+    /// token.
+    fn of(user: &AuthUser) -> Result<Self, AppError> {
+        match (user.kind, user.token_id.as_ref()) {
+            (CredentialKind::Session, _) => Ok(Self::Browser),
+            (CredentialKind::Token, Some(id))
+                if user.issues_roots && user.all && user.parent_token.is_none() =>
+            {
+                Ok(Self::Token { id: id.clone() })
+            }
+            _ => Err(AppError::forbidden(
+                "this action requires the browser session, so an API token cannot do it",
+            )
+            .with_code(ErrorCode::SessionRequired)),
+        }
+    }
+
+    /// Refuses a grant with a permission or a board the issuing token lacks. The browser holds
+    /// them all.
+    fn ensure_covers(
+        &self,
+        user: &AuthUser,
+        permissions: &BTreeSet<Permission>,
+        boards: &BoardAccess,
+    ) -> Result<(), AppError> {
+        match self {
+            Self::Token { .. }
+                if !permissions.is_subset(user.permissions()) || !boards.within(user.boards()) =>
+            {
+                Err(AppError::forbidden(
+                    "the token would hold a permission or a board the calling token lacks",
+                )
+                .with_code(ErrorCode::ExceedsGrant))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for RootIssuer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let user = parts
+            .extensions
+            .get::<AuthUser>()
+            .ok_or_else(|| AppError::internal("no signed-in account").into_response())?;
+        let issuer = Self::of(user).map_err(IntoResponse::into_response)?;
+        if matches!(issuer, Self::Browser) {
+            FreshSession::from_request_parts(parts, state).await?;
+        }
+        Ok(issuer)
+    }
+}
+
+/// Returns the 403 for a Bearer request that sets the opt-in, which only the browser sets.
+fn opt_in_is_browser_only() -> AppError {
+    AppError::forbidden("only the browser sets the opt-in to issue root tokens")
+        .with_code(ErrorCode::SessionRequired)
+}
+
 /// Returns the 403 `reauth_required` whose JSON body the browser script reads, since an error to
 /// a browser request is otherwise plain text.
 fn reauth_required() -> Response {
@@ -32131,6 +32281,12 @@ fn reauth_required() -> Response {
 /// when none of the three is sent. A permission outside them is 403 `exceeds_grant` with no token
 /// made. `boards` may name boards the account owns or joined, and the token follows the account's
 /// current role on each.
+///
+/// The browser may send `issues_roots: true` with the all grant, which opts the token in to call
+/// this route and approve device pairings over Bearer. A token that holds the opt-in makes root
+/// tokens here: each holds no more than the maker, never the opt-in, and never outlives it, counts
+/// toward the account's 50 tokens, and names the maker in `issued_by`. Revoking the maker revokes
+/// them and the children they issued. A Bearer request that sends `issues_roots` is 403.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/tokens",
@@ -32140,18 +32296,22 @@ fn reauth_required() -> Response {
     responses(
         (status = 200, description = "Created token (raw_token shown once)", body = CreateTokenResponse),
         (status = 400, description = "Invalid name, more or less than one of `scopes`, `preset` and `permissions` without a `role_id`, an unknown preset or permission, `unknown_role`: the account has no such role, `boards` empty or naming a board the account neither owns nor joined, or `child_lifetime_hours` outside 1 to 8"),
-        (status = 403, description = "`exceeds_grant`: with a `role_id`, a permission outside the role's template and the required ones, which always come with a role, or `session_required`: needs the browser session cookie, so an API token cannot create a hand-made token, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 403, description = "`exceeds_grant`: with a `role_id`, a permission outside the role's template and the required ones, which always come with a role, or a permission or board the opted-in calling token lacks, or `session_required`: needs the browser session cookie or a root token with the all grant and the opt-in, so any other API token cannot create a hand-made token, and no Bearer request sets `issues_roots`, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 409, description = "Another token of the account has the name, whatever its letter case, or `quota_exceeded`: the account holds 50 tokens already"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
 async fn create_api_token(
     account: AccountDb,
-    _: FreshSession,
+    issuer: RootIssuer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<CreateTokenResponse>, AppError> {
     let input: CreateTokenInput = parse_body(&headers, body).await?;
+    let issues_roots = input.issues_roots.unwrap_or(false);
+    if issues_roots && matches!(issuer, RootIssuer::Token { .. }) {
+        return Err(opt_in_is_browser_only());
+    }
     let name = submitted_token_name(&input.name)?;
     let role = match input.role_id.as_deref() {
         Some(id) => Some(
@@ -32171,6 +32331,11 @@ async fn create_api_token(
         Some(role) => role.all && is_all_preset(input.preset.as_deref()),
         None => is_all_preset(input.preset.as_deref()),
     };
+    if issues_roots && !all {
+        return Err(AppError::bad_request(
+            "issues_roots needs a token that holds the all grant",
+        ));
+    }
     let (scope, permissions) = match &template {
         Some(template) if unnamed => (AuthScope::label_of(template), template.clone()),
         _ => submitted_permissions(
@@ -32199,13 +32364,22 @@ async fn create_api_token(
         child_lifetime_hours: submitted_child_lifetime(input.child_lifetime_hours)?.get(),
         preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
         all,
+        issues_roots,
     };
-    let (record, raw) = match &role {
-        Some(role) => account
+    let (record, raw) = match (&issuer, &role) {
+        (RootIssuer::Token { id }, Some(role)) => account
+            .create_issued_root_token_as_role(&role.id, id, &name, grant, expires_at)
+            .map_err(AppError::from)?
+            .map_err(issued_root_refusal)?,
+        (RootIssuer::Token { id }, None) => account
+            .create_issued_root_token(id, &name, grant, expires_at)
+            .map_err(AppError::from)?
+            .map_err(issued_root_refusal)?,
+        (RootIssuer::Browser, Some(role)) => account
             .create_api_token_as_role(&role.id, &name, grant, expires_at)
             .map_err(AppError::from)?
             .ok_or_else(unknown_role_at_issue)?,
-        None => account
+        (RootIssuer::Browser, None) => account
             .create_api_token(&name, grant, expires_at)
             .map_err(AppError::from)?,
     };
@@ -32336,6 +32510,7 @@ async fn create_child_token(
         child_lifetime_hours: Hours::DEFAULT.get(),
         preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
         all,
+        issues_roots: false,
     };
     let parent = ParentToken {
         id: parent_id.to_string(),
@@ -32365,6 +32540,26 @@ async fn create_child_token(
         )?,
         raw_token: raw,
     }))
+}
+
+/// Returns the error a refused root token made by an opted-in token gives.
+fn issued_root_refusal(refusal: IssuedRootRefusal) -> AppError {
+    match refusal {
+        IssuedRootRefusal::MakerGone => AppError::with_status(
+            StatusCode::UNAUTHORIZED,
+            "the calling token was revoked or expired",
+        )
+        .with_code(ErrorCode::TokenInvalid),
+        IssuedRootRefusal::NotOptedIn => {
+            AppError::forbidden("the calling token no longer holds the opt-in to issue root tokens")
+                .with_code(ErrorCode::SessionRequired)
+        }
+        IssuedRootRefusal::ExceedsMaker => AppError::forbidden(
+            "the token would hold a permission or a board the calling token lacks",
+        )
+        .with_code(ErrorCode::ExceedsGrant),
+        IssuedRootRefusal::UnknownRole => unknown_role_at_issue(),
+    }
 }
 
 /// Returns the error a refused child token gives.
@@ -32793,6 +32988,9 @@ fn checked_token_hours(field: &str, hours: i64) -> Result<Hours, AppError> {
 struct EditTokenInput {
     /// The new name, 1-80 characters. Absent keeps the name.
     name: Option<String>,
+    /// Always refused with 403. The opt-in is set only when a token is created and never changes.
+    #[schema(ignore)]
+    issues_roots: Option<bool>,
 }
 
 /// Describes `record` without its secret.
@@ -32852,7 +33050,7 @@ async fn get_api_token(
     responses(
         (status = 200, description = "The token, without its secret", body = InspectTokenResponse),
         (status = 400, description = "Invalid name, or a field other than `name` (permissions, boards, scope, expiry and `child_lifetime_hours` cannot change)"),
-        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot change tokens, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 403, description = "`issues_roots` was sent, since the opt-in never changes after creation, or `session_required`: needs the browser session cookie, so API tokens cannot change tokens, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 404, description = "No such token on this account"),
         (status = 409, description = "Another token of the account has that name, whatever its letter case"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -32866,6 +33064,11 @@ async fn update_api_token(
     body: Bytes,
 ) -> Result<Json<InspectTokenResponse>, AppError> {
     let input: EditTokenInput = parse_body(&headers, body).await?;
+    if input.issues_roots.is_some() {
+        return Err(AppError::forbidden(
+            "the opt-in to issue root tokens is set when a token is created and never changes",
+        ));
+    }
     let name = input
         .name
         .as_deref()
@@ -36183,6 +36386,8 @@ mod tests {
                 "last4": "wxyz",
                 "scopes": ["admin"],
                 "all": false,
+                "issues_roots": false,
+                "issued_by": null,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,
                 "last_used_network": null,
@@ -36213,6 +36418,8 @@ mod tests {
                 "last4": "wxyz",
                 "scopes": ["admin"],
                 "all": false,
+                "issues_roots": false,
+                "issued_by": null,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,
                 "last_used_network": null,

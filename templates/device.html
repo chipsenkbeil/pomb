@@ -41,6 +41,7 @@
     </dl>
     <form id="device-approve" method="post" action="/device/approve">
       <input type="hidden" name="user_code" value="{{ user_code }}">
+      {% if all_note.is_some() %}<label class="device-issues-roots"><input type="checkbox" name="issues_roots"> Let the token create root tokens and approve device pairings over the API. Revoking it revokes every token it makes.</label>{% endif %}
       <div class="device-actions">
         <button type="submit" form="device-deny" class="btn">Deny</button>
         {% if !no_board_match %}<button type="button" class="btn" id="device-edit-toggle" aria-expanded="false" aria-controls="device-edit">Edit</button>

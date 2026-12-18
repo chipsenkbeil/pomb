@@ -244,7 +244,6 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(
         cookie_only,
         vec![
-            "create_api_token",
             "delete_account",
             "delete_member_account",
             "end_session",
@@ -302,7 +301,7 @@ fn spec_should_pin_cookie_only_operations_to_cookie_auth_and_no_bearer_permissio
     assert_eq!(scheme["name"], "session");
     assert_eq!(
         reference.matches("Auth: the browser session only.").count(),
-        27
+        26
     );
 }
 

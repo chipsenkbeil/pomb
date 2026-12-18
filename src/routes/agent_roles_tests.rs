@@ -5,15 +5,15 @@ use serde_json::{Value, json};
 
 use super::server::{passkey_mode, unthrottled_limits};
 use super::test_support::{
-    Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, drop_seeded_roles, held_disk,
+    Reply, TEST_DOING_COLUMN, TEST_TODO_COLUMN, call, call_form, drop_seeded_roles, held_disk,
 };
 use super::{grant_preset, history_actor, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
 use crate::db::{
-    ChildTokenRefusal, Db, MAX_AGENT_ROLES_PER_ACCOUNT, RoleTokenRefusal, TokenEdit,
-    stamp_schema_version,
+    ChildTokenRefusal, Db, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_API_TOKENS_PER_ACCOUNT,
+    RoleTokenRefusal, TokenEdit, stamp_schema_version,
 };
 use crate::models::{
     AccountId, AgentRoleRow, ApiTokenRecord, AuthScope, BoardAccess, BoardRole, HistoryKind, Hours,
@@ -4815,4 +4815,454 @@ async fn role_writes_should_refuse_a_token_without_root_all() {
     assert_eq!(after.body, role);
     let roles = fx.bearer(ALICE, "GET", "/api/v1/agent-roles", None).await;
     assert_eq!(roles.body.as_array().expect("list").len(), 1);
+}
+
+const TOKENS_URI: &str = "/api/v1/auth/tokens";
+
+/// Makes an all token with the opt-in in the browser and returns its id and raw token.
+async fn opted_in_maker(fx: &Fixture, name: &str) -> (String, String) {
+    let body = json!({"name": name, "preset": "all", "issues_roots": true});
+    let made = post_token(fx, ALICE, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["issues_roots"], true);
+    (
+        made.body["id"].as_str().expect("id").to_string(),
+        made.body["raw_token"].as_str().expect("raw").to_string(),
+    )
+}
+
+fn stored_token(fx: &Fixture, id: &str) -> Option<ApiTokenRecord> {
+    fx.db
+        .list_account_api_tokens(&fx.alice)
+        .expect("list")
+        .into_iter()
+        .find(|token| token.id == id)
+}
+
+fn stored_named(fx: &Fixture, name: &str) -> ApiTokenRecord {
+    fx.db
+        .list_account_api_tokens(&fx.alice)
+        .expect("list")
+        .into_iter()
+        .find(|token| token.name == name)
+        .expect("stored token")
+}
+
+async fn bearer_form(fx: &Fixture, raw: &str, uri: &str, form: &str) -> Reply {
+    let bearer = format!("Bearer {raw}");
+    let headers = [("host", "pomb.test"), ("authorization", bearer.as_str())];
+    call_form(&fx.app, uri, &headers, form).await
+}
+
+async fn browser_form(fx: &Fixture, uri: &str, form: &str) -> Reply {
+    let headers = [
+        ("host", "pomb.test"),
+        ("cookie", fx.cookies[ALICE].as_str()),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    call_form(&fx.app, uri, &headers, form).await
+}
+
+/// Starts a device request for `preset` and returns its user code and device code.
+async fn start_pairing(fx: &Fixture, name: &str, preset: &str) -> (String, String) {
+    let body = json!({"client_name": name, "preset": preset});
+    let started = call(&fx.app, "POST", "/api/v1/auth/device", &[], Some(body)).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    (
+        started.body["user_code"]
+            .as_str()
+            .expect("code")
+            .to_string(),
+        started.body["device_code"]
+            .as_str()
+            .expect("device code")
+            .to_string(),
+    )
+}
+
+async fn poll_pairing(fx: &Fixture, device_code: &str) -> Reply {
+    let body = json!({"device_code": device_code});
+    let uri = "/api/v1/auth/device/token";
+    call(&fx.app, "POST", uri, &[], Some(body)).await
+}
+
+#[tokio::test]
+async fn opted_in_token_should_issue_root_tokens() {
+    let fx = Fixture::new();
+    let (maker_id, maker) = opted_in_maker(&fx, "maker").await;
+
+    // Whoami and the token list show the opt-in
+    assert_eq!(whoami(&fx, &maker).await["issues_roots"], true);
+    assert_eq!(listed_token(&fx, &maker_id).await["issues_roots"], true);
+
+    // The opted-in token creates a root token over Bearer, which names it as its maker
+    let body = json!({"name": "made", "preset": "work"});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["issued_by"], maker_id);
+    assert_eq!(made.body["issues_roots"], false);
+    assert_eq!(made.body["parent_id"], Value::Null);
+    let record = stored_named(&fx, "made");
+    assert_eq!(record.issued_by.as_deref(), Some(maker_id.as_str()));
+    assert_eq!(record.parent_id, None);
+    let made_raw = made.body["raw_token"].as_str().expect("raw");
+    assert_eq!(whoami(&fx, made_raw).await["issues_roots"], false);
+
+    // A made all token never carries the opt-in
+    let body = json!({"name": "wide", "preset": "all"});
+    let wide = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(wide.status, StatusCode::OK, "{}", wide.body);
+    assert_eq!(wide.body["all"], true);
+    assert_eq!(wide.body["issues_roots"], false);
+
+    // The opted-in token approves a device pairing over Bearer, and the paired token names it
+    let (code, device) = start_pairing(&fx, "pairing", "read").await;
+    let form = format!("user_code={code}");
+    let approved = bearer_form(&fx, &maker, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let polled = poll_pairing(&fx, &device).await;
+    assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+    let paired = stored_named(&fx, "pairing");
+    assert_eq!(paired.issued_by.as_deref(), Some(maker_id.as_str()));
+    assert_eq!(paired.parent_id, None);
+    assert!(!paired.issues_roots);
+
+    // It denies one too
+    let (code, device) = start_pairing(&fx, "unwanted", "read").await;
+    let form = format!("user_code={code}");
+    let denied = bearer_form(&fx, &maker, "/device/deny", &form).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    let polled = poll_pairing(&fx, &device).await;
+    assert_eq!(polled.status, StatusCode::FORBIDDEN, "{}", polled.body);
+}
+
+#[tokio::test]
+async fn made_root_token_should_stay_within_its_maker() {
+    let fx = Fixture::new();
+    let boards = json!([fx.boards[ALICE]]);
+    let body = json!({
+        "name": "maker",
+        "preset": "all",
+        "issues_roots": true,
+        "boards": boards,
+        "expires_in_days": 1,
+    });
+    let made = post_token(&fx, ALICE, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let maker = made.body["raw_token"].as_str().expect("raw").to_string();
+    let ends = made.body["expires_at"].as_i64().expect("expiry");
+
+    // A made token with no expiry gets its maker's, and one that asks for longer does too
+    let body = json!({"name": "open", "preset": "read", "boards": boards});
+    let open = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(open.status, StatusCode::OK, "{}", open.body);
+    assert_eq!(open.body["expires_at"], ends);
+    let body = json!({"name": "long", "preset": "read", "boards": boards, "expires_in_days": 30});
+    let long = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(long.status, StatusCode::OK, "{}", long.body);
+    assert_eq!(long.body["expires_at"], ends);
+
+    // A board the maker lacks is refused
+    let held = token_total(&fx);
+    let body = json!({"name": "wider", "preset": "read", "boards": "all"});
+    let wider = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(
+        (wider.status, wider.code.as_deref()),
+        (StatusCode::FORBIDDEN, Some("exceeds_grant")),
+        "{}",
+        wider.body
+    );
+    assert_eq!(token_total(&fx), held);
+}
+
+#[tokio::test]
+async fn opted_in_token_should_make_a_root_token_as_a_role_within_itself() {
+    let fx = Fixture::new();
+    let role = standard_role(&fx, "implementer").await;
+    let (_, maker) = opted_in_maker(&fx, "maker").await;
+
+    // The role's template and board grants stamp the made token
+    let body = json!({"name": "impl", "role_id": role["id"]});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["role_name"], "implementer");
+    assert_eq!(made.body["parent_id"], Value::Null);
+    assert_eq!(made.body["issues_roots"], false);
+    assert!(made.body["issued_by"].is_string());
+    assert_eq!(permission_names(&made.body), permission_names(&role));
+
+    // A template the maker cannot hold is refused and nothing is made
+    let uri = format!("/api/v1/agent-roles/{}", role["id"].as_str().expect("id"));
+    let widened = json!({"permissions": ["tasks.read", "tasks.edit_locked"]});
+    let patched = fx.browse(ALICE, "PATCH", &uri, Some(widened)).await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    let held = token_total(&fx);
+    let body = json!({"name": "locked", "role_id": role["id"]});
+    let refused = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_exceeds_grant(&refused);
+    assert_eq!(token_total(&fx), held);
+}
+
+#[tokio::test]
+async fn paired_token_should_stay_within_the_token_that_approved_it() {
+    let fx = Fixture::new();
+    let body = json!({
+        "name": "maker",
+        "preset": "all",
+        "issues_roots": true,
+        "boards": [fx.boards[ALICE]],
+        "expires_in_days": 1,
+    });
+    let made = post_token(&fx, ALICE, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let maker_id = made.body["id"].as_str().expect("id").to_string();
+    let maker = made.body["raw_token"].as_str().expect("raw").to_string();
+    let ends = made.body["expires_at"].as_i64().expect("expiry");
+    fx.db.create_board(&fx.alice, "Second").expect("board");
+
+    // A request for every board is wider than the maker's one board
+    let (code, device) = start_pairing(&fx, "wide", "read").await;
+    let form = format!("user_code={code}");
+    let refused = bearer_form(&fx, &maker, "/device/approve", &form).await;
+    assert_eq!(
+        (refused.status, refused.code.as_deref()),
+        (StatusCode::FORBIDDEN, Some("exceeds_grant")),
+        "{}",
+        refused.body
+    );
+    let polled = poll_pairing(&fx, &device).await;
+    assert_eq!(polled.status, StatusCode::PRECONDITION_REQUIRED);
+
+    // A request for the maker's board with no expiry gets the maker's expiry
+    let body = json!({"client_name": "narrow", "preset": "read", "boards": ["Alice"]});
+    let started = call(&fx.app, "POST", "/api/v1/auth/device", &[], Some(body)).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+    let code = started.body["user_code"].as_str().expect("code");
+    let device = started.body["device_code"].as_str().expect("device");
+    let form = format!("user_code={code}&expires_in_hours=never");
+    let approved = bearer_form(&fx, &maker, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(poll_pairing(&fx, device).await.status, StatusCode::OK);
+    assert_eq!(stored_named(&fx, "narrow").expires_at, Some(ends));
+
+    // A maker revoked before the poll leaves nothing to pair
+    let body = json!({"client_name": "late", "preset": "read", "boards": ["Alice"]});
+    let started = call(&fx.app, "POST", "/api/v1/auth/device", &[], Some(body)).await;
+    let code = started.body["user_code"].as_str().expect("code");
+    let device = started.body["device_code"].as_str().expect("device");
+    let form = format!("user_code={code}");
+    let approved = bearer_form(&fx, &maker, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let uri = format!("{TOKENS_URI}/{maker_id}");
+    let revoked = fx.browse(ALICE, "DELETE", &uri, None).await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    let polled = poll_pairing(&fx, device).await;
+    assert_eq!(polled.status, StatusCode::FORBIDDEN, "{}", polled.body);
+    let names: Vec<String> = fx
+        .db
+        .list_account_api_tokens(&fx.alice)
+        .expect("list")
+        .into_iter()
+        .map(|token| token.name)
+        .collect();
+    assert!(!names.contains(&"late".to_string()), "{names:?}");
+}
+
+#[tokio::test]
+async fn device_page_should_offer_the_opt_in_only_for_the_all_grant() {
+    let fx = Fixture::new();
+    let (code, _) = start_pairing(&fx, "wide", "all").await;
+    let page = browser_form(&fx, "/device", &format!("user_code={code}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body
+            .as_str()
+            .expect("html")
+            .contains("name=\"issues_roots\"")
+    );
+
+    let (code, _) = start_pairing(&fx, "narrow", "read").await;
+    let page = browser_form(&fx, "/device", &format!("user_code={code}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        !page
+            .body
+            .as_str()
+            .expect("html")
+            .contains("name=\"issues_roots\"")
+    );
+}
+
+#[tokio::test]
+async fn made_root_tokens_should_count_toward_the_token_limit() {
+    let fx = Fixture::new();
+    let (_, maker) = opted_in_maker(&fx, "maker").await;
+    for n in token_total(&fx)..MAX_API_TOKENS_PER_ACCOUNT {
+        let body = json!({"name": format!("made-{n}"), "preset": "read"});
+        let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+        assert_eq!(made.status, StatusCode::OK, "{n}: {}", made.body);
+    }
+    let body = json!({"name": "over", "preset": "read"});
+    let over = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(over.status, StatusCode::CONFLICT, "{}", over.body);
+    assert_eq!(over.code.as_deref(), Some("quota_exceeded"));
+}
+
+#[tokio::test]
+async fn root_issue_should_refuse_a_token_without_the_opt_in() {
+    let fx = Fixture::new();
+    let plain = browser_token(&fx, json!({"name": "everything", "preset": "all"})).await;
+    let (maker_id, maker) = opted_in_maker(&fx, "maker").await;
+
+    // Mint a child of the opted-in token, and a root token it made
+    let bearer = format!("Bearer {maker}");
+    let kid = json!({"name": "kid", "preset": "all"});
+    let child = issue_child(&fx, &bearer, kid).await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    let child = child.body["raw_token"].as_str().expect("raw").to_string();
+    let body = json!({"name": "made", "preset": "all"});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let made = made.body["raw_token"].as_str().expect("raw").to_string();
+    let admin = fx.tokens[ALICE].clone();
+    let held = token_total(&fx);
+
+    // A token without the opt-in, a child and a made token are refused the create and the approval
+    let (code, _) = start_pairing(&fx, "pairing", "read").await;
+    let form = format!("user_code={code}");
+    for (who, raw) in [
+        ("plain all", &plain),
+        ("child", &child),
+        ("made", &made),
+        ("admin", &admin),
+    ] {
+        let body = json!({"name": "sneaky", "preset": "read"});
+        let refused = act(raw, &fx, "POST", TOKENS_URI, body).await;
+        assert_eq!(
+            (refused.status, refused.code.as_deref()),
+            (StatusCode::FORBIDDEN, Some("session_required")),
+            "{who}: {}",
+            refused.body
+        );
+        for uri in ["/device/approve", "/device/deny"] {
+            let refused = bearer_form(&fx, raw, uri, &form).await;
+            assert_eq!(
+                (refused.status, refused.code.as_deref()),
+                (StatusCode::FORBIDDEN, Some("session_required")),
+                "{who} {uri}: {}",
+                refused.body
+            );
+        }
+    }
+    assert_eq!(token_total(&fx), held);
+
+    // No token sets the opt-in, the opted-in one included
+    for (who, raw) in [("plain all", &plain), ("opted in", &maker)] {
+        let body = json!({"name": "grab", "preset": "all", "issues_roots": true});
+        let refused = act(raw, &fx, "POST", TOKENS_URI, body).await;
+        assert_eq!(
+            (refused.status, refused.code.as_deref()),
+            (StatusCode::FORBIDDEN, Some("session_required")),
+            "{who}: {}",
+            refused.body
+        );
+    }
+    let approve = format!("user_code={code}&issues_roots=on");
+    let refused = bearer_form(&fx, &maker, "/device/approve", &approve).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(token_total(&fx), held);
+
+    // A token edit cannot set it either
+    let edit_uri = format!("{TOKENS_URI}/{maker_id}");
+    let edit = json!({"issues_roots": false});
+    let edited = fx.browse(ALICE, "PATCH", &edit_uri, Some(edit)).await;
+    assert_eq!(edited.status, StatusCode::FORBIDDEN, "{}", edited.body);
+    assert!(stored_token(&fx, &maker_id).expect("maker").issues_roots);
+    let everything = stored_named(&fx, "everything");
+    let edit_uri = format!("{TOKENS_URI}/{}", everything.id);
+    let edit = json!({"issues_roots": true});
+    let edited = fx.browse(ALICE, "PATCH", &edit_uri, Some(edit)).await;
+    assert_eq!(edited.status, StatusCode::FORBIDDEN, "{}", edited.body);
+    assert!(
+        !stored_token(&fx, &everything.id)
+            .expect("token")
+            .issues_roots
+    );
+
+    // The browser may opt in only a token that holds the all grant
+    let narrow = json!({"name": "narrow", "preset": "work", "issues_roots": true});
+    let refused = post_token(&fx, ALICE, narrow).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn device_approval_should_opt_in_only_a_token_that_holds_all() {
+    let fx = Fixture::new();
+
+    // The browser ticks the opt-in for a request of the all grant
+    let (code, device) = start_pairing(&fx, "wide", "all").await;
+    let form = format!("user_code={code}&issues_roots=on");
+    let approved = browser_form(&fx, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(poll_pairing(&fx, &device).await.status, StatusCode::OK);
+    let wide = stored_named(&fx, "wide");
+    assert!(wide.all && wide.issues_roots);
+    assert_eq!(wide.issued_by, None);
+
+    // The same tick on a request that is not the all grant is refused and nothing is approved
+    let (code, device) = start_pairing(&fx, "narrow", "read").await;
+    let form = format!("user_code={code}&issues_roots=on");
+    let refused = browser_form(&fx, "/device/approve", &form).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let polled = poll_pairing(&fx, &device).await;
+    assert_eq!(
+        polled.status,
+        StatusCode::PRECONDITION_REQUIRED,
+        "{}",
+        polled.body
+    );
+}
+
+#[tokio::test]
+async fn revoking_an_issuer_should_revoke_the_root_tokens_it_made() {
+    let fx = Fixture::new();
+    let (maker_id, maker) = opted_in_maker(&fx, "maker").await;
+    let (other_id, _) = opted_in_maker(&fx, "other").await;
+
+    // The maker makes a root token, which issues a child, and approves a pairing
+    let body = json!({"name": "made", "preset": "all"});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let made_id = made.body["id"].as_str().expect("id").to_string();
+    let made_raw = made.body["raw_token"].as_str().expect("raw").to_string();
+    let bearer = format!("Bearer {made_raw}");
+    let kid = json!({"name": "grandchild", "preset": "read"});
+    let child = issue_child(&fx, &bearer, kid).await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    let child_id = child.body["id"].as_str().expect("id").to_string();
+    let (code, device) = start_pairing(&fx, "pairing", "read").await;
+    let form = format!("user_code={code}");
+    let approved = bearer_form(&fx, &maker, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(poll_pairing(&fx, &device).await.status, StatusCode::OK);
+    let paired = stored_named(&fx, "pairing").id;
+
+    // Revoking the maker revokes every one of them, and only them
+    let uri = format!("{TOKENS_URI}/{maker_id}");
+    let revoked = fx.browse(ALICE, "DELETE", &uri, None).await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    for id in [&maker_id, &made_id, &child_id, &paired] {
+        assert!(stored_token(&fx, id).is_none(), "{id} survived");
+    }
+    assert!(stored_token(&fx, &other_id).is_some());
+    let whoami_uri = "/api/v1/auth/whoami";
+    let gone = call(
+        &fx.app,
+        "GET",
+        whoami_uri,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::UNAUTHORIZED, "{}", gone.body);
 }

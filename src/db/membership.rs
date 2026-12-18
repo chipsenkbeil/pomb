@@ -700,7 +700,7 @@ mod tests {
     };
     use crate::models::{
         ActiveTimer, Actor, ApiTokenRecord, AuthScope, BIN_RETENTION_DAYS, BoardAccess, Hours,
-        SessionRow, Settings, TimerMode,
+        Issuance, SessionRow, Settings, TimerMode,
     };
 
     /// An open database with its admin and a member, both with a board.
@@ -804,6 +804,7 @@ mod tests {
         let now = Utc::now().timestamp();
         let device = DeviceAuthRow {
             device_code_hash: "scoped-device".to_string(),
+            issuance: Issuance::default(),
             user_code: "BCDFGHJK".to_string(),
             client_name: "agent".to_string(),
             scope: AuthScope::Read,
@@ -871,6 +872,7 @@ mod tests {
         fx.db.create_session(&fx.member, "").expect("session");
         let request = DeviceAuthRow {
             device_code_hash: "indexed-device".to_string(),
+            issuance: Issuance::default(),
             user_code: "BCDFGHJK".to_string(),
             client_name: "agent".to_string(),
             scope: AuthScope::Read,
@@ -900,6 +902,7 @@ mod tests {
             role_id: None,
             all: true,
             grants: Vec::new(),
+            issuance: Issuance::default(),
         };
         assert!(
             fx.db
@@ -983,6 +986,7 @@ mod tests {
                         child_lifetime_hours: Hours::DEFAULT.get(),
                         preset: None,
                         all: false,
+                        issues_roots: false,
                     },
                     None,
                 )

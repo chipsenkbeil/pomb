@@ -26,7 +26,7 @@ use crate::limit::Limits;
 use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
     DeviceAuthRow, DeviceAuthStatus, DeviceGrantRow, FieldDefRow, FieldKind, FieldOwner,
-    HistoryKind, Hours, LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR,
+    HistoryKind, Hours, Issuance, LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR,
     TaskComment, TaskRow, TimeEntryRow, TimerMode,
 };
 use crate::permissions::{Permission, Preset};
@@ -3911,6 +3911,7 @@ async fn device_pairing_should_report_denied_expired_and_unknown_codes() {
     let expired_code = "expired-device-code";
     let row = DeviceAuthRow {
         device_code_hash: hash_device_code(expired_code),
+        issuance: Issuance::default(),
         user_code: "BCDFGHJK".into(),
         client_name: "old".into(),
         scope: AuthScope::Read,
@@ -4009,6 +4010,7 @@ async fn device_pairing_should_limit_pending_requests_wrong_codes_and_clean_up()
     let now = chrono::Utc::now().timestamp();
     let stale = DeviceAuthRow {
         device_code_hash: hash_device_code("stale"),
+        issuance: Issuance::default(),
         user_code: "ZZZZZZZZ".into(),
         client_name: "stale".into(),
         scope: AuthScope::Read,
@@ -6643,6 +6645,7 @@ async fn device_grant_should_refuse_a_grant_its_role_gives_nothing_of() {
     let now = chrono::Utc::now().timestamp();
     let row = DeviceAuthRow {
         device_code_hash: "hash".into(),
+        issuance: Issuance::default(),
         user_code: "BCDFGHJK".into(),
         client_name: "limited".into(),
         scope: AuthScope::Work,
@@ -7433,6 +7436,7 @@ async fn approving_should_refuse_the_role_of_another_account() {
     let now = chrono::Utc::now().timestamp();
     let row = DeviceAuthRow {
         device_code_hash: "hash".into(),
+        issuance: Issuance::default(),
         user_code: "BCDFGHJK".into(),
         client_name: "limited".into(),
         scope: AuthScope::Read,
@@ -7516,6 +7520,7 @@ async fn device_grant_should_refuse_boards_outside_the_request() {
     let now = chrono::Utc::now().timestamp();
     let row = DeviceAuthRow {
         device_code_hash: "hash".into(),
+        issuance: Issuance::default(),
         user_code: "BCDFGHJK".into(),
         client_name: "limited".into(),
         scope: AuthScope::Read,

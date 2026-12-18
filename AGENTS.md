@@ -74,11 +74,11 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   token holding `tokens.issue` (the lead preset, the admin preset and the lead role include it)
   creates child tokens through
   `POST /api/v1/auth/tokens/children`, and revoking the issuer revokes them. A child holds a
-  subset of its issuer's permissions and boards. A root token is one made in the browser or by
-  device approval. A child request that sets `preset` or `permissions` may give `tokens.issue`
+  subset of its issuer's permissions and boards. A root token is one made in the browser, by
+  device approval or by an opted-in token (below). A child request that sets `preset` or `permissions` may give `tokens.issue`
   only when its issuer is a root token. A child created with `role_id` gets the role's
   permissions that its issuer also holds, and never `tokens.issue`. A child of a child never
-  holds `tokens.issue`, so the tree stops at two levels. An issuer's `child_lifetime_hours`
+  holds `tokens.issue`, so a child tree under one root stops at two levels. An issuer's `child_lifetime_hours`
   is 1 to 8, default 1, set when the owner creates it in the browser, and no edit changes it. A
   child's `expires_in_hours`
   defaults to 1 and may not exceed the issuer's `child_lifetime_hours` (the API answers 400
@@ -88,12 +88,21 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   lists and revokes its own children over Bearer, and no other token's children. Any token, with no permission, revokes
   itself and every token it issued with `POST /api/v1/auth/tokens/revoke-self` over Bearer, and
   a browser session is refused there. A token never
-  adds a passkey. Device approval (`/device`, `/device/approve`, `/device/deny`), reauth
+  adds a passkey. The device page (`/device`), reauth
   (`/api/v1/auth/reauth`), recovery codes (`/api/v1/account/recovery-code`), account deletion
   (`/api/v1/account/delete`) and auth sessions (`/api/v1/auth/sessions`) are browser-only on
-  purpose: a token that could approve its own pairing, refresh its session proof, replace the
+  purpose: a token that could refresh its session proof, replace the
   recovery code, delete the account or end sessions would defeat the passkey check, so a Bearer
-  request gets 403 `session_required`. A root Admin preset or All token of the admin account lists and creates invites
+  request gets 403 `session_required`, an opted-in token included. One exception, the opt-in: the
+  owner sets `issues_roots` on a token in the browser only, and only with the all grant (a
+  checkbox in Settings, or on the device approval page). Such a root token creates root tokens with
+  `POST /api/v1/auth/tokens` and approves or denies device pairings (`/device/approve`,
+  `/device/deny`) over Bearer. Every other token, a child and any token an opted-in token made get
+  403 `session_required` there, and no Bearer request or token edit sets the opt-in. A made token
+  is a root token with `issued_by` naming its maker. It never exceeds its maker's permissions or
+  boards, never carries the opt-in, never outlives its maker and counts toward the 50 tokens.
+  Revoking the opted-in token revokes every token whose `issued_by` names it, root ones included,
+  and their children. A root Admin preset or All token of the admin account lists and creates invites
   (GET and POST /api/v1/admin/invites) and lists and approves pending accounts (GET
   /api/v1/admin/accounts, POST /api/v1/admin/accounts/:id/approve) over Bearer; revoking an
   invite, suspend, unsuspend, delete account and the admin settings stay browser-only, and a

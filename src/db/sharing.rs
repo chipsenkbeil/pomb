@@ -380,7 +380,8 @@ mod tests {
         move_row_to,
     };
     use crate::models::{
-        ApiTokenRecord, AuthScope, BoardAccess, DeviceAuthRow, DeviceAuthStatus, TimerMode,
+        ApiTokenRecord, AuthScope, BoardAccess, DeviceAuthRow, DeviceAuthStatus, Issuance,
+        TimerMode,
     };
 
     struct Fixture {
@@ -543,6 +544,7 @@ mod tests {
         let now = Utc::now().timestamp();
         let request = DeviceAuthRow {
             device_code_hash: "pending-device".to_string(),
+            issuance: Issuance::default(),
             user_code: "BCDFGHJK".to_string(),
             client_name: "agent".to_string(),
             scope: AuthScope::Read,

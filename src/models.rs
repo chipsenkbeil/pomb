@@ -6484,6 +6484,24 @@ pub struct DeviceAuthRow {
     /// token through `scope`, `permissions` and `requested_role`.
     #[serde(default)]
     pub grants: Vec<DeviceGrantRow>,
+    /// What the approval lets the issued tokens do about issuing root tokens. Plain until the
+    /// request is approved.
+    #[serde(default)]
+    pub issuance: Issuance,
+}
+
+/// Whether a device approval opts the tokens it issues in to issuing root tokens, or names the
+/// opted-in token that approved it as their maker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Issuance {
+    /// The issued tokens hold no opt-in and name no maker.
+    #[default]
+    Plain,
+    /// The owner opted in, in the browser, each issued token that holds the all grant.
+    OptedIn,
+    /// The opted-in token with this id approved the request, so each issued token names it as its
+    /// maker.
+    MadeBy(String),
 }
 
 /// One token a device request asks for, among several.
@@ -6589,6 +6607,14 @@ pub struct ApiTokenRecord {
     /// ones added later included. `permissions` stays beside it as the set the token held at issue.
     #[serde(default)]
     pub all: bool,
+    /// Whether the token may create root tokens and approve device pairings over Bearer. Only the
+    /// owner sets it, in the browser, and only on a token that holds the all grant.
+    #[serde(default)]
+    pub issues_roots: bool,
+    /// The id of the opted-in token that made this one, absent for a token made in the browser or
+    /// by a person's approval. Unlike `parent_id` it leaves the token a root token.
+    #[serde(default)]
+    pub issued_by: Option<String>,
 }
 
 /// Returns the lifetime a stored token that predates the field allows its children.
@@ -6826,6 +6852,14 @@ impl AuthScope {
 }
 
 impl ApiTokenRecord {
+    /// Returns whether the token may create root tokens and approve device pairings: it holds the
+    /// opt-in and the all grant, and was made in the browser or by a person's approval, so no child
+    /// and no made token passes.
+    #[must_use]
+    pub fn may_issue_roots(&self) -> bool {
+        self.issues_roots && self.all && self.parent_id.is_none() && self.issued_by.is_none()
+    }
+
     /// True when the token is past its expiry (None = never expires).
     pub fn is_expired(&self, now: i64) -> bool {
         self.expires_at.map(|exp| now >= exp).unwrap_or(false)

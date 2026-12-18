@@ -21,18 +21,19 @@ use super::{
     ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
     DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd, ExportTemplatePatch,
     FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
-    INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, LINKS_BY_TARGET, LabelAdd,
-    LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetypeOutcome,
-    MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry,
-    NewWebhook, NewWidget, NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome,
-    PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim, PurgeOutcome, QuestionGuard,
-    QuestionMove, QuestionReader, QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows,
-    SWIMLANES, SavedTemplate, SessionEndOutcome, SessionListing, SessionToken, StandardRoles,
-    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS,
-    TASKS, TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome,
-    TokenEdit, UmbrellaChange, WEBHOOKS, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered,
-    WipCheck, first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account,
-    read_in, redacted_history, role_in, task_role_in,
+    INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal, LINKS_BY_TARGET,
+    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
+    LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
+    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
+    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim,
+    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads,
+    RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
+    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
+    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
+    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in,
+    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
+    task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -3469,6 +3470,58 @@ impl AccountDb {
         let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
         grant.apply_to(&mut record);
         let stored = self.db.create_owner_token_as_role(role_id, record)?;
+        Ok(stored.map(|record| (record, raw)))
+    }
+
+    /// Mints and stores a root API token that the opted-in token `maker` made, returning its record
+    /// and the raw token. The token never outlives `maker`.
+    ///
+    /// # Errors
+    ///
+    /// The inner result holds an [`IssuedRootRefusal`] when the database refuses the token:
+    /// - [`IssuedRootRefusal::MakerGone`]: `maker` was revoked, never existed on the account or has
+    ///   passed its expiry.
+    /// - [`IssuedRootRefusal::NotOptedIn`]: `maker` holds no opt-in, or is a child or a made token.
+    /// - [`IssuedRootRefusal::ExceedsMaker`]: the token would hold a permission or a board `maker`
+    ///   lacks.
+    pub fn create_issued_root_token(
+        &self,
+        maker: &str,
+        name: &str,
+        grant: TokenGrant,
+        expires_at: Option<i64>,
+    ) -> DbResult<Result<(ApiTokenRecord, String), IssuedRootRefusal>> {
+        let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
+        grant.apply_to(&mut record);
+        record.issued_by = Some(maker.to_string());
+        let now = Utc::now().timestamp();
+        let stored = self.db.create_issued_root_token(record, now)?;
+        Ok(stored.map(|record| (record, raw)))
+    }
+
+    /// Mints and stores a root API token that the opted-in token `maker` made as agent role
+    /// `role_id`, returning its record and the raw token.
+    ///
+    /// # Errors
+    ///
+    /// The inner result holds an [`IssuedRootRefusal`], as for
+    /// [`AccountDb::create_issued_root_token`], or [`IssuedRootRefusal::UnknownRole`] when the
+    /// account holds no such role.
+    pub fn create_issued_root_token_as_role(
+        &self,
+        role_id: &str,
+        maker: &str,
+        name: &str,
+        grant: TokenGrant,
+        expires_at: Option<i64>,
+    ) -> DbResult<Result<(ApiTokenRecord, String), IssuedRootRefusal>> {
+        let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
+        grant.apply_to(&mut record);
+        record.issued_by = Some(maker.to_string());
+        let now = Utc::now().timestamp();
+        let stored = self
+            .db
+            .create_issued_root_token_as_role(role_id, record, now)?;
         Ok(stored.map(|record| (record, raw)))
     }
 

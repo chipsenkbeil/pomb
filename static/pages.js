@@ -345,16 +345,19 @@
       window.pombPasskey.attempt(error, 'Could not approve: ', function () {
         if (!forGrants && !picker) throw new Error('the permissions have not loaded');
         var chosen = boardPicker.value();
+        const issuesRoots = Boolean(form.elements.issues_roots && form.elements.issues_roots.checked);
         var fields = forGrants ? TokenForm.deviceGrantFields({
           userCode: form.elements.user_code.value,
           boards: chosen,
           expiryHours: expiryMenu.value(),
+          issuesRoots: issuesRoots,
         }) : TokenForm.deviceFields(catalog, {
           userCode: form.elements.user_code.value,
           ticked: picker.held(),
           roleId: picker.roleId(),
           boards: chosen,
           expiryHours: expiryMenu.value(),
+          issuesRoots: issuesRoots,
         });
         if (!forGrants && !fields.some(function (field) { return field[0] === 'permissions'; })) throw new Error('tick at least one permission');
         if (chosen !== null && !chosen.length) throw new Error('pick at least one board');
@@ -763,7 +766,11 @@
       };
       if (form.roleId) request.role_id = form.roleId;
       if (form.childLifetimeHours) request.child_lifetime_hours = form.childLifetimeHours;
+      if (form.issuesRoots) request.issues_roots = true;
       return request;
+    },
+    optIn: function (allTicked, optInTicked) {
+      return Boolean(allTicked && optInTicked);
     },
     deviceCatalog: function (catalog, requested) {
       return catalog.filter(function (item) { return requested.indexOf(item.name) >= 0; });
@@ -791,12 +798,14 @@
       (form.boards || []).forEach(function (id) { fields.push(['boards', id]); });
       if (form.roleId) fields.push(['role_id', form.roleId]);
       fields.push(['expires_in_hours', form.expiryHours > 0 ? String(form.expiryHours) : 'never']);
+      if (form.issuesRoots) fields.push(['issues_roots', 'on']);
       return fields;
     },
     deviceGrantFields: function (form) {
       var fields = [['user_code', form.userCode]];
       (form.boards || []).forEach(function (id) { fields.push(['boards', id]); });
       fields.push(['expires_in_hours', form.expiryHours > 0 ? String(form.expiryHours) : 'never']);
+      if (form.issuesRoots) fields.push(['issues_roots', 'on']);
       return fields;
     },
     boardMatches: function (boards, term) {
@@ -2056,6 +2065,14 @@
     const tokenDialog = wireTokenCreatedDialog();
     var err = document.getElementById('token-error');
     function showError(msg) { err.textContent = msg; err.hidden = false; }
+    const allBox = document.getElementById('token-all');
+    const issuesRootsBox = document.getElementById('token-issues-roots');
+    const issuesRootsLabel = document.getElementById('token-issues-roots-label');
+    const syncIssuesRoots = () => {
+      issuesRootsLabel.hidden = !allBox.checked;
+      if (!allBox.checked) issuesRootsBox.checked = false;
+    };
+    allBox.addEventListener('change', syncIssuesRoots);
     var catalog = [];
     var pickerBox = document.getElementById('token-picker');
     var picker = null;
@@ -2106,8 +2123,9 @@
         boards: chosen,
         expiryDays: expiryMenu.value(),
         childLifetimeHours: lifetimeMenu.value(),
+        issuesRoots: TokenForm.optIn(allBox.checked, issuesRootsBox.checked),
       });
-      if (document.getElementById('token-all').checked) {
+      if (allBox.checked) {
         delete request.permissions;
         request.preset = 'all';
       }
@@ -2122,6 +2140,7 @@
         return r.json();
       }).then(function (data) {
         form.reset();
+        syncIssuesRoots();
         boardPicker.reset();
         picker.reset();
         expiryMenu.reset();

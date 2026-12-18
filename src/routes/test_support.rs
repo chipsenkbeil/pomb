@@ -181,14 +181,36 @@ pub(crate) async fn call(
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> Reply {
+    let typed = body.map(|value| ("application/json", value.to_string()));
+    call_typed(app, method, uri, headers, typed).await
+}
+
+/// Sends `form`, a urlencoded body, as `call` sends a JSON one.
+pub(crate) async fn call_form(
+    app: &axum::Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+    form: &str,
+) -> Reply {
+    let typed = Some(("application/x-www-form-urlencoded", form.to_string()));
+    call_typed(app, "POST", uri, headers, typed).await
+}
+
+async fn call_typed(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<(&str, String)>,
+) -> Reply {
     let mut builder = axum::http::Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
     let body = match body {
-        Some(value) => {
-            builder = builder.header("content-type", "application/json");
-            axum::body::Body::from(value.to_string())
+        Some((content_type, text)) => {
+            builder = builder.header("content-type", content_type);
+            axum::body::Body::from(text)
         }
         None => axum::body::Body::empty(),
     };

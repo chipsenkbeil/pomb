@@ -285,6 +285,9 @@ pub struct AuthUser {
     /// Whether the credential holds the all grant, which a browser session and the bootstrap token
     /// never do.
     pub all: bool,
+    /// Whether the credential holds the opt-in to create root tokens and approve device pairings,
+    /// which only an API token that holds the all grant can.
+    pub issues_roots: bool,
     /// The boards the credential may reach: all for a browser session and the bootstrap token,
     /// and what the record names for an API token.
     boards: BoardAccess,
@@ -590,11 +593,14 @@ pub struct TokenGrant {
     pub preset: Option<Preset>,
     /// Whether the token holds the all grant, which also names its preset `all`.
     pub all: bool,
+    /// Whether the token holds the opt-in to create root tokens and approve device pairings.
+    pub issues_roots: bool,
 }
 
 impl TokenGrant {
-    /// Copies the permissions, preset, all grant, boards and child lifetime onto `record`.
+    /// Copies the permissions, preset, all grant, opt-in, boards and child lifetime onto `record`.
     pub fn apply_to(self, record: &mut ApiTokenRecord) {
+        record.issues_roots = self.issues_roots;
         record.preset = if self.all {
             Some(ALL_PRESET.to_string())
         } else {
@@ -639,6 +645,8 @@ pub fn new_api_token_record(
         stamp: RoleStamp::default(),
         preset: None,
         all: false,
+        issues_roots: false,
+        issued_by: None,
     };
     (record, raw)
 }
@@ -1994,6 +2002,7 @@ fn browser_user(account: UserRow) -> AuthUser {
         scope: AuthScope::Admin,
         permissions,
         all: false,
+        issues_roots: false,
         boards: BoardAccess::All,
         expires_at: None,
     }
@@ -2152,6 +2161,9 @@ pub async fn auth_middleware(
                     None => AuthScope::Admin,
                 };
                 let all = maybe_record.as_ref().is_some_and(|record| record.all);
+                let issues_roots = maybe_record
+                    .as_ref()
+                    .is_some_and(ApiTokenRecord::may_issue_roots);
                 let boards = match &maybe_record {
                     Some(record) => record.boards.clone(),
                     None => BoardAccess::All,
@@ -2196,6 +2208,7 @@ pub async fn auth_middleware(
                     scope,
                     permissions,
                     all,
+                    issues_roots,
                     boards,
                     expires_at,
                 });
@@ -2404,6 +2417,7 @@ mod tests {
             scope: AuthScope::Read,
             permissions: AuthScope::Read.permissions(),
             all: false,
+            issues_roots: false,
             boards: BoardAccess::All,
             expires_at: None,
         };
@@ -2464,6 +2478,8 @@ mod tests {
             stamp: RoleStamp::default(),
             preset: None,
             all: false,
+            issues_roots: false,
+            issued_by: None,
         };
         assert!(!raw.starts_with(API_TOKEN_PREFIX));
         assert!(verify_api_token(&record, raw));
@@ -3111,6 +3127,8 @@ mod tests {
             stamp: RoleStamp::default(),
             preset: None,
             all: false,
+            issues_roots: false,
+            issued_by: None,
         };
         assert!(!record.is_expired(now));
         record.expires_at = Some(now + 60);

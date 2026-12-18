@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 use super::{
     AGENT_ROLE_GRANTS, AGENT_ROLES, AGENT_ROLES_BY_ACCOUNT, BOARDS, Bound, Db, DbResult,
-    GRANTS_BY_BOARD, GRANTS_BY_ROLE, MAX_AGENT_ROLES_PER_ACCOUNT, OwnedBoard, QuotaExceeded,
-    RoleTokenRefusal, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one, txn_account_tokens,
-    txn_check_child_token, txn_create_token, txn_mmap_get, txn_read_one, txn_remove_token_from,
-    txn_role_token_ids, write_one,
+    GRANTS_BY_BOARD, GRANTS_BY_ROLE, IssuedRootRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, OwnedBoard,
+    QuotaExceeded, RoleTokenRefusal, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one,
+    txn_account_tokens, txn_check_child_token, txn_check_issued_root_token, txn_create_token,
+    txn_mmap_get, txn_read_one, txn_remove_token_from, txn_role_token_ids, write_one,
 };
 use crate::models::{AgentRoleGrantRow, AgentRoleRow, ApiTokenRecord, BoardRow, Hours, RoleStamp};
 use crate::permissions::{Permission, STANDARD_ROLES, StandardKey, StandardRole};
@@ -318,6 +318,42 @@ impl Db {
         txn_create_token(&txn, &record)?;
         txn.commit()?;
         Ok(Some(record))
+    }
+
+    /// Stores `record`, a root token an opted-in token made, as issued as agent role `role_id` of
+    /// the account it belongs to, with the role's id and current name and the next `agent-N` label
+    /// from the role's counter, and returns it as stored. It runs the checks of
+    /// [`Db::create_issued_root_token`] in the same write, and returns the refusal, storing
+    /// nothing, when that account holds no such role or one of them fails. A failed store leaves the
+    /// counter where it was.
+    ///
+    /// # Errors
+    ///
+    /// The inner result holds an [`IssuedRootRefusal`] when the token or the role is refused. The
+    /// outer one holds the database error, a name already taken or the token cap.
+    pub fn create_issued_root_token_as_role(
+        &self,
+        role_id: &str,
+        mut record: ApiTokenRecord,
+        now: i64,
+    ) -> DbResult<Result<ApiTokenRecord, IssuedRootRefusal>> {
+        let txn = self.db.begin_write()?;
+        let Some(mut role) = txn_owned_role(&txn, &record.account_id, role_id)? else {
+            return Ok(Err(IssuedRootRefusal::UnknownRole));
+        };
+        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)? {
+            return Ok(Err(refusal));
+        }
+        role.issued += 1;
+        record.stamp = RoleStamp {
+            role_id: Some(role.id.clone()),
+            role_name: Some(role.name.clone()),
+            label: Some(format!("agent-{}", role.issued)),
+        };
+        write_one(&txn, AGENT_ROLES, role_id, &role)?;
+        txn_create_token(&txn, &record)?;
+        txn.commit()?;
+        Ok(Ok(record))
     }
 
     /// Returns the ids of the boards agent role `id` is granted on, sorted.
