@@ -24,6 +24,9 @@ local TOOLCHAIN = "1.99.1"
 
 local RUNNER = { target = "archlinux-rust" }
 
+-- The nix check build needs more memory than the 8 GiB medium guest has
+local LARGE_RUNNER = { target = "archlinux-rust", shape = "large" }
+
 -- Prefix cargo's directory on every command, since each ci.sh gets a fresh shell
 local function run(name, command)
     return ci.sh("export PATH=$HOME/.cargo/bin:$PATH; " .. command, { name = name })
@@ -141,7 +144,7 @@ return {
         nixcheck = {
             name = "Nix check",
             reuse = true,
-            matrix = { RUNNER },
+            matrix = { LARGE_RUNNER },
             run = function()
                 check_rust()
                 run("Run nix check", "dev nixcheck")
