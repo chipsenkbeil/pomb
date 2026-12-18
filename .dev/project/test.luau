@@ -1,6 +1,7 @@
 --!strict
 local command = require("@dev/command")
 local fs = require("@dev/fs")
+local lintset = require("@dev/lintset")
 local os = require("@dev/os")
 local runtime = require("@dev/runtime")
 local testing = require("@dev/testing")
@@ -10,87 +11,6 @@ type Ctx = {
     ---absolute path of the project root
     root: string,
 }
-
----Flags that take a separate value word
-local VALUE_FLAGS: { [string]: boolean } = {}
-for _, flag in ipairs({
-    "-p",
-    "--package",
-    "--exclude",
-    "--bin",
-    "--example",
-    "--test",
-    "--bench",
-    "-F",
-    "--features",
-    "--build-jobs",
-    "--cargo-profile",
-    "--target",
-    "--target-dir",
-    "--manifest-path",
-    "--cargo-message-format",
-    "--config",
-    "-Z",
-    "--color",
-    "-R",
-    "--rerun",
-    "--run-ignored",
-    "--partition",
-    "-E",
-    "--filterset",
-    "--filter-expr",
-    "--run-id",
-    "-j",
-    "--test-threads",
-    "--jobs",
-    "--retries",
-    "--flaky-result",
-    "--max-fail",
-    "--debugger",
-    "--tracer",
-    "--no-tests",
-    "--stress-count",
-    "--stress-duration",
-    "--failure-output",
-    "--success-output",
-    "--status-level",
-    "--final-status-level",
-    "--show-progress",
-    "--max-progress-running",
-    "--message-format",
-    "--message-format-version",
-    "--archive-file",
-    "--archive-format",
-    "--extract-to",
-    "--cargo-metadata",
-    "--workspace-remap",
-    "--binaries-metadata",
-    "--target-dir-remap",
-    "--build-dir-remap",
-    "--config-file",
-    "--user-config-file",
-    "--tool-config-file",
-    "-P",
-    "--profile",
-}) do
-    VALUE_FLAGS[flag] = true
-end
-
----Return the words that name a test, skipping flags and the value that follows a flag taking one.
-local function filter_words(words: { string }): { string }
-    local found: { string } = {}
-    local skip = false
-    for _, word in ipairs(words) do
-        if skip then
-            skip = false
-        elseif word:sub(1, 1) ~= "-" then
-            found[#found + 1] = word
-        else
-            skip = VALUE_FLAGS[word] == true
-        end
-    end
-    return found
-end
 
 local function wanted(name: string, filters: { string }): boolean
     if #filters == 0 then
@@ -182,7 +102,7 @@ return function(ctx: Ctx, words: { string }): number?
     local root = ctx.root
 
     -- A run with only flags has no name to match, so nextest alone decides
-    local filters = filter_words(words)
+    local filters = lintset.test_filters(words)
     if #words > 0 and #filters == 0 then
         command.say("Skipped the JavaScript and Luau suites. A run with only flags runs nextest.")
         return 0
