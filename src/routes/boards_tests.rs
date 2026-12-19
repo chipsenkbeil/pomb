@@ -218,6 +218,51 @@ async fn copying_tasks_should_place_each_in_its_column() {
 }
 
 #[tokio::test]
+async fn copied_clearing_column_should_free_blocked_cards() {
+    let (_dir, fx) = fixture();
+
+    // Flag the Doing column and seed two cards
+    let clearing = ColumnPatch {
+        clears_blockers: Some(true),
+        ..ColumnPatch::default()
+    };
+    assert!(fx.db.update_column(&fx.doing, &clearing).expect("flag"));
+    for name in ["Blocker", "Held"] {
+        fx.db
+            .create_task(&fx.todo, None, name, 1, None)
+            .expect("task");
+    }
+    let id = copy(&fx, json!({"copy_tasks": true})).await;
+
+    // Pair the copied cards
+    let tasks = tasks_of(&fx, &id);
+    let id_of = |name: &str| {
+        tasks
+            .iter()
+            .find(|task| task.name == name)
+            .expect("copied task")
+            .id
+            .clone()
+    };
+    let (blocker, held) = (id_of("Blocker"), id_of("Held"));
+    let link = json!({"kind": "blocked_by", "target_id": blocker});
+    let (status, made) = send(&fx, "POST", &format!("/api/tasks/{held}/links"), link).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let blocked = || async {
+        let (_, detail) = send(&fx, "GET", &format!("/api/tasks/{held}"), json!({})).await;
+        detail["blocked"].as_bool().expect("blocked")
+    };
+    assert!(blocked().await, "the blocker is still open");
+
+    // Move the blocker into the copy's clearing column
+    let clearing_copy = &fx.db.list_columns(&id).expect("columns")[1].id;
+    let body = json!({"column_id": clearing_copy, "position": 0});
+    let (status, moved) = send(&fx, "POST", &format!("/api/tasks/{blocker}/move"), body).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert!(!blocked().await, "the clearing column frees the card");
+}
+
+#[tokio::test]
 async fn copying_should_refuse_bad_requests() {
     let (_dir, fx) = fixture();
     let held = fx.db.owner_boards(&fx.owner).expect("boards").len();

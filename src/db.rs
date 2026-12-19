@@ -8097,6 +8097,33 @@ fn txn_clear_gate_pending(txn: &WriteTxn<'_>, board_id: &str, keep_id: &str) -> 
     Ok(())
 }
 
+/// Sets the settings a template snapshot keeps for a column on the column `column_id`, inside an
+/// open write transaction: whether its cards clear blockers, its description and its settings bag.
+/// A key the snapshot lacks leaves the column's default, and a text past its cap is refused.
+fn txn_restore_column_settings(
+    txn: &WriteTxn<'_>,
+    column_id: &str,
+    saved: &serde_json::Value,
+    over: OverQuota,
+) -> DbResult<()> {
+    let Some(mut column) = txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? else {
+        return Ok(());
+    };
+    column.clears_blockers = saved
+        .get("clears_blockers")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if let Some(description) = saved.get("description").and_then(|value| value.as_str()) {
+        TextCap::DESCRIPTION.check(description)?;
+        column.description = description.to_string();
+    }
+    if let Some(config_json) = saved.get("config_json").and_then(|value| value.as_str()) {
+        TextCap::CONFIG.check(config_json)?;
+        column.config_json = config_json.to_string();
+    }
+    txn_store_owned(txn, COLUMNS, column_id, &column, over)
+}
+
 /// Makes `column_id` its board's only gate pending column, inside an open write transaction.
 fn txn_mark_gate_pending(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<()> {
     let Some(mut column) = txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? else {
@@ -11326,6 +11353,9 @@ impl Db {
                     "wip_limit": column.wip_limit,
                     "is_done": column.is_done,
                     "stage": column.stage,
+                    "clears_blockers": column.clears_blockers,
+                    "description": column.description,
+                    "config_json": column.config_json,
                     "gate_pending": column.gate_pending,
                     "position": column.position,
                 })
@@ -11694,6 +11724,7 @@ impl Db {
                     stage,
                     over,
                 )?;
+                txn_restore_column_settings(txn, &column_id, column, over)?;
                 if column.get("gate_pending").and_then(|value| value.as_bool()) == Some(true) {
                     txn_mark_gate_pending(txn, &column_id)?;
                 }
@@ -25539,6 +25570,125 @@ mod stage_upgrade_tests {
             gate_flags(&db, &copied.id),
             vec![("Doing".to_string(), false), ("Landed".to_string(), true)]
         );
+    }
+
+    fn clears_flags(db: &Db, board: &str) -> Vec<(String, bool)> {
+        db.list_columns(board)
+            .expect("columns")
+            .into_iter()
+            .map(|column| (column.name, column.clears_blockers))
+            .collect()
+    }
+
+    fn clears_patch() -> ColumnPatch<'static> {
+        ColumnPatch {
+            clears_blockers: Some(true),
+            ..ColumnPatch::default()
+        }
+    }
+
+    #[test]
+    fn board_copy_should_keep_clears_blockers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let owner = AccountId::ownerless();
+        let board = db.create_board(&owner, "Source").expect("board");
+        db.create_column(&board, "Doing", None).expect("doing");
+        let landed = db.create_column(&board, "Landed", None).expect("landed");
+        db.update_column(&landed, &clears_patch()).expect("flag");
+
+        // Copy the board and read the flags on the copy
+        let copy = BoardCopy {
+            tasks: CopyTasks::None,
+            wip: WipCheck::Force,
+        };
+        let copied = db
+            .copy_board_by(&owner, &board, "Copy", copy, "", Actor::SYSTEM)
+            .expect("copy")
+            .expect("board");
+        assert_eq!(
+            clears_flags(&db, &copied.id),
+            vec![("Doing".to_string(), false), ("Landed".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn board_copy_should_keep_the_limit_unit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let owner = AccountId::ownerless();
+        let board = db.create_board(&owner, "Source").expect("board");
+        db.create_column(&board, "Doing", None).expect("doing");
+        let hours = db.create_column(&board, "Hours", Some(8)).expect("hours");
+        let patch = ColumnPatch {
+            description: Some("Eight hours at most"),
+            config_json: Some(r#"{"wip_limit_type":"hours"}"#),
+            ..ColumnPatch::default()
+        };
+        db.update_column(&hours, &patch).expect("settings");
+
+        // Copy the board and read the limit unit and description on the copy
+        let copy = BoardCopy {
+            tasks: CopyTasks::None,
+            wip: WipCheck::Force,
+        };
+        let copied = db
+            .copy_board_by(&owner, &board, "Copy", copy, "", Actor::SYSTEM)
+            .expect("copy")
+            .expect("board");
+        let columns = db.list_columns(&copied.id).expect("columns");
+        let kept: Vec<(&str, Option<i64>, bool, &str)> = columns
+            .iter()
+            .map(|column| {
+                (
+                    column.name.as_str(),
+                    column.wip_limit,
+                    column.wip_limit_in_hours(),
+                    column.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("Doing", None, false, ""),
+                ("Hours", Some(8), true, "Eight hours at most"),
+            ]
+        );
+    }
+
+    #[test]
+    fn template_without_column_settings_should_build_with_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let owner = AccountId::ownerless();
+
+        // Build a board from a snapshot written before columns kept these settings
+        let snapshot = serde_json::json!({
+            "columns": [{"name": "Doing", "wip_limit": 3, "is_done": false, "position": 0}],
+        });
+        let txn = db.db.begin_write().expect("write txn");
+        let board = Db::build_from_template(
+            &txn,
+            &owner,
+            &snapshot,
+            "Old",
+            "",
+            OverQuota::Refuse,
+            Actor::SYSTEM,
+        )
+        .expect("build");
+        txn.commit().expect("commit");
+
+        let columns = db.list_columns(&board).expect("columns");
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].wip_limit, Some(3));
+        assert!(!columns[0].clears_blockers);
+        assert!(!columns[0].wip_limit_in_hours());
+        assert_eq!(columns[0].description, "");
     }
 }
 
