@@ -857,6 +857,10 @@ fn default_board_config() -> String {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one stored column state"
+)]
 pub struct ColumnRow {
     pub id: String,
     pub board_id: String,
@@ -894,6 +898,10 @@ pub struct ColumnRow {
     /// column does. False for rows written before the field existed.
     #[serde(default)]
     pub clears_blockers: bool,
+    /// Whether this is the board's column for landed cards whose trunk gate is pending. At most
+    /// one column of a board holds it. False for rows written before the field existed.
+    #[serde(default)]
+    pub gate_pending: bool,
 }
 
 /// What a WIP limit counts: tasks, or their estimated hours.

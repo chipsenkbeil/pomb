@@ -367,6 +367,7 @@ mod tests {
             watchers: Vec::new(),
             stage: None,
             clears_blockers: false,
+            gate_pending: false,
         };
         let file_id = uuid::Uuid::new_v4().to_string();
         let mut row = Db::new_task_row("column", None, "Task", 1, None);
@@ -508,6 +509,7 @@ mod tests {
                 watchers: Vec::new(),
                 stage: None,
                 clears_blockers: false,
+                gate_pending: false,
             }],
             swimlanes: Vec::new(),
             fields: Vec::new(),

@@ -2589,6 +2589,7 @@
     document.getElementById('ec-collapsed').checked = th.dataset.collapsed === '1';
     document.getElementById('ec-blocked').checked = th.dataset.isBlocked === '1';
     document.getElementById('ec-clears-blockers').checked = th.dataset.clearsBlockers === '1';
+    document.getElementById('ec-gate-pending').checked = th.dataset.gatePending === '1';
     document.getElementById('ec-stage').value = th.dataset.stage || '';
     // the remaining fields live in the column's opaque config_json
     // bag — load the saved values so editing a name doesn't wipe them.
@@ -2642,6 +2643,7 @@
       collapsed: document.getElementById('ec-collapsed').checked,
       is_blocked: document.getElementById('ec-blocked').checked,
       clears_blockers: document.getElementById('ec-clears-blockers').checked,
+      gate_pending: document.getElementById('ec-gate-pending').checked,
       stage: document.getElementById('ec-stage').value || null,
       config_json: JSON.stringify(config),
     }).then(drained).then(function (res) {

@@ -1363,7 +1363,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 142;
+pub const SCHEMA_VERSION: u64 = 143;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1512,6 +1512,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "51d9ae45e9da2a47f68d1ead5b653516704824a81f6579cdf3d35a750b947ef7",
     "fe8756da00e6a5e1c67651ada140924324a680ad5008547d976920668dff3e2c",
     "c68bef80451a70904a510289e3d4f111656db5f75272290f75644667384e66e4",
+    "0488cec8c8249b0193897f4a086af54ed110ce2d2ad6c194e4be3163afbd96f8",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -8024,6 +8025,7 @@ fn txn_insert_column(
         watchers: Vec::new(),
         stage,
         clears_blockers: false,
+        gate_pending: false,
     };
     txn_store_owned(txn, COLUMNS, &id, &row, over)?;
     mmap_insert(txn, COLUMNS_BY_BOARD, board_id, &id)?;
@@ -8079,6 +8081,30 @@ fn txn_move_swimlane(txn: &WriteTxn<'_>, id: &str, position: i64) -> DbResult<bo
         txn_store_owned(txn, SWIMLANES, &row.id, &row, OverQuota::Allow)?;
     }
     Ok(true)
+}
+
+/// Clears the gate pending flag on every column of a board except `keep_id`, inside an open write
+/// transaction.
+fn txn_clear_gate_pending(txn: &WriteTxn<'_>, board_id: &str, keep_id: &str) -> DbResult<()> {
+    let columns: Vec<ColumnRow> = txn_indexed_rows(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)?;
+    for mut other in columns {
+        if other.id != keep_id && other.gate_pending {
+            other.gate_pending = false;
+            let id = other.id.clone();
+            txn_store_owned(txn, COLUMNS, &id, &other, OverQuota::Refuse)?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes `column_id` its board's only gate pending column, inside an open write transaction.
+fn txn_mark_gate_pending(txn: &WriteTxn<'_>, column_id: &str) -> DbResult<()> {
+    let Some(mut column) = txn_read_one::<ColumnRow>(txn, COLUMNS, column_id)? else {
+        return Ok(());
+    };
+    column.gate_pending = true;
+    txn_store_owned(txn, COLUMNS, column_id, &column, OverQuota::Refuse)?;
+    txn_clear_gate_pending(txn, &column.board_id, column_id)
 }
 
 /// Points a board's `blocked_column_id` at `column_id`, or removes the key when `blocked` is false
@@ -8489,6 +8515,9 @@ pub struct ColumnPatch<'a> {
     pub is_done: Option<bool>,
     /// Whether a card in the column counts as met for the cards it blocks.
     pub clears_blockers: Option<bool>,
+    /// Whether the column is its board's landed, trunk gate pending column, where `true` clears
+    /// the flag on every other column of the board.
+    pub gate_pending: Option<bool>,
     /// `Some(None)` clears the stage.
     pub stage: Option<Option<ColumnStage>>,
     /// Whether the column is its board's Blocked column, where `false` clears the board's Blocked
@@ -10171,6 +10200,12 @@ impl Db {
             if let Some(clears_blockers) = patch.clears_blockers {
                 column.clears_blockers = clears_blockers;
             }
+            if let Some(gate_pending) = patch.gate_pending {
+                column.gate_pending = gate_pending;
+                if gate_pending {
+                    txn_clear_gate_pending(&txn, &column.board_id, id)?;
+                }
+            }
             if let Some(stage) = patch.stage {
                 column.stage = stage;
             }
@@ -11291,6 +11326,7 @@ impl Db {
                     "wip_limit": column.wip_limit,
                     "is_done": column.is_done,
                     "stage": column.stage,
+                    "gate_pending": column.gate_pending,
                     "position": column.position,
                 })
             })
@@ -11646,7 +11682,7 @@ impl Db {
                     Some(stored) => serde_json::from_value(stored.clone()).ok().flatten(),
                     None => ColumnStage::from_legacy_name(name),
                 };
-                txn_insert_column(
+                let column_id = txn_insert_column(
                     txn,
                     &board_id,
                     name,
@@ -11658,6 +11694,9 @@ impl Db {
                     stage,
                     over,
                 )?;
+                if column.get("gate_pending").and_then(|value| value.as_bool()) == Some(true) {
+                    txn_mark_gate_pending(txn, &column_id)?;
+                }
             }
         }
         if let Some(lanes) = snapshot.get("swimlanes").and_then(|value| value.as_array()) {
@@ -25392,6 +25431,114 @@ mod stage_upgrade_tests {
             ]
         );
         assert_eq!(stage_of(&db, &verify), None);
+    }
+
+    fn gate_flags(db: &Db, board: &str) -> Vec<(String, bool)> {
+        db.list_columns(board)
+            .expect("columns")
+            .into_iter()
+            .map(|column| (column.name, column.gate_pending))
+            .collect()
+    }
+
+    fn gate_patch(gate_pending: bool) -> ColumnPatch<'static> {
+        ColumnPatch {
+            gate_pending: Some(gate_pending),
+            ..ColumnPatch::default()
+        }
+    }
+
+    #[test]
+    fn column_gate_pending_should_survive_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let path = path.to_str().expect("utf8 path");
+        let board = {
+            let db = Db::connect(path).expect("connect");
+            let owner = AccountId::ownerless();
+            let board = db.create_board(&owner, "Gate").expect("board");
+            db.create_column(&board, "Landed", None).expect("landed");
+            db.create_column(&board, "Done", None).expect("done");
+            assert_eq!(
+                gate_flags(&db, &board),
+                vec![("Landed".to_string(), false), ("Done".to_string(), false)]
+            );
+            let landed = db.list_columns(&board).expect("columns")[0].id.clone();
+            assert!(db.update_column(&landed, &gate_patch(true)).expect("set"));
+            board
+        };
+        let db = Db::connect(path).expect("reopen");
+        assert_eq!(
+            gate_flags(&db, &board),
+            vec![("Landed".to_string(), true), ("Done".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn gate_pending_should_hold_on_one_column_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let owner = AccountId::ownerless();
+        let board = db.create_board(&owner, "Gate").expect("board");
+        let other = db.create_board(&owner, "Other").expect("other board");
+        let first = db.create_column(&board, "First", None).expect("first");
+        let second = db.create_column(&board, "Second", None).expect("second");
+        let third = db.create_column(&board, "Third", None).expect("third");
+        let elsewhere = db.create_column(&other, "Elsewhere", None).expect("else");
+
+        // Flag a column on each board, then move the flag on the first board
+        db.update_column(&elsewhere, &gate_patch(true))
+            .expect("else");
+        db.update_column(&first, &gate_patch(true)).expect("first");
+        db.update_column(&second, &gate_patch(true))
+            .expect("second");
+        let held = |db: &Db| -> Vec<String> {
+            gate_flags(db, &board)
+                .into_iter()
+                .filter(|(_, flag)| *flag)
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(held(&db), vec!["Second".to_string()]);
+        assert_eq!(
+            gate_flags(&db, &other),
+            vec![("Elsewhere".to_string(), true)],
+            "another board keeps its own column"
+        );
+
+        // Clearing a column that holds no flag leaves the holder alone
+        db.update_column(&third, &gate_patch(false)).expect("third");
+        assert_eq!(held(&db), vec!["Second".to_string()]);
+        db.update_column(&second, &gate_patch(false))
+            .expect("clear");
+        assert!(held(&db).is_empty());
+    }
+
+    #[test]
+    fn board_copy_should_keep_gate_pending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("test.redb");
+        let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+        let owner = AccountId::ownerless();
+        let board = db.create_board(&owner, "Source").expect("board");
+        db.create_column(&board, "Doing", None).expect("doing");
+        let landed = db.create_column(&board, "Landed", None).expect("landed");
+        db.update_column(&landed, &gate_patch(true)).expect("flag");
+
+        // Copy the board and read the flags on the copy
+        let copy = BoardCopy {
+            tasks: CopyTasks::None,
+            wip: WipCheck::Force,
+        };
+        let copied = db
+            .copy_board_by(&owner, &board, "Copy", copy, "", Actor::SYSTEM)
+            .expect("copy")
+            .expect("board");
+        assert_eq!(
+            gate_flags(&db, &copied.id),
+            vec![("Doing".to_string(), false), ("Landed".to_string(), true)]
+        );
     }
 }
 

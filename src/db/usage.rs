@@ -1926,6 +1926,7 @@ mod tests {
                 watchers: Vec::new(),
                 stage: None,
                 clears_blockers: false,
+                gate_pending: false,
             }],
             swimlanes: Vec::new(),
             fields: Vec::new(),

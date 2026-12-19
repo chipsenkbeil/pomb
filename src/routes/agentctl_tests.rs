@@ -1205,6 +1205,48 @@ async fn patch_column_should_toggle_clears_blockers() {
 }
 
 #[tokio::test]
+async fn patch_column_should_move_gate_pending_between_columns() {
+    let (_dir, fx) = fixture();
+    let first = create_plain_column(&fx, CLEARING_COLUMN).await;
+    let second = create_plain_column(&fx, PLAIN_COLUMN).await;
+    let list_uri = format!("/api/boards/{}/columns", fx.board_id);
+    let held = || async {
+        let (_, columns) = call(&fx, "GET", &list_uri, None).await;
+        columns
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter(|column| column["gate_pending"] == json!(true))
+            .map(|column| column["id"].as_str().expect("id").to_string())
+            .collect::<Vec<String>>()
+    };
+
+    // No column holds the flag at first
+    let (_, columns) = call(&fx, "GET", &list_uri, None).await;
+    assert!(
+        columns
+            .as_array()
+            .expect("array")
+            .iter()
+            .all(|column| column["gate_pending"] == json!(false))
+    );
+
+    // Each column in turn takes the flag from the one before
+    for id in [&first, &second] {
+        let uri = format!("/api/columns/{id}");
+        let (status, _) = call(&fx, "PATCH", &uri, Some(json!({"gate_pending": true}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(held().await, vec![id.clone()]);
+    }
+
+    // Clearing the holder leaves no column flagged
+    let uri = format!("/api/columns/{second}");
+    let (status, _) = call(&fx, "PATCH", &uri, Some(json!({"gate_pending": false}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(held().await.is_empty());
+}
+
+#[tokio::test]
 async fn blocks_link_should_be_stored_as_blocked_by_on_the_target() {
     let (_dir, fx) = fixture();
     let a = create(&fx, json!({"column_id": fx.col_todo, "name": "A"})).await;

@@ -168,6 +168,10 @@ struct BoardInfo {
 /// A column as `board.json` describes it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one column state the archive keeps"
+)]
 struct ColumnInfo {
     /// The column's id.
     id: String,
@@ -193,6 +197,10 @@ struct ColumnInfo {
     /// does. An archive with no key reads as false.
     #[serde(default)]
     clears_blockers: bool,
+    /// Whether the column is the board's landed, trunk gate pending column. An archive with no key
+    /// reads as false.
+    #[serde(default)]
+    gate_pending: bool,
     /// The column's settings bag.
     settings: Map<String, Value>,
 }
@@ -787,6 +795,7 @@ fn column_info(column: ColumnRow) -> ColumnInfo {
         former_names: column.former_names,
         stage: Some(column.stage),
         clears_blockers: column.clears_blockers,
+        gate_pending: column.gate_pending,
     }
 }
 
@@ -2099,6 +2108,55 @@ mod tests {
             .columns
             .iter()
             .map(|column| column.clears_blockers)
+            .collect();
+        assert_eq!(imported_flags, expected);
+    }
+
+    #[test]
+    fn gate_pending_should_survive_an_archive_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = seed(dir.path());
+
+        // Mark the second column as the gate pending column
+        let columns = seeded.db.list_columns(&seeded.board).expect("columns");
+        let patch = ColumnPatch {
+            gate_pending: Some(true),
+            ..ColumnPatch::default()
+        };
+        seeded
+            .db
+            .update_column(&columns[1].id, &patch)
+            .expect("gate");
+        let expected: Vec<bool> = (0..columns.len()).map(|index| index == 1).collect();
+
+        // Export it and read the flags back from board.json
+        let exported = document(&archive_of(&seeded));
+        let exported_flags: Vec<bool> = exported["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .map(|column| column["gate_pending"].as_bool().expect("gate_pending"))
+            .collect();
+        assert_eq!(exported_flags, expected);
+
+        // Import the archive and read the flags from the snapshot
+        let spool_dir = tempfile::tempdir().expect("tempdir");
+        let spool = Spool::create(spool_dir.path()).expect("spool");
+        let account = AccountId::new("acc");
+        let importer = Importer {
+            handle: "chip",
+            account: &account,
+            max_attachment_bytes: AccountDb::MAX_ATTACHMENT_BYTES,
+            activities: &[],
+            keeps_ai: false,
+        };
+        let snapshot = read_board(archive_bytes(&seeded).as_slice(), &importer, &spool)
+            .expect("import")
+            .0;
+        let imported_flags: Vec<bool> = snapshot
+            .columns
+            .iter()
+            .map(|column| column.gate_pending)
             .collect();
         assert_eq!(imported_flags, expected);
     }

@@ -5536,6 +5536,8 @@ struct ColumnHead {
     is_done: bool,
     /// Whether a card here counts as met for the cards it blocks.
     clears_blockers: bool,
+    /// Whether this is the board's landed, trunk gate pending column.
+    gate_pending: bool,
     /// The stage the column stands in for, in the form the Edit column dialog's select holds.
     stage: String,
     /// Whether this is the board's Blocked column.
@@ -5719,6 +5721,9 @@ struct ColumnListItem {
     is_done: bool,
     /// Whether a card here counts as met for the cards it blocks, as one in a Done column does.
     clears_blockers: bool,
+    /// Whether this is the board's landed, trunk gate pending column, where cards wait for the
+    /// batched trunk gate. At most one column of a board holds it.
+    gate_pending: bool,
     /// The step of the pull model the column stands in for, or null for none.
     stage: Option<ColumnStage>,
     /// Whether this is the board's Blocked column, where a posted question moves its card.
@@ -6831,6 +6836,7 @@ fn board_template(
                 overdue_count,
                 is_done: col.is_done,
                 clears_blockers: col.clears_blockers,
+                gate_pending: col.gate_pending,
                 stage: col
                     .stage
                     .map(ColumnStage::key)
@@ -20661,6 +20667,10 @@ struct UpdateColumnInput {
     /// Whether a card in the column counts as met for the cards it blocks, as one in a Done column
     /// does. Flipping it flips which dependents show as blocked. Absent leaves it unchanged.
     clears_blockers: Option<bool>,
+    /// Whether the column is its board's landed, trunk gate pending column, where cards wait for
+    /// the batched trunk gate. `true` clears the flag on every other column of the board in the
+    /// same write. Absent leaves it unchanged.
+    gate_pending: Option<bool>,
     /// The step of the pull model the column stands in for, which the standard role moves read in
     /// place of its name. One of `in_progress`, `review`, `verify`, `release`, `ready` or
     /// `waiting`. A `waiting` column holds tasks that wait for an open blocker: the system moves
@@ -20689,8 +20699,8 @@ struct UpdateColumnInput {
 }
 
 /// Renames a column, sets or clears its WIP limit, flips its done flag, flips whether its cards
-/// clear the cards they block, sets or clears its stage, makes it or stops it being the board's
-/// Blocked column, and updates its description, collapsed state, the calling account's watch and
+/// clear the cards they block, makes it or stops it being the board's gate pending column, sets or
+/// clears its stage, makes it or stops it being the board's Blocked column, and updates its description, collapsed state, the calling account's watch and
 /// settings bag.
 #[utoipa::path(
     patch,
@@ -20721,6 +20731,7 @@ async fn update_column(
         || input.wip_limit.is_some()
         || input.is_done.is_some()
         || input.clears_blockers.is_some()
+        || input.gate_pending.is_some()
         || input.stage.is_some()
         || input.is_blocked.is_some()
         || input.description.is_some()
@@ -20749,6 +20760,7 @@ async fn update_column(
         wip_limit: input.wip_limit,
         is_done: input.is_done,
         clears_blockers: input.clears_blockers,
+        gate_pending: input.gate_pending,
         stage: input.stage,
         is_blocked: input.is_blocked,
         description: input.description.as_deref().map(str::trim),
@@ -22917,6 +22929,7 @@ fn board_columns(db: &AccountDb, board_id: &str) -> Result<Vec<ColumnListItem>, 
             wip_limit: column.wip_limit,
             is_done: column.is_done,
             clears_blockers: column.clears_blockers,
+            gate_pending: column.gate_pending,
             stage: column.stage,
         })
         .collect();
@@ -38894,6 +38907,7 @@ mod tests {
             watchers: Vec::new(),
             stage: None,
             clears_blockers: false,
+            gate_pending: false,
         }];
         let swimlanes = vec![SwimlaneRow {
             id: "s1".into(),
@@ -38984,6 +38998,7 @@ mod tests {
             watchers: Vec::new(),
             stage: None,
             clears_blockers: false,
+            gate_pending: false,
         };
 
         // Build one column with every choice set and three with none
@@ -39277,6 +39292,7 @@ mod tests {
             watchers: Vec::new(),
             stage: None,
             clears_blockers: false,
+            gate_pending: false,
         }];
         let tasks = vec![
             feed_task(
@@ -39429,6 +39445,7 @@ mod tests {
                 overdue_count: usize::from(i == 1),
                 is_done: i == 4,
                 clears_blockers: false,
+                gate_pending: false,
                 is_blocked: false,
                 watched: false,
                 stage: String::new(),

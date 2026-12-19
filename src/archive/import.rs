@@ -977,7 +977,13 @@ impl Builder<'_> {
                     .stage
                     .unwrap_or_else(|| ColumnStage::from_legacy_name(&column.name)),
                 clears_blockers: column.clears_blockers,
+                gate_pending: column.gate_pending,
             });
+        }
+        if rows.iter().filter(|row| row.gate_pending).count() > 1 {
+            return Err(ImportError::invalid(
+                "more than one column is the gate pending column",
+            ));
         }
         Ok(rows)
     }
@@ -4806,6 +4812,18 @@ mod tests {
         assert!(document["columns"][0].get("clears_blockers").is_none());
         let (import, _) = read(&document).expect("a board");
         assert!(!import.columns[0].clears_blockers);
+    }
+
+    #[test]
+    fn read_board_should_refuse_two_gate_pending_columns() {
+        let mut document = three_columns();
+        document["columns"][0]["gate_pending"] = json!(true);
+        let (import, _) = read(&document).expect("one gate column");
+        assert!(import.columns[0].gate_pending);
+
+        document["columns"][1]["gate_pending"] = json!(true);
+        let error = read(&document).expect_err("two gate columns");
+        assert!(error.to_string().contains("gate pending column"), "{error}");
     }
 
     #[must_use]
