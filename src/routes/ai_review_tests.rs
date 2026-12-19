@@ -2290,6 +2290,47 @@ fn chat_prompt_should_match_its_golden() {
 }
 
 #[test]
+fn chat_prompt_should_mark_the_newest_owner_message() {
+    // An older owner message, an agent message, the newest owner message and a later agent message
+    let mut older = comment("m1", "Is the import done?", ActorKind::User);
+    older.created_at = "2026-12-14T10:00:00Z".to_string();
+    older.kind = Some(CHAT_KIND.to_string());
+
+    let mut token = comment("m2", "Tests pass", ActorKind::ApiToken);
+    token.created_at = "2026-12-14T11:00:00Z".to_string();
+    token.kind = Some(CHAT_KIND.to_string());
+    token.token_name = Some("ci-bot".to_string());
+    token.token_id = Some("tok-1".to_string());
+
+    let mut newest = comment("m3", "Move it to Done.", ActorKind::User);
+    newest.created_at = "2026-12-14T11:30:00Z".to_string();
+    newest.kind = Some(CHAT_KIND.to_string());
+
+    let mut last = token.clone();
+    last.id = "m4".to_string();
+    last.body = "Build finished".to_string();
+    last.created_at = "2026-12-14T11:45:00Z".to_string();
+
+    // Build the chat prompt
+    let prompt = build_chat_prompt(
+        &fixture_snapshot(true),
+        &[older, token, newest, last],
+        now(),
+        BIG_BUDGET_BYTES,
+    )
+    .expect("fits");
+
+    // Only the newest owner message carries the mark
+    assert_eq!(prompt.matches(r#" answer="yes">"#).count(), 1, "{prompt}");
+    assert!(
+        prompt.contains(
+            "<part kind=\"comment\" source=\"owner\" at=\"2026-12-14T11:30:00Z\" answer=\"yes\">\nMove it to Done."
+        ),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn chat_prompt_should_drop_the_oldest_messages_first_and_keep_the_newest_owner_message() {
     let snapshot = fixture_snapshot(true);
     let thread = chat_thread();
