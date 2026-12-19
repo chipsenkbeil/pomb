@@ -25,8 +25,8 @@ use crate::db::{Db, FencedWrite, LinkAddOutcome, MAX_HISTORY_TEXT_CHARS, NewComm
 use crate::disk::{DiskGuard, DiskProbe, MIB};
 use crate::models::{
     AI_AUTHOR, AI_COMMENT_KINDS, AI_FAILED_KIND, AccountId, Actor, ActorKind, AuthScope,
-    BoardAccess, CoverChange, DiskLimits, InstanceMode, LinkKind, PROPOSAL_KIND,
-    ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, Subtask,
+    BoardAccess, CoverChange, DiskLimits, INTERRUPTED_REFUSAL, InstanceMode, LinkKind,
+    PROPOSAL_KIND, ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, Subtask,
 };
 
 /// What the router answered.
@@ -1104,6 +1104,51 @@ async fn archive_should_round_trip_ai_comments() {
     assert_eq!(kept.actions[1..], orphaned.actions[1..]);
     assert_eq!(kept.resolution, orphaned.resolution);
     assert_eq!(kept.untrusted, orphaned.untrusted);
+}
+
+#[tokio::test]
+async fn import_should_mark_an_applying_proposal_interrupted() {
+    // Seed a proposal that an apply claimed and never finished
+    let fx = Fixture::new();
+    let column = fx.db.board_tasks(&fx.board).expect("tasks")[0]
+        .column_id
+        .clone();
+    let mut stuck = review_proposal(&column);
+    stuck.resolution = Some(ProposalResolution {
+        status: ProposalStatus::Applying,
+        applied: vec![0],
+        refusal: None,
+        at: "2026-12-01T10:00:00+00:00".to_string(),
+    });
+    fx.comment(
+        AI_AUTHOR,
+        Some(PROPOSAL_KIND),
+        ActorKind::System,
+        Some(&stuck),
+    );
+    let archive = fx.archive().await;
+
+    // Import it as the admin's browser
+    let made = fx.import_in_browser(&fx.admin, archive).await;
+
+    // Check it came back interrupted with its list and time kept
+    assert_eq!(made.status, StatusCode::OK, "{}", made.message());
+    let id = made.json()["id"].as_str().expect("id").to_string();
+    let task = &fx.db.board_tasks(&id).expect("tasks")[0];
+    let resolution = task.comments[0]
+        .proposal
+        .as_ref()
+        .and_then(|proposal| proposal.resolution.clone())
+        .expect("resolution");
+    assert_eq!(
+        resolution,
+        ProposalResolution {
+            status: ProposalStatus::Interrupted,
+            applied: vec![0],
+            refusal: Some(INTERRUPTED_REFUSAL.to_string()),
+            at: "2026-12-01T10:00:00+00:00".to_string(),
+        }
+    );
 }
 
 #[tokio::test]

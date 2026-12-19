@@ -9,8 +9,8 @@ use super::test_support::{
 };
 use crate::db::{Db, NewComment, NewInbound, ProposalClaim, push_event};
 use crate::models::{
-    AI_AUTHOR, AI_COMMENT_KINDS, AI_NOTE_KIND, Actor, ActorKind, HistoryKind, InstanceMode,
-    LimitMode, NEEDS_HUMAN_LABEL, PROPOSAL_KIND, ProposalResolution, ProposalStatus,
+    AI_AUTHOR, AI_COMMENT_KINDS, AI_NOTE_KIND, Actor, ActorKind, HistoryKind, INTERRUPTED_REFUSAL,
+    InstanceMode, LimitMode, NEEDS_HUMAN_LABEL, PROPOSAL_KIND, ProposalResolution, ProposalStatus,
     ProposedAction, ReviewProposal, TaskComment, TaskRow,
 };
 
@@ -1183,6 +1183,111 @@ async fn settled_proposal_should_refuse_a_second_settlement() {
     let still = resolution(&fx, &task, &busy).expect("resolution");
     assert_eq!(still.status, ProposalStatus::Applying);
     assert_eq!(ai_notes(&fx, &task).len(), 1);
+}
+
+/// Claims the proposal `comment` of `task` as an apply that was cut short would have left it,
+/// still applying when `interrupted` is false and interrupted otherwise.
+fn claim_stuck(fx: &Fixture, task: &str, comment: &str, interrupted: bool) {
+    let owned = fx
+        .db
+        .account(&fx.user_id)
+        .task(task)
+        .expect("read")
+        .expect("task");
+    let mut claim = ProposalResolution {
+        status: ProposalStatus::Applying,
+        applied: vec![0],
+        refusal: None,
+        at: "2026-12-17T00:00:00+00:00".to_string(),
+    };
+    if interrupted {
+        assert!(claim.interrupt());
+    }
+    let claimed = fx
+        .db
+        .account(&fx.user_id)
+        .claim_proposal(&owned, comment, claim, Actor::AI)
+        .expect("claim");
+    assert!(matches!(claimed, ProposalClaim::Claimed(_)));
+}
+
+#[tokio::test]
+async fn interrupted_proposal_should_settle_again() {
+    let fx = fixture();
+    let task = card(&fx).await;
+
+    // An interrupted proposal can be dismissed
+    let dismissable = post_proposal(&fx, &task, vec![note_action()]).await;
+    claim_stuck(&fx, &task, &dismissable, true);
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &dismissable,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["status"], "dismissed");
+    assert!(ai_notes(&fx, &task).is_empty());
+
+    // An interrupted proposal can be applied again
+    let again = post_proposal(&fx, &task, vec![note_action()]).await;
+    claim_stuck(&fx, &task, &again, true);
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &again,
+        json!({"status": "applied", "applied": [0]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["proposal"]["resolution"]["status"], "applied");
+    assert_eq!(reply["proposal"]["resolution"]["applied"], json!([0]));
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+
+    // A proposal still applying keeps answering 409 to both
+    let busy = post_proposal(&fx, &task, vec![note_action()]).await;
+    claim_stuck(&fx, &task, &busy, false);
+    for body in [
+        json!({"status": "applied", "applied": [0]}),
+        json!({"status": "dismissed", "applied": []}),
+    ] {
+        let refused = settle(&fx, Caller::Browser, &task, &busy, body).await;
+        assert_refused_as(&refused, StatusCode::CONFLICT, "applied");
+    }
+    let still = resolution(&fx, &task, &busy).expect("resolution");
+    assert_eq!(still.status, ProposalStatus::Applying);
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+}
+
+#[tokio::test]
+async fn interrupted_proposal_should_show_its_refusal_with_apply_and_dismiss() {
+    let fx = fixture();
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+    claim_stuck(&fx, &task, &comment, true);
+
+    // An interrupted proposal shows its refusal with the pick boxes and both buttons
+    let page = modal(&fx, &task).await;
+    assert!(
+        page.contains(&format!(
+            "<p class=\"tm-proposal-resolution\">{INTERRUPTED_REFUSAL}</p>"
+        )),
+        "{page}"
+    );
+    assert_eq!(page.matches("data-proposal-apply").count(), 1, "{page}");
+    assert_eq!(page.matches("data-proposal-dismiss").count(), 1, "{page}");
+    assert!(page.contains("data-proposal-action"), "{page}");
+
+    // A proposal still applying shows its line and no buttons
+    let busy = post_proposal(&fx, &task, vec![note_action()]).await;
+    claim_stuck(&fx, &task, &busy, false);
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("Being applied"), "{page}");
+    assert_eq!(page.matches("data-proposal-apply").count(), 1, "{page}");
+    assert_eq!(page.matches("data-proposal-dismiss").count(), 1, "{page}");
 }
 
 #[tokio::test]

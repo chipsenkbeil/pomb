@@ -2486,7 +2486,7 @@ impl AccountDb {
     }
 
     /// Stores `resolution` on the proposal of comment `comment_id` in one write, unless the
-    /// proposal has a resolution already.
+    /// proposal has a resolution already, and an interrupted one counts as none.
     pub fn claim_proposal(
         &self,
         task: &OwnedTask,

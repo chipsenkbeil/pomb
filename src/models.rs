@@ -3576,6 +3576,15 @@ pub struct ReviewProposal {
 }
 
 impl ReviewProposal {
+    /// Returns whether the proposal takes a settlement: it has no resolution, or its apply was
+    /// interrupted.
+    #[must_use]
+    pub fn takes_settlement(&self) -> bool {
+        self.resolution
+            .as_ref()
+            .is_none_or(|resolution| resolution.status == ProposalStatus::Interrupted)
+    }
+
     /// Returns the open proposal of `brief` and `actions`, each text trimmed and checked against
     /// the limits of the review that writes one.
     ///
@@ -3696,13 +3705,36 @@ pub struct ProposalResolution {
     pub at: String,
 }
 
-/// The stages of settling a proposal: claimed and running, finished, or turned down.
+/// The refusal an interrupted proposal carries.
+pub const INTERRUPTED_REFUSAL: &str = "The server stopped before the apply finished, so some actions may already have run. Dismiss the proposal, or apply it again.";
+
+impl ProposalResolution {
+    /// Turns a resolution that is still applying into an interrupted one, keeping the actions that
+    /// ran and the time, and returns whether it changed.
+    pub fn interrupt(&mut self) -> bool {
+        if self.status != ProposalStatus::Applying {
+            return false;
+        }
+        self.status = ProposalStatus::Interrupted;
+        self.refusal = Some(INTERRUPTED_REFUSAL.to_string());
+        true
+    }
+}
+
+/// The stages of settling a proposal: claimed and running, finished, turned down, or started and
+/// never finished because the server stopped, which leaves it open to settle again.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalStatus {
+    /// An apply claimed the proposal and has not recorded its end.
     Applying,
+    /// The apply finished, and `applied` lists the actions that ran.
     Applied,
+    /// The owner turned the proposal down and nothing ran.
     Dismissed,
+    /// The server stopped while the proposal was applying, or an import carried it in that state,
+    /// so some actions may have run. It can be dismissed or applied again.
+    Interrupted,
 }
 
 /// A question an agent posts on a card it cannot move on alone, and the answer it gets.

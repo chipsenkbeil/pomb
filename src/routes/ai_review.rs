@@ -1397,8 +1397,9 @@ fn run_accepted(
 /// wrote, and a move runs the checks and limits of the move route. A move into the board's Done or
 /// Blocked column is refused, and so is any action on a card with a locking label, whose
 /// settlement answers 403 `card_locked` with the proposal still open. A proposal settles once:
-/// another settlement, or one while the first still applies, answers 409. Only the browser
-/// session settles a proposal.
+/// another settlement, or one while the first still applies, answers 409. A proposal whose apply
+/// the server's stop cut short has status `interrupted`, and it settles again as an open one does,
+/// by dismissal or by applying again. Only the browser session settles a proposal.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/comments/{comment_id}/proposal",
@@ -1414,7 +1415,7 @@ fn run_accepted(
         (status = 400, description = "The comment holds no proposal, an applied number is past the proposal's actions, `applied` lists none, or a dismissal lists any"),
         (status = 403, description = "`session_required`: a token settles nothing. `card_locked`: the task carries a locking label. `permission_denied`: the token lacks `tasks.edit`"),
         (status = 404, description = "Task or comment not found"),
-        (status = 409, description = "The proposal is settled already or is being applied, or the task sits in an archived swimlane (`lane_archived`)"),
+        (status = 409, description = "The proposal is settled already or is being applied (an `interrupted` one still settles), or the task sits in an archived swimlane (`lane_archived`)"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]

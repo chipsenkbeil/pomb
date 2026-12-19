@@ -1090,7 +1090,8 @@ pub enum ProposalClaim {
     NotFound,
     /// When the comment holds no proposal.
     NoProposal,
-    /// When the proposal has a resolution already, one still applying included.
+    /// When the proposal has a resolution already, one still applying included, and an
+    /// interrupted one excluded.
     AlreadySettled,
 }
 
@@ -1363,7 +1364,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 143;
+pub const SCHEMA_VERSION: u64 = 144;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1513,6 +1514,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "fe8756da00e6a5e1c67651ada140924324a680ad5008547d976920668dff3e2c",
     "c68bef80451a70904a510289e3d4f111656db5f75272290f75644667384e66e4",
     "0488cec8c8249b0193897f4a086af54ed110ce2d2ad6c194e4be3163afbd96f8",
+    "9b5ede6a1353e0fc21687f44470b161be6828b8a47eb8d7dcce8d87d90816d72",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -4006,6 +4008,17 @@ fn settings_or_default(stored: Option<Settings>) -> Settings {
         settings.interrupt_reasons = Settings::default().interrupt_reasons;
     }
     settings
+}
+
+/// Turns each proposal of `task` that is still applying into an interrupted one and returns how
+/// many it changed.
+fn interrupt_in(task: &mut TaskRow) -> usize {
+    task.comments
+        .iter_mut()
+        .filter_map(|comment| comment.proposal.as_mut())
+        .filter_map(|proposal| proposal.resolution.as_mut())
+        .map(|resolution| usize::from(resolution.interrupt()))
+        .sum()
 }
 
 /// Writes one JSON row inside an open write transaction.
@@ -8790,6 +8803,7 @@ impl Db {
         this.assign_main_swimlanes()?;
         this.normalize_grouping_dates()?;
         this.clear_orphan_repeats()?;
+        this.interrupt_applying_proposals()?;
         this.seed()?;
         this.move_legacy_attachments()?;
         this.check_attachment_files()?;
@@ -8918,6 +8932,55 @@ impl Db {
             }
         }
         txn.commit()?;
+        Ok(())
+    }
+
+    /// Turns every proposal still applying, on a task or on one in the recycle bin, into an
+    /// interrupted one in one write, because no apply survives a restart, and logs how many it
+    /// changed.
+    fn interrupt_applying_proposals(&self) -> DbResult<()> {
+        let txn = self.db.begin_write()?;
+
+        // Find the tasks and the binned tasks that hold a proposal still applying
+        let (changed, binned) = {
+            let mut changed = Vec::new();
+            for item in txn.open_table(TASKS)?.iter()? {
+                let (_, value) = item?;
+                let mut task: TaskRow = serde_json::from_slice(value.value())?;
+                let count = interrupt_in(&mut task);
+                if count > 0 {
+                    changed.push((task, count));
+                }
+            }
+            let mut binned = Vec::new();
+            for item in txn.open_table(BIN)?.iter()? {
+                let (key, value) = item?;
+                let mut row: BinRow = serde_json::from_slice(value.value())?;
+                let count = interrupt_in(&mut row.task);
+                if count > 0 {
+                    binned.push((key.value().to_string(), row, count));
+                }
+            }
+            (changed, binned)
+        };
+        if changed.is_empty() && binned.is_empty() {
+            return Ok(());
+        }
+
+        // Store them in the same write
+        {
+            let mut tasks = txn.open_table(TASKS)?;
+            for (task, _) in &changed {
+                txn_store_task(&txn, &mut tasks, task, OverQuota::Allow, Actor::SYSTEM)?;
+            }
+        }
+        for (id, row, _) in &binned {
+            write_one(&txn, BIN, id, row)?;
+        }
+        txn.commit()?;
+        let total: usize = changed.iter().map(|(_, count)| count).sum::<usize>()
+            + binned.iter().map(|(_, _, count)| count).sum::<usize>();
+        println!("pomb: marked {total} applying proposals interrupted");
         Ok(())
     }
 
@@ -12694,8 +12757,9 @@ impl Db {
         QuestionWrite::commit_if_moved(txn, moved, answered)
     }
 
-    /// Stores `resolution` on the proposal of comment `comment_id` when the proposal has none, in
-    /// one write that no second claim passes. A settlement that is still applying counts as one.
+    /// Stores `resolution` on the proposal of comment `comment_id` when the proposal has none or
+    /// was interrupted, in one write that no second claim passes. A settlement that is still
+    /// applying counts as settled.
     pub fn claim_proposal(
         &self,
         task_id: &str,
@@ -12721,7 +12785,7 @@ impl Db {
             let Some(proposal) = comment.proposal.as_mut() else {
                 return Ok(ProposalClaim::NoProposal);
             };
-            if proposal.resolution.is_some() {
+            if !proposal.takes_settlement() {
                 return Ok(ProposalClaim::AlreadySettled);
             }
             proposal.resolution = Some(resolution);
@@ -18526,7 +18590,9 @@ mod schema_version_tests {
     use super::*;
     use crate::auth::new_api_token_record;
     use crate::db::support::{drop_seeded_roles, list_api_tokens};
-    use crate::models::{AgentRoleRow, FieldKind, FieldOwner, RepeatKind};
+    use crate::models::{
+        AgentRoleRow, FieldKind, FieldOwner, INTERRUPTED_REFUSAL, ProposedAction, RepeatKind,
+    };
     use crate::permissions::Preset;
 
     fn lead_role_permissions() -> BTreeSet<Permission> {
@@ -18601,6 +18667,102 @@ mod schema_version_tests {
             .expect("get")
             .expect("snapshot");
         assert_eq!(snapshot["tasks"][0]["due_repeat"], serde_json::Value::Null);
+    }
+
+    /// A proposal that an apply claimed and never finished is interrupted when the file opens
+    /// again, with the actions that ran and the time kept.
+    #[test]
+    fn startup_should_mark_an_applying_proposal_interrupted() {
+        // Seed an applying proposal on a card and on a deleted card, and two settled ones
+        let (_dir, path) = temp_path();
+        let proposal = ReviewProposal {
+            brief: "Check it".to_string(),
+            actions: vec![ProposedAction::Note {
+                text: "Checked".to_string(),
+                reason: "It helps".to_string(),
+            }],
+            resolution: None,
+            untrusted: Some(0),
+        };
+        let resolution = |status| ProposalResolution {
+            status,
+            applied: vec![0],
+            refusal: None,
+            at: "2026-12-01T10:00:00+00:00".to_string(),
+        };
+        let (board, task_id, deleted_id, comments) = {
+            let db = Db::connect(&path).expect("connect");
+            let board = db
+                .create_board(&AccountId::ownerless(), "Old")
+                .expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            let task = db.create_task(&column, None, "T", 1, None).expect("task");
+            let deleted = db.create_task(&column, None, "D", 2, None).expect("task");
+            let seed = |task: &str, status| {
+                let new = NewComment {
+                    author: "Pomb AI",
+                    body: "Ready for review.",
+                    actor_kind: ActorKind::System,
+                    token_name: None,
+                    token_id: None,
+                    account_id: None,
+                    kind: Some("proposal"),
+                    proposal: Some(&proposal),
+                };
+                let FencedWrite::Written(comment) =
+                    db.add_comment(task, new, Actor::AI, None).expect("comment")
+                else {
+                    panic!("comment not written");
+                };
+                let claim = db
+                    .claim_proposal(task, &comment.id, resolution(status), Actor::AI)
+                    .expect("claim");
+                assert!(matches!(claim, ProposalClaim::Claimed(_)));
+                comment.id
+            };
+            let comments = [
+                seed(&task, ProposalStatus::Applying),
+                seed(&task, ProposalStatus::Applied),
+                seed(&task, ProposalStatus::Dismissed),
+                seed(&deleted, ProposalStatus::Applying),
+            ];
+            assert!(db.delete_task(&deleted, Actor::SYSTEM).expect("delete"));
+            (board, task, deleted, comments)
+        };
+
+        // Open the file again
+        let db = Db::connect(&path).expect("reopen");
+
+        // Check the applying ones are interrupted and the settled ones are as they were
+        let status_of = |comments: &[TaskComment], id: &str| {
+            comments
+                .iter()
+                .find(|comment| comment.id == id)
+                .and_then(|comment| comment.proposal.as_ref())
+                .and_then(|proposal| proposal.resolution.clone())
+                .expect("resolution")
+        };
+        let task = db.task(&task_id).expect("get").expect("task");
+        let interrupted = status_of(&task.comments, &comments[0]);
+        assert_eq!(interrupted.status, ProposalStatus::Interrupted);
+        assert_eq!(interrupted.applied, vec![0]);
+        assert_eq!(interrupted.at, "2026-12-01T10:00:00+00:00");
+        assert_eq!(interrupted.refusal.as_deref(), Some(INTERRUPTED_REFUSAL));
+        assert_eq!(
+            status_of(&task.comments, &comments[1]),
+            resolution(ProposalStatus::Applied)
+        );
+        assert_eq!(
+            status_of(&task.comments, &comments[2]),
+            resolution(ProposalStatus::Dismissed)
+        );
+        let binned = db.binned_tasks(&board).expect("bin");
+        assert_eq!(binned.len(), 1);
+        assert_eq!(binned[0].task.id, deleted_id);
+        assert_eq!(
+            status_of(&binned[0].task.comments, &comments[3]).status,
+            ProposalStatus::Interrupted
+        );
     }
 
     /// A file written when a repeat was free text opens with each stored phrase read as its

@@ -3413,6 +3413,8 @@ struct ProposalView {
     resolution: Option<String>,
     /// Whether the owner dismissed the proposal, which the modal collapses.
     dismissed: bool,
+    /// Whether the proposal takes a settlement: it is open, or it was interrupted.
+    settleable: bool,
 }
 
 /// One action of a proposal shaped for the modal.
@@ -17061,6 +17063,7 @@ fn proposal_view(
             .resolution
             .as_ref()
             .is_some_and(|resolution| resolution.status == ProposalStatus::Dismissed),
+        settleable: proposal.takes_settlement(),
     })
 }
 
@@ -17071,6 +17074,10 @@ fn resolution_line(proposal: &ReviewProposal) -> Option<String> {
     Some(match resolution.status {
         ProposalStatus::Applying => "Being applied".to_string(),
         ProposalStatus::Dismissed => "Dismissed".to_string(),
+        ProposalStatus::Interrupted => resolution
+            .refusal
+            .clone()
+            .unwrap_or_else(|| INTERRUPTED_REFUSAL.to_string()),
         ProposalStatus::Applied => {
             let total = proposal.actions.len();
             let noun = if total == 1 { "action" } else { "actions" };

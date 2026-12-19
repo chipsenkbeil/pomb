@@ -1587,11 +1587,11 @@ impl Builder<'_> {
     }
 
     /// Returns `resolution` of a proposal with `actions` actions, refused when it names an action
-    /// the proposal lacks or twice.
+    /// the proposal lacks or twice, and interrupted when it was still applying.
     fn resolution(
         &self,
         label: &str,
-        resolution: ProposalResolution,
+        mut resolution: ProposalResolution,
         actions: usize,
     ) -> Result<ProposalResolution, ImportError> {
         let refuse = |why: &str| {
@@ -1608,6 +1608,7 @@ impl Builder<'_> {
             at_most_chars(text, MAX_HISTORY_TEXT_CHARS, "a proposal refusal")?;
         }
         instant(&resolution.at, "the time of a proposal resolution")?;
+        resolution.interrupt();
         Ok(resolution)
     }
 

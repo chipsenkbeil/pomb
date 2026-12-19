@@ -136,12 +136,15 @@
               <div class="tm-proposal" data-proposal="{{ c.id }}">
                 <p class="tm-proposal-brief">{{ p.brief }}</p>
                 <p class="tm-proposal-untrusted">{{ p.untrusted }}</p>
+                {% if !p.settleable %}
                 {% if let Some(line) = p.resolution %}
                 {% if p.dismissed %}<details class="tm-proposal-collapsed"><summary>Proposed actions</summary>{% endif %}
                 <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span></li>{% endfor %}</ol>
                 {% if p.dismissed %}</details>{% endif %}
                 <p class="tm-proposal-resolution">{{ line }}</p>
+                {% endif %}
                 {% else %}
+                {% if let Some(line) = p.resolution %}<p class="tm-proposal-resolution">{{ line }}</p>{% endif %}
                 <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span> <label class="tm-proposal-pick"><input type="checkbox" data-proposal-action="{{ a.index }}"> Apply this action</label></li>{% endfor %}</ol>
                 <div class="tm-proposal-buttons"><button type="button" class="tm-proposal-button" data-proposal-apply>Apply</button><button type="button" class="tm-proposal-button" data-proposal-dismiss>Dismiss</button></div>
                 {% endif %}
