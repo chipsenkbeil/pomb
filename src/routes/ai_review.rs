@@ -789,22 +789,7 @@ fn refusal(turned: &Turned) -> String {
 /// Returns the sentence that gives the reason a call to the model failed in `work`.
 #[must_use]
 fn model_failed(work: Work, error: &AiError) -> String {
-    let why = match error {
-        AiError::Timeout => "the model did not answer in time".to_string(),
-        AiError::TooLarge => "the reply is larger than the size cap".to_string(),
-        AiError::Redirected(status) => {
-            format!("the endpoint answered with a redirect ({status}), which is never followed")
-        }
-        AiError::Status(status) => format!("the endpoint answered with status {status}"),
-        AiError::Transport(why) => format!("the call failed: {why}"),
-        AiError::BadReply => "the reply is not a chat completion".to_string(),
-        AiError::EmptyContent => "the reply holds no content".to_string(),
-        AiError::Busy(model) => format!("the GPU stayed busy with the model {model}"),
-        AiError::NoObject => "the content holds no JSON object".to_string(),
-        AiError::ManyObjects => "the content holds more than one JSON object".to_string(),
-        AiError::BadObject => "the content is not exactly one JSON object".to_string(),
-    };
-    failed(work, &why)
+    failed(work, error)
 }
 
 /// Returns the sentence that gives `why` as the reason `work` failed.

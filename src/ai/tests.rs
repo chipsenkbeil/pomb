@@ -299,6 +299,44 @@ fn ai_client_should_fail_on_a_swap_status_or_a_reply_without_choices() {
 }
 
 #[test]
+fn ai_client_should_word_every_failure_as_a_reason_for_a_page() {
+    let cases = [
+        (AiError::Timeout, "the model did not answer in time"),
+        (AiError::TooLarge, "the reply is larger than the size cap"),
+        (
+            AiError::Redirected(302),
+            "the endpoint answered with a redirect (302), which is never followed",
+        ),
+        (
+            AiError::Status(503),
+            "the endpoint answered with status 503",
+        ),
+        (
+            AiError::Transport("refused".to_string()),
+            "the call failed: refused",
+        ),
+        (AiError::BadReply, "the reply is not a chat completion"),
+        (AiError::EmptyContent, "the reply holds no content"),
+        (
+            AiError::Busy("big".to_string()),
+            "the GPU stayed busy with the model big",
+        ),
+        (AiError::NoObject, "the content holds no JSON object"),
+        (
+            AiError::ManyObjects,
+            "the content holds more than one JSON object",
+        ),
+        (
+            AiError::BadObject,
+            "the content is not exactly one JSON object",
+        ),
+    ];
+    for (error, sentence) in cases {
+        assert_eq!(error.to_string(), sentence);
+    }
+}
+
+#[test]
 fn ai_client_should_fail_on_empty_content_or_a_closed_port() {
     let endpoint = Endpoint::start(vec![
         Answer::Json(200, r#"{"choices":[{"message":{"content":null}}]}"#),
