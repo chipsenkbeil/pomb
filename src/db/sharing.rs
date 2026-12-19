@@ -146,14 +146,37 @@ fn txn_drop_member_row(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbR
 }
 
 /// Removes the member row of `account` on `board_id` as a leave, so the board also leaves every
-/// token and device request of the account, inside an open write transaction. It returns whether
-/// the account held a row.
+/// token and device request of the account and every export template and private report bookmark
+/// the account saved there, and its shared report bookmarks pass to the board owner, inside an
+/// open write transaction. It returns whether the account held a row.
 fn txn_unjoin(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<bool> {
     let removed = txn_drop_member_row(txn, board_id, account)?;
     if removed {
         txn_prune_token_sets(txn, account, board_id)?;
+        txn_drop_saved_views(txn, board_id, account)?;
     }
     Ok(removed)
+}
+
+/// Drops the export templates and private report bookmarks of `account` on `board_id` and hands its
+/// shared report bookmarks to the board owner, inside an open write transaction. A board that is
+/// gone is left alone.
+fn txn_drop_saved_views(txn: &WriteTxn<'_>, board_id: &str, account: &str) -> DbResult<()> {
+    let Some(mut board) = txn_read_one::<BoardRow>(txn, BOARDS, board_id)? else {
+        return Ok(());
+    };
+    board
+        .export_templates
+        .retain(|template| template.owner_id != account);
+    board
+        .report_bookmarks
+        .retain(|bookmark| bookmark.shared || bookmark.owner_id != account);
+    for bookmark in &mut board.report_bookmarks {
+        if bookmark.owner_id == account {
+            bookmark.owner_id.clone_from(&board.owner_id);
+        }
+    }
+    txn_store_board(txn, &board, OverQuota::Allow)
 }
 
 impl Db {
@@ -376,12 +399,12 @@ mod tests {
     use super::*;
     use crate::auth::new_api_token_record;
     use crate::db::{
-        API_TOKENS, AdminActionOutcome, DEVICE_AUTHS, DEVICES_BY_ACCOUNT, SUSPENDED_TOKENS,
-        move_row_to,
+        API_TOKENS, AccountDeleteOutcome, AdminActionOutcome, BookmarkPatch, DEVICE_AUTHS,
+        DEVICES_BY_ACCOUNT, SUSPENDED_TOKENS, move_row_to,
     };
     use crate::models::{
-        ApiTokenRecord, AuthScope, BoardAccess, DeviceAuthRow, DeviceAuthStatus, Issuance,
-        TimerMode,
+        ApiTokenRecord, AuthScope, BoardAccess, DeviceAuthRow, DeviceAuthStatus, ExportTemplate,
+        Issuance, ReportBookmark, TimerMode,
     };
 
     struct Fixture {
@@ -804,5 +827,218 @@ mod tests {
         assert!(matches!(outcome, AdminActionOutcome::Done(_)));
         assert_eq!(rows_left(&fx.db), (0, 0, 0));
         assert!(fx.db.joined_boards(&fx.friend).expect("joined").is_empty());
+    }
+
+    fn saved_bookmark(owner: &AccountId, name: &str, shared: bool) -> ReportBookmark {
+        ReportBookmark {
+            id: format!("bookmark-{name}"),
+            owner_id: owner.as_str().to_string(),
+            report: "burndown".to_string(),
+            name: name.to_string(),
+            shared,
+            shortcut: false,
+            filters: "{}".to_string(),
+        }
+    }
+
+    fn saved_template(owner: &AccountId, name: &str) -> ExportTemplate {
+        ExportTemplate {
+            id: format!("template-{name}"),
+            owner_id: owner.as_str().to_string(),
+            name: name.to_string(),
+            choices: r#"{"columns":[],"filters":{},"fields":[]}"#.to_string(),
+        }
+    }
+
+    fn save_views(fx: &Fixture, board: &str, account: &AccountId, tag: &str) {
+        fx.db
+            .add_export_template(board, saved_template(account, tag))
+            .expect("template");
+        for (shared, kind) in [(false, "private"), (true, "shared")] {
+            let name = format!("{tag}-{kind}");
+            fx.db
+                .add_report_bookmark(board, saved_bookmark(account, &name, shared))
+                .expect("bookmark");
+        }
+    }
+
+    fn seed_saved_views(fx: &Fixture) -> AccountId {
+        // Add two members and save views for them and for the board owner
+        let carol = fx.db.create_user("carol").expect("carol");
+        for handle in ["bob", "carol"] {
+            fx.db
+                .set_board_member(&fx.board, handle, BoardRole::Member)
+                .expect("set");
+        }
+        for (account, tag) in [(&fx.owner, "alice"), (&fx.friend, "bob"), (&carol, "carol")] {
+            save_views(fx, &fx.board, account, tag);
+        }
+        carol
+    }
+
+    fn saved_views(fx: &Fixture, board_id: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let board = fx.db.board(board_id).expect("board").expect("row");
+        let mut templates: Vec<String> = board
+            .export_templates
+            .into_iter()
+            .map(|template| format!("{}:{}", template.name, template.owner_id))
+            .collect();
+        templates.sort();
+        let mut bookmarks: Vec<(String, String)> = board
+            .report_bookmarks
+            .into_iter()
+            .map(|bookmark| (bookmark.name, bookmark.owner_id))
+            .collect();
+        bookmarks.sort();
+        (templates, bookmarks)
+    }
+
+    fn lose_membership(fx: &Fixture, path: &str) {
+        match path {
+            "leave or removal" => {
+                assert!(
+                    fx.db
+                        .remove_board_member(&fx.board, &fx.friend)
+                        .expect("remove")
+                );
+            }
+            "account deletion" => {
+                assert_eq!(
+                    fx.db.delete_account(&fx.friend).expect("delete"),
+                    AccountDeleteOutcome::Deleted { remaining: 2 }
+                );
+            }
+            other => panic!("unknown path {other}"),
+        }
+    }
+
+    #[test]
+    fn member_should_lose_saved_views() {
+        for path in ["leave or removal", "account deletion"] {
+            // Seed views for three accounts, drop the member, and read what the board keeps
+            let fx = fixture();
+            let carol = seed_saved_views(&fx);
+            lose_membership(&fx, path);
+            let (templates, bookmarks) = saved_views(&fx, &fx.board);
+
+            // Check that only the leaving member's templates and private bookmarks went
+            assert_eq!(
+                templates,
+                [
+                    format!("alice:{}", fx.owner.as_str()),
+                    format!("carol:{}", carol.as_str())
+                ],
+                "{path}"
+            );
+            let names: Vec<&str> = bookmarks.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "alice-private",
+                    "alice-shared",
+                    "bob-shared",
+                    "carol-private",
+                    "carol-shared"
+                ],
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_an_account_should_clear_its_saved_views_on_every_joined_board() {
+        // Join a second board and save views on both boards
+        let fx = fixture();
+        seed_saved_views(&fx);
+        let second = fx.db.create_board(&fx.owner, "Second").expect("board");
+        fx.db
+            .set_board_member(&second, "bob", BoardRole::Member)
+            .expect("set");
+        save_views(&fx, &second, &fx.friend, "bob");
+        save_views(&fx, &second, &fx.owner, "alice");
+
+        // Delete the account and check that the second board keeps only the owner's views
+        fx.db.delete_account(&fx.friend).expect("delete");
+        let (templates, bookmarks) = saved_views(&fx, &second);
+        assert_eq!(templates, [format!("alice:{}", fx.owner.as_str())]);
+        assert_eq!(
+            bookmarks,
+            [
+                ("alice-private".to_string(), fx.owner.as_str().to_string()),
+                ("alice-shared".to_string(), fx.owner.as_str().to_string()),
+                ("bob-shared".to_string(), fx.owner.as_str().to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn shared_bookmark_should_pass_to_the_board_owner() {
+        for path in ["leave or removal", "account deletion"] {
+            // Seed views, drop the member, and look up who now holds each shared bookmark
+            let fx = fixture();
+            let carol = seed_saved_views(&fx);
+            lose_membership(&fx, path);
+            let (_, bookmarks) = saved_views(&fx, &fx.board);
+            let owner = |name: &str| {
+                bookmarks
+                    .iter()
+                    .find(|(held, _)| held == name)
+                    .map(|(_, owner)| owner.clone())
+            };
+            assert_eq!(
+                owner("bob-shared").as_deref(),
+                Some(fx.owner.as_str()),
+                "{path}"
+            );
+            assert_eq!(
+                owner("carol-shared").as_deref(),
+                Some(carol.as_str()),
+                "{path}"
+            );
+
+            // Rename and delete the handed-over bookmark as the board owner
+            let patch = BookmarkPatch {
+                name: Some("Renamed".to_string()),
+                ..BookmarkPatch::default()
+            };
+            let renamed = fx
+                .db
+                .update_report_bookmark(&fx.board, "bookmark-bob-shared", fx.owner.as_str(), patch)
+                .expect("update")
+                .expect("the owner changes it");
+            assert_eq!(renamed.name, "Renamed", "{path}");
+            assert!(
+                fx.db
+                    .remove_report_bookmark(&fx.board, "bookmark-bob-shared", fx.owner.as_str())
+                    .expect("remove"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_a_board_should_keep_the_views_of_a_board_the_member_owns() {
+        // Save views on a board the member owns and leave another board
+        let fx = fixture();
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let mine = fx.db.create_board(&fx.friend, "Mine").expect("board");
+        save_views(&fx, &mine, &fx.friend, "kept");
+        fx.db
+            .remove_board_member(&fx.board, &fx.friend)
+            .expect("remove");
+
+        // Check that the owned board keeps every template and bookmark with its owner
+        let (templates, bookmarks) = saved_views(&fx, &mine);
+        assert_eq!(templates, [format!("kept:{}", fx.friend.as_str())]);
+        let bob = fx.friend.as_str().to_string();
+        assert_eq!(
+            bookmarks,
+            [
+                ("kept-private".to_string(), bob.clone()),
+                ("kept-shared".to_string(), bob)
+            ]
+        );
     }
 }
