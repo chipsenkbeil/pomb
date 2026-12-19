@@ -31,6 +31,8 @@ const GOLDEN: &str = include_str!("../../tests/golden/ai_review/prompt.txt");
 
 const CHAT_GOLDEN: &str = include_str!("../../tests/golden/ai_chat/prompt.txt");
 
+const PROPOSAL_RULE: &str = "Your actions are proposals that the owner applies or dismisses.";
+
 const NOW_TEXT: &str = "2026-12-14T12:00:00Z";
 
 const BIG_BUDGET_BYTES: usize = 1 << 20;
@@ -2287,6 +2289,21 @@ fn chat_prompt_should_match_its_golden() {
     )
     .expect("fits");
     assert_eq!(prompt, CHAT_GOLDEN);
+}
+
+#[test]
+fn chat_prompt_should_word_actions_as_proposals() {
+    let chat = build_chat_prompt(
+        &fixture_snapshot(true),
+        &chat_thread(),
+        now(),
+        BIG_BUDGET_BYTES,
+    )
+    .expect("fits");
+    let review = build_prompt(&fixture_snapshot(true), &[], now(), BIG_BUDGET_BYTES).expect("fits");
+
+    assert_eq!(chat.matches(PROPOSAL_RULE).count(), 1, "{chat}");
+    assert!(!review.contains(PROPOSAL_RULE), "{review}");
 }
 
 #[test]
