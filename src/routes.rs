@@ -93,12 +93,13 @@ use crate::db::{
     PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
     RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
     RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
-    SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TaskContext,
-    TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange,
-    UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded, WidgetEdit,
-    WidgetsReordered, WipCheck, WipHeld, WipRefused, board_delete_refusal, carry_fields,
-    clean_labels, first_unarchived_lane_id, in_chain, labels_event, local_day, merge_metadata,
-    push_change_event, push_column_event, push_event, release_for_owner, round_estimate,
+    Stranded, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome,
+    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UNKNOWN_COLOR,
+    UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded,
+    WidgetEdit, WidgetsReordered, WipCheck, WipHeld, WipRefused, board_delete_refusal,
+    carry_fields, clean_labels, first_unarchived_lane_id, in_chain, labels_event, local_day,
+    merge_metadata, push_change_event, push_column_event, push_event, release_for_owner,
+    round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::egress::count_egress;
@@ -2346,6 +2347,9 @@ impl From<Box<dyn std::error::Error>> for AppError {
         if let Some(refusal) = in_chain::<CeremoniesFull>(chain) {
             return Self::with_status(StatusCode::TOO_MANY_REQUESTS, refusal.to_string())
                 .with_code(ErrorCode::Busy);
+        }
+        if let Some(refusal) = in_chain::<Stranded>(chain) {
+            return Self::internal(refusal.to_string());
         }
         Self::internal(error.to_string())
     }
@@ -36461,6 +36465,27 @@ mod wrapped_marker_tests {
             assert_eq!(wrapped.code, bare.code);
             assert_eq!(wrapped.message, bare.message);
             assert_eq!(wrapped.kind, bare.kind);
+        }
+    }
+
+    #[test]
+    fn app_error_should_show_a_stranded_refusal_text_unprefixed() {
+        for refusal in [
+            Stranded::OwnerExists,
+            Stranded::AccountGone,
+            Stranded::BoardGone("b1".to_string()),
+        ] {
+            // Wrap each refusal in a context that shows its cause
+            let text = refusal.to_string();
+            let failed: DbResult<()> = Err(Box::new(refusal));
+            let wrapped = failed
+                .context_with_cause("Failed to check that the account is not stranded")
+                .unwrap_err();
+
+            // The body keeps the refusal's own text with no prefix
+            let error = AppError::from(wrapped);
+            assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(error.message, text);
         }
     }
 }

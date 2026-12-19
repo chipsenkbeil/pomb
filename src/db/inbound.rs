@@ -164,7 +164,8 @@ impl Db {
     /// with [`QuotaExceeded`] while the board holds [`MAX_INBOUND_PER_BOARD`].
     pub fn create_inbound(&self, new: NewInbound) -> DbResult<IssuedInbound> {
         let txn = self.db.begin_write()?;
-        txn_refuse_stranded_board(&txn, &new.board_id)?;
+        txn_refuse_stranded_board(&txn, &new.board_id)
+            .context_with_cause("Failed to check that the board is not stranded")?;
         let held = txn_mmap_get(&txn, INBOUND_BY_BOARD, &new.board_id)?.len();
         if held >= MAX_INBOUND_PER_BOARD {
             return Err(Box::new(QuotaExceeded {
@@ -191,7 +192,8 @@ impl Db {
             html_line_breaks: false,
             html_over_text: false,
         };
-        txn_store_owned(&txn, INBOUND_ADDRESSES, &row.id, &row, OverQuota::Refuse)?;
+        txn_store_owned(&txn, INBOUND_ADDRESSES, &row.id, &row, OverQuota::Refuse)
+            .context_with_cause("Failed to store the inbound address")?;
         txn.open_table(INBOUND_BY_HASH)?
             .insert(row.token_hash.as_str(), row.id.as_str())?;
         mmap_insert(&txn, INBOUND_BY_BOARD, &row.board_id, &row.id)?;
@@ -206,7 +208,8 @@ impl Db {
         let Some(mut row) = txn_read_one::<InboundAddressRow>(&txn, INBOUND_ADDRESSES, id)? else {
             return Ok(None);
         };
-        txn_refuse_stranded_board(&txn, &row.board_id)?;
+        txn_refuse_stranded_board(&txn, &row.board_id)
+            .context_with_cause("Failed to check that the board is not stranded")?;
         let address = new_address(&row.prefix);
         txn.open_table(INBOUND_BY_HASH)?
             .remove(row.token_hash.as_str())?;
@@ -232,7 +235,7 @@ impl Db {
             return Ok(None);
         };
         txn_refuse_stranded_board(&txn, &row.board_id)
-            .context("Failed to check the inbound address's board")?;
+            .context_with_cause("Failed to check the inbound address's board")?;
         if let Some(color_id) = &presets.color_id {
             let color = txn_read_one::<ColorRow>(&txn, TASK_COLORS, color_id)
                 .context("Failed to read the preset color")?;
@@ -250,7 +253,7 @@ impl Db {
         row.html_line_breaks = presets.html_line_breaks;
         row.html_over_text = presets.html_over_text;
         txn_store_owned(&txn, INBOUND_ADDRESSES, id, &row, OverQuota::Refuse)
-            .context("Failed to store the inbound presets")?;
+            .context_with_cause("Failed to store the inbound presets")?;
         txn.commit()?;
         Ok(Some(row))
     }
@@ -283,5 +286,37 @@ impl Db {
             return Ok(None);
         };
         Ok(constant_time_eq(row.token_hash.as_bytes(), hash.as_bytes()).then_some(row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Stranded, in_chain};
+
+    #[test]
+    fn create_inbound_should_carry_the_missing_board_text_under_its_context() {
+        // Open a database and describe an address for a board that does not exist
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("inbound.redb").to_str().expect("utf8")).expect("db");
+        db.create_user("admin").expect("admin");
+        let new = NewInbound {
+            board_id: "no-such-board".to_string(),
+            name: "Mail".to_string(),
+            prefix: String::new(),
+            column_id: "column".to_string(),
+        };
+
+        // Create an address on a board that does not exist
+        let error = db.create_inbound(new).expect_err("a board that is gone");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let gone = Stranded::BoardGone("no-such-board".to_string());
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check that the board is not stranded: {gone}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&gone));
     }
 }

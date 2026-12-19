@@ -187,6 +187,9 @@ impl Error for Contextual {
 pub trait DbContext<T> {
     /// Wraps the error as `message` with the original as its source.
     fn context(self, message: impl Into<String>) -> DbResult<T>;
+
+    /// Wraps the error as `message` followed by the original's text, which also stays its source.
+    fn context_with_cause(self, message: impl Into<String>) -> DbResult<T>;
 }
 
 impl<T, E> DbContext<T> for Result<T, E>
@@ -198,6 +201,17 @@ where
             Contextual {
                 message: message.into(),
                 source: error.into(),
+            }
+            .into()
+        })
+    }
+
+    fn context_with_cause(self, message: impl Into<String>) -> DbResult<T> {
+        self.map_err(|error| {
+            let source: Box<dyn Error> = error.into();
+            Contextual {
+                message: format!("{}: {source}", message.into()),
+                source,
             }
             .into()
         })
@@ -7201,16 +7215,40 @@ pub const OWNER_EXISTS: &str = "this instance has an owner now; sign in as that 
 /// Error text when a write arrives for an account deleted since the request began.
 pub const ACCOUNT_GONE: &str = "this account no longer exists";
 
-/// Refuses a write that would store a row for the ownerless id once a user exists, or for an
-/// account that no longer exists, inside that write's transaction, so no row is ever stranded.
+/// Why a write was refused for stranding its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stranded {
+    /// When the write is for the ownerless id after the first account claimed its rows.
+    OwnerExists,
+    /// When the write is for an account deleted since the request began.
+    AccountGone,
+    /// When the write is into the named board and no row holds it.
+    BoardGone(String),
+}
+
+impl fmt::Display for Stranded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OwnerExists => f.write_str(OWNER_EXISTS),
+            Self::AccountGone => f.write_str(ACCOUNT_GONE),
+            Self::BoardGone(board_id) => write!(f, "board {board_id} not found"),
+        }
+    }
+}
+
+impl Error for Stranded {}
+
+/// Refuses, with [`Stranded`], a write that would store a row for the ownerless id once a user
+/// exists, or for an account that no longer exists, inside that write's transaction, so no row is
+/// ever stranded.
 fn txn_refuse_stranded(txn: &WriteTxn<'_>, owner: &AccountId) -> DbResult<()> {
     let users = txn.open_table(USERS)?;
     if owner.is_ownerless() {
         if !users.is_empty()? {
-            return Err(OWNER_EXISTS.into());
+            return Err(Box::new(Stranded::OwnerExists));
         }
     } else if users.get(owner.as_str())?.is_none() {
-        return Err(ACCOUNT_GONE.into());
+        return Err(Box::new(Stranded::AccountGone));
     }
     Ok(())
 }
@@ -7784,11 +7822,11 @@ fn txn_board_task_count(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<usize> {
     Ok(count)
 }
 
-/// Refuses a write into board `board_id` when the board is gone or its owner may not write, inside
-/// that write's transaction.
+/// Refuses, with [`Stranded`], a write into board `board_id` when the board is gone or its owner
+/// may not write, inside that write's transaction.
 fn txn_refuse_stranded_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
     let board: BoardRow = txn_read_one(txn, BOARDS, board_id)?
-        .ok_or_else(|| format!("board {board_id} not found"))?;
+        .ok_or_else(|| Stranded::BoardGone(board_id.to_string()))?;
     txn_refuse_stranded(txn, &AccountId::new(board.owner_id))
 }
 
@@ -22315,6 +22353,23 @@ mod schema_version_tests {
         let found = in_chain::<SchemaTooNew>(chain).expect("found under two contexts");
         assert_eq!(found.found, newer);
         assert!(in_chain::<QuotaExceeded>(chain).is_none());
+    }
+
+    #[test]
+    fn context_with_cause_should_show_the_cause_and_keep_it_in_the_chain() {
+        // Wrap a typed refusal with the cause shown
+        let wrapped = Err::<(), _>(Stranded::AccountGone)
+            .context_with_cause("Failed to check the account")
+            .expect_err("refused");
+
+        // The message leads, the cause's text follows, and the cause stays in the chain
+        assert_eq!(
+            wrapped.to_string(),
+            format!("Failed to check the account: {ACCOUNT_GONE}")
+        );
+        let chain: &(dyn Error + 'static) = &*wrapped;
+        assert!(!chain.is::<Stranded>());
+        assert_eq!(in_chain::<Stranded>(chain), Some(&Stranded::AccountGone));
     }
 
     #[test]

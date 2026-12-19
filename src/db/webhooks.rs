@@ -107,7 +107,8 @@ impl Db {
     /// refuses it with [`QuotaExceeded`] while the board holds [`MAX_WEBHOOKS_PER_BOARD`].
     pub fn create_webhook(&self, new: NewWebhook) -> DbResult<WebhookRow> {
         let txn = self.db.begin_write()?;
-        txn_refuse_stranded_board(&txn, &new.board_id)?;
+        txn_refuse_stranded_board(&txn, &new.board_id)
+            .context_with_cause("Failed to check that the board is not stranded")?;
         let held = txn_mmap_get(&txn, WEBHOOKS_BY_BOARD, &new.board_id)?.len();
         if held >= MAX_WEBHOOKS_PER_BOARD {
             return Err(Box::new(QuotaExceeded {
@@ -128,7 +129,8 @@ impl Db {
             created_at: Utc::now().to_rfc3339(),
             last_refused_at: None,
         };
-        txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Refuse)?;
+        txn_store_owned(&txn, WEBHOOKS, &hook.id, &hook, OverQuota::Refuse)
+            .context_with_cause("Failed to store the webhook")?;
         mmap_insert(&txn, WEBHOOKS_BY_BOARD, &hook.board_id, &hook.id)?;
         txn.commit()?;
         Ok(hook)
@@ -159,7 +161,8 @@ impl Db {
         if let Some(enabled) = patch.enabled {
             hook.enabled = enabled;
         }
-        txn_store_owned(&txn, WEBHOOKS, id, &hook, OverQuota::Refuse)?;
+        txn_store_owned(&txn, WEBHOOKS, id, &hook, OverQuota::Refuse)
+            .context_with_cause("Failed to store the webhook")?;
         txn.commit()?;
         Ok(Some(hook))
     }
@@ -193,5 +196,39 @@ impl Db {
         txn_remove_webhook_outbox(&txn, id)?;
         txn.commit()?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Stranded, in_chain};
+
+    #[test]
+    fn create_webhook_should_carry_the_missing_board_text_under_its_context() {
+        // Open a database and describe a webhook for a board that does not exist
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("hooks.redb").to_str().expect("utf8")).expect("db");
+        db.create_user("admin").expect("admin");
+        let new = NewWebhook {
+            board_id: "no-such-board".to_string(),
+            name: "Hook".to_string(),
+            url: "https://example.com/hook".to_string(),
+            events: vec![WebhookEvent::TaskCreated],
+            column_id: None,
+            enabled: true,
+        };
+
+        // Create a webhook on a board that does not exist
+        let error = db.create_webhook(new).expect_err("a board that is gone");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let gone = Stranded::BoardGone("no-such-board".to_string());
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check that the board is not stranded: {gone}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&gone));
     }
 }

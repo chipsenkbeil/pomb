@@ -2,8 +2,8 @@ use redb::ReadableTable;
 
 use super::usage::{txn_count_usage, txn_refuse_over_bytes};
 use super::{
-    ACCOUNT_SETTINGS, AVATARS, Db, DbResult, WriteTxn, settings_or_default, txn_read_one,
-    txn_refuse_stranded, write_one,
+    ACCOUNT_SETTINGS, AVATARS, Db, DbContext, DbResult, WriteTxn, settings_or_default,
+    txn_read_one, txn_refuse_stranded, write_one,
 };
 use crate::models::{AccountId, Avatar, AvatarKind, Settings};
 
@@ -23,13 +23,15 @@ impl Db {
     /// refused. Returns the settings it wrote.
     pub fn set_avatar_image(&self, account: &AccountId, image: &[u8]) -> DbResult<Settings> {
         let txn = self.db.begin_write()?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let held = txn
             .open_table(AVATARS)?
             .get(account.as_str())?
             .map_or(0, |guard| guard.value().len() as u64);
         let added = image.len() as u64;
-        txn_refuse_over_bytes(&txn, account.as_str(), added, held)?;
+        txn_refuse_over_bytes(&txn, account.as_str(), added, held)
+            .context_with_cause("Failed to check the stored bytes quota")?;
         txn_count_usage(&txn, account.as_str(), added, held)?;
         txn.open_table(AVATARS)?.insert(account.as_str(), image)?;
         let mut settings =
@@ -51,7 +53,8 @@ impl Db {
         edit: impl FnOnce(&mut Settings) -> R,
     ) -> DbResult<R> {
         let txn = self.db.begin_write()?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())?;
         let mut settings = settings_or_default(stored.clone());
         let edited = edit(&mut settings);
@@ -82,6 +85,7 @@ fn txn_drop_avatar_image(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::{Stranded, in_chain};
     use crate::models::BreakActivity;
 
     #[test]
@@ -98,6 +102,31 @@ mod tests {
             written.avatar.image_version,
             before.avatar.image_version + 1
         );
+    }
+
+    #[test]
+    fn set_avatar_image_should_carry_the_account_gone_text_under_its_context() {
+        // Open a database that holds only the admin account
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("avatar.redb").to_str().expect("utf8")).expect("db");
+        db.create_user("admin").expect("admin");
+        let ghost = AccountId::new("no-such-account");
+
+        // Store an avatar for an account that does not exist
+        let error = db
+            .set_avatar_image(&ghost, b"image")
+            .expect_err("a deleted account");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to check that the account is not stranded: {}",
+                Stranded::AccountGone
+            )
+        );
+        let chain: &(dyn std::error::Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&Stranded::AccountGone));
     }
 
     #[test]

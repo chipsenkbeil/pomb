@@ -128,7 +128,7 @@ impl Db {
             .begin_write()
             .context("Failed to begin the account import")?;
         txn_refuse_stranded(&txn, account)
-            .context("Failed to check that the account is not stranded")?;
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let owner = account.as_str();
 
         // Settings never take a favorite board, a remembered filter or an avatar from the file
@@ -155,7 +155,7 @@ impl Db {
             Quota::TemplatesPerAccount,
             saved + import.templates.len(),
         )
-        .context("Failed to check the template quota")?;
+        .context_with_cause("Failed to check the template quota")?;
         for template in import.templates {
             let snapshot = serde_json::to_vec(&template.snapshot)
                 .context("Failed to encode the template snapshot")?;
@@ -165,7 +165,7 @@ impl Db {
                 snapshot.len() as u64,
                 0,
             )
-            .context("Failed to check the template size")?;
+            .context_with_cause("Failed to check the template size")?;
             let mut row = BoardTemplateRow {
                 id: Uuid::new_v4().to_string(),
                 name: template.name,
@@ -179,7 +179,7 @@ impl Db {
                 .len() as u64
                 + row.snapshot_bytes;
             txn_refuse_over_bytes(&txn, owner, bytes, 0)
-                .context("Failed to check the stored bytes quota")?;
+                .context_with_cause("Failed to check the stored bytes quota")?;
             txn_count_usage(&txn, owner, bytes, 0).context("Failed to count the stored bytes")?;
             txn_store_template(&txn, &mut row, &snapshot)
                 .context("Failed to store the template")?;
@@ -188,7 +188,7 @@ impl Db {
         // Entries belong to no task, so they sit in no task index
         for entry in &import.entries {
             txn_store_entry(&txn, entry, OverQuota::Refuse)
-                .context("Failed to store the time entry")?;
+                .context_with_cause("Failed to store the time entry")?;
         }
         txn.commit()
             .context("Failed to commit the account import")?;
@@ -205,13 +205,15 @@ impl Db {
     ) -> DbResult<String> {
         let txn = self.db.begin_write()?;
         let board_id =
-            txn_insert_board(&txn, owner, &import.name, joining_token, OverQuota::Refuse)?;
+            txn_insert_board(&txn, owner, &import.name, joining_token, OverQuota::Refuse)
+                .context_with_cause("Failed to store the board")?;
         TextCap::CONFIG.check(&Value::Object(import.settings.clone()).to_string())?;
         txn_merge_board_config(&txn, &board_id, import.settings)?;
 
         for mut color in import.colors {
             color.board_id.clone_from(&board_id);
-            txn_store_owned(&txn, TASK_COLORS, &color.id, &color, OverQuota::Refuse)?;
+            txn_store_owned(&txn, TASK_COLORS, &color.id, &color, OverQuota::Refuse)
+                .context_with_cause("Failed to store the color")?;
             mmap_insert(&txn, COLORS_BY_BOARD, &board_id, &color.id)?;
         }
         txn_ensure_board_colors(&txn, &board_id)?;
@@ -222,27 +224,32 @@ impl Db {
             owner.as_str(),
             Quota::ColumnsPerBoard,
             import.columns.len(),
-        )?;
+        )
+        .context_with_cause("Failed to check the column quota")?;
         for mut column in import.columns {
             column.board_id.clone_from(&board_id);
-            txn_store_owned(&txn, COLUMNS, &column.id, &column, OverQuota::Refuse)?;
+            txn_store_owned(&txn, COLUMNS, &column.id, &column, OverQuota::Refuse)
+                .context_with_cause("Failed to store the column")?;
             mmap_insert(&txn, COLUMNS_BY_BOARD, &board_id, &column.id)?;
         }
         if !import.limit_groups.is_empty()
             && let Some(mut board) = txn_read_one::<BoardRow>(&txn, BOARDS, &board_id)?
         {
             board.limit_groups = import.limit_groups;
-            txn_store_board(&txn, &board, OverQuota::Refuse)?;
+            txn_store_board(&txn, &board, OverQuota::Refuse)
+                .context_with_cause("Failed to store the limit groups")?;
         }
         txn_refuse_over_quota(
             &txn,
             owner.as_str(),
             Quota::SwimlanesPerBoard,
             import.swimlanes.len(),
-        )?;
+        )
+        .context_with_cause("Failed to check the swimlane quota")?;
         for mut lane in import.swimlanes {
             lane.board_id.clone_from(&board_id);
-            txn_store_owned(&txn, SWIMLANES, &lane.id, &lane, OverQuota::Refuse)?;
+            txn_store_owned(&txn, SWIMLANES, &lane.id, &lane, OverQuota::Refuse)
+                .context_with_cause("Failed to store the swimlane")?;
             mmap_insert(&txn, SWIMLANES_BY_BOARD, &board_id, &lane.id)?;
         }
         txn_refuse_over_quota(
@@ -250,10 +257,12 @@ impl Db {
             owner.as_str(),
             Quota::FieldsPerBoard,
             import.fields.len(),
-        )?;
+        )
+        .context_with_cause("Failed to check the field quota")?;
         for mut field in import.fields {
             field.board_id.clone_from(&board_id);
-            txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)?;
+            txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)
+                .context_with_cause("Failed to store the field")?;
             mmap_insert(&txn, FIELDS_BY_BOARD, &board_id, &field.id)?;
         }
 
@@ -262,11 +271,13 @@ impl Db {
             owner.as_str(),
             Quota::TasksPerBoard,
             import.tasks.len(),
-        )?;
+        )
+        .context_with_cause("Failed to check the task quota")?;
         for task in import.tasks {
             self.import_task(&txn, owner, task, actor)?;
         }
-        txn_refuse_board_over_bytes(&txn, &board_id, 0)?;
+        txn_refuse_board_over_bytes(&txn, &board_id, 0)
+            .context_with_cause("Failed to check the stored bytes quota of the board")?;
         txn.commit()?;
         Ok(board_id)
     }
@@ -286,15 +297,18 @@ impl Db {
             entries,
         } = task;
         let account = owner.as_str();
-        txn_refuse_over_quota(txn, account, Quota::CommentsPerTask, row.comments.len())?;
+        txn_refuse_over_quota(txn, account, Quota::CommentsPerTask, row.comments.len())
+            .context_with_cause("Failed to check the comment quota")?;
         txn_refuse_over_quota(
             txn,
             account,
             Quota::AttachmentsPerTask,
             row.attachments.len(),
-        )?;
+        )
+        .context_with_cause("Failed to check the attachment quota")?;
         for file in &files {
-            txn_refuse_over_bytes(txn, account, file.size, 0)?;
+            txn_refuse_over_bytes(txn, account, file.size, 0)
+                .context_with_cause("Failed to check the stored bytes quota")?;
             txn_count_usage(txn, account, file.size, 0)?;
             self.files.copy_from(&file.id, &file.path)?;
         }
@@ -304,13 +318,15 @@ impl Db {
             &row,
             OverQuota::Refuse,
             actor,
-        )?;
+        )
+        .context_with_cause("Failed to store the task")?;
         mmap_insert(txn, TASKS_BY_COLUMN, &row.column_id, &row.id)?;
         for link in &row.links {
             mmap_insert(txn, LINKS_BY_TARGET, &link.target_id, &row.id)?;
         }
         for entry in &entries {
-            txn_store_entry(txn, entry, OverQuota::Refuse)?;
+            txn_store_entry(txn, entry, OverQuota::Refuse)
+                .context_with_cause("Failed to store the time entry")?;
             mmap_insert(txn, ENTRIES_BY_TASK, &row.id, &entry.id)?;
         }
         Ok(())
