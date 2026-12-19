@@ -102,8 +102,9 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   is a root token with `issued_by` naming its maker. It never exceeds its maker's permissions or
   boards, never carries the opt-in, never outlives its maker and counts toward the 50 tokens.
   Revoking the opted-in token revokes every token whose `issued_by` names it, root ones included,
-  and their children. A root Admin preset or All token of the admin account lists and creates invites
-  (GET and POST /api/v1/admin/invites) and lists and approves pending accounts (GET
+  and their children. A made All token keeps `tokens.issue`, and the children it issues are
+  revoked with it and with its maker. A root Admin preset or All token of the admin account lists
+  and creates invites (GET and POST /api/v1/admin/invites) and lists and approves pending accounts (GET
   /api/v1/admin/accounts, POST /api/v1/admin/accounts/:id/approve) over Bearer; revoking an
   invite, suspend, unsuspend, delete account and the admin settings stay browser-only, and a
   Lead token, a child token or a member token gets 403.

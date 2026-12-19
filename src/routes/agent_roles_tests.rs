@@ -5069,6 +5069,65 @@ async fn paired_token_should_stay_within_the_token_that_approved_it() {
 }
 
 #[tokio::test]
+async fn made_token_row_should_sit_under_its_maker() {
+    let fx = Fixture::new();
+    let (maker_id, maker) = opted_in_maker(&fx, "maker").await;
+
+    // The opted-in token makes a root token
+    let body = json!({"name": "made", "preset": "work"});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let made_id = made.body["id"].as_str().expect("id");
+
+    // The made row names the maker as its parent and the maker's row has none
+    let html = settings_html(&fx).await;
+    let row = format!("data-id=\"{made_id}\" data-parent=\"{maker_id}\"");
+    assert!(html.contains(&row), "{html}");
+    let root = format!("data-id=\"{maker_id}\" data-parent=\"\"");
+    assert!(html.contains(&root), "{html}");
+}
+
+#[tokio::test]
+async fn role_made_token_should_record_its_maker() {
+    let fx = Fixture::new();
+    let role = standard_role(&fx, "implementer").await;
+    let (maker_id, maker) = opted_in_maker(&fx, "maker").await;
+
+    // The opted-in token makes a token as a role
+    let body = json!({"name": "impl", "role_id": role["id"]});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+
+    // The reply and the stored token both name the maker
+    assert_eq!(made.body["issued_by"], maker_id);
+    let record = stored_named(&fx, "impl");
+    assert_eq!(record.issued_by.as_deref(), Some(maker_id.as_str()));
+    assert_eq!(record.parent_id, None);
+}
+
+#[tokio::test]
+async fn token_edit_should_refuse_the_opt_in_with_session_required() {
+    let fx = Fixture::new();
+    let (maker_id, _) = opted_in_maker(&fx, "maker").await;
+    let uri = format!("{TOKENS_URI}/{maker_id}");
+
+    // An edit that sets the opt-in is refused with the stable code
+    let refused = fx
+        .browse(ALICE, "PATCH", &uri, Some(json!({"issues_roots": false})))
+        .await;
+    assert_eq!(
+        (refused.status, refused.code.as_deref()),
+        (StatusCode::FORBIDDEN, Some("session_required")),
+        "{}",
+        refused.body
+    );
+
+    // The stored opt-in is unchanged
+    let kept = stored_token(&fx, &maker_id).expect("maker");
+    assert!(kept.issues_roots);
+}
+
+#[tokio::test]
 async fn device_page_should_offer_the_opt_in_only_for_the_all_grant() {
     let fx = Fixture::new();
     let (code, _) = start_pairing(&fx, "wide", "all").await;

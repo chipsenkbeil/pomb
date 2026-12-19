@@ -33063,7 +33063,7 @@ async fn get_api_token(
     responses(
         (status = 200, description = "The token, without its secret", body = InspectTokenResponse),
         (status = 400, description = "Invalid name, or a field other than `name` (permissions, boards, scope, expiry and `child_lifetime_hours` cannot change)"),
-        (status = 403, description = "`issues_roots` was sent, since the opt-in never changes after creation, or `session_required`: needs the browser session cookie, so API tokens cannot change tokens, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot change tokens, and the same code answers a body that sends `issues_roots`, since the opt-in never changes after creation, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 404, description = "No such token on this account"),
         (status = 409, description = "Another token of the account has that name, whatever its letter case"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -33080,7 +33080,8 @@ async fn update_api_token(
     if input.issues_roots.is_some() {
         return Err(AppError::forbidden(
             "the opt-in to issue root tokens is set when a token is created and never changes",
-        ));
+        )
+        .with_code(ErrorCode::SessionRequired));
     }
     let name = input
         .name
