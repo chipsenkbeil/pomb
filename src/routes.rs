@@ -84,7 +84,7 @@ use crate::db::{
     ExportTemplateAdd, ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome,
     FirstPasskeyOutcome, GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming,
     InstanceDb, IssuedRootRefusal, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename,
-    LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal,
+    LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetype,
     LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
     MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
     NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
@@ -14053,12 +14053,16 @@ struct ChangeUmbrellaInput {
     path = "/api/tasks/{id}/umbrella",
     operation_id = "change_task_umbrella",
     tag = "Links",
-    params(("id" = String, Path, description = "Task id")),
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner). Only the task in the path is fenced, never the new umbrella"),
+    ),
     request_body = ChangeUmbrellaInput,
     responses(
         (status = 200, description = "The `parent` link now held by the task", body = TaskLink),
         (status = 400, description = "target is the task itself, the task has no umbrella, the target sits under the task, or the target is not an epic (`not_epic`)"),
         (status = 404, description = "Task or target not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14086,22 +14090,28 @@ async fn change_task_umbrella(
     if let Some(old_umbrella) = old_umbrella {
         ensure_task_id_unlocked(&account, &user, &old_umbrella)?;
     }
+    let fence = write_fence_header(&headers)?;
     match account
-        .change_umbrella(&task, &target, user.actor())
+        .change_umbrella(&task, &target, user.actor(), fence)
         .map_err(AppError::from)?
     {
-        UmbrellaChange::Changed(mut link) => {
+        FencedWrite::Written(UmbrellaChange::Changed(mut link)) => {
             link.board_id = account
                 .task_board_id(&link.target_id)
                 .map_err(AppError::from)?;
             Ok(Json(link))
         }
-        UmbrellaChange::NotFound => Err(AppError::not_found(missing)),
-        UmbrellaChange::NoUmbrella => Err(AppError::bad_request("the task has no umbrella")),
-        UmbrellaChange::ParentCycle => Err(AppError::bad_request(
+        FencedWrite::Written(UmbrellaChange::NotFound) | FencedWrite::NotFound => {
+            Err(AppError::not_found(missing))
+        }
+        FencedWrite::Written(UmbrellaChange::NoUmbrella) => {
+            Err(AppError::bad_request("the task has no umbrella"))
+        }
+        FencedWrite::Written(UmbrellaChange::ParentCycle) => Err(AppError::bad_request(
             "the link would put the umbrella under its own child",
         )),
-        UmbrellaChange::NotEpic => Err(not_epic()),
+        FencedWrite::Written(UmbrellaChange::NotEpic) => Err(not_epic()),
+        FencedWrite::StaleFence => Err(stale_fence()),
     }
 }
 
@@ -14216,6 +14226,7 @@ struct ChangeLinkInput {
     params(
         ("id" = String, Path, description = "Task id"),
         ("link_id" = String, Path, description = "Link id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner). Only the task in the path is fenced, never the other end of the link"),
     ),
     request_body = ChangeLinkInput,
     responses(
@@ -14223,6 +14234,7 @@ struct ChangeLinkInput {
         (status = 400, description = "unknown link kind, the link or the new kind is a `parent` or a `child`, or the new type would create a cycle"),
         (status = 403, description = "`permission_denied`: the token lacks `links.write`, or lacks `links.delete` and did not create the link. `card_locked`: the task carries a locking label, or the link is not `blocked_by` or `related` and the other task carries one"),
         (status = 404, description = "Task or link not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14258,27 +14270,36 @@ async fn change_task_link(
     }
 
     // Retype the link and answer with the new one
+    let fence = write_fence_header(&headers)?;
     match account
         .retype_task_link(
             &task,
             &link_id,
-            kind,
-            user.token_id.as_deref(),
-            token_owner(&user, Permission::LinksDelete),
+            LinkRetype {
+                kind,
+                token_id: user.token_id.as_deref(),
+                owner: token_owner(&user, Permission::LinksDelete),
+                fence,
+            },
             user.actor(),
         )
         .map_err(AppError::from)?
     {
-        LinkRetypeOutcome::Retyped(mut link) => {
+        FencedWrite::Written(LinkRetypeOutcome::Retyped(mut link)) => {
             link.board_id = account
                 .task_board_id(&link.target_id)
                 .map_err(AppError::from)?;
             Ok(Json(link))
         }
-        LinkRetypeOutcome::NotFound => Err(AppError::not_found("link not found")),
-        LinkRetypeOutcome::NotOwner => Err(AppError::permission_denied(Permission::LinksDelete)),
-        LinkRetypeOutcome::NotRelation => Err(umbrella()),
-        LinkRetypeOutcome::Refused(refusal) => Err(link_refusal(refusal)),
+        FencedWrite::Written(LinkRetypeOutcome::NotFound) | FencedWrite::NotFound => {
+            Err(AppError::not_found("link not found"))
+        }
+        FencedWrite::Written(LinkRetypeOutcome::NotOwner) => {
+            Err(AppError::permission_denied(Permission::LinksDelete))
+        }
+        FencedWrite::Written(LinkRetypeOutcome::NotRelation) => Err(umbrella()),
+        FencedWrite::Written(LinkRetypeOutcome::Refused(refusal)) => Err(link_refusal(refusal)),
+        FencedWrite::StaleFence => Err(stale_fence()),
     }
 }
 
@@ -14869,12 +14890,16 @@ struct ReorderSubtasksInput {
     path = "/api/tasks/{id}/subtasks/order",
     operation_id = "reorder_subtasks",
     tag = "Tasks",
-    params(("id" = String, Path, description = "Task id")),
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
+    ),
     request_body = ReorderSubtasksInput,
     responses(
         (status = 200, description = "The reordered subtask ids", body = Vec<String>),
         (status = 403, description = "`permission_denied`: the task's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14889,11 +14914,14 @@ async fn reorder_subtasks(
     let db = &account;
     let task = writable_task(db, &user, &id, "task not found")?;
     ensure_outcomes_editable(db, &user, task.board_id(), task.row())?;
-    let ok = db
-        .reorder_subtasks(&task, &input.order)
-        .map_err(AppError::from)?;
-    if !ok {
-        return Err(AppError::not_found("task not found"));
+    let fence = write_fence_header(&headers)?;
+    match db
+        .reorder_subtasks(&task, &input.order, fence)
+        .map_err(AppError::from)?
+    {
+        FencedWrite::Written(()) => {}
+        FencedWrite::NotFound => return Err(AppError::not_found("task not found")),
+        FencedWrite::StaleFence => return Err(stale_fence()),
     }
     let task = found(db.task(&id), "task not found")?;
     Ok(Json(
@@ -15067,6 +15095,7 @@ struct ConvertSubtaskInput {
     params(
         ("id" = String, Path, description = "Task id"),
         ("sub_id" = String, Path, description = "Subtask id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner). Only the task that holds the subtask is fenced, never the new task"),
     ),
     request_body = ConvertSubtaskInput,
     responses(
@@ -15074,7 +15103,7 @@ struct ConvertSubtaskInput {
         (status = 400, description = "Unknown color, or a column on another board"),
         (status = 403, description = "`permission_denied`: the token lacks `subtasks.edit`, `subtasks.delete` or, for a relation, `links.write`. `card_locked`: the parent carries a locking label. `permission_denied` also when the parent's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 404, description = "Task, subtask or column not found"),
-        (status = 409, description = "`wip_limit_reached`: the target column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true"),
+        (status = 409, description = "`wip_limit_reached`: the target column or its limit group is at its WIP limit, the board's limit mode is `refuse` and `force` is not true. `stale_fence`: a live owner lease on the task that holds the subtask holds another fence"),
         (status = 422, description = "`column_rule`: the target column refuses the new task, or the parent's column refuses the parent without the subtask"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
@@ -15120,6 +15149,10 @@ async fn convert_subtask(
     let (size, color_id) = new_task_color(db, &board_id, input.color_id.as_deref(), None)?;
     let placement = new_task_placement(db, &board_id)?;
     let actor = user.actor();
+    let fence = write_fence_header(&headers)?;
+    if !parent.row().fence_allows(fence) {
+        return Err(stale_fence());
+    }
 
     let mut row = AccountDb::new_task_row(
         &column,
@@ -15174,8 +15207,9 @@ async fn convert_subtask(
         None => Ok(()),
         Some((holder, kind, target)) => {
             let token_id = user.token_id.as_deref();
-            match db.add_task_link(holder, kind, target, token_id, actor, None) {
+            match db.add_task_link(holder, kind, target, token_id, actor, fence) {
                 Ok(FencedWrite::Written(LinkAddOutcome::Added(_))) => Ok(()),
+                Ok(FencedWrite::StaleFence) => Err(stale_fence()),
                 Ok(_) => Err(AppError::internal("the new task could not be linked")),
                 Err(error) => Err(AppError::from(error)),
             }
@@ -15185,6 +15219,9 @@ async fn convert_subtask(
         return Err(undo_conversion(db, &new_task, actor, error));
     }
     let removal = db.apply_task_change(&parent, actor, |task| {
+        if !task.fence_allows(fence) {
+            return (ConvertRemoval::Stale, false);
+        }
         let Some(index) = task.subtasks.iter().position(|held| held.id == sub_id) else {
             return (ConvertRemoval::Missing, false);
         };
@@ -15208,6 +15245,7 @@ async fn convert_subtask(
         Ok(Some(ConvertRemoval::Removed)) => None,
         Ok(Some(ConvertRemoval::Changed)) => Some(AppError::conflict("subtask changed, retry")),
         Ok(Some(ConvertRemoval::Refused(error))) => Some(error),
+        Ok(Some(ConvertRemoval::Stale)) => Some(stale_fence()),
         Ok(Some(ConvertRemoval::Missing) | None) => Some(AppError::not_found(missing)),
         Err(error) => Some(AppError::from(error)),
     };
@@ -15242,6 +15280,8 @@ enum ConvertRemoval {
     Missing,
     /// When the subtask's name or due date changed since the new task was made from it.
     Changed,
+    /// When a live owner lease on the parent holds another fence.
+    Stale,
     /// When the column rule of the parent refuses it without the subtask.
     Refused(AppError),
 }
@@ -15325,12 +15365,16 @@ async fn delete_subtask(
     path = "/api/tasks/{id}/subtasks",
     operation_id = "delete_all_subtasks",
     tag = "Tasks",
-    params(("id" = String, Path, description = "Task id")),
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
+    ),
     responses(
         (status = 200, description = "All subtasks removed, or the task had none"),
         (status = 403, description = "`card_locked`: the task carries a locking label. `permission_denied`: the task's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 422, description = "`column_rule`: the task's column refuses the task without its subtasks"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -15338,12 +15382,17 @@ async fn delete_all_subtasks(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
     let owned = writable_task(&account, &user, &id, "task not found")?;
     ensure_outcomes_editable(&account, &user, owned.board_id(), owned.row())?;
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
+    let fence = write_fence_header(&headers)?;
     account
         .apply_task_change(&owned, user.actor(), |task| {
+            if !task.fence_allows(fence) {
+                return (Err(stale_fence()), false);
+            }
             let count = task.subtasks.len();
             if count == 0 {
                 return (Ok(()), false);

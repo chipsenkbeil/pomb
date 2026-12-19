@@ -2,7 +2,7 @@
 name: pomb
 description: Work a Pomb kanban board over its HTTP API. Use when the user asks you to find, grab, update, move or comment on Pomb tasks, to log time or run a pomodoro on one, or gives you a Pomb URL or API token.
 metadata:
-  version: "57"
+  version: "58"
 ---
 
 # Pomb
@@ -137,7 +137,7 @@ lists the lanes in row order, each with `archived`, `collapsed`, `limits` and `h
    `owner_held` another holder owns the task, so pick a different one.
 4. While working, send `POST /api/tasks/{id}/owner/renew` with `{"name": "claude-code@<host>",
    "ttl_seconds": 900}` and `If-Owner-Fence: N` every `ttl_seconds / 3` seconds (300 for 900). Send
-   `If-Owner-Fence: N` on `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move`, `POST /api/tasks/{id}/comments`, the link writes (`POST /api/tasks/{id}/links` and `DELETE /api/tasks/{id}/links/{link_id}`) and the subtask writes (`POST`, `PATCH` and `DELETE` under `/api/tasks/{id}/subtasks`).
+   `If-Owner-Fence: N` on `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/move`, `POST /api/tasks/{id}/comments`, the link writes (`POST /api/tasks/{id}/links`, `PATCH` and `DELETE /api/tasks/{id}/links/{link_id}`, and `PUT /api/tasks/{id}/umbrella`) and the subtask writes (`POST`, `PATCH` and `DELETE` under `/api/tasks/{id}/subtasks`, `PUT /api/tasks/{id}/subtasks/order` and `POST /api/tasks/{id}/subtasks/{sub_id}/convert`).
 5. Report progress with `POST /api/tasks/{id}/comments` and `{"body": "...", "kind": "agent"}`. Move
    a finished task into a Done column with `POST /api/tasks/{id}/move` and
    `{"column_id": "<done column id>", "position": 0}`, where `position` is the index among the other

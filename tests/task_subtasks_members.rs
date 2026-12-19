@@ -1,4 +1,4 @@
-use pomb::db::Db;
+use pomb::db::{Db, FencedWrite};
 use pomb::models::AccountId;
 
 /// Fresh database in a temp dir. The dir is deleted when the guard drops.
@@ -101,31 +101,44 @@ fn subtask_reorder_should_persist() {
 
     // Full reorder takes effect in the given sequence
     let order = vec![second.id.clone(), first.id.clone(), third.id.clone()];
-    assert!(db.reorder_subtasks(&task_id, &order).expect("reorder"));
+    assert!(matches!(
+        db.reorder_subtasks(&task_id, &order, None)
+            .expect("reorder"),
+        FencedWrite::Written(())
+    ));
     let task = db.task(&task_id).expect("get").expect("task");
     let names: Vec<_> = task.subtasks.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Second", "First", "Third"]);
 
     // A partial list never drops subtasks: unmentioned ones keep relative order at the end
     let order = vec![third.id.clone()];
-    assert!(db.reorder_subtasks(&task_id, &order).expect("reorder"));
+    assert!(matches!(
+        db.reorder_subtasks(&task_id, &order, None)
+            .expect("reorder"),
+        FencedWrite::Written(())
+    ));
     let task = db.task(&task_id).expect("get").expect("task");
     let names: Vec<_> = task.subtasks.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Third", "Second", "First"]);
 
     // Unknown subtask ids in the order list are ignored
     let order = vec!["nope".to_string(), first.id.clone()];
-    assert!(db.reorder_subtasks(&task_id, &order).expect("reorder"));
+    assert!(matches!(
+        db.reorder_subtasks(&task_id, &order, None)
+            .expect("reorder"),
+        FencedWrite::Written(())
+    ));
     let task = db.task(&task_id).expect("get").expect("task");
     let names: Vec<_> = task.subtasks.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["First", "Third", "Second"]);
 
-    // Missing task reports false, not an error
+    // A missing task reports NotFound, not an error
     let order = vec![first.id.clone()];
-    assert!(
-        !db.reorder_subtasks("nope", &order)
-            .expect("reorder missing")
-    );
+    assert!(matches!(
+        db.reorder_subtasks("nope", &order, None)
+            .expect("reorder missing"),
+        FencedWrite::NotFound
+    ));
 }
 
 #[test]

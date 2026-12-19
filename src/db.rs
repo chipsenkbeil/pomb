@@ -535,6 +535,19 @@ pub enum LinkRetypeOutcome {
     Refused(LinkRefusal),
 }
 
+/// What a link type change asks for, see [`Db::retype_task_link`].
+#[derive(Copy, Clone, Debug)]
+pub struct LinkRetype<'a> {
+    /// The new type of the link.
+    pub kind: LinkKind,
+    /// The API token that asked, recorded on the new link.
+    pub token_id: Option<&'a str>,
+    /// The API token the change is limited to, when it may change only its own links.
+    pub owner: Option<&'a str>,
+    /// The caller's fence, checked against a live owner lease on the task.
+    pub fence: Option<u64>,
+}
+
 /// Returns whether `link` may go for `owner`: always without one, and with one only when that
 /// API token created it.
 fn link_is_by(link: &TaskLink, owner: Option<&str>) -> bool {
@@ -12394,10 +12407,18 @@ impl Db {
     /// Reorders a task's subtasks to the given id sequence. Ids in `order`
     /// that exist take the given positions; any current subtasks not
     /// mentioned are appended in their original relative order so a partial
-    /// list can never silently drop subtasks. Returns false when the task
-    /// does not exist.
-    pub fn reorder_subtasks(&self, task_id: &str, order: &[String]) -> DbResult<bool> {
-        mutate_task(&self.db, task_id, |task| {
+    /// list can never silently drop subtasks. A live owner lease holding a fence other than
+    /// `fence` refuses the reorder and writes nothing.
+    pub fn reorder_subtasks(
+        &self,
+        task_id: &str,
+        order: &[String],
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<()>> {
+        let reordered = self.apply_task_change(task_id, Actor::SYSTEM, |task| {
+            if !task.fence_allows(fence) {
+                return (false, false);
+            }
             let mut ordered: Vec<Subtask> = Vec::with_capacity(task.subtasks.len());
             for id in order {
                 if let Some(pos) = task.subtasks.iter().position(|s| &s.id == id) {
@@ -12410,6 +12431,12 @@ impl Db {
                 }
             }
             task.subtasks = ordered;
+            (true, true)
+        })?;
+        Ok(match reordered {
+            None => FencedWrite::NotFound,
+            Some(false) => FencedWrite::StaleFence,
+            Some(true) => FencedWrite::Written(()),
         })
     }
 
@@ -13131,13 +13158,15 @@ impl Db {
 
     /// Replaces the `parent` link of `task_id` with one to `umbrella_id` in one transaction, so a
     /// failure leaves the old umbrella in place. Naming the current umbrella returns its link
-    /// unchanged.
+    /// unchanged. A live owner lease on `task_id` holding a fence other than `fence` refuses the
+    /// change and writes nothing. Only `task_id` is fenced, never `umbrella_id`.
     pub fn change_umbrella(
         &self,
         task_id: &str,
         umbrella_id: &str,
         actor: Actor<'_>,
-    ) -> DbResult<UmbrellaChange> {
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<UmbrellaChange>> {
         let txn = self
             .db
             .begin_write()
@@ -13154,25 +13183,30 @@ impl Db {
                 task_in(&tbl, task_id).context("Failed to read the task")?,
                 task_in(&tbl, umbrella_id).context("Failed to read the new umbrella")?,
             ) else {
-                return Ok(UmbrellaChange::NotFound);
+                return Ok(FencedWrite::Written(UmbrellaChange::NotFound));
             };
+            if !task.fence_allows(fence) {
+                return Ok(FencedWrite::StaleFence);
+            }
             let Some(index) = task
                 .links
                 .iter()
                 .position(|link| link.kind == LinkKind::Parent)
             else {
-                return Ok(UmbrellaChange::NoUmbrella);
+                return Ok(FencedWrite::Written(UmbrellaChange::NoUmbrella));
             };
             if task.links[index].target_id == umbrella_id {
-                return Ok(UmbrellaChange::Changed(task.links[index].clone()));
+                return Ok(FencedWrite::Written(UmbrellaChange::Changed(
+                    task.links[index].clone(),
+                )));
             }
             if parent_chain_reaches(&tbl, umbrella_id, task_id)
                 .context("Failed to check for a parent cycle")?
             {
-                return Ok(UmbrellaChange::ParentCycle);
+                return Ok(FencedWrite::Written(UmbrellaChange::ParentCycle));
             }
             if umbrella.kind != TaskKind::Epic {
-                return Ok(UmbrellaChange::NotEpic);
+                return Ok(FencedWrite::Written(UmbrellaChange::NotEpic));
             }
             let old = task.links.remove(index);
             let old_name = task_in(&tbl, &old.target_id)
@@ -13214,7 +13248,7 @@ impl Db {
             .context("Failed to update the tasks the umbrella change touched")?;
         txn.commit()
             .context("Failed to commit the umbrella change")?;
-        Ok(UmbrellaChange::Changed(link))
+        Ok(FencedWrite::Written(UmbrellaChange::Changed(link)))
     }
 
     /// A task's links as seen from that task: the ones it holds, plus a
@@ -13300,35 +13334,52 @@ impl Db {
     /// Changes the type of a link listed on `task_id` to `kind` in one write transaction, as a
     /// delete of the link and an add of the same relation under the new type. The new link gets a
     /// new id and records `token_id`, and a refusal leaves the old link in place. With an
-    /// `owner`, only a link that API token created may change.
+    /// `owner`, only a link that API token created may change. A live owner lease on `task_id`
+    /// holding a fence other than `fence` refuses the change and writes nothing. Only `task_id`
+    /// is fenced.
     pub fn retype_task_link(
         &self,
         task_id: &str,
         link_id: &str,
-        kind: LinkKind,
-        token_id: Option<&str>,
-        owner: Option<&str>,
+        retype: LinkRetype<'_>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkRetypeOutcome> {
-        // Find the link and refuse what may not change
+    ) -> DbResult<FencedWrite<LinkRetypeOutcome>> {
+        let LinkRetype {
+            kind,
+            token_id,
+            owner,
+            fence,
+        } = retype;
+
+        // Find the task and refuse a stale fence
         let txn = self
             .db
             .begin_write()
             .context("Failed to begin the link retype")?;
+        let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the task of the link")?
+        else {
+            return Ok(FencedWrite::NotFound);
+        };
+        if !task.fence_allows(fence) {
+            return Ok(FencedWrite::StaleFence);
+        }
+
+        // Find the link and refuse what may not change
         let Some(old) =
             Self::seen_link_in(&txn, task_id, link_id).context("Failed to read the link")?
         else {
-            return Ok(LinkRetypeOutcome::NotFound);
+            return Ok(FencedWrite::Written(LinkRetypeOutcome::NotFound));
         };
         let is_relation = |kind: LinkKind| kind.is_relation() || kind == LinkKind::Blocks;
         if !is_relation(old.kind) || !is_relation(kind) {
-            return Ok(LinkRetypeOutcome::NotRelation);
+            return Ok(FencedWrite::Written(LinkRetypeOutcome::NotRelation));
         }
         if !link_is_by(&old, owner) {
-            return Ok(LinkRetypeOutcome::NotOwner);
+            return Ok(FencedWrite::Written(LinkRetypeOutcome::NotOwner));
         }
         if old.kind == kind {
-            return Ok(LinkRetypeOutcome::Retyped(old));
+            return Ok(FencedWrite::Written(LinkRetypeOutcome::Retyped(old)));
         }
 
         // Delete the old link
@@ -13336,19 +13387,25 @@ impl Db {
             .context("Failed to delete the old link")?
         {
             LinkDeleteOutcome::Deleted => {}
-            LinkDeleteOutcome::NotFound => return Ok(LinkRetypeOutcome::NotFound),
-            LinkDeleteOutcome::NotOwner => return Ok(LinkRetypeOutcome::NotOwner),
+            LinkDeleteOutcome::NotFound => {
+                return Ok(FencedWrite::Written(LinkRetypeOutcome::NotFound));
+            }
+            LinkDeleteOutcome::NotOwner => {
+                return Ok(FencedWrite::Written(LinkRetypeOutcome::NotOwner));
+            }
         }
 
         // Add the same relation under the new type, and commit only when it is added
-        match Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)? {
+        let outcome = match Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)?
+        {
             LinkAddOutcome::Added(link) => {
                 txn.commit().context("Failed to commit the link retype")?;
-                Ok(LinkRetypeOutcome::Retyped(link))
+                LinkRetypeOutcome::Retyped(link)
             }
-            LinkAddOutcome::NotFound => Ok(LinkRetypeOutcome::NotFound),
-            LinkAddOutcome::Refused(refusal) => Ok(LinkRetypeOutcome::Refused(refusal)),
-        }
+            LinkAddOutcome::NotFound => LinkRetypeOutcome::NotFound,
+            LinkAddOutcome::Refused(refusal) => LinkRetypeOutcome::Refused(refusal),
+        };
+        Ok(FencedWrite::Written(outcome))
     }
 
     /// Returns the link `task_id` shows under `link_id`, held by the task itself or by a task that

@@ -22,7 +22,7 @@ use super::{
     DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd, ExportTemplatePatch,
     FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
     INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal, LINKS_BY_TARGET,
-    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal,
+    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetype,
     LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
     NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
     OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim,
@@ -2261,9 +2261,15 @@ impl AccountDb {
         self.db.delete_all_notifications(&self.account)
     }
 
-    /// Reorders a task's subtasks to the given id sequence.
-    pub fn reorder_subtasks(&self, task: &OwnedTask, order: &[String]) -> DbResult<bool> {
-        self.db.reorder_subtasks(&task.row().id, order)
+    /// Reorders a task's subtasks to the given id sequence. A live owner lease holding a fence
+    /// other than `fence` refuses the reorder.
+    pub fn reorder_subtasks(
+        &self,
+        task: &OwnedTask,
+        order: &[String],
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<()>> {
+        self.db.reorder_subtasks(&task.row().id, order, fence)
     }
 
     /// Appends a comment and its history event in one write.
@@ -2580,20 +2586,23 @@ impl AccountDb {
         )
     }
 
-    /// Moves `task` under `umbrella`, both on the account's boards, in one write.
+    /// Moves `task` under `umbrella`, both on the account's boards, in one write. A live owner
+    /// lease on `task` holding a fence other than `fence` refuses the change. Only `task` is
+    /// fenced, never `umbrella`.
     pub fn change_umbrella(
         &self,
         task: &OwnedTask,
         umbrella: &OwnedTask,
         actor: Actor<'_>,
-    ) -> DbResult<UmbrellaChange> {
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<UmbrellaChange>> {
         let held = task.row().links.iter();
         if let Some(link) = held.clone().find(|link| link.kind == LinkKind::Parent) {
             self.check_task_granted(&link.target_id)?;
             self.check_linked_role(&link.target_id)?;
         }
         self.db
-            .change_umbrella(&task.row().id, &umbrella.row().id, actor)
+            .change_umbrella(&task.row().id, &umbrella.row().id, actor, fence)
     }
 
     /// Returns the events of `history` the token may read.
@@ -2657,16 +2666,15 @@ impl AccountDb {
 
     /// Changes the type of a link listed on a task, whichever task holds it. With an `owner`, only
     /// a link that API token created may change. A token with a set must reach both ends of the
-    /// link.
+    /// link. A live owner lease on `task` holding a fence other than the retype's refuses the
+    /// change.
     pub fn retype_task_link(
         &self,
         task: &OwnedTask,
         link_id: &str,
-        kind: LinkKind,
-        token_id: Option<&str>,
-        owner: Option<&str>,
+        retype: LinkRetype<'_>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkRetypeOutcome> {
+    ) -> DbResult<FencedWrite<LinkRetypeOutcome>> {
         let links = self.db.list_task_links(&task.row().id)?.unwrap_or_default();
         if let Some(link) = links.iter().find(|link| link.id == link_id) {
             if self.restricted() {
@@ -2675,7 +2683,7 @@ impl AccountDb {
             self.check_linked_role(&link.target_id)?;
         }
         self.db
-            .retype_task_link(&task.row().id, link_id, kind, token_id, owner, actor)
+            .retype_task_link(&task.row().id, link_id, retype, actor)
     }
 
     /// Returns true when a `blocked_by` target of `task` sits in a column that is not done.

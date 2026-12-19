@@ -658,7 +658,7 @@ fn changing_an_umbrella_should_refuse_a_member_without_a_role_on_the_old_parents
     let account = fx.db.account(&fx.bob).needing(BoardRole::Member);
     let task = account.task(&fx.task).expect("read").expect("task");
     let target = account.task(&umbrella).expect("read").expect("umbrella");
-    let refused = account.change_umbrella(&task, &target, Actor::SYSTEM);
+    let refused = account.change_umbrella(&task, &target, Actor::SYSTEM, None);
     assert!(refused.is_err());
 }
 

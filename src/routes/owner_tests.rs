@@ -350,6 +350,16 @@ fn stored(fx: &Fixture, task: &str) -> Value {
     serde_json::to_value(row).expect("row")
 }
 
+fn stored_link(fx: &Fixture, task: &str, link: &str) -> Value {
+    let row = stored(fx, task);
+    let links = row["links"].as_array().expect("links");
+    links
+        .iter()
+        .find(|held| held["id"] == link)
+        .cloned()
+        .expect("link")
+}
+
 fn assert_ok(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 }
@@ -410,6 +420,31 @@ async fn task_link_should_not_fence_the_target() {
     assert_ok(&made);
 }
 
+#[tokio::test]
+async fn link_change_should_not_fence_the_other_end_of_a_retyped_link() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let leased = fx.task().await;
+    let links = format!("/api/tasks/{task}/links");
+    let body = json!({"kind": "related", "target_id": leased});
+    let made = fx.bearer(ALPHA, "POST", &links, None, body).await;
+    assert_ok(&made);
+    lose_fence(&fx, &leased).await;
+
+    let uri = format!("{links}/{}", body_id(&made));
+    let retyped = fx
+        .bearer(
+            ALPHA,
+            "PATCH",
+            &uri,
+            Some("1"),
+            json!({"kind": "blocked_by"}),
+        )
+        .await;
+    assert_ok(&retyped);
+    assert_eq!(retyped.body["kind"], "blocked_by");
+}
+
 #[test]
 fn fenced_writes_should_list_stale_fence_in_the_openapi_spec() {
     let spec: Value =
@@ -420,6 +455,11 @@ fn fenced_writes_should_list_stale_fence_in_the_openapi_spec() {
         ("/api/tasks/{id}/subtasks", "post"),
         ("/api/tasks/{id}/subtasks/{sub_id}", "patch"),
         ("/api/tasks/{id}/subtasks/{sub_id}", "delete"),
+        ("/api/tasks/{id}/links/{link_id}", "patch"),
+        ("/api/tasks/{id}/umbrella", "put"),
+        ("/api/tasks/{id}/subtasks/order", "put"),
+        ("/api/tasks/{id}/subtasks", "delete"),
+        ("/api/tasks/{id}/subtasks/{sub_id}/convert", "post"),
     ];
     for (path, method) in fenced {
         let operation = &spec["paths"][path][method];
@@ -508,6 +548,221 @@ async fn subtask_should_accept_the_current_fence() {
     }
     let detail = fx.detail(&task).await;
     assert_eq!(detail["subtasks"].as_array().map(Vec::len), Some(0));
+}
+
+async fn epic(fx: &Fixture) -> String {
+    fx.create(json!({"column_id": fx.column, "name": "Epic", "kind": "epic"}))
+        .await
+}
+
+async fn task_count(fx: &Fixture) -> usize {
+    let headers = [("cookie", fx.cookie.as_str())];
+    let read = call(&fx.app, "GET", &board_list(fx), &headers, None).await;
+    assert_ok(&read);
+    read.body["items"].as_array().expect("items").len()
+}
+
+fn step_names(detail: &Value) -> Vec<&str> {
+    detail["subtasks"]
+        .as_array()
+        .expect("subtasks")
+        .iter()
+        .map(|step| step["name"].as_str().expect("name"))
+        .collect()
+}
+
+#[tokio::test]
+async fn link_change_should_refuse_a_stale_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let linked = fx.task().await;
+    let umbrella = epic(&fx).await;
+    let other_umbrella = epic(&fx).await;
+    let (old, current) = lose_fence(&fx, &task).await;
+
+    // The relation and the umbrella are made under the current fence
+    let links = format!("/api/tasks/{task}/links");
+    let relation = json!({"kind": "related", "target_id": linked});
+    let made = fx.browse("POST", &links, Some(&current), relation).await;
+    assert_ok(&made);
+    let link = body_id(&made);
+    let parent = json!({"kind": "parent", "target_id": umbrella});
+    let umbrella_made = fx.browse("POST", &links, Some(&current), parent).await;
+    assert_ok(&umbrella_made);
+    let before = [
+        stored(&fx, &task),
+        stored(&fx, &linked),
+        stored(&fx, &umbrella),
+        stored(&fx, &other_umbrella),
+    ];
+
+    // The first holder's fence is stale for a type change and an umbrella change
+    let retype = json!({"kind": "blocked_by"});
+    let link_uri = format!("{links}/{link}");
+    let stale_retype = fx
+        .bearer(ALPHA, "PATCH", &link_uri, Some(&old), retype)
+        .await;
+    assert_refused(&stale_retype, StatusCode::CONFLICT, "stale_fence");
+    let move_to = json!({"target_id": other_umbrella});
+    let umbrella_uri = format!("/api/tasks/{task}/umbrella");
+    let stale_umbrella = fx
+        .bearer(ALPHA, "PUT", &umbrella_uri, Some(&old), move_to)
+        .await;
+    assert_refused(&stale_umbrella, StatusCode::CONFLICT, "stale_fence");
+
+    // No task row changed, history and both tasks' links included
+    let after = [
+        stored(&fx, &task),
+        stored(&fx, &linked),
+        stored(&fx, &umbrella),
+        stored(&fx, &other_umbrella),
+    ];
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn link_change_should_not_fence_the_new_umbrella() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let umbrella = epic(&fx).await;
+    let leased = epic(&fx).await;
+    let parent = json!({"kind": "parent", "target_id": umbrella});
+    let links = format!("/api/tasks/{task}/links");
+    assert_ok(&fx.bearer(ALPHA, "POST", &links, None, parent).await);
+    lose_fence(&fx, &leased).await;
+
+    let body = json!({"target_id": leased});
+    let uri = format!("/api/tasks/{task}/umbrella");
+    let changed = fx.bearer(ALPHA, "PUT", &uri, Some("1"), body).await;
+    assert_ok(&changed);
+    assert_eq!(changed.body["target_id"], leased);
+}
+
+#[tokio::test]
+async fn checklist_rewrite_should_refuse_a_stale_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (old, current) = lose_fence(&fx, &task).await;
+
+    // The steps are made under the current fence
+    let subtasks = format!("/api/tasks/{task}/subtasks");
+    let mut steps = Vec::new();
+    for name in ["One", "Two"] {
+        let body = json!({"name": name});
+        let made = fx.browse("POST", &subtasks, Some(&current), body).await;
+        assert_ok(&made);
+        steps.push(body_id(&made));
+    }
+    let before = stored(&fx, &task);
+    let tasks_before = task_count(&fx).await;
+
+    // The first holder's fence is stale for a reorder, a delete of all and a conversion
+    let reversed = json!({"order": [steps[1], steps[0]]});
+    let order_uri = format!("{subtasks}/order");
+    let stale_reorder = fx
+        .bearer(ALPHA, "PUT", &order_uri, Some(&old), reversed)
+        .await;
+    assert_refused(&stale_reorder, StatusCode::CONFLICT, "stale_fence");
+    let stale_clear = fx
+        .bearer(ALPHA, "DELETE", &subtasks, Some(&old), json!({}))
+        .await;
+    assert_refused(&stale_clear, StatusCode::CONFLICT, "stale_fence");
+    let convert_uri = format!("{subtasks}/{}/convert", steps[0]);
+    let stale_convert = fx
+        .bearer(ALPHA, "POST", &convert_uri, Some(&old), json!({}))
+        .await;
+    assert_refused(&stale_convert, StatusCode::CONFLICT, "stale_fence");
+
+    // The row, history included, the checklist order and the task count are as they were
+    assert_eq!(before, stored(&fx, &task));
+    assert_eq!(tasks_before, task_count(&fx).await);
+    let detail = fx.detail(&task).await;
+    assert_eq!(step_names(&detail), ["One", "Two"]);
+}
+
+#[tokio::test]
+async fn checklist_rewrite_should_accept_the_current_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (_, current) = lose_fence(&fx, &task).await;
+    let subtasks = format!("/api/tasks/{task}/subtasks");
+    let links = format!("/api/tasks/{task}/links");
+
+    // Every rewrite, with the current fence and with no header
+    for fence in [Some(current.as_str()), None] {
+        // Two steps, then the order reversed
+        let mut steps = Vec::new();
+        for name in ["One", "Two"] {
+            let made = fx
+                .browse("POST", &subtasks, fence, json!({"name": name}))
+                .await;
+            assert_ok(&made);
+            steps.push(body_id(&made));
+        }
+        let reversed = json!({"order": [steps[1], steps[0]]});
+        let reordered = fx
+            .browse("PUT", &format!("{subtasks}/order"), fence, reversed)
+            .await;
+        assert_ok(&reordered);
+        assert_eq!(reordered.body, json!([steps[1], steps[0]]));
+
+        // One step becomes a task
+        let tasks_before = task_count(&fx).await;
+        let convert_uri = format!("{subtasks}/{}/convert", steps[1]);
+        let converted = fx.browse("POST", &convert_uri, fence, json!({})).await;
+        assert_eq!(converted.status, StatusCode::CREATED, "{}", converted.body);
+        assert_eq!(converted.body["name"], "Two");
+        assert_eq!(tasks_before + 1, task_count(&fx).await);
+        assert_eq!(step_names(&fx.detail(&task).await), ["One"]);
+
+        // The rest of the checklist is deleted
+        let cleared = fx.browse("DELETE", &subtasks, fence, json!({})).await;
+        assert_ok(&cleared);
+        assert_eq!(step_names(&fx.detail(&task).await), Vec::<&str>::new());
+
+        // A type change, stored
+        let target = fx.task().await;
+        let relation = json!({"kind": "related", "target_id": target});
+        let made = fx.browse("POST", &links, fence, relation).await;
+        assert_ok(&made);
+        let retyped = fx
+            .browse(
+                "PATCH",
+                &format!("{links}/{}", body_id(&made)),
+                fence,
+                json!({"kind": "blocked_by"}),
+            )
+            .await;
+        assert_ok(&retyped);
+        assert_eq!(retyped.body["kind"], "blocked_by");
+        let kept = stored_link(&fx, &task, &body_id(&retyped));
+        assert_eq!(kept["kind"], "blocked_by");
+
+        // An umbrella change, stored
+        let (first, second) = (epic(&fx).await, epic(&fx).await);
+        let parent = json!({"kind": "parent", "target_id": first});
+        let umbrella = fx.browse("POST", &links, fence, parent).await;
+        assert_ok(&umbrella);
+        let uri = format!("/api/tasks/{task}/umbrella");
+        let moved = fx
+            .browse("PUT", &uri, fence, json!({"target_id": second}))
+            .await;
+        assert_ok(&moved);
+        assert_eq!(moved.body["target_id"], second);
+        let placed = stored_link(&fx, &task, &body_id(&moved));
+        assert_eq!(placed["target_id"], second);
+
+        // The umbrella link is removed
+        let removed = fx
+            .browse(
+                "DELETE",
+                &format!("{links}/{}", body_id(&moved)),
+                fence,
+                json!({}),
+            )
+            .await;
+        assert_ok(&removed);
+    }
 }
 
 #[tokio::test]
