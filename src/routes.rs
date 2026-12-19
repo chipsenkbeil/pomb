@@ -13329,11 +13329,13 @@ async fn markdown_preview(
     let task = found(account.task(&id), "task not found")?;
     let referenced = markdown::attachment_ids(&input.description);
     let servable = servable_images(&account, &task, &referenced).await;
+    let cards = visible_cards(&account, std::iter::once(input.description.as_str()))?;
     let scope = markdown::Scope {
         task_id: &id,
         attachments: &task.row().attachments,
         servable: &servable,
         commit_url_template: None,
+        cards: &cards,
     };
     Ok(Html(markdown::render_in(&input.description, scope)))
 }
@@ -18868,6 +18870,39 @@ async fn task_link_page(account: AccountDb, Path(id): Path<String>) -> Result<Re
     )))
 }
 
+/// Returns whether `word` starts the id of a task or comment the account reaches, as `/t/{id}`
+/// looks it up.
+fn names_visible_card(account: &AccountDb, word: &str) -> DbResult<bool> {
+    if account.task_by_prefix(word)?.is_some() {
+        return Ok(true);
+    }
+    Ok(account.comment_by_prefix(word)?.is_some())
+}
+
+/// Returns the card-shaped words of `sources` that name a task or comment the reader can see. A
+/// word on a board the token does not reach is left out and never an error.
+fn visible_cards<'a>(
+    account: &AccountDb,
+    sources: impl IntoIterator<Item = &'a str>,
+) -> Result<HashSet<String>, AppError> {
+    let candidates: HashSet<String> = sources
+        .into_iter()
+        .flat_map(markdown::card_id_words)
+        .collect();
+    let mut visible = HashSet::new();
+    for word in candidates {
+        match names_visible_card(account, &word) {
+            Ok(true) => {
+                visible.insert(word);
+            }
+            Ok(false) => {}
+            Err(error) if in_chain::<BoardDenied>(&*error).is_some() => {}
+            Err(error) => return Err(AppError::from(error)),
+        }
+    }
+    Ok(visible)
+}
+
 /// Renders the task-detail modal: editable fields, timer, time entries.
 async fn task_modal(
     State(state): State<AppState>,
@@ -18917,11 +18952,21 @@ async fn task_modal(
     let commit_url_template = board
         .as_ref()
         .and_then(|board| board.row().commit_url_template());
+    let cards = visible_cards(
+        db,
+        std::iter::once(task.description.as_str()).chain(
+            task.comments
+                .iter()
+                .filter(|comment| !comment.plain)
+                .map(|comment| comment.body.as_str()),
+        ),
+    )?;
     let scope = markdown::Scope {
         task_id: &id,
         attachments: &row.row().attachments,
         servable: &servable,
         commit_url_template: None,
+        cards: &cards,
     };
     let comment_scope = markdown::Scope {
         commit_url_template: commit_url_template.as_deref(),
@@ -42817,6 +42862,150 @@ mod tests {
             assert_eq!(status, 404, "{body}");
             assert!(body.contains("task not found"), "{body}");
         }
+    }
+
+    /// Returns whether the first 8 characters of `id` hold a decimal digit and a lowercase letter,
+    /// which makes them read as a card id.
+    fn card_shaped(id: &str) -> bool {
+        id.bytes().take(8).any(|b| b.is_ascii_digit())
+            && id.bytes().take(8).any(|b| b.is_ascii_lowercase())
+    }
+
+    /// A card-shaped word links to its card only when the reader sees that card, and any other one
+    /// links to the commit.
+    #[tokio::test]
+    async fn card_page_should_link_only_cards_the_reader_sees() {
+        let (_dir, fx) = kf221_fixture();
+
+        // Make a card the reader sees and one on another account's board
+        let mut seen = String::new();
+        while !card_shaped(&seen) {
+            let (_, task) = create_task_json(&fx, serde_json::json!({})).await;
+            seen = task["id"].as_str().expect("id").to_string();
+        }
+        let other = fx.db.create_user("guest").expect("user");
+        let board = fx.db.create_board(&other, "Theirs").expect("board");
+        let column = fx.db.create_column(&board, "Todo", None).expect("column");
+        let mut hidden = String::new();
+        while !card_shaped(&hidden) {
+            hidden = fx
+                .db
+                .create_task(&column, None, "secret", 1, None)
+                .expect("task");
+        }
+        let (seen, hidden, unknown) = (&seen[..8], &hidden[..8], "0badf00d");
+
+        // Name all three in the description and in a comment
+        let body = format!("See {seen}, {hidden} and {unknown}");
+        let (_, page) = create_task_json(&fx, serde_json::json!({ "description": body })).await;
+        let page_id = page["id"].as_str().expect("id").to_string();
+        let (status, text) = send(
+            &fx,
+            "POST",
+            &format!("/api/tasks/{page_id}/comments"),
+            Some(serde_json::json!({ "body": body })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // Without a template only the seen card links
+        let modal_uri = format!("/api/tasks/{page_id}/modal");
+        let (_, modal) = send(&fx, "GET", &modal_uri, None).await;
+        assert_eq!(
+            modal.matches(&format!(r#"<a href="/t/{seen}""#)).count(),
+            2,
+            "{modal}"
+        );
+        for word in [hidden, unknown] {
+            assert!(!modal.contains(&format!(">{word}</a>")), "{modal}");
+        }
+
+        // With a template the other two link to the commit
+        let template = "https://git.example.test/commit/{hash}";
+        let config = serde_json::json!({"commit_url_template": template});
+        let (status, text) = send(
+            &fx,
+            "PUT",
+            &format!("/api/boards/{}/config", fx.board_id),
+            Some(config),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (_, modal) = send(&fx, "GET", &modal_uri, None).await;
+        assert_eq!(
+            modal.matches(&format!(r#"<a href="/t/{seen}""#)).count(),
+            2,
+            "{modal}"
+        );
+        for hash in [hidden, unknown] {
+            let commit = format!(r#"<a href="https://git.example.test/commit/{hash}""#);
+            assert!(modal.contains(&commit), "{hash} in {modal}");
+            assert!(!modal.contains(&format!(r#"href="/t/{hash}""#)), "{modal}");
+        }
+
+        // The preview links the seen card and leaves the others as text
+        let (status, preview) = send(
+            &fx,
+            "POST",
+            "/api/markdown/preview",
+            Some(serde_json::json!({ "description": body, "task_id": page_id })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert!(
+            preview.contains(&format!(r#"<a href="/t/{seen}""#)),
+            "{preview}"
+        );
+        assert_eq!(preview.matches("<a ").count(), 1, "{preview}");
+    }
+
+    /// A card on a board of the account that the token does not hold is read as a commit, not as
+    /// an error page.
+    #[tokio::test]
+    async fn card_page_should_link_a_card_outside_the_tokens_boards_as_a_commit() {
+        let (_dir, fx) = kf221_fixture();
+
+        // Make a card on a second board the token does not hold
+        let board = fx.db.create_board(&fx.user_id, "Second").expect("board");
+        let column = fx.db.create_column(&board, "Todo", None).expect("column");
+        let mut outside = String::new();
+        while !card_shaped(&outside) {
+            outside = fx
+                .db
+                .create_task(&column, None, "elsewhere", 1, None)
+                .expect("task");
+        }
+        let outside = &outside[..8];
+
+        // Name it in a comment on a card of the first board, with a template set
+        let template = "https://git.example.test/commit/{hash}";
+        let config = serde_json::json!({"commit_url_template": template});
+        let uri = format!("/api/boards/{}/config", fx.board_id);
+        let (status, text) = send(&fx, "PUT", &uri, Some(config)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (_, page) = create_task_json(&fx, serde_json::json!({})).await;
+        let page_id = page["id"].as_str().expect("id").to_string();
+        let comment = serde_json::json!({ "body": format!("See {outside}") });
+        let uri = format!("/api/tasks/{page_id}/comments");
+        let (status, text) = send(&fx, "POST", &uri, Some(comment)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // A token for the first board only gets the page with a commit link
+        let (mut record, raw) =
+            auth::new_api_token_record(&fx.user_id, "limited", AuthScope::Read, None);
+        record.boards = crate::models::BoardAccess::Only(std::collections::BTreeSet::from([fx
+            .board_id
+            .clone()]));
+        fx.db.create_api_token(&record).expect("token");
+        let uri = format!("/api/tasks/{page_id}/modal");
+        let (status, modal) = send_bearer(&fx.app, "GET", &uri, &raw).await;
+        assert_eq!(status, StatusCode::OK, "{modal}");
+        let commit = format!(r#"<a href="https://git.example.test/commit/{outside}""#);
+        assert!(modal.contains(&commit), "{modal}");
+        assert!(
+            !modal.contains(&format!(r#"href="/t/{outside}""#)),
+            "{modal}"
+        );
     }
 
     /// A quote in the description cannot break out of `data-description` or the raw view.

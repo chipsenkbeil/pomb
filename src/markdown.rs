@@ -44,6 +44,9 @@ pub struct Scope<'a> {
     pub servable: &'a HashSet<String>,
     /// The board's commit URL template, which turns a commit hash in the text into a link.
     pub commit_url_template: Option<&'a str>,
+    /// The card-shaped words of the text that name a card or comment the reader can see, which
+    /// link to their card. Any other card-shaped word is read as a commit hash.
+    pub cards: &'a HashSet<String>,
 }
 
 impl Scope<'_> {
@@ -95,6 +98,32 @@ pub fn attachment_ids(source: &str) -> HashSet<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Returns the card-shaped words of `source` that [`render_in`] would turn into a card link if they
+/// named a card, which a code block, a code span, a link or an image never holds.
+#[must_use]
+pub fn card_id_words(source: &str) -> HashSet<String> {
+    let mut inert = 0usize;
+    let mut found = HashSet::new();
+    for event in Parser::new_ext(source, options()) {
+        match event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => inert += 1,
+            Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => {
+                inert = inert.saturating_sub(1);
+            }
+            Event::Text(text) if inert == 0 => {
+                found.extend(
+                    words(&text)
+                        .map(|(_, word)| word)
+                        .filter(|word| is_card_id(word))
+                        .map(str::to_string),
+                );
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Returns the lowercase hex SHA-256 of `source`, which names one revision of a description.
@@ -191,7 +220,8 @@ fn render_with(source: &str, boxes: Boxes, scope: Option<Scope<'_>>) -> String {
                 event
             }
             Event::Text(text) if inert == 0 && scope.is_some() => {
-                push_word_links(&text, template, &mut events);
+                let cards = scope.map(|s| s.cards);
+                push_word_links(&text, template, cards, &mut events);
                 continue;
             }
             other => other,
@@ -205,43 +235,60 @@ fn render_with(source: &str, boxes: Boxes, scope: Option<Scope<'_>>) -> String {
     put_boxes(&shown, &token, boxes)
 }
 
-/// Pushes `text` onto `events`, with each card id in it turned into a link to its card and, when
-/// `template` is given, each commit hash into a link to `template` with `{hash}` replaced by the
-/// hash.
-fn push_word_links(text: &str, template: Option<&str>, events: &mut Vec<Event<'_>>) {
-    let mut last = 0;
+/// Returns the words of `text` with their byte offsets, a word being a run of alphanumeric
+/// characters and underscores.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut word_start = None;
-    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        let in_word = c.is_alphanumeric() || c == '_';
-        match (word_start, in_word) {
-            (None, true) => word_start = Some(at),
-            (Some(start), false) => {
-                word_start = None;
-                let word = &text[start..at];
-                let dest = if is_card_id(word) {
-                    format!("/t/{word}")
-                } else if let Some(template) = template
-                    && is_commit_hash(word)
-                {
-                    template.replace("{hash}", word)
-                } else {
-                    continue;
-                };
-                if start > last {
-                    events.push(Event::Text(text[last..start].to_string().into()));
+    text.char_indices()
+        .chain([(text.len(), ' ')])
+        .filter_map(move |(at, c)| {
+            let in_word = c.is_alphanumeric() || c == '_';
+            match (word_start, in_word) {
+                (None, true) => {
+                    word_start = Some(at);
+                    None
                 }
-                events.push(Event::Start(Tag::Link {
-                    link_type: LinkType::Inline,
-                    dest_url: dest.into(),
-                    title: "".into(),
-                    id: "".into(),
-                }));
-                events.push(Event::Text(word.to_string().into()));
-                events.push(Event::End(TagEnd::Link));
-                last = at;
+                (Some(start), false) => {
+                    word_start = None;
+                    Some((start, &text[start..at]))
+                }
+                _ => None,
             }
-            _ => {}
+        })
+}
+
+/// Pushes `text` onto `events`, with each word of `cards` in it turned into a link to its card
+/// and, when `template` is given, each other commit hash into a link to `template` with `{hash}`
+/// replaced by the hash.
+fn push_word_links(
+    text: &str,
+    template: Option<&str>,
+    cards: Option<&HashSet<String>>,
+    events: &mut Vec<Event<'_>>,
+) {
+    let mut last = 0;
+    for (start, word) in words(text) {
+        let dest = if is_card_id(word) && cards.is_some_and(|cards| cards.contains(word)) {
+            format!("/t/{word}")
+        } else if let Some(template) = template
+            && is_commit_hash(word)
+        {
+            template.replace("{hash}", word)
+        } else {
+            continue;
+        };
+        if start > last {
+            events.push(Event::Text(text[last..start].to_string().into()));
         }
+        events.push(Event::Start(Tag::Link {
+            link_type: LinkType::Inline,
+            dest_url: dest.into(),
+            title: "".into(),
+            id: "".into(),
+        }));
+        events.push(Event::Text(word.to_string().into()));
+        events.push(Event::End(TagEnd::Link));
+        last = start + word.len();
     }
     if last < text.len() {
         events.push(Event::Text(text[last..].to_string().into()));
@@ -413,6 +460,7 @@ mod tests {
             attachments: &[],
             servable: &HashSet::new(),
             commit_url_template: None,
+            cards: &HashSet::new(),
         };
         let out = render_tickable_in("- [ ] a", scope);
         assert!(
@@ -609,6 +657,7 @@ mod tests {
             attachments: &attachments,
             servable: &servable,
             commit_url_template: None,
+            cards: &HashSet::new(),
         };
         let out = render_in(
             "![a *b* \"c\"](attachment:a1) ![x](attachment:t1) ![y](attachment:zz) ![z](http://e.com/p.png)",
@@ -627,11 +676,17 @@ mod tests {
 
     #[must_use]
     fn render_commits(source: &str, template: Option<&str>) -> String {
+        render_cards(source, template, &HashSet::new())
+    }
+
+    #[must_use]
+    fn render_cards(source: &str, template: Option<&str>, cards: &HashSet<String>) -> String {
         let scope = Scope {
             task_id: "t",
             attachments: &[],
             servable: &HashSet::new(),
             commit_url_template: template,
+            cards,
         };
         render_in(source, scope)
     }
@@ -669,11 +724,38 @@ mod tests {
     #[test]
     fn render_in_should_link_a_card_id() {
         let source = "Landed d80dd74b, 20261119, deadbeef, `d80dd74b` and [d80dd74b](https://e.com) in xd80dd74b";
-        let out = render_commits(source, None);
+        let cards = HashSet::from(["d80dd74b".to_string()]);
+        let out = render_cards(source, None, &cards);
         assert!(out.contains(r#"<a href="/t/d80dd74b""#), "{out}");
         assert_eq!(out.matches("<a ").count(), 2, "{out}");
         assert!(out.contains("20261119, deadbeef,"), "{out}");
         assert!(!render(source).contains("/t/"));
+    }
+
+    #[test]
+    fn render_should_link_an_unknown_card_shaped_word_as_a_commit() {
+        let source = "Landed abc12345 and d80dd74b";
+        let cards = HashSet::from(["d80dd74b".to_string()]);
+
+        let out = render_cards(source, Some(TEMPLATE), &cards);
+        assert!(
+            out.contains(r#"<a href="https://git.example.test/commit/abc12345""#),
+            "{out}"
+        );
+        assert!(out.contains(r#"<a href="/t/d80dd74b""#), "{out}");
+        assert_eq!(out.matches("<a ").count(), 2, "{out}");
+
+        let out = render_cards(source, None, &cards);
+        assert!(out.contains("Landed abc12345 and"), "{out}");
+        assert_eq!(out.matches("<a ").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn card_id_words_should_list_the_card_shaped_words_outside_code_and_links() {
+        let words = card_id_words(
+            "See d80dd74b, deadbeef and abc1234 with `1a2b3c4d`\n\n```\n5e6f7a8b\n```\n\n[9a8b7c6d](https://e.com) ![0a1b2c3d](https://e.com/p.png) 12345678",
+        );
+        assert_eq!(words, HashSet::from(["d80dd74b".to_string()]));
     }
 
     #[test]
@@ -696,6 +778,7 @@ mod tests {
             attachments: &attachments,
             servable: &servable,
             commit_url_template: None,
+            cards: &HashSet::new(),
         };
         let out = render_in(
             "<img src=\"/api/tasks/t/attachments/a1/image\">\n\ncf00g0_ ![a](attachment:a1)",
