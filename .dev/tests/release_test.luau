@@ -4,6 +4,7 @@ local gitenv = require("@lib/pomb/gitenv")
 local jjenv = require("@lib/pomb/jjenv")
 local os = require("@dev/os")
 local runtime = require("@dev/runtime")
+local schema = require("@lib/pomb/schema")
 local testenv = require("@dev/testenv")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
@@ -27,6 +28,7 @@ local FILES = {
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
     "lib/pomb/lock.luau",
+    "lib/pomb/schema.luau",
     "lib/pomb/syncgate.luau",
     "lib/pomb/vcs.luau",
     "helpers/bump_version.luau",
@@ -110,7 +112,20 @@ local function commit_card(repo: string, name: string)
     git(repo, "commit", "-q", "-m", `Add {name}`)
 end
 
-local function fixture(tagged: string, current: string, cards: number, kind: jjenv.Kind?): Fixture
+local function commit_schema(repo: string, version: number)
+    assert(fs.mkdir(`{repo}/src`, { parents = true }))
+    assert(fs.write(`{repo}/src/db.rs`, `pub const SCHEMA_VERSION: u64 = {version};\n`))
+    git(repo, "add", "src/db.rs")
+    git(repo, "commit", "-q", "-m", `Set the schema to {version}`)
+end
+
+local function fixture(
+    tagged: string,
+    current: string,
+    cards: number,
+    kind: jjenv.Kind?,
+    schemas: { number }?
+): Fixture
     local dir = assert(fs.realpath(testenv.tempdir()))
     local repo = `{dir}/repo`
     git(dir, "init", "-q", "--bare", "-b", "main", "remote.git")
@@ -124,10 +139,16 @@ local function fixture(tagged: string, current: string, cards: number, kind: jje
     assert(fs.write(`{repo}/.luaurc`, assert(fs.read(`{ROOT}/.luaurc`))))
     git(repo, "add", "-f", ".dev", ".luaurc")
     git(repo, "commit", "-q", "-m", "Add dev commands")
+    if schemas then
+        commit_schema(repo, schemas[1])
+    end
     commit_version(repo, tagged, "Release batch-1: first")
     git(repo, "tag", "-a", `v{tagged}`, "-m", "release")
     for n = 0, cards - 1 do
         commit_card(repo, `card{n}`)
+    end
+    if schemas and schemas[2] ~= schemas[1] then
+        commit_schema(repo, schemas[2])
     end
     if current ~= tagged then
         commit_version(repo, current, "Change the version by hand")
@@ -510,6 +531,105 @@ test("release should print the block after both tags are pushed", function()
     ok(out:find("batch:        7", 1, true), out)
     done(fix)
 end)
+
+local function schema_lines(out: string): string
+    local found: { string } = {}
+    for line in out:gmatch("schema:[^\n]*") do
+        found[#found + 1] = line
+    end
+    return table.concat(found, "\n")
+end
+
+test("schema version should be read from the constant in src/db.rs", function()
+    eq(schema.version("const A: u64 = 1;\npub const SCHEMA_VERSION: u64 = 141;\n"), 141)
+    eq(schema.version("pub const OTHER: u64 = 7;\n"), nil)
+end)
+
+test("schema line should name both versions only when they differ", function()
+    eq(schema.line(140, 141), "schema: 140 -> 141")
+    eq(schema.line(141, 141), "schema: 141 (unchanged)")
+    eq(schema.line(nil, 141), "schema: unknown")
+    eq(schema.line(140, nil), "schema: unknown")
+end)
+
+jjenv.case("release should print the schema change in the request block", function(kind: jjenv.Kind)
+    local fix = fixture("0.5.85", "0.5.85", 1, kind, { 140, 141 })
+    local out, code, err = release(fix, RELEASE)
+    eq(code, 0, err)
+    eq(schema_lines(out), "schema: 140 -> 141")
+    ok(out:find("dry run must show only pomb.service\nschema:", 1, true), out)
+    done(fix)
+end)
+
+jjenv.case(
+    "release should print the schema as unchanged when it did not move",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind, { 141, 141 })
+        local out, code, err = release(fix, RELEASE)
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: 141 (unchanged)")
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release should print an unknown schema when src/db.rs is missing",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local out, code, err = release(fix, RELEASE)
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: unknown")
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release hash only should print the schema change of the sha it names",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind, { 140, 141 })
+        local out, code, err = release(fix, { "release", "--hash-only", remote_ref(fix, "main") })
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: 140 -> 141")
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release hash only should measure a tagged release sha against the tag before it",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind, { 140, 140 })
+        commit_schema(fix.repo, 141)
+        commit_version(fix.repo, "0.5.86", "Release batch-2: second")
+        git(fix.repo, "tag", "-a", "v0.5.86", "-m", "release")
+        local sha = git(fix.repo, "rev-parse", "HEAD")
+        local out, code, err = release(fix, { "release", "--hash-only", sha })
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: 140 -> 141")
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release hash only should print an unknown schema when src/db.rs is missing",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local out, code, err = release(fix, { "release", "--hash-only", remote_ref(fix, "main") })
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: unknown")
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release hash only should print the schema as unchanged when it did not move",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind, { 141, 141 })
+        local out, code, err = release(fix, { "release", "--hash-only", remote_ref(fix, "main") })
+        eq(code, 0, err)
+        eq(schema_lines(out), "schema: 141 (unchanged)")
+        done(fix)
+    end
+)
 
 test("release should hold the release lock while its gates run", function()
     local fix = fixture("0.5.85", "0.5.85", 1)

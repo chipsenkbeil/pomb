@@ -140,6 +140,19 @@ function M.head(dir: string): string?
     return code == 0 and out:match("^%x+") or nil
 end
 
+---Name the first parent of a commit.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@param rev full commit id
+---@return sha full commit id, nil when `rev` has no parent
+function M.parent(root: string, rev: string): string?
+    if is_jj(root) then
+        return jj_commit(root, `{rev}-`)
+    end
+    local out, code =
+        os.capture({ "git", "rev-parse", "--verify", "--quiet", `{rev}^` }, quiet(root))
+    return code == 0 and out:match("^%x+") or nil
+end
+
 ---Find the newest common ancestor of the current commit and `remote_main`.
 ---@param root absolute path of the repository
 ---@param remote_main remote branch as `remote/main`

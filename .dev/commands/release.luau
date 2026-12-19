@@ -5,6 +5,7 @@ local fs = require("@dev/fs")
 local shape = require("@dev/shape")
 local forge = require("@lib/pomb/forge")
 local lock = require("@lib/pomb/lock")
+local schema = require("@lib/pomb/schema")
 local syncgate = require("@lib/pomb/syncgate")
 local vcs = require("@lib/pomb/vcs")
 
@@ -122,7 +123,17 @@ local function nix_hash(repo: string, sha: string): string?
     return nil
 end
 
-local function request_block(found: Found, sha: string, hash: string)
+local function git_schema(dir: string, rev: string): number?
+    local text, code = read_git(dir, "show", `{rev}:src/db.rs`)
+    return code == 0 and schema.version(text) or nil
+end
+
+local function repo_schema(repo: string, rev: string): number?
+    local text = vcs.show(repo, rev, "src/db.rs")
+    return text and schema.version(text) or nil
+end
+
+local function request_block(found: Found, sha: string, hash: string, schema_line: string)
     say("\n===== homelab request =====\n")
     say(("Pomb sha: %s\n"):format(sha))
     say(("nix hash:     %s\n"):format(hash))
@@ -136,6 +147,7 @@ local function request_block(found: Found, sha: string, hash: string)
         end
     end
     say("condition:    dry run must show only pomb.service\n")
+    say(schema_line .. "\n")
     say("===========================\n")
 end
 
@@ -169,6 +181,7 @@ Each card lands on main through dev land after its own verification, so a releas
 5. Tag batch-<N> and v<version> at the pushed commit with the push_tag helper, then compute the nix hash of the commit's tree and print the request block. A failed tag prints the `dev -l .dev/helpers/push_tag.luau` command to rerun for it.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. On gerrit the release commit carries a Change-Id trailer.
 The --hash-only <sha> flag fetches main from the remote of record and prints the request block for an already pushed sha: the recovery path when the hash step fails after the push.
+The request block ends with a schema line that names SCHEMA_VERSION in src/db.rs at the last v* tag and at the release commit: `schema: OLD -> NEW`, or `schema: NEW (unchanged)`, or `schema: unknown` when either cannot be read. With --hash-only the old side is the last v* tag before the given sha.
 The --dry-run flag does everything except the push, the tags and the hash. The release worktree stays behind. dev verify --cleanup removes it once the release is live.
 Repeat --env to list pomb.service environment changes in the request.
 ]],
@@ -202,7 +215,15 @@ Repeat --env to list pomb.service environment changes in the request.
                     )
                 )
             end
-            request_block(found, found.hash_only, hash)
+            local parent = vcs.parent(repo, found.hash_only)
+            local tag = parent and vcs.last_tag(repo, parent, "v*")
+            local old = tag and repo_schema(repo, tag)
+            request_block(
+                found,
+                found.hash_only,
+                hash,
+                schema.line(old, repo_schema(repo, found.hash_only))
+            )
             return 0
         end
 
@@ -475,7 +496,7 @@ Repeat --env to list pomb.service environment changes in the request.
                 )
             )
         end
-        request_block(found, sha, hash)
+        request_block(found, sha, hash, schema.line(git_schema(wt, last_tag), git_schema(wt, sha)))
         return 0
     end,
 })
