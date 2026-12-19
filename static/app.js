@@ -14718,7 +14718,53 @@
       }).catch(fail);
     }
 
-    return { mount: mount, bookmarkPath: bookmarkPath, endpoint: endpoint, send: send };
+    const RETRYABLE_STATUSES = [401, 403, 408, 429];
+    const isRefusal = (err) => !!err && err.status >= 400 && err.status < 500 && !RETRYABLE_STATUSES.includes(err.status);
+    const importLegacyBookmarks = (key, post, storage, toast, have = () => [], locks, toBodies) => {
+      let refused = 0;
+      const saveRemaining = (rest) => {
+        try {
+          if (rest.length) storage.setItem(key, JSON.stringify(rest));
+          else storage.removeItem(key);
+        } catch (e) {}
+      };
+      const finish = () => {
+        if (refused) toast('Dropped ' + refused + (refused === 1 ? ' old bookmark' : ' old bookmarks') + ' the board refused.');
+      };
+      const run = (pending, i) => {
+        if (i === pending.length) {
+          saveRemaining([]);
+          return finish();
+        }
+        if (have().includes(pending[i].name)) {
+          saveRemaining(pending.slice(i + 1));
+          return run(pending, i + 1);
+        }
+        return post(pending[i]).then(() => {
+          saveRemaining(pending.slice(i + 1));
+          return run(pending, i + 1);
+        }, (err) => {
+          if (!isRefusal(err)) {
+            saveRemaining(pending.slice(i));
+            return finish();
+          }
+          refused += 1;
+          saveRemaining(pending.slice(i + 1));
+          return run(pending, i + 1);
+        });
+      };
+      const locked = () => {
+        let pending;
+        try { pending = toBodies(storage.getItem(key)); } catch (e) { return Promise.resolve(); }
+        return run(pending, 0);
+      };
+      return locks ? locks.request(key, locked) : locked();
+    };
+
+    return {
+      mount: mount, bookmarkPath: bookmarkPath, endpoint: endpoint, send: send,
+      importLegacyBookmarks: importLegacyBookmarks,
+    };
   })();
 
   var ReportFilter = (function () {
@@ -17364,49 +17410,6 @@
       return bodies;
     };
 
-    const RETRYABLE_STATUSES = [401, 403, 408, 429];
-    const isRefusal = (err) => !!err && err.status >= 400 && err.status < 500 && !RETRYABLE_STATUSES.includes(err.status);
-    const importLegacyBookmarks = (key, post, storage, toast, have = () => [], locks, toBodies = legacyBookmarkBodies) => {
-      let refused = 0;
-      const saveRemaining = (rest) => {
-        try {
-          if (rest.length) storage.setItem(key, JSON.stringify(rest));
-          else storage.removeItem(key);
-        } catch (e) {}
-      };
-      const finish = () => {
-        if (refused) toast('Dropped ' + refused + (refused === 1 ? ' old bookmark' : ' old bookmarks') + ' the board refused.');
-      };
-      const run = (pending, i) => {
-        if (i === pending.length) {
-          saveRemaining([]);
-          return finish();
-        }
-        if (have().includes(pending[i].name)) {
-          saveRemaining(pending.slice(i + 1));
-          return run(pending, i + 1);
-        }
-        return post(pending[i]).then(() => {
-          saveRemaining(pending.slice(i + 1));
-          return run(pending, i + 1);
-        }, (err) => {
-          if (!isRefusal(err)) {
-            saveRemaining(pending.slice(i));
-            return finish();
-          }
-          refused += 1;
-          saveRemaining(pending.slice(i + 1));
-          return run(pending, i + 1);
-        });
-      };
-      const locked = () => {
-        let pending;
-        try { pending = toBodies(storage.getItem(key)); } catch (e) { return Promise.resolve(); }
-        return run(pending, 0);
-      };
-      return locks ? locks.request(key, locked) : locked();
-    };
-
     const Bookmarks = {
       list: [],
       legacyKey() { return 'pomb-history-bookmarks-' + boardId; },
@@ -17428,9 +17431,9 @@
           .catch((err) => { toast(err.message || 'Could not delete the bookmark.'); });
       },
       importLegacy() {
-        return importLegacyBookmarks(
+        return ReportTools.importLegacyBookmarks(
           this.legacyKey(), (body) => this.post(body), window.localStorage, toast,
-          () => this.list.map((b) => b.name), window.navigator.locks,
+          () => this.list.map((b) => b.name), window.navigator.locks, legacyBookmarkBodies,
         );
       },
       render() {
@@ -17504,9 +17507,7 @@
       reload();
     }
 
-    return {
-      init: init, periodRange: periodRange, importLegacyBookmarks: importLegacyBookmarks,
-    };
+    return { init: init, periodRange: periodRange };
   })();
 
   const RelationPhrases = (() => {
@@ -19782,7 +19783,7 @@
       return bodies;
     },
     importLegacyFilterBookmarks(names) {
-      return BoardHistoryPage.importLegacyBookmarks(
+      return ReportTools.importLegacyBookmarks(
         this.filterBookmarksKey(),
         (body) => ReportTools.send('POST', ReportTools.endpoint(boardId()), body),
         window.localStorage,

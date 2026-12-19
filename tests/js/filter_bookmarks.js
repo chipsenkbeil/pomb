@@ -2,6 +2,8 @@ const { CARD_KIND } = require('../../static/pure.js');
 const { block, slice } = require('./support/slice.js');
 const chromeSrc = block('  var BoardChrome = {', '\n  };');
 const historySrc = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
+const toolsSrc = block('  var ReportTools = (function () {', '\n  })();');
+const realTools = eval('(function () {' + toolsSrc + '\n return ReportTools; })()');
 
 const select = (value, values = ['', 'e1']) => ({
   tagName: 'SELECT', value, options: values.map((v) => ({ value: v })), dataset: {}, appendChild: () => {},
@@ -37,6 +39,7 @@ const store = () => {
 const fakeServer = () => {
   const server = { list: [], posts: 0, fail: '', mounts: 0, postsAtMount: -1, config: null };
   server.ReportTools = {
+    importLegacyBookmarks: realTools.importLegacyBookmarks,
     endpoint: (board, id) => '/api/boards/' + board + '/report-bookmarks' + (id ? '/' + id : ''),
     mount: (config) => {
       server.mounts += 1;

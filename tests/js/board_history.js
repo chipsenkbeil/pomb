@@ -1,5 +1,7 @@
-const { slice } = require('./support/slice.js');
+const { slice, block } = require('./support/slice.js');
 const historySource = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
+const toolsSource = block('  var ReportTools = (function () {', '\n  })();');
+const realTools = eval('(function () {' + toolsSource + '\n return ReportTools; })()');
 var BoardHistoryPage;
 function escapeHtml(s) { return String(s); }
 var document = {};
@@ -7,7 +9,11 @@ var elements = {};
 var handlers = {};
 var fetches = [];
 var fetchReplies = [];
-var ReportTools = { send: () => Promise.resolve({ bookmarks: [] }), endpoint: () => '/bookmarks' };
+var ReportTools = {
+  send: () => Promise.resolve({ bookmarks: [] }),
+  endpoint: () => '/bookmarks',
+  importLegacyBookmarks: realTools.importLegacyBookmarks,
+};
 var LocalTime = { clockOf: () => '10:00' };
 var window = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, navigator: {} };
 function toast() {}
@@ -67,6 +73,7 @@ const mount = (values, stored) => {
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ rows: [], users: [] }) });
   };
   const ReportTools = {
+    importLegacyBookmarks: realTools.importLegacyBookmarks,
     endpoint: () => '/bookmarks',
     send: (method, path, body) => {
       if (method === 'POST') {
@@ -104,6 +111,9 @@ check('board history page: a period sends both instants',
   /^\/api\/boards\/b1\/history\?from=[^&]+&to=[^&]+$/.test(queryFor('', '', '', 'last-week', '')), true);
 
 const HISTORY_KEY = 'pomb-history-bookmarks-b1';
+const legacyBodies = (raw) => JSON.parse(raw).map((b) => ({ report: 'history', name: b.name, filters: b.filters }));
+const importLegacy = (post, storage, toast, have, locks) =>
+  realTools.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, have, locks, legacyBodies);
 const legacyList = (names) => JSON.stringify(names.map((name) => ({ name, filters: {} })));
 const storageWith = (raw) => {
   const map = { [HISTORY_KEY]: raw };
@@ -166,7 +176,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B', 'C']));
   const { sent, post } = replier([{ status: 409 }, undefined, { status: 400 }]);
   const { seen, toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast);
+  await importLegacy(post, storage, toast);
   const label = importLabel('history_bookmark_import_should_drop_refused_entries_and_toast_once');
   check(label('posts every entry'), sent, ['A', 'B', 'C']);
   check(label('clears the refused entries'), storage.getItem(HISTORY_KEY), null);
@@ -177,7 +187,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B', 'C']));
   const { sent, post } = replier([undefined, new TypeError('Failed to fetch')]);
   const { seen, toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast);
+  await importLegacy(post, storage, toast);
   const label = importLabel('history_bookmark_import_should_keep_entries_after_a_network_failure');
   check(label('stops at the failed entry'), sent, ['A', 'B']);
   check(label('keeps the failed and later entries'), names(storage.getItem(HISTORY_KEY)), ['B', 'C']);
@@ -188,7 +198,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B']));
   const { sent, post } = replier([{ status: 500 }]);
   const { seen, toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast);
+  await importLegacy(post, storage, toast);
   check('a 5xx keeps the failed entry for the next load', names(storage.getItem(HISTORY_KEY)), ['A', 'B']);
   check('a 5xx shows no toast when nothing was refused', seen, []);
   check('a 5xx stops the import', sent, ['A']);
@@ -198,7 +208,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B', 'C']));
   const { sent, post } = replier([]);
   const { seen, toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast);
+  await importLegacy(post, storage, toast);
   const label = importLabel('history_bookmark_import_should_post_in_order_and_clear_the_key_with_no_toast');
   check(label('posts in order'), sent, ['A', 'B', 'C']);
   check(label('shrinks the key after each post'), storage.writes, [['B', 'C'], ['C']]);
@@ -212,7 +222,7 @@ testCase(async () => {
     const storage = storageWith(legacyList(['A', 'B']));
     const { sent, post } = replier([{ status }]);
     const { seen, toast } = toaster();
-    await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast);
+    await importLegacy(post, storage, toast);
     check(label('keeps the entry after ' + status), names(storage.getItem(HISTORY_KEY)), ['A', 'B']);
     check(label('stops after ' + status), sent, ['A']);
     check(label('shows no toast after ' + status), seen, []);
@@ -249,8 +259,8 @@ testCase(async () => {
   const post = (body) => tick().then(() => { sent.push(body.name); });
   const { toast } = toaster();
   await Promise.all([
-    BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, () => [], locks),
-    BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, () => [], locks),
+    importLegacy(post, storage, toast, () => [], locks),
+    importLegacy(post, storage, toast, () => [], locks),
   ]);
   const label = importLabel('history_bookmark_import_should_post_each_entry_once_across_tabs');
   check(label('posts each entry once'), sent, ['A', 'B', 'C']);
@@ -262,7 +272,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B', 'C']));
   const { sent, post } = replier([]);
   const { seen, toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, () => ['A', 'C']);
+  await importLegacy(post, storage, toast, () => ['A', 'C']);
   const label = importLabel('history_bookmark_import_should_skip_entries_already_on_the_board');
   check(label('posts only the missing entry'), sent, ['B']);
   check(label('drops the skipped entries'), storage.getItem(HISTORY_KEY), null);
@@ -273,7 +283,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A', 'B']));
   const { sent, post } = replier([{ status: 500 }]);
   const { toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, () => ['A']);
+  await importLegacy(post, storage, toast, () => ['A']);
   const label = importLabel('history_bookmark_import_should_keep_an_entry_until_its_post_succeeds');
   check(label('skips the known entry'), sent, ['B']);
   check(label('keeps the failed entry'), names(storage.getItem(HISTORY_KEY)), ['B']);
@@ -283,7 +293,7 @@ testCase(async () => {
   const storage = storageWith(legacyList(['A']));
   const { sent, post } = replier([]);
   const { toast } = toaster();
-  await BoardHistoryPage.importLegacyBookmarks(HISTORY_KEY, post, storage, toast, () => [], undefined);
+  await importLegacy(post, storage, toast, () => [], undefined);
   const label = importLabel('history_bookmark_import_should_run_without_navigator_locks');
   check(label('posts the entry'), sent, ['A']);
   check(label('clears the key'), storage.getItem(HISTORY_KEY), null);
