@@ -21,7 +21,7 @@ use crate::archive::{MAX_ARCHIVE_BYTES, SPOOL_PREFIX};
 use crate::auth::new_api_token_record;
 use crate::backup::test_pattern::{holds_pattern, patterned};
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, LinkAddOutcome, MAX_HISTORY_TEXT_CHARS, NewComment};
+use crate::db::{Db, FencedWrite, LinkAddOutcome, MAX_HISTORY_TEXT_CHARS, NewComment};
 use crate::disk::{DiskGuard, DiskProbe, MIB};
 use crate::models::{
     AI_AUTHOR, AI_COMMENT_KINDS, AI_FAILED_KIND, AccountId, Actor, ActorKind, AuthScope,
@@ -737,9 +737,12 @@ async fn export_and_import_should_keep_a_three_level_nest() {
     for (child, umbrella) in [(&mid, &root), (&leaf, &mid)] {
         let outcome = fx
             .db
-            .add_task_link(child, LinkKind::Parent, umbrella, None, Actor::SYSTEM)
+            .add_task_link(child, LinkKind::Parent, umbrella, None, Actor::SYSTEM, None)
             .expect("link");
-        assert!(matches!(outcome, LinkAddOutcome::Added(_)), "{outcome:?}");
+        assert!(
+            matches!(outcome, FencedWrite::Written(LinkAddOutcome::Added(_))),
+            "{outcome:?}"
+        );
     }
 
     let made = fx.import(&fx.member_provision, fx.archive().await).await;

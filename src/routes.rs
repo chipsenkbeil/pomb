@@ -13975,13 +13975,17 @@ struct CreateLinkInput {
     path = "/api/tasks/{id}/links",
     operation_id = "create_task_link",
     tag = "Links",
-    params(("id" = String, Path, description = "Task id")),
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner). Only the task in the path is fenced, never the target"),
+    ),
     request_body = CreateLinkInput,
     responses(
         (status = 200, description = "The link, as seen from this task", body = TaskLink),
         (status = 400, description = "unknown link kind, target is the task itself, link would create a cycle, the tasks already have a relation of another type, the child already has an umbrella, the link would put the umbrella under its own child, or the umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`card_locked`: the task carries a locking label, or the kind is not `blocked_by` or `related` and the target carries one"),
         (status = 404, description = "Task or target not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14005,18 +14009,29 @@ async fn create_task_link(
     if !kind.is_relation() {
         ensure_unlocked(&account, &user, target.board_id(), target.row())?;
     }
+    let fence = write_fence_header(&headers)?;
     match account
-        .add_task_link(&task, kind, &target, user.token_id.as_deref(), user.actor())
+        .add_task_link(
+            &task,
+            kind,
+            &target,
+            user.token_id.as_deref(),
+            user.actor(),
+            fence,
+        )
         .map_err(AppError::from)?
     {
-        LinkAddOutcome::Added(mut link) => {
+        FencedWrite::Written(LinkAddOutcome::Added(mut link)) => {
             link.board_id = account
                 .task_board_id(&link.target_id)
                 .map_err(AppError::from)?;
             Ok(Json(link))
         }
-        LinkAddOutcome::NotFound => Err(AppError::not_found("Task or target not found")),
-        LinkAddOutcome::Refused(refusal) => Err(link_refusal(refusal)),
+        FencedWrite::Written(LinkAddOutcome::NotFound) | FencedWrite::NotFound => {
+            Err(AppError::not_found(missing))
+        }
+        FencedWrite::Written(LinkAddOutcome::Refused(refusal)) => Err(link_refusal(refusal)),
+        FencedWrite::StaleFence => Err(stale_fence()),
     }
 }
 
@@ -14123,11 +14138,13 @@ async fn list_task_links(
     params(
         ("id" = String, Path, description = "Task id"),
         ("link_id" = String, Path, description = "Link id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner). Only the task in the path is fenced, never the other end of the link"),
     ),
     responses(
         (status = 200, description = "Link deleted"),
         (status = 403, description = "`permission_denied`: the token lacks `links.write`, or lacks `links.delete` and did not create the link. `card_locked`: the task carries a locking label, or the link is not `blocked_by` or `related` and the other task carries one"),
         (status = 404, description = "Task or link not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14135,7 +14152,9 @@ async fn delete_task_link(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path((id, link_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
+    let fence = write_fence_header(&headers)?;
     let task = writable_task(&account, &user, &id, "link not found")?;
     let link = account
         .list_task_links(&id)
@@ -14155,12 +14174,18 @@ async fn delete_task_link(
             &link_id,
             token_owner(&user, Permission::LinksDelete),
             user.actor(),
+            fence,
         )
         .map_err(AppError::from)?
     {
-        LinkDeleteOutcome::Deleted => Ok(StatusCode::OK),
-        LinkDeleteOutcome::NotFound => Err(AppError::not_found("link not found")),
-        LinkDeleteOutcome::NotOwner => Err(AppError::permission_denied(Permission::LinksDelete)),
+        FencedWrite::Written(LinkDeleteOutcome::Deleted) => Ok(StatusCode::OK),
+        FencedWrite::Written(LinkDeleteOutcome::NotFound) | FencedWrite::NotFound => {
+            Err(AppError::not_found("link not found"))
+        }
+        FencedWrite::Written(LinkDeleteOutcome::NotOwner) => {
+            Err(AppError::permission_denied(Permission::LinksDelete))
+        }
+        FencedWrite::StaleFence => Err(stale_fence()),
     }
 }
 
@@ -14755,13 +14780,17 @@ fn subtask_due_event(
     path = "/api/tasks/{id}/subtasks",
     operation_id = "create_subtask",
     tag = "Tasks",
-    params(("id" = String, Path, description = "Task id")),
+    params(
+        ("id" = String, Path, description = "Task id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
+    ),
     request_body = CreateSubtaskInput,
     responses(
         (status = 200, description = "The created subtask", body = SubtaskDetail),
         (status = 400, description = "Subtask name is required"),
         (status = 403, description = "`permission_denied`: the task's column locks its outcomes and the token lacks `outcomes.edit_locked`"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14787,10 +14816,14 @@ async fn create_subtask(
         ai: false,
     };
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
+    let fence = write_fence_header(&headers)?;
 
     // The subtask and its history event are one write
     account
         .apply_task_change(&owned, user.actor(), |task| {
+            if !task.fence_allows(fence) {
+                return (Err(stale_fence()), false);
+            }
             let before = task.clone();
             task.subtasks.push(sub.clone());
             if let Some((column_name, rule)) = &entry_rule
@@ -14875,12 +14908,14 @@ async fn reorder_subtasks(
     params(
         ("id" = String, Path, description = "Task id"),
         ("sub_id" = String, Path, description = "Subtask id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     request_body = UpdateSubtaskInput,
     responses(
         (status = 200, description = "The updated subtask", body = SubtaskDetail),
         (status = 403, description = "`permission_denied`: the token lacks `subtasks.check` for `done` or `subtasks.edit` for another field, or lacks `outcomes.edit_locked` to rename a subtask in a column that locks its outcomes. Only a rename needs `outcomes.edit_locked`: the due date edit does not"),
         (status = 404, description = "Task or subtask not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -14911,13 +14946,17 @@ async fn update_subtask(
         return Err(AppError::bad_request("subtask name is required"));
     }
     let requested_due = resolve_subtask_due(&account, &id, input.due_at.as_ref())?;
+    let fence = write_fence_header(&headers)?;
 
     // The edit and its history event are one write, and an unknown subtask writes nothing
     let updated = account
         .apply_task_change(&owned, user.actor(), |task| {
+            if !task.fence_allows(fence) {
+                return (Err(stale_fence()), false);
+            }
             let before = task.subtasks.clone();
             let Some(sub) = task.subtasks.iter_mut().find(|s| s.id == sub_id) else {
-                return (None, false);
+                return (Ok(None), false);
             };
             if let Some(name) = input.name.as_deref() {
                 sub.name = name.trim().to_string();
@@ -14965,10 +15004,10 @@ async fn update_subtask(
             if let Some((kind, detail, change)) = due_event {
                 push_change_event(task, kind, detail, user.actor(), change);
             }
-            (Some(sub), true)
+            (Ok(Some(sub)), true)
         })
         .map_err(AppError::from)?
-        .flatten()
+        .ok_or_else(|| AppError::not_found("task or subtask not found"))??
         .ok_or_else(|| AppError::not_found("task or subtask not found"))?;
     Ok(Json(SubtaskDetail::from(&updated)))
 }
@@ -15131,8 +15170,8 @@ async fn convert_subtask(
         None => Ok(()),
         Some((holder, kind, target)) => {
             let token_id = user.token_id.as_deref();
-            match db.add_task_link(holder, kind, target, token_id, actor) {
-                Ok(LinkAddOutcome::Added(_)) => Ok(()),
+            match db.add_task_link(holder, kind, target, token_id, actor, None) {
+                Ok(FencedWrite::Written(LinkAddOutcome::Added(_))) => Ok(()),
                 Ok(_) => Err(AppError::internal("the new task could not be linked")),
                 Err(error) => Err(AppError::from(error)),
             }
@@ -15221,11 +15260,13 @@ enum SubtaskDelete {
     params(
         ("id" = String, Path, description = "Task id"),
         ("sub_id" = String, Path, description = "Subtask id"),
+        ("If-Owner-Fence" = Option<u64>, Header, description = "Fence of the caller's owner grab (see Owner)"),
     ),
     responses(
         (status = 200, description = "Subtask removed"),
         (status = 403, description = "`permission_denied`: the token lacks `subtasks.delete`, or lacks `outcomes.edit_locked` in a column that locks its outcomes"),
         (status = 404, description = "Task or subtask not found"),
+        (status = 409, description = "`stale_fence`: a live owner lease holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -15233,13 +15274,18 @@ async fn delete_subtask(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path((id, sub_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
     // The removal and its history event are one write, and an unknown subtask writes nothing
     let owned = writable_task(&account, &user, &id, "task or subtask not found")?;
     ensure_outcomes_editable(&account, &user, owned.board_id(), owned.row())?;
     let entry_rule = entry_rule_of(&account, owned.board_id(), &owned.row().column_id)?;
+    let fence = write_fence_header(&headers)?;
     let outcome = account
         .apply_task_change(&owned, user.actor(), |task| {
+            if !task.fence_allows(fence) {
+                return (Err(stale_fence()), false);
+            }
             let Some(index) = task.subtasks.iter().position(|s| s.id == sub_id) else {
                 return (Ok(SubtaskDelete::Missing), false);
             };

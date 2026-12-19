@@ -10,7 +10,7 @@ use super::{ROUTE_ACCESS, RouteClass, route_class, router};
 use crate::AppState;
 use crate::auth::{ROUTE_PERMISSIONS, new_api_token_record, required_role};
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, LinkAddOutcome, NewTimeEntry};
+use crate::db::{Db, FencedWrite, LinkAddOutcome, NewTimeEntry};
 use crate::models::{
     AccountId, ActiveTimer, Actor, AuthScope, BoardRole, CommentReaction, EntryKind, HistoryKind,
     LinkKind, TimerMode,
@@ -535,9 +535,19 @@ async fn a_member_should_not_delete_a_task_or_link_that_rewrites_a_board_it_only
         .expect("viewer");
     let added = fx
         .db
-        .add_task_link(&fx.task, LinkKind::Related, &other, None, Actor::SYSTEM)
+        .add_task_link(
+            &fx.task,
+            LinkKind::Related,
+            &other,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(added, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        added,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     let uri = fx.fill("/api/tasks/{task}");
     let refused = fx.send(MEMBER, "DELETE", &uri, None).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
@@ -628,9 +638,19 @@ fn changing_an_umbrella_should_refuse_a_member_without_a_role_on_the_old_parents
     make_epic(&fx.db, &[&parent]);
     let added = fx
         .db
-        .add_task_link(&fx.task, LinkKind::Parent, &parent, None, Actor::SYSTEM)
+        .add_task_link(
+            &fx.task,
+            LinkKind::Parent,
+            &parent,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(added, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        added,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     let umbrella = fx
         .db
         .create_task(&fx.column, None, "Umbrella", 2, None)
@@ -685,9 +705,19 @@ fn task_history_should_hide_a_link_event_naming_a_task_the_account_cannot_reach(
         .expect("task");
     let added = fx
         .db
-        .add_task_link(&fx.task, LinkKind::Related, &hidden, None, Actor::SYSTEM)
+        .add_task_link(
+            &fx.task,
+            LinkKind::Related,
+            &hidden,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(added, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        added,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     let history = fx.db.task(&fx.task).expect("read").expect("task").history;
     let seen = |account: &AccountId| {
         fx.db
@@ -716,9 +746,19 @@ fn listing_links_should_hide_a_task_on_a_board_the_account_holds_no_role_on() {
         .expect("task");
     let added = fx
         .db
-        .add_task_link(&fx.task, LinkKind::Related, &hidden, None, Actor::SYSTEM)
+        .add_task_link(
+            &fx.task,
+            LinkKind::Related,
+            &hidden,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(added, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        added,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     let seen = |account: &AccountId| {
         fx.db
             .account(account)
@@ -909,9 +949,19 @@ async fn epic_modal_should_hide_the_epic_write_controls_from_a_viewer_alone() {
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let linked = fx
         .db
-        .add_task_link(&child, LinkKind::Parent, &fx.task, None, Actor::SYSTEM)
+        .add_task_link(
+            &child,
+            LinkKind::Parent,
+            &fx.task,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(linked, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        linked,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     for who in [VIEWER, MEMBER, OWNER] {
         let page = fx
             .send(who, "GET", &fx.fill("/api/tasks/{task}/modal"), None)
@@ -1251,9 +1301,19 @@ async fn a_bulk_edit_should_refuse_a_link_to_a_board_the_member_only_views() {
         .expect("bob");
     let added = fx
         .db
-        .add_task_link(&fx.task, LinkKind::Related, &other, None, Actor::SYSTEM)
+        .add_task_link(
+            &fx.task,
+            LinkKind::Related,
+            &other,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("link");
-    assert!(matches!(added, LinkAddOutcome::Added(_)));
+    assert!(matches!(
+        added,
+        FencedWrite::Written(LinkAddOutcome::Added(_))
+    ));
     let uri = fx.fill("/api/boards/{board}/tasks/bulk");
     for body in [
         json!({"task_ids": [fx.task], "action": "delete"}),

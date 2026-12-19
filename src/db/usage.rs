@@ -1074,7 +1074,14 @@ mod tests {
             .create_task(&fx.column, None, "Task", 1, None)
             .expect("task");
         fx.db
-            .add_task_link(&parent, LinkKind::BlockedBy, &task, None, Actor::SYSTEM)
+            .add_task_link(
+                &parent,
+                LinkKind::BlockedBy,
+                &task,
+                None,
+                Actor::SYSTEM,
+                None,
+            )
             .expect("link");
         let file = fx
             .db
@@ -1614,7 +1621,7 @@ mod tests {
             let child = db
                 .create_task(&done, None, "Child", 1, None)
                 .expect("child");
-            db.add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+            db.add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
                 .expect("link");
             db.apply_task_change(&epic, Actor::SYSTEM, |row| {
                 row.kind = TaskKind::Epic;

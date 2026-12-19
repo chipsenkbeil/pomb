@@ -2559,7 +2559,8 @@ impl AccountDb {
     }
 
     /// Links `task` to `target`, both on the account's boards, recording the API `token_id` that
-    /// asked.
+    /// asked. A live owner lease on `task` holding a fence other than `fence` refuses the link.
+    /// Only `task` is fenced, never `target`.
     pub fn add_task_link(
         &self,
         task: &OwnedTask,
@@ -2567,9 +2568,16 @@ impl AccountDb {
         target: &OwnedTask,
         token_id: Option<&str>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkAddOutcome> {
-        self.db
-            .add_task_link(&task.row().id, kind, &target.row().id, token_id, actor)
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<LinkAddOutcome>> {
+        self.db.add_task_link(
+            &task.row().id,
+            kind,
+            &target.row().id,
+            token_id,
+            actor,
+            fence,
+        )
     }
 
     /// Moves `task` under `umbrella`, both on the account's boards, in one write.
@@ -2626,14 +2634,16 @@ impl AccountDb {
     }
 
     /// Deletes a link listed on a task, whichever task holds it. With an `owner`, only a link that
-    /// API token created may go. A token with a set must reach both ends of the link.
+    /// API token created may go. A token with a set must reach both ends of the link. A live
+    /// owner lease on `task` holding a fence other than `fence` refuses the deletion.
     pub fn delete_task_link(
         &self,
         task: &OwnedTask,
         link_id: &str,
         owner: Option<&str>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkDeleteOutcome> {
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<LinkDeleteOutcome>> {
         let links = self.db.list_task_links(&task.row().id)?.unwrap_or_default();
         if let Some(link) = links.iter().find(|link| link.id == link_id) {
             if self.restricted() {
@@ -2642,7 +2652,7 @@ impl AccountDb {
             self.check_linked_role(&link.target_id)?;
         }
         self.db
-            .delete_task_link(&task.row().id, link_id, owner, actor)
+            .delete_task_link(&task.row().id, link_id, owner, actor, fence)
     }
 
     /// Changes the type of a link listed on a task, whichever task holds it. With an `owner`, only

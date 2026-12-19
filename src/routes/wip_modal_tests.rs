@@ -234,7 +234,7 @@ async fn epic_should_move_into_a_paused_hours_limit() {
     let epic = fx.epic(&columns[0], "epic").await;
     let child = fx.task(&columns[0], "child").await;
     fx.db
-        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
         .expect("link");
     let path = format!("/api/tasks/{epic}/move");
     let to_doing = json!({"column_id": columns[1], "position": 0});

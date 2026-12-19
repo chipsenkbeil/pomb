@@ -4006,7 +4006,7 @@ mod tests {
         };
         db.add_comment(&task, comment, Actor::SYSTEM, None)
             .expect("comment");
-        db.add_task_link(&task, LinkKind::Related, &other, None, Actor::SYSTEM)
+        db.add_task_link(&task, LinkKind::Related, &other, None, Actor::SYSTEM, None)
             .expect("link");
         db.apply_task_change(&task, Actor::SYSTEM, |row| {
             row.kind = TaskKind::Epic;
@@ -4014,10 +4014,17 @@ mod tests {
             ((), true)
         })
         .expect("epic");
-        db.add_task_link(&child, LinkKind::Parent, &task, None, Actor::SYSTEM)
+        db.add_task_link(&child, LinkKind::Parent, &task, None, Actor::SYSTEM, None)
             .expect("parent");
-        db.add_task_link(&other, LinkKind::BlockedBy, &child, None, Actor::SYSTEM)
-            .expect("blocked");
+        db.add_task_link(
+            &other,
+            LinkKind::BlockedBy,
+            &child,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
+        .expect("blocked");
         for (name, bytes) in [
             ("notes.txt", &b"attached bytes"[..]),
             ("a/b.bin", &[0, 1, 2, 255][..]),

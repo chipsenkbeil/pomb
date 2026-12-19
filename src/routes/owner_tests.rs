@@ -338,6 +338,178 @@ async fn owner_stale_fence_should_be_refused() {
     assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
 }
 
+async fn lose_fence(fx: &Fixture, task: &str) -> (String, String) {
+    let old = fence_of(&fx.grab(ALPHA, task, "builder", Some(600)).await);
+    let current = fence_of(&fx.take_over(task).await);
+    assert_ne!(old, current);
+    (old, current)
+}
+
+fn stored(fx: &Fixture, task: &str) -> Value {
+    let row = fx.db.task(task).expect("read").expect("task");
+    serde_json::to_value(row).expect("row")
+}
+
+fn assert_ok(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+fn body_id(reply: &Reply) -> String {
+    reply.body["id"].as_str().expect("id").to_string()
+}
+
+#[tokio::test]
+async fn task_link_should_refuse_a_stale_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let linked = fx.task().await;
+    let third = fx.task().await;
+    let (old, current) = lose_fence(&fx, &task).await;
+
+    // A link made under the current fence is the one a stale delete aims at
+    let links = format!("/api/tasks/{task}/links");
+    let existing = json!({"kind": "related", "target_id": linked});
+    let made = fx.browse("POST", &links, Some(&current), existing).await;
+    assert_ok(&made);
+    let link = body_id(&made);
+    let before = [
+        stored(&fx, &task),
+        stored(&fx, &linked),
+        stored(&fx, &third),
+    ];
+
+    // The first holder's fence is stale for both writes
+    let new = json!({"kind": "related", "target_id": third});
+    let stale_create = fx.bearer(ALPHA, "POST", &links, Some(&old), new).await;
+    assert_refused(&stale_create, StatusCode::CONFLICT, "stale_fence");
+    let link_uri = format!("{links}/{link}");
+    let stale_delete = fx
+        .bearer(ALPHA, "DELETE", &link_uri, Some(&old), json!({}))
+        .await;
+    assert_refused(&stale_delete, StatusCode::CONFLICT, "stale_fence");
+
+    // No task row changed, history included
+    let after = [
+        stored(&fx, &task),
+        stored(&fx, &linked),
+        stored(&fx, &third),
+    ];
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn task_link_should_not_fence_the_target() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let leased = fx.task().await;
+    lose_fence(&fx, &leased).await;
+
+    let links = format!("/api/tasks/{task}/links");
+    let body = json!({"kind": "related", "target_id": leased});
+    let made = fx.bearer(ALPHA, "POST", &links, Some("1"), body).await;
+    assert_ok(&made);
+}
+
+#[test]
+fn fenced_writes_should_list_stale_fence_in_the_openapi_spec() {
+    let spec: Value =
+        serde_json::from_str(&ApiDoc::openapi().to_json().expect("json")).expect("spec");
+    let fenced = [
+        ("/api/tasks/{id}/links", "post"),
+        ("/api/tasks/{id}/links/{link_id}", "delete"),
+        ("/api/tasks/{id}/subtasks", "post"),
+        ("/api/tasks/{id}/subtasks/{sub_id}", "patch"),
+        ("/api/tasks/{id}/subtasks/{sub_id}", "delete"),
+    ];
+    for (path, method) in fenced {
+        let operation = &spec["paths"][path][method];
+        let parameters = operation["parameters"].to_string();
+        assert!(parameters.contains("If-Owner-Fence"), "{method} {path}");
+        let conflict = operation["responses"]["409"]["description"].to_string();
+        assert!(conflict.contains("stale_fence"), "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn subtask_should_refuse_a_stale_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (old, current) = lose_fence(&fx, &task).await;
+
+    // A subtask made under the current fence is the one the stale writes aim at
+    let subtasks = format!("/api/tasks/{task}/subtasks");
+    let made = fx
+        .browse("POST", &subtasks, Some(&current), json!({"name": "Step"}))
+        .await;
+    assert_ok(&made);
+    let sub_uri = format!("{subtasks}/{}", body_id(&made));
+    let before = stored(&fx, &task);
+
+    // The first holder's fence is stale for create, update and delete
+    let new = json!({"name": "Late"});
+    let stale_create = fx.bearer(ALPHA, "POST", &subtasks, Some(&old), new).await;
+    assert_refused(&stale_create, StatusCode::CONFLICT, "stale_fence");
+    let rewrite = json!({"name": "Rewritten", "done": true});
+    let stale_update = fx
+        .bearer(ALPHA, "PATCH", &sub_uri, Some(&old), rewrite)
+        .await;
+    assert_refused(&stale_update, StatusCode::CONFLICT, "stale_fence");
+    let stale_delete = fx
+        .bearer(ALPHA, "DELETE", &sub_uri, Some(&old), json!({}))
+        .await;
+    assert_refused(&stale_delete, StatusCode::CONFLICT, "stale_fence");
+
+    // The row, history included, and the checklist are as they were
+    assert_eq!(before, stored(&fx, &task));
+    let detail = fx.detail(&task).await;
+    assert_eq!(detail["subtasks"].as_array().map(Vec::len), Some(1));
+    assert_eq!(detail["subtasks"][0]["name"], "Step");
+    assert_eq!(detail["subtasks"][0]["done"], false);
+}
+
+#[tokio::test]
+async fn subtask_should_accept_the_current_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (_, current) = lose_fence(&fx, &task).await;
+
+    // Links, with the current fence and with no header
+    let links = format!("/api/tasks/{task}/links");
+    let mut linked = Vec::new();
+    for fence in [Some(current.as_str()), None] {
+        let target = fx.task().await;
+        let body = json!({"kind": "related", "target_id": target});
+        let made = fx.browse("POST", &links, fence, body).await;
+        assert_ok(&made);
+        linked.push((fence, body_id(&made)));
+    }
+    for (fence, link) in linked {
+        let deleted = fx
+            .browse("DELETE", &format!("{links}/{link}"), fence, json!({}))
+            .await;
+        assert_ok(&deleted);
+    }
+
+    // Subtasks, with the current fence and with no header
+    let subtasks = format!("/api/tasks/{task}/subtasks");
+    for fence in [Some(current.as_str()), None] {
+        let made = fx
+            .browse("POST", &subtasks, fence, json!({"name": "Step"}))
+            .await;
+        assert_ok(&made);
+        let sub_uri = format!("{subtasks}/{}", body_id(&made));
+        let rewrite = json!({"name": "Rewritten", "done": true});
+        let updated = fx.browse("PATCH", &sub_uri, fence, rewrite).await;
+        assert_ok(&updated);
+        assert_eq!(updated.body["name"], "Rewritten");
+        assert_eq!(updated.body["done"], true);
+        let deleted = fx.browse("DELETE", &sub_uri, fence, json!({})).await;
+        assert_ok(&deleted);
+    }
+    let detail = fx.detail(&task).await;
+    assert_eq!(detail["subtasks"].as_array().map(Vec::len), Some(0));
+}
+
 #[tokio::test]
 async fn if_claim_fence_header_should_no_longer_guard_a_write() {
     let fx = Fixture::new();

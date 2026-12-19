@@ -11,8 +11,8 @@ use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
 use crate::db::{
-    BulkWrite, ChangeOutcome, ColumnKind, ColumnPatch, Commit, Db, EventRead, FieldCreateOutcome,
-    LinkAddOutcome, LinkDeleteOutcome, LinkEdit, RestoreOutcome, WipCheck,
+    BulkWrite, ChangeOutcome, ColumnKind, ColumnPatch, Commit, Db, EventRead, FencedWrite,
+    FieldCreateOutcome, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, RestoreOutcome, WipCheck,
 };
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BLOCKED_COLUMN_KEY, BoardEventRow, BoardRole,
@@ -178,9 +178,16 @@ impl Fixture {
     fn block(&self, holder: &str, blocker: &str) -> String {
         let outcome = self
             .db
-            .add_task_link(holder, LinkKind::BlockedBy, blocker, None, Actor::SYSTEM)
+            .add_task_link(
+                holder,
+                LinkKind::BlockedBy,
+                blocker,
+                None,
+                Actor::SYSTEM,
+                None,
+            )
             .expect("link");
-        let LinkAddOutcome::Added(link) = outcome else {
+        let FencedWrite::Written(LinkAddOutcome::Added(link)) = outcome else {
             panic!("link refused: {outcome:?}");
         };
         link.id
@@ -408,9 +415,12 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     let link = fx.block(&holder, &blocker);
     let outcome = fx
         .db
-        .delete_task_link(&holder, &link, None, Actor::SYSTEM)
+        .delete_task_link(&holder, &link, None, Actor::SYSTEM, None)
         .expect("unlink");
-    assert_eq!(outcome, LinkDeleteOutcome::Deleted);
+    assert!(matches!(
+        outcome,
+        FencedWrite::Written(LinkDeleteOutcome::Deleted)
+    ));
     assert_eq!(fx.column_of(&holder), flow.ready);
 
     // Another open blocker keeps it waiting
@@ -970,9 +980,19 @@ async fn ready_task_should_move_to_waiting_when_a_blocking_epic_reopens() {
     let child = fx.task(&fx.column, "Late child");
     let outcome = fx
         .db
-        .add_task_link(&child, LinkKind::Parent, &done_epic, None, Actor::SYSTEM)
+        .add_task_link(
+            &child,
+            LinkKind::Parent,
+            &done_epic,
+            None,
+            Actor::SYSTEM,
+            None,
+        )
         .expect("parent");
-    assert!(matches!(outcome, LinkAddOutcome::Added(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, FencedWrite::Written(LinkAddOutcome::Added(_))),
+        "{outcome:?}"
+    );
     assert_eq!(fx.column_of(&dependent), flow.waiting);
 }
 
@@ -1033,9 +1053,12 @@ async fn ready_task_should_stay_in_ready_when_the_waiting_column_is_done() {
     let child = fx.task(&fx.column, "Child");
     let outcome = fx
         .db
-        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
         .expect("parent");
-    assert!(matches!(outcome, LinkAddOutcome::Added(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, FencedWrite::Written(LinkAddOutcome::Added(_))),
+        "{outcome:?}"
+    );
     fx.block(&child, &epic);
     fx.db
         .move_task(&child, &flow.ready, None, 0.0)

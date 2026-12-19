@@ -1034,7 +1034,7 @@ async fn bulk_relations_should_add_and_remove_links_on_every_task() {
     let old = fx.task(&columns[0], "old").await;
     for id in [&a, &b] {
         fx.db
-            .add_task_link(id, LinkKind::Related, &old, None, Actor::SYSTEM)
+            .add_task_link(id, LinkKind::Related, &old, None, Actor::SYSTEM, None)
             .expect("link");
     }
 
@@ -1068,7 +1068,7 @@ async fn bulk_relations_dry_run_should_list_the_relations_and_change_nothing() {
     let hub = fx.epic(&columns[0], "hub").await;
     let old = fx.task(&columns[0], "old").await;
     fx.db
-        .add_task_link(&a, LinkKind::Related, &old, None, Actor::SYSTEM)
+        .add_task_link(&a, LinkKind::Related, &old, None, Actor::SYSTEM, None)
         .expect("link");
 
     let body = json!({
@@ -1097,7 +1097,7 @@ async fn bulk_relations_should_change_nothing_when_one_task_cannot_take_the_link
     let b = fx.task(&columns[0], "b").await;
     let hub = fx.task(&columns[0], "hub").await;
     fx.db
-        .add_task_link(&b, LinkKind::Related, &hub, None, Actor::SYSTEM)
+        .add_task_link(&b, LinkKind::Related, &hub, None, Actor::SYSTEM, None)
         .expect("link");
 
     let body = json!({
@@ -1142,7 +1142,7 @@ async fn bulk_relations_without_links_delete_should_remove_only_links_the_token_
     let a = fx.task(&columns[0], "a").await;
     let other = fx.task(&columns[0], "other").await;
     fx.db
-        .add_task_link(&a, LinkKind::Related, &other, None, Actor::SYSTEM)
+        .add_task_link(&a, LinkKind::Related, &other, None, Actor::SYSTEM, None)
         .expect("link");
     let work = fx.token_of(AuthScope::Work);
 
@@ -1166,7 +1166,7 @@ async fn bulk_delete_should_move_every_task_to_the_recycle_bin_with_a_lead_token
     let b = fx.task(&columns[0], "b").await;
     let keep = fx.task(&columns[0], "keep").await;
     fx.db
-        .add_task_link(&a, LinkKind::Related, &keep, None, Actor::SYSTEM)
+        .add_task_link(&a, LinkKind::Related, &keep, None, Actor::SYSTEM, None)
         .expect("link");
     let lead = fx.token_of(AuthScope::Provision);
 
@@ -1284,7 +1284,7 @@ async fn bulk_relations_should_refuse_a_second_child_under_an_umbrella_and_chang
     let first = fx.epic(&columns[0], "first").await;
     let second = fx.epic(&columns[0], "second").await;
     fx.db
-        .add_task_link(&b, LinkKind::Parent, &first, None, Actor::SYSTEM)
+        .add_task_link(&b, LinkKind::Parent, &first, None, Actor::SYSTEM, None)
         .expect("link");
 
     let body = json!({
@@ -1306,7 +1306,7 @@ async fn bulk_relations_should_change_a_relation_type_by_removing_then_adding_it
     let a = fx.task(&columns[0], "a").await;
     let other = fx.task(&columns[0], "other").await;
     fx.db
-        .add_task_link(&a, LinkKind::Related, &other, None, Actor::SYSTEM)
+        .add_task_link(&a, LinkKind::Related, &other, None, Actor::SYSTEM, None)
         .expect("link");
 
     let body = json!({
@@ -1350,7 +1350,7 @@ async fn bulk_delete_should_refuse_a_task_linked_to_a_locked_task() {
     let a = fx.task(&columns[0], "a").await;
     let locked = labelled(&fx, &columns[0], "l", &["needs:human"]).await;
     fx.db
-        .add_task_link(&a, LinkKind::Related, &locked, None, Actor::SYSTEM)
+        .add_task_link(&a, LinkKind::Related, &locked, None, Actor::SYSTEM, None)
         .expect("link");
     let lead = fx.token_of(AuthScope::Provision);
 
@@ -1444,7 +1444,7 @@ async fn epic_with_child(fx: &Fixture, column: &str) -> (String, String) {
     let epic = fx.epic(column, "epic").await;
     let child = fx.task(column, "child").await;
     fx.db
-        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        .add_task_link(&child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
         .expect("link");
     (epic, child)
 }

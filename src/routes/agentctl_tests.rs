@@ -13787,9 +13787,12 @@ async fn a_board_limited_token_should_remove_a_bulk_relation_inside_its_boards_w
     for target in [&near, &far_task] {
         let added = fx
             .db
-            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM)
+            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM, None)
             .expect("link");
-        assert!(matches!(added, LinkAddOutcome::Added(_)));
+        assert!(matches!(
+            added,
+            FencedWrite::Written(LinkAddOutcome::Added(_))
+        ));
     }
     let (_, lead) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
 
@@ -13823,9 +13826,12 @@ async fn a_board_limited_token_should_be_refused_a_bulk_relation_removal_that_re
     for target in [&near, &far_task] {
         let added = fx
             .db
-            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM)
+            .add_task_link(&card, LinkKind::Related, target, None, Actor::SYSTEM, None)
             .expect("link");
-        assert!(matches!(added, LinkAddOutcome::Added(_)));
+        assert!(matches!(
+            added,
+            FencedWrite::Written(LinkAddOutcome::Added(_))
+        ));
     }
     let (_, lead) = assigned_token(&fx, AuthScope::Provision, &[&fx.board_id]);
 

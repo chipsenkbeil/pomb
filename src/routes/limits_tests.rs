@@ -6562,6 +6562,7 @@ async fn a_board_archive_should_name_no_task_outside_the_token_set() {
             &task(&far),
             None,
             Actor::SYSTEM,
+            None,
         )
         .expect("link");
     let (mut record, raw) = new_api_token_record(&fx.member, "set", AuthScope::Read, None);

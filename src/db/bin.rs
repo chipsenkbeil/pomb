@@ -714,8 +714,8 @@ mod tests {
     use super::*;
     use crate::db::usage::txn_recount_usage;
     use crate::db::{
-        ACCOUNT_USAGE, AccountDeleteOutcome, ColorDeleteOutcome, LinkAddOutcome, NewTimeEntry,
-        mmap_get,
+        ACCOUNT_USAGE, AccountDeleteOutcome, ColorDeleteOutcome, FencedWrite, LinkAddOutcome,
+        NewTimeEntry, mmap_get,
     };
     use crate::models::{AccountId, BoardRole, EntryKind, InstanceMode};
 
@@ -956,7 +956,7 @@ mod tests {
         let blocked = other_task(&fx, "Blocked");
         let link = |task: &str, kind, target: &str| {
             fx.db
-                .add_task_link(task, kind, target, None, Actor::SYSTEM)
+                .add_task_link(task, kind, target, None, Actor::SYSTEM, None)
                 .expect("link")
         };
         link(&fx.task, LinkKind::BlockedBy, &blocker);
@@ -983,7 +983,14 @@ mod tests {
         let kept = other_task(&fx, "Kept");
         for target in [&gone, &kept] {
             fx.db
-                .add_task_link(&fx.task, LinkKind::Related, target, None, Actor::SYSTEM)
+                .add_task_link(
+                    &fx.task,
+                    LinkKind::Related,
+                    target,
+                    None,
+                    Actor::SYSTEM,
+                    None,
+                )
                 .expect("link");
         }
         assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
@@ -1010,7 +1017,14 @@ mod tests {
             let fx = fixture();
             let other = other_task(&fx, "Other");
             fx.db
-                .add_task_link(&fx.task, LinkKind::Related, &other, None, Actor::SYSTEM)
+                .add_task_link(
+                    &fx.task,
+                    LinkKind::Related,
+                    &other,
+                    None,
+                    Actor::SYSTEM,
+                    None,
+                )
                 .expect("link");
             assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
             assert!(fx.db.delete_task(&other, Actor::SYSTEM).expect("delete"));
@@ -1044,13 +1058,16 @@ mod tests {
         let c = other_task(&fx, "C");
         let link = |task: &str, target: &str| {
             fx.db
-                .add_task_link(task, LinkKind::BlockedBy, target, None, Actor::SYSTEM)
+                .add_task_link(task, LinkKind::BlockedBy, target, None, Actor::SYSTEM, None)
                 .expect("link")
         };
         link(&fx.task, &c);
         link(&a, &fx.task);
         assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
-        assert!(matches!(link(&c, &a), LinkAddOutcome::Added(_)));
+        assert!(matches!(
+            link(&c, &a),
+            FencedWrite::Written(LinkAddOutcome::Added(_))
+        ));
         restore(&fx);
         assert_eq!(
             links_of(&fx.db, &fx.task),
@@ -1073,7 +1090,14 @@ mod tests {
         };
         set_kind(TaskKind::Epic);
         fx.db
-            .add_task_link(&fx.task, LinkKind::Parent, &umbrella, None, Actor::SYSTEM)
+            .add_task_link(
+                &fx.task,
+                LinkKind::Parent,
+                &umbrella,
+                None,
+                Actor::SYSTEM,
+                None,
+            )
             .expect("link");
         assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
         set_kind(TaskKind::Task);
@@ -1087,7 +1111,14 @@ mod tests {
         let fx = fixture();
         let blocked = other_task(&fx, "Blocked");
         fx.db
-            .add_task_link(&blocked, LinkKind::BlockedBy, &fx.task, None, Actor::SYSTEM)
+            .add_task_link(
+                &blocked,
+                LinkKind::BlockedBy,
+                &fx.task,
+                None,
+                Actor::SYSTEM,
+                None,
+            )
             .expect("link");
         assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
         let row = fx.db.task(&blocked).expect("read").expect("task");

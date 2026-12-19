@@ -3108,7 +3108,14 @@ mod forbidden {
         let blocker = fx.task(&fx.stages["progress"], json!({})).await;
         for holder in [&held, &clean] {
             fx.db
-                .add_task_link(holder, LinkKind::BlockedBy, &blocker, None, Actor::SYSTEM)
+                .add_task_link(
+                    holder,
+                    LinkKind::BlockedBy,
+                    &blocker,
+                    None,
+                    Actor::SYSTEM,
+                    None,
+                )
                 .expect("link");
         }
 

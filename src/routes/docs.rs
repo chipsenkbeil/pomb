@@ -19,11 +19,11 @@ const COMPOSITIONS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 pub const SKILL: &str = include_str!("docs/skill.md");
 
 /// Version of [`SKILL`], carried in its frontmatter and reported as `skill_version`.
-pub const SKILL_VERSION: &str = "56";
+pub const SKILL_VERSION: &str = "57";
 
 /// SHA-256 of [`SKILL`] per version, oldest first.
 #[cfg(test)]
-const SKILL_FINGERPRINTS: [(&str, &str); 56] = [
+const SKILL_FINGERPRINTS: [(&str, &str); 57] = [
     (
         "1",
         "c935bab15837c98040da423a9e4479bee899b60c4a8eb39a8cad0338d4c2e57e",
@@ -247,6 +247,10 @@ const SKILL_FINGERPRINTS: [(&str, &str); 56] = [
     (
         "56",
         "df97aac8973593bcc57a191d2827e53066c3c9e8709917a0a798d9a334bc032b",
+    ),
+    (
+        "57",
+        "232bc5f69b7fd982f229a4ff7284d5686cec5f96a0b6963fb02d5f05b7627f6f",
     ),
 ];
 

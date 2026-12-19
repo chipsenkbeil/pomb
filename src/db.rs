@@ -12914,7 +12914,9 @@ impl Db {
 
     /// Links `task_id` to `target_id` in one transaction. A `blocks` link is stored as `blocked_by`
     /// on the target, and a `child` link as `parent` on the target; asking for a link that already
-    /// exists returns it unchanged. A new link records the API `token_id` that created it.
+    /// exists returns it unchanged. A new link records the API `token_id` that created it. A live
+    /// owner lease on `task_id` holding a fence other than `fence` refuses the link and writes
+    /// nothing. Only `task_id` is fenced, never `target_id`.
     pub fn add_task_link(
         &self,
         task_id: &str,
@@ -12922,16 +12924,25 @@ impl Db {
         target_id: &str,
         token_id: Option<&str>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkAddOutcome> {
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<LinkAddOutcome>> {
         let txn = self
             .db
             .begin_write()
             .context("Failed to begin the link write")?;
+        let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the linking task")?
+        else {
+            return Ok(FencedWrite::NotFound);
+        };
+        if !task.fence_allows(fence) {
+            return Ok(FencedWrite::StaleFence);
+        }
         let outcome = Self::add_link_in(&txn, task_id, kind, target_id, token_id, actor)?;
         if matches!(outcome, LinkAddOutcome::Added(_)) {
             txn.commit().context("Failed to commit the link")?;
         }
-        Ok(outcome)
+        Ok(FencedWrite::Written(outcome))
     }
 
     /// Links `task_id` to `target_id` inside the caller's write transaction, which the caller
@@ -13192,24 +13203,34 @@ impl Db {
     }
 
     /// Deletes a link listed on `task_id`, whichever task holds it. With an `owner`, only a link
-    /// that API token created may go.
+    /// that API token created may go. A live owner lease on `task_id` holding a fence other than
+    /// `fence` refuses the deletion and writes nothing. Only `task_id` is fenced.
     pub fn delete_task_link(
         &self,
         task_id: &str,
         link_id: &str,
         owner: Option<&str>,
         actor: Actor<'_>,
-    ) -> DbResult<LinkDeleteOutcome> {
+        fence: Option<u64>,
+    ) -> DbResult<FencedWrite<LinkDeleteOutcome>> {
         let txn = self
             .db
             .begin_write()
             .context("Failed to begin the link deletion")?;
+        let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the task of the link")?
+        else {
+            return Ok(FencedWrite::NotFound);
+        };
+        if !task.fence_allows(fence) {
+            return Ok(FencedWrite::StaleFence);
+        }
         let outcome = Self::delete_link_in(&txn, task_id, link_id, owner, actor, None)
             .context("Failed to delete the link")?;
         if outcome == LinkDeleteOutcome::Deleted {
             txn.commit().context("Failed to commit the link deletion")?;
         }
-        Ok(outcome)
+        Ok(FencedWrite::Written(outcome))
     }
 
     /// Changes the type of a link listed on `task_id` to `kind` in one write transaction, as a
@@ -17034,7 +17055,7 @@ mod open_children_tests {
             .create_task(&todo, None, "Finished", 1, None)
             .expect("task");
         for child in [&open, &finished] {
-            db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+            db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
                 .expect("link");
         }
         db.move_task(&finished, &done, None, 1.0)
@@ -17066,7 +17087,7 @@ mod open_children_tests {
         let abroad = db
             .create_task(&other_todo, None, "Abroad", 1, None)
             .expect("task");
-        db.add_task_link(&abroad, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+        db.add_task_link(&abroad, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
             .expect("link");
         let refused = db.grab_owner(&epic, &request, Actor::SYSTEM).expect("grab");
         assert!(matches!(refused, OwnerOutcome::EpicOpen(2)), "{refused:?}");
@@ -17158,9 +17179,12 @@ mod open_children_tests {
             .expect("task");
         for child in [&open, &finished] {
             let outcome = db
-                .add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+                .add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
                 .expect("link");
-            assert!(matches!(outcome, LinkAddOutcome::Added(_)));
+            assert!(matches!(
+                outcome,
+                FencedWrite::Written(LinkAddOutcome::Added(_))
+            ));
         }
         db.move_task(&finished, &done, None, 1.0)
             .expect("finish child");
@@ -17202,9 +17226,12 @@ mod open_children_tests {
         .expect("epic kind");
         let open = db.create_task(&todo, None, "Open", 1, None).expect("task");
         let outcome = db
-            .add_task_link(&open, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+            .add_task_link(&open, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
             .expect("link");
-        assert!(matches!(outcome, LinkAddOutcome::Added(_)));
+        assert!(matches!(
+            outcome,
+            FencedWrite::Written(LinkAddOutcome::Added(_))
+        ));
 
         let err = db
             .move_task(&epic, &done, None, 1.0)
@@ -19283,7 +19310,7 @@ mod schema_version_tests {
             let last = if child_in_done { &done } else { &todo };
             let other = db.create_task(last, None, "Other", 1, None).expect("child");
             for child in [&finished, &other] {
-                db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM)
+                db.add_task_link(child, LinkKind::Parent, &epic, None, Actor::SYSTEM, None)
                     .expect("link");
             }
             [epic, outside, plain]
@@ -21688,9 +21715,12 @@ mod schema_version_tests {
             );
             let link = |holder: &str, kind: LinkKind, target: &str| {
                 let outcome = db
-                    .add_task_link(holder, kind, target, None, Actor::SYSTEM)
+                    .add_task_link(holder, kind, target, None, Actor::SYSTEM, None)
                     .expect("link");
-                assert!(matches!(outcome, LinkAddOutcome::Added(_)));
+                assert!(matches!(
+                    outcome,
+                    FencedWrite::Written(LinkAddOutcome::Added(_))
+                ));
             };
             for id in [&tasks.0, &tasks.1] {
                 db.apply_task_change(id, Actor::SYSTEM, |row| {
