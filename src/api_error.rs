@@ -57,7 +57,8 @@ pub enum ErrorCode {
     PermissionDenied,
     /// When the request asks for a board the token does not hold (403). The message names it.
     ExceedsGrant,
-    /// When the endpoint needs the browser session, not an API token (403).
+    /// When the endpoint needs the browser session, not an API token, or a token edit sends the
+    /// opt-in to issue root tokens, which never changes after creation (403).
     SessionRequired,
     /// When the task carries a locking label, which only a credential holding `tasks.edit_locked`
     /// may write around (403). A decision note also clears it with `comments.decide_locked`.
