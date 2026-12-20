@@ -695,8 +695,8 @@ mod tests {
     use crate::auth::{TokenGrant, new_api_token_record};
     use crate::db::support::attachment_data_count;
     use crate::db::{
-        ACCOUNT_GONE, DEVICES_BY_ACCOUNT, DeviceGrant, SESSIONS, SESSIONS_BY_USER,
-        TOKENS_BY_ACCOUNT, mmap_insert, read_in,
+        ACCOUNT_GONE, DEVICES_BY_ACCOUNT, DeviceGrant, SESSIONS, SESSIONS_BY_USER, Stranded,
+        TOKENS_BY_ACCOUNT, in_chain, mmap_insert, read_in,
     };
     use crate::models::{
         ActiveTimer, Actor, ApiTokenRecord, AuthScope, BIN_RETENTION_DAYS, BoardAccess, Hours,
@@ -965,7 +965,8 @@ mod tests {
         );
         let refused = |result: DbResult<()>| {
             let error = result.expect_err("a write for a deleted account");
-            assert_eq!(error.to_string(), ACCOUNT_GONE);
+            assert_eq!(in_chain::<Stranded>(&*error), Some(&Stranded::AccountGone));
+            assert!(error.to_string().contains(ACCOUNT_GONE));
         };
         refused(owned.create_board("Again").map(drop));
         refused(owned.update_settings(&Settings::default()));

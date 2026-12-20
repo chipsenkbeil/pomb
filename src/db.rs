@@ -23451,10 +23451,9 @@ mod ownership_tests {
         db.ensure_owner("owner").expect("owner");
 
         let refused = |result: DbResult<()>| {
-            assert_eq!(
-                result.expect_err("ownerless write").to_string(),
-                OWNER_EXISTS
-            );
+            let error = result.expect_err("ownerless write");
+            assert_eq!(in_chain::<Stranded>(&*error), Some(&Stranded::OwnerExists));
+            assert!(error.to_string().contains(OWNER_EXISTS));
         };
         refused(db.create_board(&ownerless, "Late").map(drop));
         refused(db.update_settings(&ownerless, &Settings::default()));
