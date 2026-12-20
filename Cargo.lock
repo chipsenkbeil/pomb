@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "pomb"
-version = "0.5.229"
+version = "0.5.230"
 dependencies = [
  "ammonia",
  "anyhow",
