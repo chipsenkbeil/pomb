@@ -24,7 +24,7 @@ local TOOLCHAIN = "1.99.1"
 
 local RUNNER = { target = "archlinux-rust" }
 
--- The nix check build needs more memory than the 8 GiB medium guest has
+-- The nix check build and the test build need more memory than the 8 GiB medium guest has
 local LARGE_RUNNER = { target = "archlinux-rust", shape = "large" }
 
 -- Prefix cargo's directory on every command, since each ci.sh gets a fresh shell
@@ -117,7 +117,7 @@ return {
         test = {
             name = "Test Rust",
             reuse = true,
-            matrix = { RUNNER },
+            matrix = { LARGE_RUNNER },
             run = function()
                 check_rust()
                 local args = {}
