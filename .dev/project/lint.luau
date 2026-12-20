@@ -316,7 +316,6 @@ return function(lint: lintset.Lint, ctx: Ctx)
         [".dev/helpers/site_restage.sh"] = true,
         [".dev/helpers/site_setupcode.sh"] = true,
         [".dev/helpers/site_status.sh"] = true,
-        [".dev/commands/site/status.sh"] = true,
     }
     local site_scripts = {}
     for _, file in ipairs(lint:files({ "*.sh", "pomb-update" })) do
