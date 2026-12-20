@@ -1520,7 +1520,7 @@ mod tests {
     use super::*;
     use crate::db::{
         AccountDb, ColumnKind, ColumnPatch, Db, NewComment, NewTimeEntry, SCHEMA_VERSION,
-        SchemaTooNew, SwimlanePatch, push_change_event,
+        SchemaTooNew, SwimlanePatch, in_chain, push_change_event,
     };
     use crate::models::{
         API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner, RepeatKind, RoleStamp,
@@ -3088,7 +3088,7 @@ mod tests {
             txn.commit().expect("commit");
         }
         let error = OfflineDb::open(path).expect_err("newer file");
-        assert!(error.is::<SchemaTooNew>(), "{error}");
+        assert!(in_chain::<SchemaTooNew>(&*error).is_some(), "{error}");
     }
 
     fn board_files(out: &Path, board: &str) -> BTreeMap<String, Vec<u8>> {

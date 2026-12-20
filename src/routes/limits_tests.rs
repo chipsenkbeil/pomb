@@ -40,7 +40,7 @@ use crate::db::support::{
 use crate::db::{
     AccountDb, AccountSlot, Bound, ColumnKind, Db, DeviceCodeLockout, FencedWrite,
     MAX_API_TOKENS_PER_ACCOUNT, MAX_HISTORY_TEXT_CHARS, MAX_TASK_ROW_BYTES, MAX_TEMPLATE_ROW_BYTES,
-    NewComment, NewTaskPlacement, QuotaExceeded,
+    NewComment, NewTaskPlacement, QuotaExceeded, in_chain,
 };
 use crate::disk::{Clock as GuardClock, DiskGuard, DiskProbe, MIB};
 use crate::limit::Limits;
@@ -5221,9 +5221,7 @@ async fn task_rows_should_stop_growing_at_one_mib_with_a_409() {
     let refusal = (0..=MAX_TASK_ROW_BYTES / COMMENT_BYTES)
         .find_map(|_| fx.db.add_comment(&task, comment, Actor::SYSTEM, None).err())
         .expect("the row stops growing");
-    let refusal = refusal
-        .downcast_ref::<QuotaExceeded>()
-        .expect("a quota refusal");
+    let refusal = in_chain::<QuotaExceeded>(&*refusal).expect("a quota refusal");
     assert_eq!(refusal.bound, Bound::TaskRowBytes);
     let stored = fx.db.task(&task).expect("read").expect("task");
     let row_bytes = task_snapshot(&fx.db, &task).len();
@@ -5266,7 +5264,7 @@ fn fill_task_row(fx: &Fixture, task: &str, body_bytes: usize, comments: usize) -
             .db
             .add_comment(task, comment, Actor::SYSTEM, None)
             .err()?;
-        let refusal = refusal.downcast_ref::<QuotaExceeded>()?;
+        let refusal = in_chain::<QuotaExceeded>(&*refusal)?;
         Some(refusal.bound)
     })
 }

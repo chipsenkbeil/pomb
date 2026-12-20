@@ -394,8 +394,10 @@ impl Db {
         let boards = txn_mmap_get(&txn, BOARDS_BY_OWNER, &user.id)
             .context("Failed to read the boards of the new owner")?
             .len();
-        txn_refuse_over_quota(&txn, &user.id, Quota::BoardsPerAccount, boards + 1)?;
-        txn_refuse_over_bytes(&txn, &user.id, bytes, 0)?;
+        txn_refuse_over_quota(&txn, &user.id, Quota::BoardsPerAccount, boards + 1)
+            .context_with_cause("Failed to check the board quota of the new owner")?;
+        txn_refuse_over_bytes(&txn, &user.id, bytes, 0)
+            .context_with_cause("Failed to check the stored bytes quota of the new owner")?;
         let previous = std::mem::replace(&mut board.owner_id, user.id.clone());
         write_one(&txn, BOARDS, board_id, &board).context("Failed to write the board row")?;
         mmap_remove(&txn, BOARDS_BY_OWNER, &previous, board_id)

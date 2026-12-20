@@ -157,14 +157,16 @@ pub(crate) fn txn_store_owned<T: Counted>(
         .map_or(0, |guard| guard.value().len() as u64);
     let allowance = over.allowance();
     if let (Some((bound, max)), Some(_)) = (T::MAX_ROW, allowance) {
-        refuse_row_past(bound, max, bytes, held)?;
+        refuse_row_past(bound, max, bytes, held)
+            .context_with_cause("Failed to check the row size")?;
     }
     if let Some(owner) = row
         .owner(txn)
         .context("Failed to find the owner of the row")?
     {
         if let Some(allowance) = allowance {
-            txn_refuse_past_bytes(txn, &owner, bytes.saturating_sub(held), allowance)?;
+            txn_refuse_past_bytes(txn, &owner, bytes.saturating_sub(held), allowance)
+                .context_with_cause("Failed to check the stored bytes quota")?;
         }
         txn_count_usage(txn, &owner, bytes, held)
             .context("Failed to count the usage of the account")?;
@@ -218,7 +220,8 @@ pub(crate) fn mutate_owned<T: Counted>(
         return Ok(false);
     };
     f(&mut row);
-    txn_store_owned(&txn, table, key, &row, OverQuota::Refuse)?;
+    txn_store_owned(&txn, table, key, &row, OverQuota::Refuse)
+        .context_with_cause("Failed to store the row")?;
     txn.commit().context("Failed to commit the transaction")?;
     Ok(true)
 }
@@ -383,7 +386,8 @@ pub(crate) fn txn_store_task(
     over: OverQuota,
     actor: Actor<'_>,
 ) -> DbResult<()> {
-    let before = txn_write_task(txn, tasks, task, over, actor)?;
+    let before = txn_write_task(txn, tasks, task, over, actor)
+        .context_with_cause("Failed to write the task row")?;
     txn_queue_events(txn, before.as_ref(), task, actor)
 }
 
@@ -413,7 +417,8 @@ pub(crate) fn txn_write_task(
     };
     match over.allowance() {
         Some(allowance) => {
-            txn_check_task(txn, task, before.as_ref(), bytes, held_bytes, allowance)?;
+            txn_check_task(txn, task, before.as_ref(), bytes, held_bytes, allowance)
+                .context_with_cause("Failed to check the task")?;
         }
         None => {
             let owner = txn_column_owner(txn, &task.column_id)
@@ -504,7 +509,8 @@ fn txn_check_task(
     held_bytes: u64,
     allowance: u64,
 ) -> DbResult<()> {
-    task.check_caps(before)?;
+    task.check_caps(before)
+        .context_with_cause("Failed to check the task sizes")?;
     let target = read_in::<ColumnRow>(txn, COLUMNS, &task.column_id)
         .context("Failed to read the task column")?;
     let closed = target.is_some_and(|column| column.is_done);
@@ -513,7 +519,8 @@ fn txn_check_task(
     } else {
         MAX_TASK_ROW_BYTES
     };
-    refuse_row_past(Bound::TaskRowBytes, max_row, bytes, held_bytes)?;
+    refuse_row_past(Bound::TaskRowBytes, max_row, bytes, held_bytes)
+        .context_with_cause("Failed to check the task row size")?;
     let owner =
         txn_column_owner(txn, &task.column_id).context("Failed to find the owner of the column")?;
     let held_owner = match before {
@@ -527,7 +534,8 @@ fn txn_check_task(
     if let Some(owner) = owner.as_deref() {
         let held_subtasks = before.map_or(0, |row| row.subtasks.len());
         if task.subtasks.len() > held_subtasks {
-            txn_refuse_over_quota(txn, owner, Quota::SubtasksPerTask, task.subtasks.len())?;
+            txn_refuse_over_quota(txn, owner, Quota::SubtasksPerTask, task.subtasks.len())
+                .context_with_cause("Failed to check the subtask quota")?;
         }
     }
     let held = match before {
@@ -622,7 +630,8 @@ fn txn_charge_task(
     // Refuse a write that grows an account past its quota
     if let Some(allowance) = allowance {
         for (account, (added, removed)) in &changes {
-            txn_refuse_past_bytes(txn, account, added.saturating_sub(*removed), allowance)?;
+            txn_refuse_past_bytes(txn, account, added.saturating_sub(*removed), allowance)
+                .context_with_cause("Failed to check the stored bytes quota")?;
         }
     }
 
@@ -724,13 +733,17 @@ pub(crate) fn txn_store_entry(
         ),
         None => (0, None),
     };
-    entry.check_caps(before.as_ref())?;
-    txn_refuse_entry(txn, entry, before.as_ref(), over)?;
+    entry
+        .check_caps(before.as_ref())
+        .context_with_cause("Failed to check the time entry sizes")?;
+    txn_refuse_entry(txn, entry, before.as_ref(), over)
+        .context_with_cause("Failed to check the time entry limits")?;
     let raw = serde_json::to_vec(entry).context("Failed to serialize the time entry")?;
     let bytes = raw.len() as u64;
     let grown = bytes.saturating_sub(held);
     if let Some(allowance) = over.allowance() {
-        txn_refuse_past_bytes(txn, &entry.account_id, grown, allowance)?;
+        txn_refuse_past_bytes(txn, &entry.account_id, grown, allowance)
+            .context_with_cause("Failed to check the stored bytes quota")?;
     }
     txn_count_usage(txn, &entry.account_id, bytes, held)
         .context("Failed to count the usage of the account")?;
@@ -1000,7 +1013,7 @@ mod tests {
         AccountDeleteOutcome, BoardCopy, BoardImport, ColumnDeleteOutcome, ColumnPatch, CopyTasks,
         EntryEdit, FieldCreateOutcome, FileImport, LabelRename, META, NewTimeEntry, NewWebhook,
         OwnerChange, PurgeOutcome, RestoreOutcome, SCHEMA_VERSION_KEY, SwimlanePatch, TaskImport,
-        WebhookPatch, WipCheck, mutate_task_as, push_column_event,
+        WebhookPatch, WipCheck, in_chain, mutate_task_as, push_column_event,
     };
     use crate::models::{
         AccountId, Actor, BIN_PERMANENT_DELETE_KEY, BIN_RETENTION_DAYS, BoardRole, Cap, ColumnRow,
@@ -1406,9 +1419,7 @@ mod tests {
             .db
             .create_field(field((0..over).map(column).collect()))
             .expect_err("past the row cap");
-        let refusal = refused
-            .downcast_ref::<QuotaExceeded>()
-            .expect("a quota refusal");
+        let refusal = in_chain::<QuotaExceeded>(&*refused).expect("a quota refusal");
         assert_eq!(refusal.bound, Bound::FieldDefRowBytes);
 
         let FieldCreateOutcome::Created(made) = fx
@@ -1424,9 +1435,7 @@ mod tests {
         });
         let refusal = grown.expect_err("past the row cap");
         assert_eq!(
-            refusal
-                .downcast_ref::<QuotaExceeded>()
-                .map(|refusal| refusal.bound),
+            in_chain::<QuotaExceeded>(&*refusal).map(|refusal| refusal.bound),
             Some(Bound::FieldDefRowBytes)
         );
         fx.db
@@ -1984,7 +1993,7 @@ mod tests {
             .db
             .update_task(&task, None, Some(&"x".repeat(cap + 1)), None, None)
             .expect_err("a description past its cap is refused");
-        assert!(refusal.downcast_ref::<TooLong>().is_some(), "{refusal}");
+        assert!(in_chain::<TooLong>(&*refusal).is_some(), "{refusal}");
 
         // The refused write leaves the count where it was
         assert_eq!(assert_board_counts_match(&fx.db, &[&fx.board]), before);
@@ -2268,7 +2277,7 @@ mod tests {
             .db
             .change_board_owner(&fx.board, &fx.member, "carol")
             .expect_err("quota");
-        assert!(refused.downcast_ref::<QuotaExceeded>().is_some());
+        assert!(in_chain::<QuotaExceeded>(&*refused).is_some());
         assert_counts_match(&fx.db);
         fx.db
             .update_instance_settings(|settings| {
@@ -2280,7 +2289,7 @@ mod tests {
             .db
             .change_board_owner(&fx.board, &fx.member, "carol")
             .expect_err("bytes");
-        assert!(full.downcast_ref::<QuotaExceeded>().is_some());
+        assert!(in_chain::<QuotaExceeded>(&*full).is_some());
         assert_counts_match(&fx.db);
         let members = fx.db.board_members(&fx.board).expect("members");
         assert_eq!(
@@ -2450,7 +2459,7 @@ mod tests {
             .len();
 
         let refused = pay(&fx, &task, &carol, OverQuota::Refuse, 1).expect_err("past the quota");
-        assert!(refused.downcast_ref::<QuotaExceeded>().is_some());
+        assert!(in_chain::<QuotaExceeded>(&*refused).is_some());
         assert_eq!(stored(&fx.db, &carol), held);
         let row = fx.db.task(&task).expect("read").expect("task");
         assert_eq!(row.history.len(), history);
@@ -2560,7 +2569,7 @@ mod tests {
     /// Asserts that `result` is a refusal at the stored-bytes quota.
     fn assert_quota_refusal<T: std::fmt::Debug>(result: DbResult<T>) {
         let refusal = result.expect_err("refused");
-        let refusal = refusal.downcast_ref::<QuotaExceeded>().expect("quota");
+        let refusal = in_chain::<QuotaExceeded>(&*refusal).expect("quota");
         assert_eq!(refusal.bound, Bound::Quota(Quota::StoredMibPerAccount));
     }
 

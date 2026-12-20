@@ -4150,7 +4150,8 @@ where
         };
         f(&mut task);
         task.updated_at = Some(Utc::now().to_rfc3339());
-        txn_store_task(&txn, &mut tasks, &task, over, actor)?;
+        txn_store_task(&txn, &mut tasks, &task, over, actor)
+            .context_with_cause("Failed to store the task")?;
     }
     txn.commit().context("Failed to commit the task")?;
     Ok(true)
@@ -5443,7 +5444,8 @@ fn txn_push_task_event(
             .map(str::to_string);
     }
     task.updated_at = Some(Utc::now().to_rfc3339());
-    txn_store_task(txn, &mut tasks, &task, over, actor)?;
+    txn_store_task(txn, &mut tasks, &task, over, actor)
+        .context_with_cause("Failed to store the task with its new event")?;
     Ok(true)
 }
 
@@ -6716,7 +6718,8 @@ fn txn_issue_device_tokens(
 /// transaction.
 fn txn_create_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     let account = AccountId::new(token.account_id.as_str());
-    txn_refuse_stranded(txn, &account)?;
+    txn_refuse_stranded(txn, &account)
+        .context_with_cause("Failed to check that the token's account is not stranded")?;
     if !txn_account_active(txn, &account).context("Failed to check the account is active")? {
         return Err(ACCOUNT_NOT_ACTIVE.into());
     }
@@ -9883,7 +9886,7 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the token write")?;
-        txn_create_token(&txn, record)?;
+        txn_create_token(&txn, record).context_with_cause("Failed to create the token")?;
         txn.commit().context("Failed to commit the token")?;
         Ok(())
     }
@@ -12551,10 +12554,12 @@ impl Db {
             serde_json::to_writer(&mut snapshot, &entry)
                 .context("Failed to encode the template task")?;
             wrote_task = true;
-            refuse_row_past(bound, max, snapshot.len() as u64, 0)?;
+            refuse_row_past(bound, max, snapshot.len() as u64, 0)
+                .context_with_cause("Failed to check the template snapshot size")?;
         }
         snapshot.extend_from_slice(b"]}");
-        refuse_row_past(bound, max, snapshot.len() as u64, 0)?;
+        refuse_row_past(bound, max, snapshot.len() as u64, 0)
+            .context_with_cause("Failed to check the template snapshot size")?;
         Ok(snapshot)
     }
 
@@ -13633,7 +13638,8 @@ impl Db {
             }
             if let Some(owner) = &owner {
                 let after = task.comments.len() + 1;
-                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)?;
+                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)
+                    .context_with_cause("Failed to check the comment quota")?;
             }
             task.comments.push(comment.clone());
             if new.actor_kind == ActorKind::User {
@@ -13642,7 +13648,8 @@ impl Db {
             let detail = format!("{} added a comment", new.author);
             push_event(&mut task, HistoryKind::CommentAdded, detail, actor);
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the commented task")?;
         }
         txn.commit().context("Failed to commit the comment")?;
         Ok(FencedWrite::Written(comment))
@@ -13712,7 +13719,8 @@ impl Db {
             }
             if let Some(owner) = &owner {
                 let after = task.comments.len() + 1;
-                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)?;
+                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)
+                    .context_with_cause("Failed to check the comment quota")?;
             }
             task.comments.push(comment.clone());
             if new.actor_kind == ActorKind::User {
@@ -13724,13 +13732,15 @@ impl Db {
                 add_needs_human(&mut task, actor);
             }
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the questioned task")?;
         }
         let Some(to) = to else {
             txn.commit().context("Failed to commit the question")?;
             return Ok(QuestionWrite::Done(Box::new(comment)));
         };
-        let moved = Self::move_for_question(&txn, task_id, to, actor)?;
+        let moved = Self::move_for_question(&txn, task_id, to, actor)
+            .context_with_cause("Failed to move the questioned task")?;
         if moved.moved()
             && let Some(mut task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
                 .context("Failed to read the moved task")?
@@ -13791,14 +13801,16 @@ impl Db {
             }
             if let Some(owner) = &owner {
                 let after = task.comments.len() + 1;
-                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)?;
+                txn_refuse_over_quota(&txn, owner, Quota::CommentsPerTask, after)
+                    .context_with_cause("Failed to check the comment quota")?;
             }
             task.comments.push(comment.clone());
             let detail = format!("{} escalated the card", new.author);
             push_event(&mut task, HistoryKind::CommentAdded, detail, actor);
             set_tier_label(&mut task, tier, actor);
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the escalated task")?;
         }
         txn.commit().context("Failed to commit the escalation")?;
         Ok(FencedWrite::Written(comment))
@@ -13868,7 +13880,8 @@ impl Db {
                 remove_needs_human(&mut task, actor);
             }
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the answered task")?;
         }
         let Some(column_id) = destination else {
             txn.commit().context("Failed to commit the answer")?;
@@ -13878,7 +13891,8 @@ impl Db {
             column_id: &column_id,
             position,
         };
-        let moved = Self::move_for_question(&txn, task_id, to, actor)?;
+        let moved = Self::move_for_question(&txn, task_id, to, actor)
+            .context_with_cause("Failed to move the answered task")?;
         QuestionWrite::commit_if_moved(txn, moved, answered)
     }
 
@@ -13916,7 +13930,8 @@ impl Db {
             proposal.resolution = Some(resolution);
             claimed = comment.clone();
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                .context_with_cause("Failed to store the claimed proposal")?;
         }
         txn.commit()
             .context("Failed to commit the proposal claim")?;
@@ -13961,7 +13976,8 @@ impl Db {
             }
             finished = comment.clone();
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
+                .context_with_cause("Failed to store the finished proposal")?;
         }
         txn.commit()
             .context("Failed to commit the proposal finish")?;
@@ -14015,22 +14031,24 @@ impl Db {
         owner: Option<&str>,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<()>> {
-        let outcome = self.apply_task_change(task_id, actor, |task| {
-            let Some(comment) = task.comments.iter().find(|c| c.id == comment_id) else {
-                return (CommentWrite::NotFound, false);
-            };
-            if !comment_is_by(comment, owner) {
-                return (CommentWrite::NotOwner, false);
-            }
-            task.comments.retain(|c| c.id != comment_id);
-            push_event(
-                task,
-                HistoryKind::CommentDeleted,
-                "Deleted a comment".into(),
-                actor,
-            );
-            (CommentWrite::Done(()), true)
-        })?;
+        let outcome = self
+            .apply_task_change(task_id, actor, |task| {
+                let Some(comment) = task.comments.iter().find(|c| c.id == comment_id) else {
+                    return (CommentWrite::NotFound, false);
+                };
+                if !comment_is_by(comment, owner) {
+                    return (CommentWrite::NotOwner, false);
+                }
+                task.comments.retain(|c| c.id != comment_id);
+                push_event(
+                    task,
+                    HistoryKind::CommentDeleted,
+                    "Deleted a comment".into(),
+                    actor,
+                );
+                (CommentWrite::Done(()), true)
+            })
+            .context_with_cause("Failed to delete the comment")?;
         Ok(outcome.unwrap_or(CommentWrite::NotFound))
     }
 
@@ -14047,28 +14065,30 @@ impl Db {
         editor: &str,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
-        let outcome = self.apply_task_change(task_id, actor, |task| {
-            let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
-                return (CommentWrite::NotFound, false);
-            };
-            if !comment_is_by(comment, owner) {
-                return (CommentWrite::NotOwner, false);
-            }
-            comment.body = body.to_string();
-            comment.edited_at = Some(Utc::now().to_rfc3339());
-            let by_token = actor.kind == ActorKind::ApiToken;
-            if by_token || comment.account_id.as_deref().is_some_and(|id| id != editor) {
-                comment.account_id = None;
-            }
-            let edited = comment.clone();
-            push_event(
-                task,
-                HistoryKind::CommentEdited,
-                "Edited a comment".into(),
-                actor,
-            );
-            (CommentWrite::Done(edited), true)
-        })?;
+        let outcome = self
+            .apply_task_change(task_id, actor, |task| {
+                let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
+                    return (CommentWrite::NotFound, false);
+                };
+                if !comment_is_by(comment, owner) {
+                    return (CommentWrite::NotOwner, false);
+                }
+                comment.body = body.to_string();
+                comment.edited_at = Some(Utc::now().to_rfc3339());
+                let by_token = actor.kind == ActorKind::ApiToken;
+                if by_token || comment.account_id.as_deref().is_some_and(|id| id != editor) {
+                    comment.account_id = None;
+                }
+                let edited = comment.clone();
+                push_event(
+                    task,
+                    HistoryKind::CommentEdited,
+                    "Edited a comment".into(),
+                    actor,
+                );
+                (CommentWrite::Done(edited), true)
+            })
+            .context_with_cause("Failed to edit the comment")?;
         Ok(outcome.unwrap_or(CommentWrite::NotFound))
     }
 
@@ -14082,22 +14102,24 @@ impl Db {
         handle: &str,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
-        let outcome = self.apply_task_change(task_id, actor, |task| {
-            let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
-                return (CommentWrite::NotFound, false);
-            };
-            let before = comment.reactions.len();
-            comment
-                .reactions
-                .retain(|r| !(r.emoji == emoji && r.handle == handle));
-            if comment.reactions.len() == before {
-                comment.reactions.push(CommentReaction {
-                    emoji: emoji.to_string(),
-                    handle: handle.to_string(),
-                });
-            }
-            (CommentWrite::Done(comment.clone()), true)
-        })?;
+        let outcome = self
+            .apply_task_change(task_id, actor, |task| {
+                let Some(comment) = task.comments.iter_mut().find(|c| c.id == comment_id) else {
+                    return (CommentWrite::NotFound, false);
+                };
+                let before = comment.reactions.len();
+                comment
+                    .reactions
+                    .retain(|r| !(r.emoji == emoji && r.handle == handle));
+                if comment.reactions.len() == before {
+                    comment.reactions.push(CommentReaction {
+                        emoji: emoji.to_string(),
+                        handle: handle.to_string(),
+                    });
+                }
+                (CommentWrite::Done(comment.clone()), true)
+            })
+            .context_with_cause("Failed to toggle the comment reaction")?;
         Ok(outcome.unwrap_or(CommentWrite::NotFound))
     }
 
@@ -14127,7 +14149,8 @@ impl Db {
         if !task.fence_allows(fence) {
             return Ok(FencedWrite::StaleFence);
         }
-        let outcome = Self::add_link_in(&txn, task_id, kind, target_id, token_id, actor)?;
+        let outcome = Self::add_link_in(&txn, task_id, kind, target_id, token_id, actor)
+            .context_with_cause("Failed to add the link")?;
         if matches!(outcome, LinkAddOutcome::Added(_)) {
             txn.commit().context("Failed to commit the link")?;
         }
@@ -14230,7 +14253,8 @@ impl Db {
             });
             push_event(&mut holder, HistoryKind::LinkAdded, detail, actor);
             holder.updated_at = Some(now);
-            txn_store_task(txn, &mut tbl, &holder, OverQuota::Refuse, actor)?;
+            txn_store_task(txn, &mut tbl, &holder, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the task with the link")?;
             txn_log_link_on_target(
                 txn,
                 &mut tbl,
@@ -14329,7 +14353,8 @@ impl Db {
             });
             push_event(&mut task, HistoryKind::LinkAdded, added, actor);
             task.updated_at = Some(now);
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the linked task")?;
             if !task
                 .links
                 .iter()
@@ -14494,8 +14519,9 @@ impl Db {
         }
 
         // Add the same relation under the new type, and commit only when it is added
-        let outcome = match Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)?
-        {
+        let added = Self::add_link_in(&txn, task_id, kind, &old.target_id, token_id, actor)
+            .context_with_cause("Failed to add the link under its new type")?;
+        let outcome = match added {
             LinkAddOutcome::Added(link) => {
                 txn.commit().context("Failed to commit the link retype")?;
                 LinkRetypeOutcome::Retyped(link)
@@ -14595,7 +14621,9 @@ impl Db {
                 }
             }
             for (kind, target_id) in edit.add {
-                match Self::add_link_in(&txn, id, *kind, target_id, edit.token_id, actor)? {
+                let added = Self::add_link_in(&txn, id, *kind, target_id, edit.token_id, actor)
+                    .context_with_cause("Failed to add the link")?;
+                match added {
                     LinkAddOutcome::Added(_) => {}
                     LinkAddOutcome::NotFound => return Ok(ChangeOutcome::NotFound),
                     LinkAddOutcome::Refused(refusal) => {
@@ -14768,7 +14796,9 @@ impl Db {
     /// board already has. The caller fills every field except `id`,
     /// `position` and `created_at`.
     pub fn create_field(&self, mut field: FieldDefRow) -> DbResult<FieldCreateOutcome> {
-        field.check_caps()?;
+        field
+            .check_caps()
+            .context_with_cause("Failed to check the field sizes")?;
         let txn = self
             .db
             .begin_write()
@@ -14801,8 +14831,10 @@ impl Db {
         let held = txn_mmap_get(&txn, FIELDS_BY_BOARD, &field.board_id)
             .context("Failed to count the fields of the board")?
             .len();
-        txn_refuse_board_over_quota(&txn, &field.board_id, Quota::FieldsPerBoard, held + 1)?;
-        txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)?;
+        txn_refuse_board_over_quota(&txn, &field.board_id, Quota::FieldsPerBoard, held + 1)
+            .context_with_cause("Failed to check the field quota")?;
+        txn_store_owned(&txn, FIELD_DEFS, &field.id, &field, OverQuota::Refuse)
+            .context_with_cause("Failed to store the new field")?;
         mmap_insert(&txn, FIELDS_BY_BOARD, &field.board_id, &field.id)
             .context("Failed to index the new field")?;
         txn.commit()
@@ -14828,8 +14860,11 @@ impl Db {
             };
             let (result, changed) = f(&mut field);
             if changed {
-                field.check_caps()?;
-                txn_store_owned(&txn, FIELD_DEFS, id, &field, OverQuota::Refuse)?;
+                field
+                    .check_caps()
+                    .context_with_cause("Failed to check the field sizes")?;
+                txn_store_owned(&txn, FIELD_DEFS, id, &field, OverQuota::Refuse)
+                    .context_with_cause("Failed to store the changed field")?;
             }
             (result, changed)
         };
@@ -14915,8 +14950,10 @@ impl Db {
                 return Ok(Some(Err(error)));
             }
         };
-        next.check_caps()?;
-        txn_store_owned(&txn, FIELD_DEFS, id, &next, OverQuota::Refuse)?;
+        next.check_caps()
+            .context_with_cause("Failed to check the converted field sizes")?;
+        txn_store_owned(&txn, FIELD_DEFS, id, &next, OverQuota::Refuse)
+            .context_with_cause("Failed to store the converted field")?;
         {
             let mut table = txn
                 .open_table(TASKS)
@@ -14925,7 +14962,8 @@ impl Db {
             for (task, before) in tasks.iter_mut().zip(before) {
                 if task.fields != before {
                     task.updated_at = Some(now.clone());
-                    txn_store_task(&txn, &mut table, task, OverQuota::Refuse, Actor::SYSTEM)?;
+                    txn_store_task(&txn, &mut table, task, OverQuota::Refuse, Actor::SYSTEM)
+                        .context_with_cause("Failed to store a converted task")?;
                 }
             }
         }
@@ -15271,7 +15309,9 @@ impl Db {
         bytes: &[u8],
         uploaded_by: Actor<'_>,
     ) -> DbResult<Option<TaskAttachment>> {
-        TextCap::ATTACHMENT_MIME.check(mime)?;
+        TextCap::ATTACHMENT_MIME
+            .check(mime)
+            .context_with_cause("Failed to check the attachment type")?;
         let id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&id);
         self.files
@@ -15322,7 +15362,9 @@ impl Db {
         upload: &Incoming,
         uploaded_by: Actor<'_>,
     ) -> DbResult<Option<TaskAttachment>> {
-        TextCap::ATTACHMENT_MIME.check(mime)?;
+        TextCap::ATTACHMENT_MIME
+            .check(mime)
+            .context_with_cause("Failed to check the attachment type")?;
         let _held = self.files.hold(upload.id());
         self.files
             .place_incoming(upload)
@@ -15351,7 +15393,9 @@ impl Db {
         } else {
             format!("{name}.txt")
         };
-        TextCap::ATTACHMENT_NAME.check(&name)?;
+        TextCap::ATTACHMENT_NAME
+            .check(&name)
+            .context_with_cause("Failed to check the attachment name")?;
         let id = Uuid::new_v4().to_string();
         let _held = self.files.hold(&id);
         self.files
@@ -15427,10 +15471,12 @@ impl Db {
             return Ok(None);
         };
         if let Some(board) = &board {
-            txn_refuse_board_over_bytes(&txn, board, size)?;
+            txn_refuse_board_over_bytes(&txn, board, size)
+                .context_with_cause("Failed to check the board bytes quota")?;
         }
         if let Some(owner) = &owner {
-            txn_refuse_over_bytes(&txn, owner, size, 0)?;
+            txn_refuse_over_bytes(&txn, owner, size, 0)
+                .context_with_cause("Failed to check the stored bytes quota")?;
         }
         let old = self
             .files
@@ -15457,7 +15503,9 @@ impl Db {
         document.edited_at = Some(now.clone());
         let mut details = vec![format!("Saved \"{}\"", document.name)];
         if let Some(renamed) = renamed {
-            TextCap::ATTACHMENT_NAME.check(&renamed)?;
+            TextCap::ATTACHMENT_NAME
+                .check(&renamed)
+                .context_with_cause("Failed to check the attachment name")?;
             details.push(format!("Renamed \"{}\" to \"{renamed}\"", document.name));
             document.name = renamed;
         }
@@ -15475,7 +15523,8 @@ impl Db {
         let bytes = serde_json::to_vec(&task)
             .context("Failed to encode the task")?
             .len() as u64;
-        refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
+        refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)
+            .context_with_cause("Failed to check the task row size")?;
         {
             let mut table = txn
                 .open_table(TASKS)
@@ -15517,7 +15566,9 @@ impl Db {
         upload: &Incoming,
         actor: Actor<'_>,
     ) -> DbResult<Option<TaskAttachment>> {
-        TextCap::ATTACHMENT_MIME.check(mime)?;
+        TextCap::ATTACHMENT_MIME
+            .check(mime)
+            .context_with_cause("Failed to check the attachment type")?;
         let _held = self.files.hold(upload.id());
         let txn = self
             .db
@@ -15553,10 +15604,12 @@ impl Db {
             return Err(Box::new(duplicate));
         }
         if let Some(board) = &board {
-            txn_refuse_board_over_bytes(&txn, board, size.saturating_sub(freed))?;
+            txn_refuse_board_over_bytes(&txn, board, size.saturating_sub(freed))
+                .context_with_cause("Failed to check the board bytes quota")?;
         }
         if let Some(owner) = &owner {
-            txn_refuse_over_bytes(&txn, owner, size, freed)?;
+            txn_refuse_over_bytes(&txn, owner, size, freed)
+                .context_with_cause("Failed to check the stored bytes quota")?;
         }
         let attachment = &mut task.attachments[index];
         attachment.mime = mime.to_string();
@@ -15574,7 +15627,8 @@ impl Db {
         let bytes = serde_json::to_vec(&task)
             .context("Failed to encode the task")?
             .len() as u64;
-        refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
+        refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)
+            .context_with_cause("Failed to check the task row size")?;
         {
             let mut table = txn
                 .open_table(TASKS)
@@ -15633,7 +15687,8 @@ impl Db {
         if let Some(board) =
             task_board_in(&txn, task_id).context("Failed to read the task board")?
         {
-            txn_refuse_board_over_bytes(&txn, &board, added)?;
+            txn_refuse_board_over_bytes(&txn, &board, added)
+                .context_with_cause("Failed to check the board bytes quota")?;
         }
         read_refuse_over_bytes(&txn, &owner, added)
     }
@@ -15657,11 +15712,13 @@ impl Db {
         if let Some(duplicate) = DuplicateAttachment::among(&held, name, None) {
             return Err(Box::new(duplicate));
         }
-        txn_refuse_over_quota(&txn, &owner, Quota::AttachmentsPerTask, held.len() + 1)?;
+        txn_refuse_over_quota(&txn, &owner, Quota::AttachmentsPerTask, held.len() + 1)
+            .context_with_cause("Failed to check the attachment quota")?;
         if let Some(board) =
             task_board_in(&txn, task_id).context("Failed to read the task board")?
         {
-            txn_refuse_board_over_bytes(&txn, &board, bytes)?;
+            txn_refuse_board_over_bytes(&txn, &board, bytes)
+                .context_with_cause("Failed to check the board bytes quota")?;
         }
         read_refuse_over_bytes(&txn, &owner, bytes)
     }
@@ -15714,7 +15771,9 @@ impl Db {
         if !matches!(stored, Ok(true)) {
             self.files.remove(std::slice::from_ref(&added.id));
         }
-        Ok(stored?.then_some(added))
+        Ok(stored
+            .context_with_cause("Failed to store the attachment")?
+            .then_some(added))
     }
 
     /// Appends `meta` to the row of `task_id` and logs the upload, returning whether the task
@@ -15743,7 +15802,8 @@ impl Db {
         if let Some(board) =
             task_board_in(&txn, task_id).context("Failed to read the task board")?
         {
-            txn_refuse_board_over_bytes(&txn, &board, file_bytes)?;
+            txn_refuse_board_over_bytes(&txn, &board, file_bytes)
+                .context_with_cause("Failed to check the board bytes quota")?;
         }
         let found = {
             let mut tbl = txn
@@ -15753,8 +15813,10 @@ impl Db {
                 Some(mut task) => {
                     if let Some(owner) = &owner {
                         let after = task.attachments.len() + 1;
-                        txn_refuse_over_quota(&txn, owner, Quota::AttachmentsPerTask, after)?;
-                        txn_refuse_over_bytes(&txn, owner, file_bytes, 0)?;
+                        txn_refuse_over_quota(&txn, owner, Quota::AttachmentsPerTask, after)
+                            .context_with_cause("Failed to check the attachment quota")?;
+                        txn_refuse_over_bytes(&txn, owner, file_bytes, 0)
+                            .context_with_cause("Failed to check the stored bytes quota")?;
                         txn_count_usage(&txn, owner, file_bytes, 0)
                             .context("Failed to count the attachment bytes")?;
                     }
@@ -15768,8 +15830,10 @@ impl Db {
                     let bytes = serde_json::to_vec(&task)
                         .context("Failed to encode the task")?
                         .len() as u64;
-                    refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
-                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, uploaded_by)?;
+                    refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)
+                        .context_with_cause("Failed to check the task row size")?;
+                    txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, uploaded_by)
+                        .context_with_cause("Failed to store the task with the attachment")?;
                     true
                 }
                 None => false,
@@ -15978,7 +16042,9 @@ impl Db {
             } else {
                 TaskAttachment::keep_extension(&task.attachments[index].name, name)
             };
-            TextCap::ATTACHMENT_NAME.check(&renamed)?;
+            TextCap::ATTACHMENT_NAME
+                .check(&renamed)
+                .context_with_cause("Failed to check the attachment name")?;
             let others: Vec<TaskAttachment> = task
                 .attachments
                 .iter()
@@ -15997,7 +16063,8 @@ impl Db {
             let bytes = serde_json::to_vec(&task)
                 .context("Failed to encode the task")?
                 .len() as u64;
-            refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)?;
+            refuse_row_past(Bound::TaskRowBytes, MAX_TASK_ROW_BYTES, bytes, held)
+                .context_with_cause("Failed to check the task row size")?;
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Allow, actor)
                 .context("Failed to store the renamed attachment")?;
             updated
@@ -16174,7 +16241,8 @@ impl Db {
                 return Ok(ChangeOutcome::Refused(error));
             }
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the changed task")?;
         }
         write.commit.finish(txn)?;
         Ok(ChangeOutcome::Changed)
@@ -16226,7 +16294,8 @@ impl Db {
                 task.updated_at = Some(Utc::now().to_rfc3339());
             }
             if !matches!(write, RowWrite::Skip) {
-                txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)?;
+                txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                    .context_with_cause("Failed to store the changed task")?;
                 if children == ChildLinks::Remove {
                     txn_unlink_children(&txn, &mut tbl, task_id, actor)
                         .context("Failed to unlink the child tasks")?;
@@ -16291,7 +16360,8 @@ impl Db {
             };
             push_event(&mut task, kind, detail.to_string(), actor);
             task.updated_at = Some(Utc::now().to_rfc3339());
-            txn_store_task(&txn, &mut tasks, &task, OverQuota::Refuse, actor)?;
+            txn_store_task(&txn, &mut tasks, &task, OverQuota::Refuse, actor)
+                .context_with_cause("Failed to store the epic")?;
             EpicCloseOutcome::Changed
         };
         bump_flipped(&txn, &before, &[task_id.to_string()])
@@ -16312,8 +16382,8 @@ impl Db {
         request: &GrabRequest,
         actor: Actor<'_>,
     ) -> DbResult<OwnerOutcome> {
-        let outcome =
-            self.change_task(task_id, true, ChildLinks::Keep, actor, |task, context| {
+        let outcome = self
+            .change_task(task_id, true, ChildLinks::Keep, actor, |task, context| {
                 if !task.is_work() && context.open_children > 0 {
                     return (
                         OwnerOutcome::EpicOpen(context.open_children),
@@ -16349,7 +16419,8 @@ impl Db {
                     OwnerOutcome::Granted(owner, task.claim_fence),
                     RowWrite::Stamp,
                 )
-            })?;
+            })
+            .context_with_cause("Failed to grab the task owner")?;
         Ok(outcome.unwrap_or(OwnerOutcome::NotFound))
     }
 
@@ -16364,30 +16435,32 @@ impl Db {
         ttl_seconds: i64,
         role: Option<&str>,
     ) -> DbResult<OwnerOutcome> {
-        let outcome = self.change_task(
-            task_id,
-            false,
-            ChildLinks::Keep,
-            Actor::SYSTEM,
-            |task, _| {
-                let now = Utc::now();
-                let Some(owner) = task.owner.as_mut().filter(|owner| owner.is_live(now)) else {
-                    return (OwnerOutcome::StaleFence, RowWrite::Skip);
-                };
-                if fence != task.claim_fence {
-                    return (OwnerOutcome::StaleFence, RowWrite::Skip);
-                }
-                if owner.holder != *holder {
-                    return (OwnerOutcome::Held(owner.clone()), RowWrite::Skip);
-                }
-                owner.lease_expires_at = Some(lease_end(now, ttl_seconds));
-                if let Some(role) = role {
-                    owner.role = Some(role.to_string());
-                }
-                let renewed = owner.clone();
-                (OwnerOutcome::Granted(renewed, fence), RowWrite::Keep)
-            },
-        )?;
+        let outcome = self
+            .change_task(
+                task_id,
+                false,
+                ChildLinks::Keep,
+                Actor::SYSTEM,
+                |task, _| {
+                    let now = Utc::now();
+                    let Some(owner) = task.owner.as_mut().filter(|owner| owner.is_live(now)) else {
+                        return (OwnerOutcome::StaleFence, RowWrite::Skip);
+                    };
+                    if fence != task.claim_fence {
+                        return (OwnerOutcome::StaleFence, RowWrite::Skip);
+                    }
+                    if owner.holder != *holder {
+                        return (OwnerOutcome::Held(owner.clone()), RowWrite::Skip);
+                    }
+                    owner.lease_expires_at = Some(lease_end(now, ttl_seconds));
+                    if let Some(role) = role {
+                        owner.role = Some(role.to_string());
+                    }
+                    let renewed = owner.clone();
+                    (OwnerOutcome::Granted(renewed, fence), RowWrite::Keep)
+                },
+            )
+            .context_with_cause("Failed to renew the task owner")?;
         Ok(outcome.unwrap_or(OwnerOutcome::NotFound))
     }
 
@@ -16400,27 +16473,29 @@ impl Db {
         fence: u64,
         actor: Actor<'_>,
     ) -> DbResult<OwnerOutcome> {
-        let outcome = self.apply_task_change(task_id, actor, |task| {
-            let now = Utc::now();
-            let Some(live) = task.owner.clone().filter(|owner| owner.is_live(now)) else {
-                let outcome = if (1..=task.claim_fence).contains(&fence) {
-                    OwnerOutcome::Released
-                } else {
-                    OwnerOutcome::StaleFence
+        let outcome = self
+            .apply_task_change(task_id, actor, |task| {
+                let now = Utc::now();
+                let Some(live) = task.owner.clone().filter(|owner| owner.is_live(now)) else {
+                    let outcome = if (1..=task.claim_fence).contains(&fence) {
+                        OwnerOutcome::Released
+                    } else {
+                        OwnerOutcome::StaleFence
+                    };
+                    return (outcome, false);
                 };
-                return (outcome, false);
-            };
-            if fence != task.claim_fence {
-                return (OwnerOutcome::StaleFence, false);
-            }
-            if live.holder != *holder {
-                return (OwnerOutcome::Held(live), false);
-            }
-            end_lease(task, now);
-            let detail = format!("Owner {} (fence {fence}) released", live.holder.label());
-            push_event(task, HistoryKind::OwnerReleased, detail, actor);
-            (OwnerOutcome::Released, true)
-        })?;
+                if fence != task.claim_fence {
+                    return (OwnerOutcome::StaleFence, false);
+                }
+                if live.holder != *holder {
+                    return (OwnerOutcome::Held(live), false);
+                }
+                end_lease(task, now);
+                let detail = format!("Owner {} (fence {fence}) released", live.holder.label());
+                push_event(task, HistoryKind::OwnerReleased, detail, actor);
+                (OwnerOutcome::Released, true)
+            })
+            .context_with_cause("Failed to release the task owner")?;
         Ok(outcome.unwrap_or(OwnerOutcome::NotFound))
     }
 
@@ -16782,7 +16857,10 @@ impl Db {
         position: f64,
     ) -> DbResult<()> {
         let guards = MoveGuards::default();
-        match self.move_task_logged(id, column_id, swimlane_id, position, guards, Actor::SYSTEM)? {
+        let outcome = self
+            .move_task_logged(id, column_id, swimlane_id, position, guards, Actor::SYSTEM)
+            .context_with_cause("Failed to move the task")?;
+        match outcome {
             MoveOutcome::Moved | MoveOutcome::MovedOver(_) => Ok(()),
             MoveOutcome::NotFound => Err(format!("task not found: {id}").into()),
             outcome => Err(format!("move refused: {outcome:?}").into()),
@@ -16809,7 +16887,8 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the task move")?;
-        let outcome = Self::move_in(&txn, id, column_id, swimlane_id, position, guards, actor)?;
+        let outcome = Self::move_in(&txn, id, column_id, swimlane_id, position, guards, actor)
+            .context_with_cause("Failed to move the task")?;
         if outcome.moved() {
             txn.commit().context("Failed to commit the task move")?;
         }
@@ -16863,7 +16942,8 @@ impl Db {
                 ..MoveGuards::default()
             };
             let at = position + offset as f64;
-            let outcome = Self::move_in(&txn, id, column_id, swimlane_id, at, guards, actor)?;
+            let outcome = Self::move_in(&txn, id, column_id, swimlane_id, at, guards, actor)
+                .context_with_cause("Failed to move a task of the bulk move")?;
             if !outcome.moved() {
                 return Ok(BulkMoved::stopped(outcome));
             }
@@ -16968,7 +17048,8 @@ impl Db {
         if crosses_boards {
             let held = txn_board_task_count(txn, &target.board_id)
                 .context("Failed to count the board tasks")?;
-            txn_refuse_board_over_quota(txn, &target.board_id, Quota::TasksPerBoard, held + 1)?;
+            txn_refuse_board_over_quota(txn, &target.board_id, Quota::TasksPerBoard, held + 1)
+                .context_with_cause("Failed to check the board task quota")?;
         }
         let new_swimlane_id = match swimlane_id {
             Some(lane) => Some(lane.to_string()),
@@ -17218,12 +17299,13 @@ impl Db {
                                     refusal.bound == Bound::TaskRowBytes
                                 }) =>
                         {
-                            txn_store_task(txn, &mut tbl, &moved, OverQuota::Allow, actor)?;
+                            txn_store_task(txn, &mut tbl, &moved, OverQuota::Allow, actor)
+                                .context_with_cause("Failed to store the moved task")?;
                         }
-                        retried => retried?,
+                        retried => retried.context_with_cause("Failed to store the moved task")?,
                     }
                 }
-                (stored, _) => stored?,
+                (stored, _) => stored.context_with_cause("Failed to store the moved task")?,
             }
             for (index, mut sibling) in siblings.into_iter().enumerate() {
                 let dense = (if index >= at { index + 1 } else { index }) as f64;
@@ -17414,7 +17496,8 @@ impl Db {
                     input_tokens: None,
                     output_tokens: None,
                 },
-            )?
+            )
+            .context_with_cause("Failed to log the entry")?
             .unwrap_or_default())
     }
 
@@ -17459,7 +17542,8 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the time log write")?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         if task_role_in(&txn, account, task_id)
             .context("Failed to read the task role")?
             .is_none()
@@ -17473,7 +17557,7 @@ impl Db {
         );
         let before = txn_account_minutes(&txn, &entry.account_id, task_id)
             .context("Failed to total the account minutes")?;
-        txn_store_entry(&txn, &entry, over)?;
+        txn_store_entry(&txn, &entry, over).context_with_cause("Failed to store the time entry")?;
         mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &entry.id)
             .context("Failed to index the time entry")?;
         let change = EventChange {
@@ -17555,12 +17639,15 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the settings write")?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
             .context("Failed to read the settings")?;
         let mut settings = settings_or_default(stored.clone());
         let edited = edit(&mut settings);
-        settings.check_caps(stored.as_ref())?;
+        settings
+            .check_caps(stored.as_ref())
+            .context_with_cause("Failed to check the settings sizes")?;
         write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
             .context("Failed to store the settings")?;
         txn.commit()
@@ -17574,14 +17661,17 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the settings write")?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let stored = txn_read_one::<Settings>(&txn, ACCOUNT_SETTINGS, account.as_str())
             .context("Failed to read the settings")?;
         let mut settings = settings.clone();
         if let Some(stored) = &stored {
             settings.avatar = stored.avatar.clone();
         }
-        settings.check_caps(stored.as_ref())?;
+        settings
+            .check_caps(stored.as_ref())
+            .context_with_cause("Failed to check the settings sizes")?;
         write_one(&txn, ACCOUNT_SETTINGS, account.as_str(), &settings)
             .context("Failed to store the settings")?;
         txn.commit()
@@ -17718,9 +17808,11 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the timer write")?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         if let Some(task_id) = &timer.task_id {
-            txn_refuse_timer_below_member(&txn, account, task_id)?;
+            txn_refuse_timer_below_member(&txn, account, task_id)
+                .context_with_cause("Failed to check the timer task role")?;
         }
         write_one(&txn, ACTIVE_TIMER, account.as_str(), timer)
             .context("Failed to store the active timer")?;
@@ -17779,7 +17871,8 @@ impl Db {
             .db
             .begin_write()
             .context("Failed to begin the time entry write")?;
-        txn_refuse_stranded(&txn, account)?;
+        txn_refuse_stranded(&txn, account)
+            .context_with_cause("Failed to check that the account is not stranded")?;
         let task_id = match entry.task_id {
             Some(id)
                 if task_role_in(&txn, account, id)
@@ -17798,7 +17891,7 @@ impl Db {
             OverQuota::TimerSession
         };
         let row = entry.into_row(id.clone(), task_id, account.as_str().to_string());
-        txn_store_entry(&txn, &row, over)?;
+        txn_store_entry(&txn, &row, over).context_with_cause("Failed to store the time entry")?;
         if !task_id.is_empty() {
             mmap_insert(&txn, ENTRIES_BY_TASK, task_id, &id)
                 .context("Failed to index the time entry")?;
@@ -17856,7 +17949,8 @@ impl Db {
         } else {
             None
         };
-        txn_store_entry(&txn, &row, OverQuota::Refuse)?;
+        txn_store_entry(&txn, &row, OverQuota::Refuse)
+            .context_with_cause("Failed to store the edited time entry")?;
 
         // Task-less entries (empty `task_id`) are not in the index
         if old_task != task_id {
@@ -17888,7 +17982,8 @@ impl Db {
                     paid_by: Some(&row.account_id),
                     over: OverQuota::Refuse,
                 },
-            )?;
+            )
+            .context_with_cause("Failed to log the time edit")?;
         }
         if let Some(old_before) = old_before {
             let after = txn_account_minutes(&txn, &row.account_id, &old_task)
@@ -17909,7 +18004,8 @@ impl Db {
                     paid_by: Some(&row.account_id),
                     over: OverQuota::Refuse,
                 },
-            )?;
+            )
+            .context_with_cause("Failed to log the time edit on the old task")?;
         }
         txn.commit()
             .context("Failed to commit the time entry update")?;
@@ -17967,9 +18063,7 @@ mod template_repeat_tests {
         let refused = db
             .write_template_snapshot(&board, &[task], (Bound::BoardCopyBytes, TINY_LIMIT_BYTES))
             .expect_err("past the bound");
-        let refusal = refused
-            .downcast_ref::<QuotaExceeded>()
-            .expect("a quota refusal");
+        let refusal = in_chain::<QuotaExceeded>(&*refused).expect("a quota refusal");
         assert_eq!(refusal.bound, Bound::BoardCopyBytes);
         assert_eq!(refusal.limit, TINY_LIMIT_BYTES as u64);
         assert_eq!(refusal.bound.describe(), "bytes in one board copy");
@@ -24508,7 +24602,7 @@ mod ownership_tests {
         );
         let (clash, _) = new_api_token_record(&owner_id, "bot", AuthScope::Read, None);
         let refused = db.create_api_token(&clash).expect_err("name taken");
-        assert!(refused.downcast_ref::<TokenNameTaken>().is_some());
+        assert!(in_chain::<TokenNameTaken>(&*refused).is_some());
 
         let member = db.create_user("member").expect("member");
         assert_eq!(
@@ -24910,7 +25004,7 @@ mod session_tests {
         let refusal = db
             .create_session(&member, "")
             .expect_err("suspended account");
-        assert!(refusal.downcast_ref::<SessionRefused>().is_some());
+        assert!(in_chain::<SessionRefused>(&*refusal).is_some());
         assert!(session_rows(&db).is_empty());
     }
 
@@ -24933,7 +25027,7 @@ mod session_tests {
         let (_dir, db, _admin) = open();
         let ghost = AccountId::new("ghost");
         let refusal = db.create_session(&ghost, "").expect_err("absent account");
-        assert!(refusal.downcast_ref::<SessionRefused>().is_some());
+        assert!(in_chain::<SessionRefused>(&*refusal).is_some());
         assert!(session_rows(&db).is_empty());
     }
 
@@ -25759,10 +25853,7 @@ mod token_index_tests {
         txn.commit().expect("commit");
         let (again, _) = new_api_token_record(&account, "Lead", AuthScope::Work, None);
         let refused = db.create_api_token(&again).expect_err("name held");
-        assert!(
-            refused.downcast_ref::<TokenNameTaken>().is_some(),
-            "{refused}"
-        );
+        assert!(in_chain::<TokenNameTaken>(&*refused).is_some(), "{refused}");
     }
 
     #[test]
@@ -25906,7 +25997,7 @@ mod token_index_tests {
         let refused = db
             .edit_api_token(&admin, &second.id, edit)
             .expect_err("name taken");
-        assert!(refused.downcast_ref::<TokenNameTaken>().is_some());
+        assert!(in_chain::<TokenNameTaken>(&*refused).is_some());
         assert_eq!(name_holders(&db, &admin, "second"), [second.id.as_str()]);
 
         // A token may change the letter case of its own name
@@ -26212,7 +26303,7 @@ mod storage_tests {
     use std::fs;
 
     use super::*;
-    use crate::models::{BreakActivity, DiskLimits};
+    use crate::models::{BreakActivity, DiskLimits, TooLong};
 
     #[test]
     fn reopening_should_shrink_a_file_over_the_limit_once_its_data_is_deleted() {
@@ -26287,7 +26378,9 @@ mod storage_tests {
             output_tokens: None,
         };
         let refused = db.create_entry_full(&account, entry).expect_err("too long");
-        assert_eq!(refused.to_string(), "reason must be at most 1024 bytes");
+        let refusal = in_chain::<TooLong>(&*refused).expect("a length refusal");
+        assert_eq!(refusal.to_string(), "reason must be at most 1024 bytes");
+        assert!(refused.to_string().ends_with(&refusal.to_string()));
     }
 
     #[test]
@@ -26324,10 +26417,12 @@ mod storage_tests {
         let refused = db
             .update_settings(&account, &grown)
             .expect_err("new text past the cap");
+        let refusal = in_chain::<TooLong>(&*refused).expect("a length refusal");
         assert_eq!(
-            refused.to_string(),
+            refusal.to_string(),
             "break_activities.description must be at most 200 characters"
         );
+        assert!(refused.to_string().ends_with(&refusal.to_string()));
     }
 }
 

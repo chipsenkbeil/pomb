@@ -545,7 +545,9 @@ mod tests {
 
     use super::*;
     use crate::db::support::{attachment_data_count, count};
-    use crate::db::{Db, DuplicateAttachment, LEGACY_ATTACHMENT_DATA, OfflineDb, TASKS, rows_in};
+    use crate::db::{
+        Db, DuplicateAttachment, LEGACY_ATTACHMENT_DATA, OfflineDb, TASKS, in_chain, rows_in,
+    };
     use crate::models::{
         API_TOKEN_ACTOR, Actor, ActorKind, ParentToken, RoleStamp, TaskAttachment, TaskRow,
     };
@@ -1086,9 +1088,7 @@ mod tests {
             .db
             .add_attachment(&task, "a.txt", "text/plain", b"other", Actor::SYSTEM)
             .expect_err("duplicate");
-        let duplicate = same_name
-            .downcast_ref::<DuplicateAttachment>()
-            .expect("duplicate refusal");
+        let duplicate = in_chain::<DuplicateAttachment>(&*same_name).expect("duplicate refusal");
         assert_eq!(duplicate.existing_id, added.id);
     }
 

@@ -72,7 +72,8 @@ pub(crate) fn txn_refuse_entry(
             &entry.account_id,
             Quota::TimeEntriesPerAccount,
             held as usize + 1,
-        )?;
+        )
+        .context_with_cause("Failed to check the time entry quota")?;
     }
     let Some(key) = entry_day_key(entry) else {
         return Ok(());
@@ -236,7 +237,7 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        EntryEdit, MAX_TASK_ROW_BYTES, META, NewComment, NewTimeEntry, SCHEMA_VERSION_KEY,
+        EntryEdit, MAX_TASK_ROW_BYTES, META, NewComment, NewTimeEntry, SCHEMA_VERSION_KEY, in_chain,
     };
     use crate::models::{
         Actor, ActorKind, EntryKind, HistoryKind, InstanceMode, ParentToken, Quotas, format_minutes,
@@ -319,8 +320,7 @@ mod tests {
     /// Returns the bound `result` was refused past.
     fn refused_bound(result: DbResult<Option<String>>) -> Bound {
         let error = result.expect_err("refused");
-        error
-            .downcast_ref::<QuotaExceeded>()
+        in_chain::<QuotaExceeded>(&*error)
             .map(|refusal| refusal.bound)
             .unwrap_or_else(|| panic!("not a quota refusal: {error}"))
     }
@@ -417,9 +417,7 @@ mod tests {
         let refused = fx.db.update_entry(&moved, "", edit(day), Actor::SYSTEM);
         let refusal = refused.expect_err("a full day");
         assert_eq!(
-            refusal
-                .downcast_ref::<QuotaExceeded>()
-                .map(|refusal| refusal.bound),
+            in_chain::<QuotaExceeded>(&*refusal).map(|refusal| refusal.bound),
             Some(Bound::EntriesPerDay)
         );
     }
@@ -465,7 +463,7 @@ mod tests {
             MAX_AGENT_ENTRIES_PER_DAY,
         );
         let refusal = log_by(&fx.db, &fx.admin, day, Some("agent")).expect_err("a full day");
-        let refusal = refusal.downcast_ref::<QuotaExceeded>().expect("quota");
+        let refusal = in_chain::<QuotaExceeded>(&*refusal).expect("quota");
         assert_eq!(refusal.bound, Bound::AgentEntriesPerDay);
         assert_eq!(refusal.limit, MAX_AGENT_ENTRIES_PER_DAY as u64);
         let moved = log_by(&fx.db, &fx.admin, "2020-01-03T10:00:00Z", Some("agent"))
@@ -474,9 +472,7 @@ mod tests {
         let refused = fx.db.update_entry(&moved, "", edit(day), Actor::SYSTEM);
         let refusal = refused.expect_err("a full agent day");
         assert_eq!(
-            refusal
-                .downcast_ref::<QuotaExceeded>()
-                .map(|refusal| refusal.bound),
+            in_chain::<QuotaExceeded>(&*refusal).map(|refusal| refusal.bound),
             Some(Bound::AgentEntriesPerDay)
         );
         log(&fx.db, &fx.admin, day).expect("people keep their own day");
@@ -821,7 +817,7 @@ mod tests {
             )
             .expect_err("refused");
         assert_eq!(
-            refusal.downcast_ref::<QuotaExceeded>().map(|r| r.bound),
+            in_chain::<QuotaExceeded>(&*refusal).map(|r| r.bound),
             Some(Bound::TaskRowBytes)
         );
         let kept = fx.db.entry(&entry).expect("read").expect("entry");
@@ -943,7 +939,7 @@ mod tests {
             )
             .expect_err("refused");
         assert_eq!(
-            refusal.downcast_ref::<QuotaExceeded>().map(|r| r.bound),
+            in_chain::<QuotaExceeded>(&*refusal).map(|r| r.bound),
             Some(Bound::TaskRowBytes)
         );
         let kept = fx.db.entry(&entry).expect("read").expect("entry");

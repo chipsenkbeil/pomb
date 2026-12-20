@@ -359,7 +359,8 @@ impl OfflineDb {
         };
         let found =
             read_schema_version(&database).context("Failed to read the stored schema version")?;
-        refuse_newer(path, found, false)?;
+        refuse_newer(path, found, false)
+            .context_with_cause("Failed to check the schema version of the database")?;
         if found != Some(SCHEMA_VERSION) {
             let stamp = found.map_or_else(|| "none".to_string(), |version| version.to_string());
             return Err(format!(

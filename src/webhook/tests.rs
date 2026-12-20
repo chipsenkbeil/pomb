@@ -8,7 +8,7 @@ use std::time::Instant;
 use sha2::Digest;
 
 use super::*;
-use crate::db::{NewWebhook, WebhookColumnMissing, WebhookPatch};
+use crate::db::{NewWebhook, WebhookColumnMissing, WebhookPatch, in_chain};
 use crate::models::{OutboxRow, WebhookEvent, WebhookRow};
 
 const FAST: Schedule = Schedule {
@@ -849,7 +849,7 @@ fn create_webhook_should_refuse_a_column_of_another_board_in_its_transaction() {
             enabled: true,
         })
         .expect_err("a foreign column");
-    assert!(refused.downcast_ref::<WebhookColumnMissing>().is_some());
+    assert!(in_chain::<WebhookColumnMissing>(&*refused).is_some());
 
     let hook = fx.webhook("https://example.com/hook");
     let refused = fx
@@ -862,7 +862,7 @@ fn create_webhook_should_refuse_a_column_of_another_board_in_its_transaction() {
             },
         )
         .expect_err("a foreign column");
-    assert!(refused.downcast_ref::<WebhookColumnMissing>().is_some());
+    assert!(in_chain::<WebhookColumnMissing>(&*refused).is_some());
     let kept = fx.db.webhook(&hook.id).expect("read").expect("hook");
     assert_eq!(kept.column_id, None);
 }

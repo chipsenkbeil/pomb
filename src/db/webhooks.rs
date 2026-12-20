@@ -125,7 +125,8 @@ impl Db {
                 limit: MAX_WEBHOOKS_PER_BOARD as u64,
             }));
         }
-        txn_check_filter(&txn, &new.board_id, new.column_id.as_deref())?;
+        txn_check_filter(&txn, &new.board_id, new.column_id.as_deref())
+            .context_with_cause("Failed to check the webhook column filter")?;
         let hook = WebhookRow {
             id: Uuid::new_v4().to_string(),
             board_id: new.board_id,
@@ -170,7 +171,8 @@ impl Db {
             hook.events = events;
         }
         if let Some(column_id) = patch.column_id {
-            txn_check_filter(&txn, &hook.board_id, column_id.as_deref())?;
+            txn_check_filter(&txn, &hook.board_id, column_id.as_deref())
+                .context_with_cause("Failed to check the webhook column filter")?;
             hook.column_id = column_id;
         }
         if let Some(enabled) = patch.enabled {
