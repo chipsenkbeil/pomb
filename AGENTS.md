@@ -41,7 +41,9 @@ touches.
 | `dev verify <sha> --backup <file>` | read-only post-switch checks on green-box (build_sha, app.js, cross-site 403, journal, `/login`, OpenAPI server URL, `token_invalid`; `--cleanup <worktree>...` removes worktrees, `dev ws` workspaces and merged branches, `--delete-branch <branch>` also deletes an unmerged one) |
 
 `dev lint` and `dev test` exit 0 before a change is done. Rust style follows
-`docs/STYLE.md`. `.cargo/config.toml` sets `TZ=UTC` for the test run.
+`docs/STYLE.md`, code conventions follow `docs/CODING.md` and tests follow `docs/TESTING.md`.
+These three are Pomb's ratified convention docs, so they override the global style, coding and
+testing skills where they conflict. `.cargo/config.toml` sets `TZ=UTC` for the test run.
 
 Release embeds `static/` via rust-embed; debug serves it from disk.
 
