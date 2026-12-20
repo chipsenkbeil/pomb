@@ -1,42 +1,66 @@
 name: publish
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
+    push:
+        branches: [main]
+        tags: ['v*']
 
 permissions:
-  contents: write
+    contents: write
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    concurrency:
-      group: publish-${{ github.ref }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Add musl target
-        run: |
-          rustup show
-          rustup target add x86_64-unknown-linux-musl
-      - name: Build
-        env:
-          CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
-          POMB_BUILD_SHA: ${{ github.sha }}
-        run: cargo build --release --locked
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .dev/standalone/__publish_release.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA"
-  verify:
-    needs: publish
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Verify the site
-        env:
-          CHANNEL: ${{ github.ref_type == 'tag' && 'stable' || 'nightly' }}
-        run: .dev/standalone/__verify_site.sh "$CHANNEL" "$GITHUB_SHA"
+    build:
+        strategy:
+            fail-fast: true
+            matrix:
+                include:
+                    - os: ubuntu-latest
+                      target: x86_64-unknown-linux-musl
+                    - os: macos-14
+                      target: aarch64-apple-darwin
+        runs-on: ${{ matrix.os }}
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            - name: Add target
+              run: |
+                  rustup show
+                  rustup target add "${{ matrix.target }}"
+            - name: Build
+              env:
+                  CARGO_BUILD_TARGET: ${{ matrix.target }}
+                  POMB_BUILD_SHA: ${{ github.sha }}
+              run: cargo build --release --locked
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+              with:
+                  name: bin-${{ matrix.target }}
+                  path: target/${{ matrix.target }}/release/pomb
+                  if-no-files-found: error
+    publish:
+        needs: build
+        runs-on: ubuntu-latest
+        concurrency:
+            group: publish-${{ github.ref }}
+            cancel-in-progress: false
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+              with:
+                  pattern: bin-*
+                  path: artifacts
+            - name: Publish
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: .dev/standalone/__publish_release.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+    verify:
+        needs: publish
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            - name: Verify the site
+              env:
+                  CHANNEL: ${{ github.ref_type == 'tag' && 'stable' || 'nightly' }}
+              run: .dev/standalone/__verify_site.sh "$CHANNEL" "$GITHUB_SHA"
