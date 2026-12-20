@@ -3672,6 +3672,8 @@ pub struct AppState {
     pub mode: InstanceMode,
     /// Where database backups are written and whether one is running.
     pub backups: Backups,
+    /// The file the host's update agent writes its last result to, from `POMB_UPDATE_RECORD`.
+    pub update_record: Option<PathBuf>,
     /// When writes stop because the database or its disk is full.
     pub disk: DiskGuard,
     /// Requests and response bytes of each route.
@@ -3775,6 +3777,7 @@ impl AppState {
         disk.apply(&settings.disk);
         Self {
             backups: Backups::beside(db.path()).with_disk(disk.clone()),
+            update_record: None,
             disk,
             egress: Egress::default(),
             db,
@@ -3848,6 +3851,13 @@ impl AppState {
     #[must_use]
     pub fn with_backup_dir(mut self, dir: PathBuf) -> Self {
         self.backups = Backups::new(dir).with_disk(self.disk.clone());
+        self
+    }
+
+    /// Reports the last update result found in the file at `path`.
+    #[must_use]
+    pub fn with_update_record(mut self, path: PathBuf) -> Self {
+        self.update_record = Some(path);
         self
     }
 

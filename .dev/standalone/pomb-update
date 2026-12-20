@@ -59,6 +59,12 @@ record() {
     echo "$(date -u +%FT%TZ) $*" >"$status"
 }
 
+record_failed() {
+    local named="${id:-}"
+    [[ "$named" =~ ^[A-Za-z0-9._-]{1,64}$ && "$named" != null ]] || named=unknown
+    record "failed: $named $*"
+}
+
 prune_backups() {
     local name file
     local -a stale failed
@@ -111,7 +117,7 @@ on_exit() {
     fi
     prune_backups || true
     if ((rc != 0 && recorded == 0)); then
-        record "failed: aborted with status $rc$(no_db_note)"
+        record_failed "aborted with status $rc$(no_db_note)"
     fi
     exit "$rc"
 }
@@ -123,7 +129,7 @@ fail() {
     local msg
     msg="$*$(no_db_note)"
     log "$channel: FAILED: $msg"
-    record "failed: $msg"
+    record_failed "$msg"
     exit 1
 }
 
@@ -284,7 +290,7 @@ else
                         stopped=1
                         held=0
                     else
-                        fail "$id failed its health check and the restore failed"
+                        fail "failed its health check and the restore failed"
                     fi
                     log "$channel: cannot restore $backup, kept the failed database"
                 fi
@@ -301,13 +307,13 @@ else
             log "$channel: no previous release to roll back to"
         fi
         if ((started == 0)); then
-            fail "$id failed its health check, rolled back but $unit did not start"
+            fail "failed its health check, rolled back but $unit did not start"
         elif ((restored == 1)); then
-            fail "$id failed its health check, rolled back with $(basename "$backup")"
+            fail "failed its health check, rolled back with $(basename "$backup")"
         elif ((rolled == 1)); then
-            fail "$id failed its health check, rolled back without a database restore"
+            fail "failed its health check, rolled back without a database restore"
         fi
-        fail "$id failed its health check"
+        fail "failed its health check"
     fi
     log "$channel: $id is healthy"
     rm -f "$failed_mark"

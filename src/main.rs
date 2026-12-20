@@ -13,6 +13,9 @@
 //! - `--backup-dir` / `POMB_BACKUP_DIR`: where database backups are written
 //!   (default: a `backups` directory beside the database file). Whether backups run, how often and
 //!   how many are kept are settings in the browser, off until the owner turns them on.
+//! - `--update-record` / `POMB_UPDATE_RECORD`: the file where the host's update agent writes the
+//!   result of its last run (default: unset). `GET /api/v1/version` then reports its status and
+//!   release id as `last_update`, and reports null while the file is unset, missing or unreadable.
 //! - `--public-url` / `POMB_PUBLIC_URL`: externally visible base URL, e.g.
 //!   `https://pomb.example.com` (default: taken from the request `Host` header). `--auth passkey`
 //!   needs it, and its host is the passkey relying party.
@@ -162,6 +165,11 @@ struct Args {
     /// the database file. The schedule is a setting in the browser, off until turned on.
     #[arg(long, env = "POMB_BACKUP_DIR")]
     backup_dir: Option<PathBuf>,
+
+    /// File where the host's update agent records the result of its last run. `GET
+    /// /api/v1/version` then reports that result's status and release id. Unset, it reports none.
+    #[arg(long, env = "POMB_UPDATE_RECORD")]
+    update_record: Option<PathBuf>,
 
     /// Externally visible base URL: `http://` or `https://`, then host and optional port, with no
     /// path. It sets the device-flow verification link and the OpenAPI server entry. Unset, the
@@ -612,6 +620,7 @@ fn main() -> anyhow::Result<()> {
         sign_in,
         mode: args.mode,
         backup_dir: args.backup_dir,
+        update_record: args.update_record,
         bootstrap_token,
         trust_proxy: args.trust_proxy,
         ai,
@@ -648,6 +657,8 @@ struct ServeConfig {
     mode: InstanceMode,
     /// Where backups go when `--backup-dir` names a directory.
     backup_dir: Option<PathBuf>,
+    /// Where the host's update agent records its last result.
+    update_record: Option<PathBuf>,
     /// The token `POMB_BOOTSTRAP_TOKEN` sets, which single mode accepts.
     bootstrap_token: Option<db::BootstrapToken>,
     /// Which proxy on this host names the client.
@@ -688,6 +699,9 @@ async fn serve(
         .with_ai(config.ai);
     if let Some(dir) = config.backup_dir {
         state = state.with_backup_dir(dir);
+    }
+    if let Some(path) = config.update_record {
+        state = state.with_update_record(path);
     }
     println!("pomb: backups go to {}", state.backups.dir().display());
     if let Some(ai) = &state.ai {

@@ -33932,9 +33932,74 @@ struct VersionInfo {
     max_attachment_bytes: u64,
     /// Largest attachment in bytes, sent base64-encoded in a JSON upload.
     max_json_attachment_bytes: u64,
+    /// The result of the last `pomb-update` run on the host, or null when the server is not told
+    /// where the host keeps it (`POMB_UPDATE_RECORD`) or the record cannot be read or understood.
+    last_update: Option<UpdateResult>,
 }
 
-/// Returns the build version, commit SHA, skill version and attachment size limits.
+/// How the last update of a host ended.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, ToSchema)]
+enum UpdateStatus {
+    /// The update took, or the host already ran that release.
+    #[serde(rename = "ok")]
+    Succeeded,
+    /// The update did not take.
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+/// The last result of the update agent on a host, which carries nothing but its outcome and the
+/// release it concerned.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, ToSchema)]
+struct UpdateResult {
+    /// `ok` or `failed`.
+    status: UpdateStatus,
+    /// The release the update concerned, a tag or the leading characters of a commit, or
+    /// `unknown` when the agent failed before it named one.
+    id: String,
+}
+
+impl UpdateResult {
+    /// The most characters an id may hold.
+    const MAX_ID_LEN: usize = 64;
+    /// The most bytes of the record that are read.
+    const MAX_RECORD_BYTES: u64 = 4096;
+
+    /// Reads the record at `path`, or returns none when it is missing, unreadable or not in the
+    /// form the update agent writes.
+    async fn read(path: &std::path::Path) -> Option<Self> {
+        let file = tokio::fs::File::open(path).await.ok()?;
+        let mut bytes = Vec::new();
+        file.take(Self::MAX_RECORD_BYTES)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
+        Self::parse(&String::from_utf8_lossy(&bytes))
+    }
+
+    /// Parses the first line of a record, `TIMESTAMP ok: ID ...` or `TIMESTAMP failed: ID ...`.
+    /// Everything after the id is left out to keep paths and log text out of the answer.
+    fn parse(record: &str) -> Option<Self> {
+        let mut words = record.lines().next()?.split_whitespace();
+        let _timestamp = words.next()?;
+        let status = match words.next()? {
+            "ok:" => UpdateStatus::Succeeded,
+            "failed:" => UpdateStatus::Failed,
+            _ => return None,
+        };
+        let id = words.next()?;
+        let plain = id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        (plain && id.len() <= Self::MAX_ID_LEN).then(|| Self {
+            status,
+            id: id.to_string(),
+        })
+    }
+}
+
+/// Returns the build version, commit SHA, skill version, attachment size limits and, on a host
+/// that reports it, the result of its last update.
 #[utoipa::path(
     get,
     path = "/api/v1/version",
@@ -33942,18 +34007,23 @@ struct VersionInfo {
     tag = "Discovery",
     security(()),
     responses(
-        (status = 200, description = "Build version, commit SHA, skill version and attachment size limits", body = VersionInfo),
+        (status = 200, description = "Build version, commit SHA, skill version, attachment size limits and the last update result", body = VersionInfo),
     ),
 )]
 async fn version_info(State(state): State<AppState>) -> Json<VersionInfo> {
     let build = Build::current();
     let limit = state.max_attachment_bytes();
+    let last_update = match &state.update_record {
+        Some(path) => UpdateResult::read(path).await,
+        None => None,
+    };
     Json(VersionInfo {
         version: build.version.to_string(),
         build_sha: build.sha.unwrap_or("unknown").to_string(),
         skill_version: docs::SKILL_VERSION.to_string(),
         max_attachment_bytes: limit,
         max_json_attachment_bytes: AccountDb::MAX_JSON_ATTACHMENT_BYTES.min(limit),
+        last_update,
     })
 }
 
@@ -36517,10 +36587,10 @@ mod tests {
         BoardTemplate, Build, COMPLETION_GRACE_SECS, CellView, ColorView, ColumnHead,
         CommentReaction, CreatedWebhookView, EstimateUnit, HistoryEventView, HistoryText,
         MAX_COMMIT_URL_TEMPLATE_CHARS, MIN_SESSION_SECS, ShellChrome, SubtaskDisplay,
-        TaskCardDisplay, TimerSession, UpdateColumnInput, UpdateTaskInput, WebhookView,
-        build_board_export_data, build_ical_feed, csv_field, done_drop_position, done_group_label,
-        due_time_on, entry_badge, estimate_hours_to_size, folds_done_subtasks, format_added,
-        format_due, format_entry_duration, format_estimate_hours, format_pomodori,
+        TaskCardDisplay, TimerSession, UpdateColumnInput, UpdateResult, UpdateTaskInput,
+        WebhookView, build_board_export_data, build_ical_feed, csv_field, done_drop_position,
+        done_group_label, due_time_on, entry_badge, estimate_hours_to_size, folds_done_subtasks,
+        format_added, format_due, format_entry_duration, format_estimate_hours, format_pomodori,
         format_relative_day, format_time_kf, format_timeline, generate_feed_token, history_csv,
         ical_escape, ical_fold, is_overdue, log_timer_session, needs_lane_label_column,
         normalize_due_input, normalize_due_input_at, normalize_due_input_in,
@@ -37671,6 +37741,152 @@ mod tests {
         let sha = value["build_sha"].as_str().expect("build_sha string");
         assert!(!sha.is_empty(), "build_sha present");
         assert_eq!(value["skill_version"], SKILL_VERSION.to_string());
+    }
+
+    /// Asks `GET /api/v1/version` of a server told to read its update record from `record`, and
+    /// returns the raw body with its parsed form.
+    async fn version_answer(record: Option<&std::path::Path>) -> (String, serde_json::Value) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(
+            dir.path()
+                .join("version-record-test.redb")
+                .to_str()
+                .expect("utf8 path"),
+        )
+        .expect("connect");
+        let mut state = with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        );
+        if let Some(path) = record {
+            state = state.with_update_record(path.to_path_buf());
+        }
+        let response = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/version")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8 body");
+        let value = serde_json::from_str(&text).expect("json");
+        (text, value)
+    }
+
+    /// Writes `record` to a file in a fresh directory and returns the directory with the path.
+    fn update_record_file(record: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("last-update-stable");
+        std::fs::write(&path, record).expect("write record");
+        (dir, path)
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_an_ok_update_with_its_id() {
+        let (_dir, path) = update_record_file("2026-12-20T01:02:03Z ok: v1.2.3\n");
+        let (_, value) = version_answer(Some(&path)).await;
+        assert_eq!(
+            value["last_update"],
+            serde_json::json!({"status": "ok", "id": "v1.2.3"})
+        );
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_a_failed_update_without_its_message() {
+        let (dir, path) = update_record_file(
+            "2026-12-20T01:02:03Z failed: v1.2.3 failed its health check, rolled back with \
+             pomb-20261220T010203Z-before-v1.2.3.redb; pomb-stable.service was left stopped\n",
+        );
+        let (body, value) = version_answer(Some(&path)).await;
+        assert_eq!(
+            value["last_update"],
+            serde_json::json!({"status": "failed", "id": "v1.2.3"})
+        );
+        for leaked in [
+            "health check",
+            "rolled back",
+            "pomb-stable.service",
+            ".redb",
+            "2026-12-20T01",
+            "last-update-stable",
+            dir.path().to_str().expect("utf8 path"),
+        ] {
+            assert!(!body.contains(leaked), "{leaked} leaked into {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_no_update_for_a_missing_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("last-update-stable");
+        let (body, value) = version_answer(Some(&path)).await;
+        assert_eq!(value["last_update"], serde_json::Value::Null);
+        assert!(!body.contains("last-update-stable"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_no_update_for_an_unparseable_record() {
+        for record in [
+            "not a record at all\n",
+            "",
+            "2026-12-20T01:02:03Z staged: v1.2.3 (unit disabled)\n",
+            "2026-12-20T01:02:03Z ok:\n",
+            "2026-12-20T01:02:03Z ok: ../../etc/passwd\n",
+            "2026-12-20T01:02:03Z failed: a/b\n",
+        ] {
+            let (_dir, path) = update_record_file(record);
+            let (body, value) = version_answer(Some(&path)).await;
+            assert_eq!(value["last_update"], serde_json::Value::Null, "{record:?}");
+            assert!(!body.contains("passwd"), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_a_failed_update_with_an_unknown_id() {
+        let (_dir, path) = update_record_file("2026-12-20T01:02:03Z failed: unknown cannot read\n");
+        let (_, value) = version_answer(Some(&path)).await;
+        assert_eq!(
+            value["last_update"],
+            serde_json::json!({"status": "failed", "id": "unknown"})
+        );
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_limit_the_id_length() {
+        let longest = "a".repeat(UpdateResult::MAX_ID_LEN);
+        let (_dir, path) = update_record_file(&format!("2026-12-20T01:02:03Z ok: {longest}\n"));
+        let (_, value) = version_answer(Some(&path)).await;
+        assert_eq!(value["last_update"]["id"], longest.as_str());
+
+        let too_long = "a".repeat(UpdateResult::MAX_ID_LEN + 1);
+        let (_dir, path) = update_record_file(&format!("2026-12-20T01:02:03Z ok: {too_long}\n"));
+        let (_, value) = version_answer(Some(&path)).await;
+        assert_eq!(value["last_update"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_read_only_the_start_of_a_long_record() {
+        let padding = "x".repeat(2 * usize::try_from(UpdateResult::MAX_RECORD_BYTES).unwrap_or(0));
+        let (_dir, path) =
+            update_record_file(&format!("2026-12-20T01:02:03Z failed: v1.2.3 {padding}\n"));
+        let (body, value) = version_answer(Some(&path)).await;
+        assert_eq!(
+            value["last_update"],
+            serde_json::json!({"status": "failed", "id": "v1.2.3"})
+        );
+        assert!(!body.contains("xxxx"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn version_endpoint_should_report_no_update_when_no_record_is_set() {
+        let (_, value) = version_answer(None).await;
+        assert_eq!(value["last_update"], serde_json::Value::Null);
     }
 
     #[tokio::test]

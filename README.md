@@ -80,6 +80,10 @@ Flags or the matching environment variables. Bare `pomb` works.
   `~/.local/share/pomb/pomb.redb`, honoring `XDG_DATA_HOME`).
 - `--backup-dir` / `POMB_BACKUP_DIR`: backup directory (default `backups`
   beside the database).
+- `--update-record` / `POMB_UPDATE_RECORD`: the file where a host's update
+  agent writes its last result. `GET /api/v1/version` then shows `last_update`
+  with only `status` (`ok` or `failed`) and the release `id`, and null when
+  unset or unreadable.
 - `--public-url` / `POMB_PUBLIC_URL`: external base URL, such as
   `https://pomb.example.com`. Browser writes must come from its origin, and
   it names the device-pairing URL and the OpenAPI server. Required by

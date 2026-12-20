@@ -20,7 +20,7 @@ local CURL_BODY = table.concat({
     "n=$((n + 1))",
     [[echo "$n" >"${0%/*}/../version.count"]],
     [[if [ "$n" -gt "$SITE_MISSES" ]; then sha=$SITE_SHA; else sha=none; fi]],
-    [[printf '{"build_sha":"%s"}' "$sha" ;;]],
+    [[printf '{"build_sha":"%s"%s}' "$sha" "$SITE_UPDATE" ;;]],
     "*/login)",
     [[printf 'HTTP/2 %s\r\nlocation: %s\r\ncontent-security-policy: %s\r\nstrict-transport-security: %s\r\n\r\nstatus=%s\n' "$SITE_LOGIN" "$SITE_LOGIN_TO" "$SITE_CSP" "$SITE_HSTS" "$SITE_LOGIN" ;;]],
     "*/setup)",
@@ -45,6 +45,8 @@ type Site = {
     csp: string,
     --- the strict-transport-security header of /login
     hsts: string,
+    --- the last_update member of the version answer, with its leading comma, or empty for none
+    update: string,
     --- the sha that main holds on the remote
     main: string,
     --- the poll limit
@@ -61,6 +63,7 @@ local function good(): Site
         setup_to = "/",
         csp = STRICT_CSP,
         hsts = MAX_AGE,
+        update = "",
         main = SHA,
         limit_secs = 0,
     }
@@ -83,6 +86,7 @@ local function verify(channel: string, site: Site): (string, number, string)
             SITE_SETUP_TO = site.setup_to,
             SITE_CSP = site.csp,
             SITE_HSTS = site.hsts,
+            SITE_UPDATE = site.update,
             VERIFY_SITE_LIMIT_SECS = tostring(site.limit_secs),
             VERIFY_SITE_STEP_SECS = "0",
         },
@@ -186,6 +190,43 @@ test("verify_site fails a strict-transport-security max-age of zero", function()
     local out, code = verify("stable", site)
     eq(code, 1, out)
     ok(out:find("FAIL  The strict-transport-security header is missing.", 1, true), out)
+end)
+
+test("verify_site fails a site whose last update failed", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"failed","id":"v1.2.3"\}`
+    local out, code = verify("stable", site)
+    eq(code, 1, out)
+    ok(out:find("FAIL  The last update at https://pomb.app failed for v1.2.3.", 1, true), out)
+end)
+
+test("verify_site fails a site whose last update failed before it named a release", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"failed","id":"unknown"\}`
+    local out, code = verify("nightly", site)
+    eq(code, 1, out)
+    ok(
+        out:find("FAIL  The last update at https://nightly.pomb.app failed for unknown.", 1, true),
+        out
+    )
+end)
+
+test("verify_site passes a site whose last update is ok", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"ok","id":"v1.2.3"\}`
+    local out, code = verify("stable", site)
+    eq(code, 0, out)
+    ok(out:find("PASS  The last update at https://pomb.app is ok for v1.2.3.", 1, true), out)
+    ok(not out:find("FAIL", 1, true), out)
+end)
+
+test("verify_site passes a site whose last update is null", function()
+    local site = good()
+    site.update = ',"last_update":null'
+    local out, code = verify("stable", site)
+    eq(code, 0, out)
+    ok(out:find("PASS  The https://pomb.app reports no last update result.", 1, true), out)
+    ok(not out:find("FAIL", 1, true), out)
 end)
 
 test("verify_site skips a nightly whose main has moved without polling", function()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # standalone: runs on GitHub Actions, where dev is absent
-# Check that a public site took a build: its sha, /login and /setup, and its security headers.
+# Check that a public site took a build: its sha, its last update result, /login and /setup, and its security headers.
 # Usage: __verify_site.sh <stable|nightly> <sha>
 # Environment: VERIFY_SITE_LIMIT_SECS (default 1200) and VERIFY_SITE_STEP_SECS (default 15) set the poll.
 set -euo pipefail
@@ -45,6 +45,14 @@ public_sha() {
     body=$(curl -fsS --max-time 10 "$url/api/v1/version" 2>/dev/null) || body=""
     if [[ $body =~ $re ]]; then
         echo "${BASH_REMATCH[1]}"
+    fi
+}
+
+last_update() {
+    local body re='"last_update"[[:space:]]*:[[:space:]]*\{[[:space:]]*"status"[[:space:]]*:[[:space:]]*"([a-z]*)"[[:space:]]*,[[:space:]]*"id"[[:space:]]*:[[:space:]]*"([^"]*)"'
+    body=$(curl -fsS --max-time 10 "$url/api/v1/version" 2>/dev/null) || body=""
+    if [[ $body =~ $re ]]; then
+        echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
     fi
 }
 
@@ -107,6 +115,14 @@ else
     shown=${got:-unreachable}
     fail "The build_sha at $url is $shown, and the wanted one is $(short "$sha")."
 fi
+
+# Check the last update result
+update=$(last_update)
+case ${update%% *} in
+    failed) fail "The last update at $url failed for ${update#* }." ;;
+    ok) pass "The last update at $url is ok for ${update#* }." ;;
+    *) pass "The $url reports no last update result." ;;
+esac
 
 # Check the login and setup pages
 login=$(probe /login)
