@@ -68,7 +68,9 @@ assert_eq!(cache.entries.len(), 1);
 
 A field or branch that only tests reach is code production never exercises. The
 test drives the real path, or the seam is injected and production uses it too. A
-code path only tests ever take is the same smell.
+code path only tests ever take is the same smell. The one exception is a
+simulation entry that runs the whole program, set out in the coding skill's
+C-X3.
 
 Review
 
@@ -334,8 +336,9 @@ on: [push, pull_request]
 ### C-X16. Delete a field, function or flag that shipped code does not use, and file the idea as a Backlog card
 
 An unused member is read, kept in sync and tested for no caller. Tests alone are
-not shipped usage, and symmetric halves (encode and decode, save and load) ship
-together or both become cards in Backlog.
+not shipped usage, except for the C-X3 simulation entry, and symmetric halves
+(encode and decode, save and load) ship together or both become cards in
+Backlog.
 
 Review
 

@@ -19,8 +19,6 @@ local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
 checks. Every failed check is named at the end, and the exit code is non-zero when any failed.]]
 
-local FETCH_ATTEMPTS = 4
-local FETCH_WAIT_SECS = 5
 local EDITION = "2024"
 local CANONICAL =
     { "Copy", "Clone", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash" }
@@ -475,7 +473,9 @@ local function check_unsafe(state: State)
     end
 end
 
-local function fetch_advisory_db(state: State): boolean
+local function fetch_deny_data(state: State): boolean
+    local FETCH_ATTEMPTS = 4
+    local FETCH_WAIT_SECS = 5
     local lint = state.lint
     lint:step("cargo deny fetch")
     for attempt = 1, FETCH_ATTEMPTS do
@@ -554,11 +554,11 @@ local function check_rust_tools(state: State)
         lint:check("cargo sort", { "cargo", "sort", "--check", "--workspace" })
     end
 
-    -- Check the dependencies with cargo deny, fetching the advisory database first with retries
+    -- Check the dependencies with cargo deny, fetching its data first with retries
     if lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "cargo deny") then
         local fetched = true
         if os.getenv("CARGO_NET_OFFLINE") ~= "true" then
-            fetched = fetch_advisory_db(state)
+            fetched = fetch_deny_data(state)
         end
         if fetched then
             local check = { "cargo", "deny", "--offline", "check", "-W", "unmaintained" }

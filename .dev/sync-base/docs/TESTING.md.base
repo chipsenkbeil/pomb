@@ -302,11 +302,17 @@ mod tests {
 assert_eq!(crate::models::Quotas::default().stored_mib_per_board, 65_536);
 ```
 
-### P15. Let a test check static asset text read with `include_str!`
+### P15. Let a test check static asset text or Rust source read with `include_str!`
 
 A test may assert on the text of a static file read with `include_str!`, for a
 presence or absence check such as a required class or a banned glyph. Behavior
 stays in the JS tests, and the rest of the test logic stays in Rust.
+
+A test may also read a Rust source file with `include_str!` for a source guard,
+a check over the code text that neither the compiler nor an ast-grep rule can
+express, such as a test body that names no role by hand. A source guard
+asserts presence or absence only, and behavior stays in ordinary tests. Prefer
+an ast-grep rule whenever one can say the same thing.
 
 Review
 
@@ -314,6 +320,20 @@ Review
 #[test]
 fn style_css_should_keep_the_stripe_inset() {
     assert!(include_str!("../../static/style.css").contains("inset 4px 0 0 var(--hl-stripe)"));
+}
+
+#[test]
+fn lead_token_test_should_not_list_role_names_by_hand() {
+    let source = include_str!("agent_roles_tests.rs");
+    let start = source
+        .find("async fn lead_role_token_should_mint_each_standard_role_with_its_full_set")
+        .expect("lead test");
+    let rest = &source[start..];
+    let body = &rest[..rest.find("\n}\n").expect("end of lead test")];
+    for standard in STANDARD_ROLES {
+        let quoted = format!("\"{}\"", standard.name);
+        assert!(!body.contains(&quoted), "{quoted} is listed by hand");
+    }
 }
 ```
 
