@@ -119,7 +119,6 @@ done
 
 echo "== env files and units"
 tmp=$(mktemp -d)
-restart=()
 for ch in stable nightly; do
     before=$changes
     sed -e "s|@CH@|$ch|g" -e "s|@PORT@|${port[$ch]}|g" -e "s|@URL@|${url[$ch]}|g" \
@@ -128,7 +127,7 @@ for ch in stable nightly; do
     sed -e "s|@CH@|$ch|g" "$here/systemd/pomb@.service.in" >"$tmp/pomb-$ch.service"
     put "$tmp/pomb-$ch.service" "/etc/systemd/system/pomb-$ch.service" 644 root:root
     if ((changes > before)); then
-        restart+=("$ch")
+        touch "/var/lib/pomb/restart-pending-$ch"
     fi
 done
 rm -rf "$tmp"
@@ -137,8 +136,10 @@ put "$here/systemd/pomb-update@.timer" /etc/systemd/system/pomb-update@.timer 64
 put "$here/pomb-update" /usr/local/sbin/pomb-update 755 root:root
 systemctl daemon-reload
 restart_failed=0
-for ch in "${restart[@]}"; do
+for ch in stable nightly; do
+    [[ -e "/var/lib/pomb/restart-pending-$ch" ]] || continue
     if systemctl try-restart "pomb-$ch"; then
+        rm -f "/var/lib/pomb/restart-pending-$ch"
         changed "restarted pomb-$ch"
     else
         echo "Cannot restart pomb-$ch." >&2

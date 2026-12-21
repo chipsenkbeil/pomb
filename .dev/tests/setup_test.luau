@@ -52,13 +52,23 @@ local function section(): string
 end
 
 --- Run the section with the given files changed and the given units failing to restart.
+--- Pass the same `root_dir` to several runs to keep the pending restart markers between them.
 ---@return what it printed
 ---@return its exit code
 ---@return the systemctl calls, one per line
-local function provision(changed_files: { string }, failing: { string }): (string, number, string)
-    local root = assert(fs.realpath(testenv.tempdir()))
+local function provision(
+    changed_files: { string },
+    failing: { string },
+    root_dir: string?
+): (string, number, string)
+    local root = root_dir or assert(fs.realpath(testenv.tempdir()))
     local setup = setup_script()
-    assert(fs.write(`{root}/section.sh`, `{function_of(setup, "changed")}\n{section()}`))
+    local state = `{root}/state`
+    assert(fs.mkdir(state, { parents = true }))
+    local text = section():gsub("/var/lib/pomb", function()
+        return state
+    end)
+    assert(fs.write(`{root}/section.sh`, `{function_of(setup, "changed")}\n{text}`))
     assert(fs.write(`{root}/systemctl.log`, ""))
     local out, code = os.capture({
         "bash",
@@ -135,6 +145,36 @@ test("a failed restart leaves an unchanged channel alone", function()
     ok(out:find("Cannot restart pomb-nightly.\n", 1, true) ~= nil, out)
     ok(out:find("restarted pomb-nightly", 1, true) == nil, out)
     ok(out:find("pomb-stable", 1, true) == nil, out)
+end)
+
+test("a provision after a failed restart retries it and clears the pending marker", function()
+    local root = assert(fs.realpath(testenv.tempdir()))
+    local _, first = provision({ "/etc/pomb/stable.env" }, { "pomb-stable" }, root)
+    eq(first, 1)
+    ok(fs.exists(`{root}/state/restart-pending-stable`))
+    local out, code, calls = provision({}, {}, root)
+    eq(code, 0, out)
+    eq(calls, "daemon-reload\ntry-restart pomb-stable\n")
+    ok(out:find("changed: restarted pomb-stable\n", 1, true) ~= nil, out)
+    ok(not fs.exists(`{root}/state/restart-pending-stable`))
+    local again_out, again_code, again_calls = provision({}, {}, root)
+    eq(again_code, 0, again_out)
+    eq(again_calls, "daemon-reload\n")
+end)
+
+test("a retried restart that fails again stays pending, is named and exits non-zero", function()
+    local root = assert(fs.realpath(testenv.tempdir()))
+    provision({ "/etc/pomb/nightly.env" }, { "pomb-nightly" }, root)
+    local out, code, calls = provision({}, { "pomb-nightly" }, root)
+    eq(code, 1, out)
+    eq(calls, "daemon-reload\ntry-restart pomb-nightly\n")
+    ok(out:find("Cannot restart pomb-nightly.\n", 1, true) ~= nil, out)
+    ok(out:find("reached the end", 1, true) == nil, out)
+    ok(fs.exists(`{root}/state/restart-pending-nightly`))
+    ok(not fs.exists(`{root}/state/restart-pending-stable`))
+    local last_out, last_code = provision({}, {}, root)
+    eq(last_code, 0, last_out)
+    ok(not fs.exists(`{root}/state/restart-pending-nightly`))
 end)
 
 test("put reports a changed line for a new file and none for an identical one", function()
