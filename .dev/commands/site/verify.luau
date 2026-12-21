@@ -211,12 +211,16 @@ local function resolve(channel: string, st: Resolved): number
     return RESOLVE.OK
 end
 
-local function public_sha(url: string): string
+local function public_version(url: string): { [string]: unknown }
     local out = dev_os.capture(
         { "curl", "-fsS", "--max-time", tostring(VERSION_TIMEOUT_SECS), `{url}/api/v1/version` },
         { stderr = "null" }
     )
-    return string_field(decode_object(out), "build_sha")
+    return decode_object(out)
+end
+
+local function public_sha(url: string): string
+    return string_field(public_version(url), "build_sha")
 end
 
 local function same_commit(commit: string, got: string): boolean
@@ -391,6 +395,24 @@ local function verify(opts: VerifyOpts): number
             pass(`The last-update-{channel} record says ok for {id}.`)
         else
             fail(`The last-update-{channel} record says {last}.`)
+        end
+
+        local update = public_version(url).last_update
+        if type(update) ~= "table" or update == json.null then
+            fail(
+                `The version answer at {url} reports no last update, so POMB_UPDATE_RECORD is likely missing from /etc/pomb/{channel}.env.`
+            )
+        else
+            local shown = update :: { [string]: unknown }
+            local status, shown_id = string_field(shown, "status"), string_field(shown, "id")
+            local rec_status, rec_id = last:match("^[0-9TZ:%-]+ (%a+): (%S+)")
+            if rec_status == nil or (rec_status == status and rec_id == shown_id) then
+                pass(`The version answer at {url} carries the last update.`)
+            else
+                fail(
+                    `The version answer at {url} says {status}: {shown_id}, and the last-update-{channel} record says {last}.`
+                )
+            end
         end
 
         local bad = field(report, REPORT.JOURNAL_BAD)

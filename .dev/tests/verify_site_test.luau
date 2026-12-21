@@ -95,6 +95,121 @@ local function verify(channel: string, site: Site): (string, number, string)
     return out, code, root
 end
 
+local SSH_BODY = table.concat({
+    "cat >/dev/null",
+    [[printf 'last-update %s\n' "$BOX_LAST"]],
+    "echo setupcode absent",
+    "echo journal-lines 0",
+    "echo backup present",
+    "echo archives present",
+    "echo releases 2",
+}, "\n")
+
+local function verify_command(site: Site, record: string): (string, number)
+    local root = testkit.project()
+    assert(fs.mkdir(`{root}/bin`))
+    testkit.stub(`{root}/bin/curl`, CURL_BODY)
+    testkit.stub(`{root}/bin/ssh`, SSH_BODY)
+    local out, code = testenv.command(root, { "site", "verify", "nightly", SHA }, {
+        env = {
+            POMB_HOST = "deploy@box.test",
+            BOX_LAST = record,
+            SITE_SHA = site.sha,
+            SITE_MISSES = "0",
+            SITE_LOGIN = site.login,
+            SITE_LOGIN_TO = site.login_to,
+            SITE_SETUP = site.setup,
+            SITE_SETUP_TO = site.setup_to,
+            SITE_CSP = site.csp,
+            SITE_HSTS = site.hsts,
+            SITE_UPDATE = site.update,
+        },
+    })
+    return out, code
+end
+
+test("dev site verify fails a version answer with last_update null beside an ok record", function()
+    local site = good()
+    site.update = ',"last_update":null'
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 1, out)
+    ok(out:find("PASS  The last-update-nightly record says ok for 0123456789ab.", 1, true), out)
+    ok(
+        out:find(
+            "FAIL  The version answer at https://nightly.pomb.app reports no last update",
+            1,
+            true
+        ),
+        out
+    )
+    ok(out:find("POMB_UPDATE_RECORD", 1, true), out)
+end)
+
+test(
+    "dev site verify fails a version answer with no last_update member beside an ok record",
+    function()
+        local site = good()
+        site.update = ""
+        local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+        eq(code, 1, out)
+        ok(
+            out:find(
+                "FAIL  The version answer at https://nightly.pomb.app reports no last update",
+                1,
+                true
+            ),
+            out
+        )
+        ok(out:find("POMB_UPDATE_RECORD", 1, true), out)
+    end
+)
+
+test("dev site verify fails a version answer that names another result than the record", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"failed","id":"0123456789ab"\}`
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 1, out)
+    ok(
+        out:find(
+            "FAIL  The version answer at https://nightly.pomb.app says failed: 0123456789ab",
+            1,
+            true
+        ),
+        out
+    )
+end)
+
+test("dev site verify fails a version answer that names another id than the record", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"ok","id":"aaaaaaaaaaaa"\}`
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 1, out)
+    ok(
+        out:find(
+            "FAIL  The version answer at https://nightly.pomb.app says ok: aaaaaaaaaaaa",
+            1,
+            true
+        ),
+        out
+    )
+end)
+
+test("dev site verify passes a version answer that matches the record", function()
+    local site = good()
+    site.update = `,"last_update":\{"status":"ok","id":"0123456789ab"\}`
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 0, out)
+    ok(
+        out:find(
+            "PASS  The version answer at https://nightly.pomb.app carries the last update.",
+            1,
+            true
+        ),
+        out
+    )
+    ok(not out:find("FAIL", 1, true), out)
+end)
+
 test("verify_site passes a stable site with the wanted sha and good headers", function()
     local out, code, root = verify("stable", good())
     eq(code, 0, out)
