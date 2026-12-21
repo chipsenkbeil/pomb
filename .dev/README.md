@@ -406,6 +406,28 @@ Example:
 dev --remote nixbuild
 ```
 
+### dev wasm
+
+Build the `web/card-menu` crate to wasm on ci under the pinned toolchain in
+`.dev/nix/wasm.nix`, and write `static/wasm/card_menu.js`,
+`static/wasm/card_menu_bg.wasm` and the stamp `static/wasm/card_menu.stamp`.
+
+- `--check`: write nothing, and exit 1 naming each committed file that differs
+  from the build
+
+The ci job `wasm` in `.ci/wasm.lua` runs the hidden command `dev wasmbuild`
+on a copy of the working copy, and the files are fetched with `ci cp`. The
+stamp holds the sha256 of every crate file, its `Cargo.lock`, the recipe and the
+two built files, and `dev lint` fails when one of them changed since it was
+written or when the `wasm-bindgen` version in the crate's `Cargo.lock` differs
+from the `wasm-bindgen-cli` attribute in `.dev/nix/wasm.nix`.
+
+Example:
+
+```sh
+dev wasm --check
+```
+
 ### dev nixcheck
 
 Emulate the Nix build: run the test archive in user, mount and network

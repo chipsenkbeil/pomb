@@ -4,6 +4,7 @@ local json = require("@dev/json")
 local lintset = require("@dev/lintset")
 local os = require("@dev/os")
 local trackerids = require("@lib/pomb/trackerids")
+local wasmstamp = require("@lib/pomb/wasmstamp")
 
 type Ctx = {
     ---absolute path of the project root
@@ -19,6 +20,7 @@ local SCRIPTS = {
     "static/pages.js",
     "static/docs.js",
 }
+local C_BUILD_TOOLS = { "cc", "cmake", "pkg%-config", "bindgen" }
 local PRIVACY_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
 local PRIVACY_IP =
     `(?<![0-9A-Za-z.§]){PRIVACY_OCTET}(?:\\.{PRIVACY_OCTET})\{3}(?![0-9A-Za-z]|\\.[0-9])`
@@ -51,6 +53,8 @@ return function(lint: lintset.Lint, ctx: Ctx)
             "sgconfig.yml",
             "--filter",
             "js-trailing-comma",
+            "--globs",
+            "!static/wasm/**",
             "static",
             "tests/js",
         })
@@ -63,6 +67,8 @@ return function(lint: lintset.Lint, ctx: Ctx)
             "sgconfig.yml",
             "--filter",
             "js-tracker-id",
+            "--globs",
+            "!static/wasm/**",
             "static",
             "tests/js",
         })
@@ -133,35 +139,24 @@ return function(lint: lintset.Lint, ctx: Ctx)
     end
 
     -- Walk the dependency tree of each target for C build tools
-    local function check_c_build_tools()
-        local name = "no c build tools"
+    local function walk_c_build_tools(name: string, manifest: string?, targets: { string })
         lint:step(name)
-        local targets = {
-            "x86_64-unknown-linux-gnu",
-            "x86_64-unknown-linux-musl",
-            "aarch64-unknown-linux-gnu",
-            "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-        }
-        local tools = { "cc", "cmake", "pkg%-config", "bindgen" }
         for _, target in ipairs(targets) do
-            local tree, code = os.capture({
-                "cargo",
-                "tree",
-                "--locked",
-                "-e",
-                "normal,build",
-                "--target",
-                target,
-                "--prefix",
-                "none",
-            }, { cwd = root })
+            local argv = { "cargo", "tree", "--locked", "-e", "normal,build" }
+            if manifest then
+                table.insert(argv, "--manifest-path")
+                table.insert(argv, manifest)
+            end
+            for _, word in ipairs({ "--target", target, "--prefix", "none" }) do
+                table.insert(argv, word)
+            end
+            local tree, code = os.capture(argv, { cwd = root })
             if code ~= 0 then
                 lint:fail(name, `cargo tree failed for {target}`)
             else
                 local found = false
                 for line in tree:gmatch("[^\n]+") do
-                    for _, tool in ipairs(tools) do
+                    for _, tool in ipairs(C_BUILD_TOOLS) do
                         found = found or line:find(`^{tool} v`) ~= nil
                     end
                 end
@@ -169,6 +164,102 @@ return function(lint: lintset.Lint, ctx: Ctx)
                     lint:fail(name, `a C build tool is in the dependency tree for {target}`)
                 end
             end
+        end
+    end
+
+    -- Walk the dependency tree of the host crate on each target it builds for
+    local function check_c_build_tools()
+        walk_c_build_tools("no c build tools", nil, {
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+        })
+    end
+
+    -- Lint the card menu crate with the host toolchain, and walk its tree for the wasm target
+    local function check_card_menu()
+        -- Check the crate's formatting with nightly rustfmt, or note that it is missing
+        local manifest = `{wasmstamp.CRATE}/Cargo.toml`
+        local nightly = os.run(
+            { "cargo", "+nightly", "fmt", "--version" },
+            { cwd = root, stdout = "null", stderr = "null" }
+        )
+        if nightly == 0 then
+            lint:check(
+                "card-menu fmt",
+                { "cargo", "+nightly", "fmt", "--manifest-path", manifest, "--check" }
+            )
+        else
+            lint:missing(
+                "nightly rustfmt",
+                "Install the nightly toolchain with its rustfmt component.",
+                "card-menu fmt"
+            )
+        end
+
+        -- Run clippy on the crate with warnings denied
+        lint:check("card-menu clippy", {
+            "cargo",
+            "clippy",
+            "--manifest-path",
+            manifest,
+            "--all-targets",
+            "--all-features",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        })
+
+        -- Fetch the crate's dependencies, then check them with cargo deny against the root config
+        if lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "card-menu deny") then
+            lint:step("card-menu deny")
+            local fetched = os.run(
+                { "cargo", "fetch", "--locked", "--manifest-path", manifest },
+                { cwd = root }
+            )
+            if fetched ~= 0 then
+                lint:fail("card-menu deny", "The cargo fetch for the card menu crate failed.")
+            else
+                local deny = {
+                    "cargo",
+                    "deny",
+                    "--manifest-path",
+                    manifest,
+                    "--config",
+                    "deny.toml",
+                    "--offline",
+                    "check",
+                    "-W",
+                    "unmaintained",
+                }
+                if os.run(deny, { cwd = root }) ~= 0 then
+                    lint:fail(
+                        "card-menu deny",
+                        "The cargo deny check for the card menu crate failed."
+                    )
+                end
+            end
+        end
+
+        -- Walk the crate's tree for C build tools on the wasm target
+        walk_c_build_tools("card-menu c build tools", manifest, { "wasm32-unknown-unknown" })
+    end
+
+    -- Fail when the lock's wasm-bindgen and the recipe's CLI differ, or the stamp is stale
+    local function check_wasm_files()
+        lint:step("wasm pin")
+        for _, problem in ipairs(wasmstamp.pin_problems_at(root)) do
+            lint:fail("wasm pin", problem)
+        end
+        lint:step("wasm stamp")
+        for _, problem in ipairs(wasmstamp.drift_at(root)) do
+            lint:fail(
+                "wasm stamp",
+                `{problem} Run dev wasm to rebuild the stamp and the built files.`
+            )
         end
     end
 
@@ -304,6 +395,10 @@ return function(lint: lintset.Lint, ctx: Ctx)
     -- Refuse inline scripts and C build tools
     check_inline_scripts()
     check_c_build_tools()
+
+    -- Lint the card menu crate and its built wasm
+    check_card_menu()
+    check_wasm_files()
 
     -- Pick the site shell scripts out of the tracked shell files
     local site_names = {

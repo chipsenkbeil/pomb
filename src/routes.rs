@@ -2130,6 +2130,8 @@ fn static_response(
         "image/svg+xml"
     } else if path.ends_with(".woff2") {
         "font/woff2"
+    } else if path.ends_with(".wasm") {
+        "application/wasm"
     } else {
         "application/octet-stream"
     };
@@ -38018,6 +38020,51 @@ mod tests {
         let stale = axum::http::HeaderValue::from_static("\"other\"");
         let changed = static_response("app.js", b"body".to_vec(), hash, Some(&stale));
         assert_eq!(changed.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn static_response_should_answer_a_wasm_path_as_application_wasm() {
+        let response = static_response(
+            "wasm/card_menu_bg.wasm",
+            b"\0asm".to_vec(),
+            [0xab; 32],
+            None,
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/wasm");
+    }
+
+    #[test]
+    fn card_menu_files_should_stay_inside_their_size_ceilings() {
+        const WASM_RAW_MAX_BYTES: usize = 160_000;
+        const WASM_GZIP_MAX_BYTES: usize = 64_000;
+        const GLUE_RAW_MAX_BYTES: usize = 40_000;
+
+        // Read the committed files
+        let wasm = include_bytes!("../static/wasm/card_menu_bg.wasm");
+        let glue = include_bytes!("../static/wasm/card_menu.js");
+
+        // Gzip the wasm at level 6
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut encoder, wasm).expect("gzip write");
+        let gzipped = encoder.finish().expect("gzip finish");
+
+        // Hold each size to its ceiling
+        assert!(
+            wasm.len() <= WASM_RAW_MAX_BYTES,
+            "card_menu_bg.wasm is {} bytes raw, over {WASM_RAW_MAX_BYTES}",
+            wasm.len()
+        );
+        assert!(
+            gzipped.len() <= WASM_GZIP_MAX_BYTES,
+            "card_menu_bg.wasm is {} bytes gzipped, over {WASM_GZIP_MAX_BYTES}",
+            gzipped.len()
+        );
+        assert!(
+            glue.len() <= GLUE_RAW_MAX_BYTES,
+            "card_menu.js is {} bytes raw, over {GLUE_RAW_MAX_BYTES}",
+            glue.len()
+        );
     }
 
     /// Shared fixture for the handler regression tests: a fresh temp-DB app, an admin user with a

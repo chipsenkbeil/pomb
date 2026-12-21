@@ -1,0 +1,23 @@
+[package]
+name = "card-menu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+js-sys = "=0.3.106"
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { version = "=0.3.106", features = ["Document", "Element", "HtmlElement", "Window"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+
+[workspace]

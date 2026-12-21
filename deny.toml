@@ -47,6 +47,10 @@ reason = "C code; the project is pure Rust"
 crate = "aws-lc-rs"
 reason = "wraps aws-lc-sys, which is C code"
 
+[[licenses.exceptions]]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [[advisories.ignore]]
 id = "RUSTSEC-2023-0071"
 reason = "rsa 0.10.0-rc.19 reaches pomb only through crypto-glue 0.2.2, which webauthn-rs-core 0.6.2 and webauthn-attestation-ca 0.6.2 use to verify RS256 passkey signatures with public keys; the Marvin timing attack needs a private-key decryption or signature, and pomb holds no RSA private key"

@@ -1,0 +1,6 @@
+992dd84c2e7f099cff9ae4f9bea5c7c5389633304fb18c11faca8398f31857d9  .dev/nix/wasm.nix
+f0690efc22b019e215c3596eeb2b0335b6daeca482d98bcf4e71fbc4f79e0fa9  static/wasm/card_menu.js
+1368a0ecf7cf73b2608c21056aec38d45ec3aee5bf81aca27293ab754e4f20f9  static/wasm/card_menu_bg.wasm
+6c8efe149b2629bb160a36f38ea75b02c74af9adfa17d9e833c214e2c2ed0bc7  web/card-menu/Cargo.lock
+08908613de68917fee93d2738eabb1d9f883d56651f75a208c315688affb7179  web/card-menu/Cargo.toml
+eda48ba16d8af204ca0a6631a4ac416065b104b44c7a8165468bdf19f352db4e  web/card-menu/src/lib.rs

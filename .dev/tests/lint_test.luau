@@ -3,6 +3,7 @@ local fs = require("@dev/fs")
 local testenv = require("@dev/testenv")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
+local wasmstamp = require("@lib/pomb/wasmstamp")
 local test, eq, ok = testing.test, testing.eq, testing.ok
 
 local FMT_CHECK_FAILS = table.concat({
@@ -13,8 +14,12 @@ local FMT_CHECK_FAILS = table.concat({
     "exit 0",
 }, "\n")
 
-local function lint(words: { string }, cargo_body: string?): (string, number, string)
-    local root = testkit.project()
+local function lint(
+    words: { string },
+    cargo_body: string?,
+    root_dir: string?
+): (string, number, string)
+    local root = root_dir or testkit.project()
     assert(fs.mkdir(`{root}/bin`, { parents = true }))
     testkit.stub(`{root}/bin/cargo`, cargo_body or "exit 0")
     local argv = { "lint" }
@@ -45,4 +50,66 @@ test("lint names a failed check and keeps going", function()
     ok(err:find("These checks failed: cargo fmt", 1, true), err)
     ok(out:find("> cargo fmt", 1, true), out)
     ok(out:find("> cargo clippy", 1, true), out)
+end)
+
+local function put(root: string, path: string, text: string)
+    local dir = path:match("^(.*)/[^/]*$")
+    if dir then
+        assert(fs.mkdir(`{root}/{dir}`, { parents = true }))
+    end
+    assert(fs.write(`{root}/{path}`, text))
+end
+
+local function lock_with(version: string): string
+    return `[[package]]\nname = "wasm-bindgen"\nversion = "{version}"\n`
+end
+
+local function stamped(version: string): string
+    local root = testkit.project()
+    put(root, wasmstamp.LOCK, lock_with(version))
+    put(root, "web/card-menu/src/lib.rs", "fn main() {}\n")
+    put(root, wasmstamp.OUTPUTS[1], "glue\n")
+    put(root, wasmstamp.OUTPUTS[2], "wasm\n")
+    local paths = wasmstamp.source_paths(root)
+    table.insert(paths, wasmstamp.OUTPUTS[1])
+    table.insert(paths, wasmstamp.OUTPUTS[2])
+    put(root, wasmstamp.STAMP, wasmstamp.render(assert(wasmstamp.digest(root, paths))))
+    return root
+end
+
+test("lint fails the wasm pin when the lock and the recipe name different versions", function()
+    local _, code, err = lint({}, nil, stamped("0.2.1"))
+    eq(code, 1, err)
+    ok(err:find("wasm-bindgen 0.2.1", 1, true), err)
+    ok(err:find("These checks failed:.*wasm pin"), err)
+end)
+
+test("lint fails the wasm pin when the lock file is missing", function()
+    local _, code, err = lint({})
+    eq(code, 1, err)
+    ok(err:find("The lock file web/card-menu/Cargo.lock is missing", 1, true), err)
+end)
+
+test("lint passes the wasm pin and the wasm stamp on a matching stamped tree", function()
+    local root = stamped("0.2.129")
+    local _, _, err = lint({}, nil, root)
+    ok(not err:find("wasm pin", 1, true), err)
+    ok(not err:find("wasm stamp", 1, true), err)
+end)
+
+test("lint fails the wasm stamp when a crate file changed after the stamp", function()
+    local root = stamped("0.2.129")
+    put(root, "web/card-menu/src/lib.rs", "fn changed() {}\n")
+    local _, code, err = lint({}, nil, root)
+    eq(code, 1, err)
+    ok(err:find("The file web/card-menu/src/lib.rs changed since the stamp", 1, true), err)
+    ok(err:find("These checks failed:.*wasm stamp"), err)
+end)
+
+test("lint fails the wasm stamp when the stamp is missing", function()
+    local root = stamped("0.2.129")
+    assert(fs.remove(`{root}/{wasmstamp.STAMP}`))
+    local _, code, err = lint({}, nil, root)
+    eq(code, 1, err)
+    ok(err:find("The stamp static/wasm/card_menu.stamp is missing.", 1, true), err)
 end)
