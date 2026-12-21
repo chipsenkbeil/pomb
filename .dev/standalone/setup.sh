@@ -119,18 +119,35 @@ done
 
 echo "== env files and units"
 tmp=$(mktemp -d)
+restart=()
 for ch in stable nightly; do
+    before=$changes
     sed -e "s|@CH@|$ch|g" -e "s|@PORT@|${port[$ch]}|g" -e "s|@URL@|${url[$ch]}|g" \
         "$here/env.in" >"$tmp/$ch.env"
     put "$tmp/$ch.env" "/etc/pomb/$ch.env" 640 root:pomb
     sed -e "s|@CH@|$ch|g" "$here/systemd/pomb@.service.in" >"$tmp/pomb-$ch.service"
     put "$tmp/pomb-$ch.service" "/etc/systemd/system/pomb-$ch.service" 644 root:root
+    if ((changes > before)); then
+        restart+=("$ch")
+    fi
 done
 rm -rf "$tmp"
 put "$here/systemd/pomb-update@.service" /etc/systemd/system/pomb-update@.service 644 root:root
 put "$here/systemd/pomb-update@.timer" /etc/systemd/system/pomb-update@.timer 644 root:root
 put "$here/pomb-update" /usr/local/sbin/pomb-update 755 root:root
 systemctl daemon-reload
+restart_failed=0
+for ch in "${restart[@]}"; do
+    if systemctl try-restart "pomb-$ch"; then
+        changed "restarted pomb-$ch"
+    else
+        echo "Cannot restart pomb-$ch." >&2
+        restart_failed=1
+    fi
+done
+if ((restart_failed == 1)); then
+    exit 1
+fi
 
 echo "== state"
 systemctl is-enabled pomb-stable pomb-nightly pomb-update@stable.timer pomb-update@nightly.timer || true
