@@ -1,6 +1,6 @@
 [package]
 name = "pomb"
-version = "0.5.235"
+version = "0.5.236"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
