@@ -41,7 +41,7 @@ eval(slice('  const cycleIndex', '\n\n') + 'var Keys = ({\n' + slice('    onKey:
 const pressArrow = (key, index) => {
   const picked = [];
   const finder = {
-    help: { hidden: true }, hits: ['a', 'b', 'c'], index: index,
+    help: { hidden: true }, options: [], hits: ['a', 'b', 'c'], index: index,
     select: (i) => { picked.push(i); },
   };
   Keys.onKey.call(finder, { key: key, preventDefault: () => {} });

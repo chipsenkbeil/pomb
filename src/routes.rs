@@ -43475,12 +43475,9 @@ mod tests {
         }
         assert!(page.contains("<div class=\"finder-help\" id=\"finder-help\" hidden>"));
         for term in [
-            "in:title",
-            "board:Name",
-            "column:Name",
-            "label:Name",
-            "color:Name",
-            "is:open",
+            "id=\"finder-help-keys\"",
+            "id=\"finder-mirror\"",
+            "id=\"finder-suggest\"",
             "-term",
         ] {
             assert!(page.contains(term), "{term}");

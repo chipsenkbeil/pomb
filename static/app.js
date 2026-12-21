@@ -22460,6 +22460,8 @@
     openTaskFromHash();
   }
 
+  const FINDER_SOURCE = Object.freeze({ BOARD: 'board', COLUMN: 'column', LANE: 'lane', LABEL: 'label', COLOR: 'color' });
+
   var Finder = {
     RECENT_KEY: 'pomb-finder-recent',
     RECENT_MAX_ENTRIES: 10,
@@ -22483,7 +22485,26 @@
     terms: [],
     choices: {},
     menuKind: null,
-    TERM_KEYS: ['in', 'board', 'column', 'label', 'color', 'is'],
+    KEYS: [
+      { key: 'in', example: 'in:title', help: 'Search only one field: title, description, subtasks or comments.', values: ['title', 'description', 'subtasks', 'comments'] },
+      { key: 'board', example: 'board:Name', help: 'Only cards on that board.', source: FINDER_SOURCE.BOARD },
+      { key: 'column', example: 'column:Name', help: 'Only cards in that column.', source: FINDER_SOURCE.COLUMN },
+      { key: 'lane', example: 'lane:Name', help: 'Only cards in that swimlane, archived or not. lane:archived finds the cards in archived swimlanes, which a search leaves out otherwise.', source: FINDER_SOURCE.LANE, values: ['archived'] },
+      { key: 'label', example: 'label:Name', help: 'Only cards with that label.', source: FINDER_SOURCE.LABEL },
+      { key: 'color', example: 'color:Name', help: 'Only cards of that color.', source: FINDER_SOURCE.COLOR },
+      { key: 'id', example: 'id:24350646', help: 'The card whose id starts with it, six characters or more. A bare word of six or more hex digits also finds that card first.' },
+      { key: 'is', example: 'is:open', help: 'Only open cards. is:done and is:archived pick the others.', values: ['open', 'done', 'archived'] },
+    ],
+    SOURCES: {
+      [FINDER_SOURCE.COLUMN]: { path: '/columns', names: (items) => items.map((item) => item.name) },
+      [FINDER_SOURCE.COLOR]: { path: '/colors', names: (items) => items.filter((item) => item.enabled !== false).map((item) => item.label) },
+      [FINDER_SOURCE.LABEL]: { path: '/labels', names: (items) => items },
+      [FINDER_SOURCE.LANE]: { path: '', names: (board) => board.swimlanes.filter((lane) => !lane.archived).map((lane) => lane.name) },
+    },
+    options: [],
+    optionIndex: -1,
+    suggestSeq: 0,
+    dismissed: false,
     NOT_ARCHIVED: '-is:archived',
     hits: [],
     index: -1,
@@ -22507,15 +22528,15 @@
       this.archivedBtn = document.getElementById('finder-archived-btn');
       this.list = document.getElementById('finder-list');
       this.preview = document.getElementById('finder-preview');
-      this.input.addEventListener('input', function () {
-        self.hideHelp();
-        self.closeMenus();
-        self.absorb();
-        window.clearTimeout(self.timer);
-        self.pending = true;
-        self.queued = null;
-        self.seq += 1;
-        self.timer = window.setTimeout(function () { self.search(); }, self.DEBOUNCE_MS);
+      this.mirror = document.getElementById('finder-mirror');
+      this.suggestEl = document.getElementById('finder-suggest');
+      this.paintHelpKeys();
+      this.input.addEventListener('input', () => { this.typed(); });
+      this.input.addEventListener('scroll', () => { this.mirror.scrollLeft = this.input.scrollLeft; });
+      this.suggestEl.addEventListener('mousedown', (e) => { e.preventDefault(); });
+      this.suggestEl.addEventListener('click', (e) => {
+        const row = e.target.closest('[data-suggest-index]');
+        if (row) this.accept(Number(row.getAttribute('data-suggest-index')));
       });
       this.root.addEventListener('keydown', function (e) { self.onKey(e); });
       this.root.addEventListener('mousedown', function (e) {
@@ -22573,6 +22594,9 @@
       this.hideHelp();
       this.closeMenus();
       this.input.value = '';
+      this.dismissed = false;
+      this.paintDraft();
+      this.setOptions([]);
       this.root.hidden = false;
       this.input.focus();
       this.search();
@@ -22669,7 +22693,172 @@
       if (negated) return true;
       if (body.charAt(0) === '"') return body.length > 2 && body.charAt(body.length - 1) === '"';
       var at = body.indexOf(':');
-      return at > 0 && at < body.length - 1 && this.TERM_KEYS.indexOf(body.slice(0, at).toLowerCase()) !== -1;
+      return at > 0 && at < body.length - 1 && this.keyDef(body.slice(0, at)) !== null;
+    },
+
+    keyDef: function (name) {
+      const lower = name.toLowerCase();
+      return this.KEYS.find((def) => def.key === lower) || null;
+    },
+
+    parseWord: function (text) {
+      const sign = text.charAt(0) === '-' ? '-' : '';
+      const body = text.slice(sign.length);
+      const at = body.indexOf(':');
+      if (at < 0) return { sign: sign, head: body, colon: false, def: null, value: '' };
+      return { sign: sign, head: body.slice(0, at), colon: true, def: this.keyDef(body.slice(0, at)), value: body.slice(at + 1) };
+    },
+
+    boxed: function (text) {
+      const word = this.parseWord(text);
+      return word.colon && word.def !== null;
+    },
+
+    unique: function (names) {
+      const seen = new Set();
+      return names.filter((name) => {
+        if (!name) return false;
+        const folded = name.toLowerCase();
+        if (seen.has(folded)) return false;
+        seen.add(folded);
+        return true;
+      });
+    },
+
+    suggest: function (text, loaded) {
+      const word = this.parseWord(text);
+      if (!word.colon) {
+        if (!word.head) return [];
+        const head = word.head.toLowerCase();
+        return this.KEYS
+          .filter((def) => def.key.indexOf(head) === 0 && !(word.sign && def.key === 'in'))
+          .map((def) => ({ label: def.key + ':', hint: def.example, insert: word.sign + def.key + ':' }));
+      }
+      if (!word.def || (word.sign && word.def.key === 'in')) return [];
+      const typed = word.value.replace(/^"/, '').toLowerCase();
+      return this.unique((word.def.values || []).concat(loaded))
+        .filter((name) => name.toLowerCase() !== typed && name.toLowerCase().indexOf(typed) === 0)
+        .map((name) => ({ label: name, hint: '', insert: word.sign + word.def.key + ':' + this.quote(name) + ' ' }));
+    },
+
+    draft: function () {
+      if (this.input.selectionStart !== this.input.value.length) return null;
+      const last = this.tokens(this.input.value).pop();
+      return last && !last.closed ? last.text : null;
+    },
+
+    typed: function () {
+      this.hideHelp();
+      this.closeMenus();
+      this.absorb();
+      this.dismissed = false;
+      this.paintDraft();
+      this.refreshSuggest();
+      window.clearTimeout(this.timer);
+      this.pending = true;
+      this.queued = null;
+      this.seq += 1;
+      this.timer = window.setTimeout(() => { this.search(); }, this.DEBOUNCE_MS);
+    },
+
+    paintDraft: function () {
+      const value = this.input.value;
+      const draft = this.draft();
+      this.mirror.textContent = '';
+      if (draft !== null && this.boxed(draft)) {
+        const box = document.createElement('mark');
+        box.className = 'finder-draft';
+        box.textContent = draft;
+        this.mirror.appendChild(document.createTextNode(value.slice(0, value.length - draft.length)));
+        this.mirror.appendChild(box);
+      } else {
+        this.mirror.appendChild(document.createTextNode(value));
+      }
+      this.mirror.scrollLeft = this.input.scrollLeft;
+    },
+
+    paintHelpKeys: function () {
+      const host = document.getElementById('finder-help-keys');
+      this.KEYS.forEach((def) => {
+        const term = document.createElement('dt');
+        term.textContent = def.example;
+        const text = document.createElement('dd');
+        text.textContent = def.help;
+        host.appendChild(term);
+        host.appendChild(text);
+      });
+    },
+
+    refreshSuggest: function () {
+      this.suggestSeq += 1;
+      const seq = this.suggestSeq;
+      const draft = this.draft();
+      if (this.dismissed || draft === null) {
+        this.setOptions([]);
+        return;
+      }
+      const word = this.parseWord(draft);
+      const source = word.colon && word.def ? word.def.source : undefined;
+      const show = (loaded) => {
+        if (seq === this.suggestSeq) this.setOptions(this.suggest(draft, loaded));
+      };
+      show([]);
+      if (!source) return;
+      this.choicesFor(source).then(show).catch(() => { this.choices = {}; });
+    },
+
+    setOptions: function (items) {
+      this.options = items;
+      this.optionIndex = -1;
+      this.suggestEl.textContent = '';
+      items.forEach((item, i) => {
+        const row = document.createElement('div');
+        row.className = 'finder-suggest-item';
+        row.id = 'finder-suggest-' + i;
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', 'false');
+        row.setAttribute('data-suggest-index', String(i));
+        const label = document.createElement('span');
+        label.textContent = item.label;
+        row.appendChild(label);
+        if (item.hint) {
+          const hint = document.createElement('span');
+          hint.className = 'finder-suggest-hint';
+          hint.textContent = item.hint;
+          row.appendChild(hint);
+        }
+        this.suggestEl.appendChild(row);
+      });
+      this.suggestEl.hidden = !items.length;
+      this.input.setAttribute('aria-controls', items.length ? 'finder-suggest' : 'finder-list');
+      this.pointInput(null);
+    },
+
+    pointInput: function (row) {
+      const target = row || (this.options.length ? null : this.list.querySelector('.finder-row--selected'));
+      if (target) this.input.setAttribute('aria-activedescendant', target.id);
+      else this.input.removeAttribute('aria-activedescendant');
+    },
+
+    moveOption: function (step) {
+      const count = this.options.length;
+      const next = this.optionIndex < 0 && step < 0 ? count - 1 : cycleIndex(this.optionIndex, step, count);
+      const prev = this.suggestEl.querySelector('[aria-selected="true"]');
+      if (prev) prev.setAttribute('aria-selected', 'false');
+      this.optionIndex = next;
+      const row = this.suggestEl.querySelector('[data-suggest-index="' + next + '"]');
+      row.setAttribute('aria-selected', 'true');
+      row.scrollIntoView({ block: 'nearest' });
+      this.pointInput(row);
+    },
+
+    accept: function (i) {
+      const item = this.options[i];
+      const draft = this.draft();
+      if (!item || draft === null) return;
+      this.input.value = this.input.value.slice(0, this.input.value.length - draft.length) + item.insert;
+      this.input.focus();
+      this.typed();
     },
 
     absorb: function () {
@@ -22748,24 +22937,12 @@
     },
 
     loadChoices: function (kind) {
-      var boards = this.chip ? Promise.resolve([{ id: this.chip.id }]) : fetchJson('/api/boards');
-      return boards.then(function (list) {
-        return Promise.all(list.map(function (board) {
-          return fetchJson('/api/boards/' + encodeURIComponent(board.id) + (kind === 'column' ? '/columns' : '/colors'));
-        }));
-      }).then(function (groups) {
-        var seen = {};
-        var names = [];
-        groups.forEach(function (items) {
-          items.forEach(function (item) {
-            var name = kind === 'column' ? item.name : (item.enabled === false ? '' : item.label);
-            if (!name || seen[name.toLowerCase()]) return;
-            seen[name.toLowerCase()] = true;
-            names.push(name);
-          });
-        });
-        return names;
-      });
+      if (kind === FINDER_SOURCE.BOARD) return fetchJson('/api/boards').then((list) => this.unique(list.map((board) => board.name)));
+      const source = this.SOURCES[kind];
+      const boards = this.chip ? Promise.resolve([{ id: this.chip.id }]) : fetchJson('/api/boards');
+      return boards
+        .then((list) => Promise.all(list.map((board) => fetchJson('/api/boards/' + encodeURIComponent(board.id) + source.path))))
+        .then((groups) => this.unique([].concat(...groups.map((group) => source.names(group)))));
     },
 
     fillMenu: function (menu, kind, names) {
@@ -22792,7 +22969,22 @@
     },
 
     onKey: function (e) {
-      if (e.key === 'Escape') {
+      const suggesting = this.options.length > 0 && e.target === this.input;
+      if (suggesting && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.dismissed = true;
+        this.setOptions([]);
+      } else if (suggesting && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        this.moveOption(e.key === 'ArrowDown' ? 1 : -1);
+      } else if (suggesting && e.key === 'Tab') {
+        e.preventDefault();
+        this.accept(Math.max(this.optionIndex, 0));
+      } else if (suggesting && e.key === 'Enter' && this.optionIndex >= 0) {
+        e.preventDefault();
+        this.accept(this.optionIndex);
+      } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         this.close();
@@ -22819,6 +23011,8 @@
 
     query: function () {
       var text = this.input.value.trim();
+      const draft = this.draft();
+      if (draft !== null && this.boxed(draft) && !this.parseWord(draft).value) text = text.slice(0, text.length - draft.length).trim();
       var parts = [];
       if (this.chip) parts.push('board:' + this.chip.id);
       parts = parts.concat(this.terms);
@@ -22963,7 +23157,7 @@
       if (!row) return;
       row.classList.add('finder-row--selected');
       row.setAttribute('aria-selected', 'true');
-      this.input.setAttribute('aria-activedescendant', row.id);
+      if (!this.options.length) this.input.setAttribute('aria-activedescendant', row.id);
       if (scroll) row.scrollIntoView({ block: 'nearest' });
       this.showPreview(this.hits[i]);
     },

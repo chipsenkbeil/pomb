@@ -9434,7 +9434,61 @@ body.dark .relation-pick-banner { background: #3e3e3e; color: #eeeeee; }
 }
 .finder-terms dt { font-family: ui-monospace, monospace; font-weight: 600; }
 .finder-terms dd { margin: 0; }
+.finder-key-rows { display: contents; }
+.finder-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.finder-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 6px 2px;
+  font: inherit;
+  font-size: 16px;
+  white-space: pre;
+  color: transparent;
+  pointer-events: none;
+}
+.finder-draft {
+  border-radius: 4px;
+  background: var(--chip-blue-bg);
+  box-shadow: 0 0 0 2px var(--chip-blue-bg);
+  color: transparent;
+}
+.finder-suggest {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -2px;
+  z-index: 3;
+  min-width: 220px;
+  max-width: 100%;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px 0;
+  background: var(--surface-white);
+  border: 1px solid var(--field-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px var(--badge-shadow-color);
+}
+.finder-suggest[hidden] { display: none; }
+.finder-suggest-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.finder-suggest-item:hover { background: var(--divider-soft); }
+.finder-suggest-item[aria-selected="true"] { background: var(--notification-unread-bg); font-weight: 600; }
+.finder-suggest-hint { color: var(--ink-subtle); font-family: ui-monospace, monospace; font-weight: 400; }
 .finder-input {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
   flex: 1;
   min-width: 0;
   border: 0;
@@ -9585,6 +9639,11 @@ body.dark .finder-filter:hover { background: #3a3a3a; }
 body.dark .finder-filter[aria-pressed="true"],
 body.dark .finder-filter[aria-expanded="true"] { background: #1e3a5f; border-color: #3b6aa0; color: #bfdbfe; }
 body.dark .finder-menu { background: #2b2b2b; border-color: #555555; }
+body.dark .finder-draft { background: #1e3a5f; box-shadow: 0 0 0 2px #1e3a5f; }
+body.dark .finder-suggest { background: #2b2b2b; border-color: #555555; }
+body.dark .finder-suggest-item:hover { background: #3a3a3a; }
+body.dark .finder-suggest-item[aria-selected="true"] { background: #38404d; }
+body.dark .finder-suggest-hint { color: #a3a3a3; }
 body.dark .finder-menu-item:hover { background: #3a3a3a; }
 body.dark .finder-menu-item[aria-selected="true"] { background: #38404d; }
 body.dark .finder-input::placeholder,
