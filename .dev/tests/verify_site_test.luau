@@ -63,7 +63,7 @@ local function good(): Site
         setup_to = "/",
         csp = STRICT_CSP,
         hsts = MAX_AGE,
-        update = "",
+        update = `,"last_update":\{"status":"ok","id":"v1.2.3"\}`,
         main = SHA,
         limit_secs = 0,
     }
@@ -220,13 +220,20 @@ test("verify_site passes a site whose last update is ok", function()
     ok(not out:find("FAIL", 1, true), out)
 end)
 
-test("verify_site passes a site whose last update is null", function()
+test("verify_site fails a site whose last update is null", function()
     local site = good()
     site.update = ',"last_update":null'
     local out, code = verify("stable", site)
-    eq(code, 0, out)
-    ok(out:find("PASS  The https://pomb.app reports no last update result.", 1, true), out)
-    ok(not out:find("FAIL", 1, true), out)
+    eq(code, 1, out)
+    ok(out:find("FAIL  The https://pomb.app reports no last update result.", 1, true), out)
+end)
+
+test("verify_site fails a nightly site that leaves out the last update", function()
+    local site = good()
+    site.update = ""
+    local out, code = verify("nightly", site)
+    eq(code, 1, out)
+    ok(out:find("FAIL  The https://nightly.pomb.app reports no last update result.", 1, true), out)
 end)
 
 test("verify_site skips a nightly whose main has moved without polling", function()

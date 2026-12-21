@@ -121,7 +121,7 @@ update=$(last_update)
 case ${update%% *} in
     failed) fail "The last update at $url failed for ${update#* }." ;;
     ok) pass "The last update at $url is ok for ${update#* }." ;;
-    *) pass "The $url reports no last update result." ;;
+    *) fail "The $url reports no last update result." ;;
 esac
 
 # Check the login and setup pages
