@@ -818,7 +818,7 @@ const SLOW_REQUEST_TIMEOUT_SECS: u64 = 120;
 /// frame the page nowhere, load no plugins and keep the document base.
 const SECURITY_POLICY: &str = concat!(
     "default-src 'self'; ",
-    "script-src 'self'; ",
+    "script-src 'self' 'wasm-unsafe-eval'; ",
     "style-src 'self' 'unsafe-inline'; ",
     "img-src 'self' data:; ",
     "connect-src 'self'; ",

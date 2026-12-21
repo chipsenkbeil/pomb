@@ -3800,9 +3800,10 @@ async fn responses_should_carry_a_strict_script_policy() {
         assert_eq!(
             policy,
             Some(
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                 img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action 'self'; \
-                 frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+                 style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+                 font-src 'self'; form-action 'self'; frame-ancestors 'none'; \
+                 object-src 'none'; base-uri 'none'"
             ),
             "{uri}"
         );

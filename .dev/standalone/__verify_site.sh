@@ -139,7 +139,7 @@ fi
 
 # Check the security headers
 csp=$(header "$login" content-security-policy)
-if [[ $csp == *"default-src 'self'"* && $csp == *"script-src 'self'"* && $csp == *"frame-ancestors 'none'"* && $csp != *unsafe-eval* ]]; then
+if [[ $csp == *"default-src 'self'"* && $csp == *"script-src 'self'"* && $csp == *"frame-ancestors 'none'"* && $csp != *"'unsafe-eval'"* ]]; then
     pass "The content-security-policy header is strict."
 else
     fail "The content-security-policy header is missing or loose."

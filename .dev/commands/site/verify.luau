@@ -364,7 +364,7 @@ local function verify(opts: VerifyOpts): number
         has("default-src 'self'")
         and has("script-src 'self'")
         and has("frame-ancestors 'none'")
-        and not has("unsafe-eval")
+        and not has("'unsafe-eval'")
     then
         pass("The content-security-policy header is strict.")
     else

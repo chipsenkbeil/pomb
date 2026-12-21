@@ -275,6 +275,32 @@ test("verify_site fails a content security policy that allows unsafe-eval", func
     ok(out:find("FAIL  The content-security-policy header is missing or loose.", 1, true), out)
 end)
 
+test("verify_site passes a content security policy that allows wasm-unsafe-eval", function()
+    local site = good()
+    site.csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'"
+    local out, code = verify("stable", site)
+    eq(code, 0, out)
+    ok(out:find("PASS  The content-security-policy header is strict.", 1, true), out)
+end)
+
+test("dev site verify passes a content security policy that allows wasm-unsafe-eval", function()
+    local site = good()
+    site.csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'"
+    site.update = `,"last_update":\{"status":"ok","id":"0123456789ab"\}`
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 0, out)
+    ok(out:find("PASS  The content-security-policy header is strict.", 1, true), out)
+end)
+
+test("dev site verify fails a content security policy that allows unsafe-eval", function()
+    local site = good()
+    site.csp = "default-src 'self'; script-src 'self' 'unsafe-eval'; frame-ancestors 'none'"
+    site.update = `,"last_update":\{"status":"ok","id":"0123456789ab"\}`
+    local out, code = verify_command(site, "2026-12-21T10:00:00Z ok: 0123456789ab")
+    eq(code, 1, out)
+    ok(out:find("FAIL  The content-security-policy header is missing or loose.", 1, true), out)
+end)
+
 test("verify_site fails a content security policy with no frame-ancestors", function()
     local site = good()
     site.csp = "default-src 'self'; script-src 'self'"
