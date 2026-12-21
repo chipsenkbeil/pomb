@@ -9,9 +9,9 @@ use super::test_support::{
 };
 use crate::db::{Db, NewComment, NewInbound, ProposalClaim, push_event};
 use crate::models::{
-    AI_AUTHOR, AI_COMMENT_KINDS, AI_NOTE_KIND, Actor, ActorKind, HistoryKind, INTERRUPTED_REFUSAL,
-    InstanceMode, LimitMode, NEEDS_HUMAN_LABEL, PROPOSAL_KIND, ProposalResolution, ProposalStatus,
-    ProposedAction, ReviewProposal, TaskComment, TaskRow,
+    AI_AUTHOR, AI_COMMENT_KINDS, AI_NOTE_KIND, Actor, ActorKind, BoardRole, HistoryKind,
+    INTERRUPTED_REFUSAL, InstanceMode, LimitMode, NEEDS_HUMAN_LABEL, PROPOSAL_KIND,
+    ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, TaskComment, TaskRow,
 };
 
 fn fixture() -> Fixture {
@@ -1308,6 +1308,96 @@ async fn proposal_settlement_should_refuse_a_bearer_token() {
     // The proposal is still open
     assert_eq!(resolution(&fx, &task, &comment), None);
     assert!(ai_notes(&fx, &task).is_empty());
+}
+
+/// Joins the board of `fx` as a member who may write, and signs the fixture's browser in as them.
+fn sign_in_as_member(fx: &mut Fixture) {
+    let member = fx.db.create_user("member").expect("member");
+    fx.db
+        .set_board_member(&fx.board, "member", BoardRole::Member)
+        .expect("join");
+    let session = fx.db.create_session(&member, "").expect("session");
+    fx.cookie = format!("session={session}");
+}
+
+#[tokio::test]
+async fn settle_proposal_should_refuse_a_member() {
+    // Post a proposal and sign in as a member who may write
+    let mut fx = fixture_in(InstanceMode::Multi);
+    let task = card(&fx).await;
+    let comment = post_proposal(&fx, &task, vec![note_action()]).await;
+    sign_in_as_member(&mut fx);
+
+    // A member who may write on the board is refused for either kind of settlement
+    for body in [
+        json!({"status": "applied", "applied": [0]}),
+        json!({"status": "dismissed", "applied": []}),
+    ] {
+        let reply = settle(&fx, Caller::Browser, &task, &comment, body).await;
+        assert_refused_as(
+            &reply,
+            StatusCode::FORBIDDEN,
+            "only the admin settles an AI proposal",
+        );
+    }
+
+    // The proposal is still open and nothing ran
+    assert_eq!(resolution(&fx, &task, &comment), None);
+    assert!(ai_notes(&fx, &task).is_empty());
+}
+
+#[tokio::test]
+async fn settle_proposal_should_still_settle_for_the_admin_in_multi_mode() {
+    // Post one proposal to apply and one to dismiss
+    let fx = fixture_in(InstanceMode::Multi);
+    let task = card(&fx).await;
+    let applied = post_proposal(&fx, &task, vec![note_action()]).await;
+    let dismissed = post_proposal(&fx, &task, vec![note_action()]).await;
+
+    // The admin applies the first
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &applied,
+        json!({"status": "applied", "applied": [0]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    // The admin dismisses the second
+    let (status, reply) = settle(
+        &fx,
+        Caller::Browser,
+        &task,
+        &dismissed,
+        json!({"status": "dismissed", "applied": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    // Only the applied one wrote a note
+    assert_eq!(ai_notes(&fx, &task).len(), 1);
+}
+
+#[tokio::test]
+async fn proposal_modal_should_offer_a_member_no_apply_or_dismiss() {
+    // The admin sees the controls
+    let mut fx = fixture_in(InstanceMode::Multi);
+    let task = card(&fx).await;
+    post_proposal(&fx, &task, vec![note_action()]).await;
+    let admin = modal(&fx, &task).await;
+    assert_eq!(admin.matches("data-proposal-apply").count(), 1, "{admin}");
+    assert_eq!(admin.matches("data-proposal-action").count(), 1, "{admin}");
+
+    // A member reads the proposal and gets no control to settle it
+    sign_in_as_member(&mut fx);
+    let page = modal(&fx, &task).await;
+    assert!(page.contains("tm-proposal-actions"), "{page}");
+    assert!(page.contains("The migration has no rollback"), "{page}");
+    assert!(!page.contains("data-proposal-apply"), "{page}");
+    assert!(!page.contains("data-proposal-dismiss"), "{page}");
+    assert!(!page.contains("data-proposal-action"), "{page}");
 }
 
 #[tokio::test]

@@ -145,8 +145,8 @@
                 {% endif %}
                 {% else %}
                 {% if let Some(line) = p.resolution %}<p class="tm-proposal-resolution">{{ line }}</p>{% endif %}
-                <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span> <label class="tm-proposal-pick"><input type="checkbox" data-proposal-action="{{ a.index }}"> Apply this action</label></li>{% endfor %}</ol>
-                <div class="tm-proposal-buttons"><button type="button" class="tm-proposal-button" data-proposal-apply>Apply</button><button type="button" class="tm-proposal-button" data-proposal-dismiss>Dismiss</button></div>
+                <ol class="tm-proposal-actions">{% for a in p.actions %}<li><span class="tm-proposal-effect">{{ a.effect }}</span> <span class="tm-proposal-reason">{{ a.reason }}</span>{% if p.can_settle %} <label class="tm-proposal-pick"><input type="checkbox" data-proposal-action="{{ a.index }}"> Apply this action</label>{% endif %}</li>{% endfor %}</ol>
+                {% if p.can_settle %}<div class="tm-proposal-buttons"><button type="button" class="tm-proposal-button" data-proposal-apply>Apply</button><button type="button" class="tm-proposal-button" data-proposal-dismiss>Dismiss</button></div>{% endif %}
                 {% endif %}
               </div>
               {% endif %}

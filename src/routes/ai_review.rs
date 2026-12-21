@@ -1399,7 +1399,7 @@ fn run_accepted(
 /// settlement answers 403 `card_locked` with the proposal still open. A proposal settles once:
 /// another settlement, or one while the first still applies, answers 409. A proposal whose apply
 /// the server's stop cut short has status `interrupted`, and it settles again as an open one does,
-/// by dismissal or by applying again. Only the browser session settles a proposal.
+/// by dismissal or by applying again. Only the browser session of the admin settles a proposal.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/comments/{comment_id}/proposal",
@@ -1413,7 +1413,7 @@ fn run_accepted(
     responses(
         (status = 200, description = "The proposal comment with its resolution. A refused action is in the resolution's `refusal` and the numbers of the actions that ran are in `applied`", body = TaskComment),
         (status = 400, description = "The comment holds no proposal, an applied number is past the proposal's actions, `applied` lists none, or a dismissal lists any"),
-        (status = 403, description = "`session_required`: a token settles nothing. `card_locked`: the task carries a locking label. `permission_denied`: the token lacks `tasks.edit`"),
+        (status = 403, description = "`session_required`: a token settles nothing. `card_locked`: the task carries a locking label. `permission_denied`: the token lacks `tasks.edit`. A member account is refused too (only the admin settles an AI proposal)"),
         (status = 404, description = "Task or comment not found"),
         (status = 409, description = "The proposal is settled already or is being applied (an `interrupted` one still settles), or the task sits in an archived swimlane (`lane_archived`)"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -1429,6 +1429,9 @@ pub(crate) async fn settle_proposal(
     // Resolve the task for its owner first, then refuse a token and read what the request asks
     let task = found(account.task(&id), "task not found")?;
     require_cookie_auth(&user)?;
+    if user.role != AccountRole::Admin {
+        return Err(AppError::forbidden("only the admin settles an AI proposal"));
+    }
     let input: SettleProposalInput = parse_body(&headers, body).await?;
     let comment = task
         .row()

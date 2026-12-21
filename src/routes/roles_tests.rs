@@ -1813,7 +1813,7 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         Method::POST,
         "/api/tasks/:id/comments/:comment_id/proposal",
         BoardRole::Member,
-        [400, 400, 403],
+        [400, 403, 403],
     ),
     (
         Method::POST,

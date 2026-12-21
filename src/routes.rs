@@ -3429,6 +3429,8 @@ struct ProposalView {
     dismissed: bool,
     /// Whether the proposal takes a settlement: it is open, or it was interrupted.
     settleable: bool,
+    /// Whether the viewer may settle it, which only the admin account may.
+    can_settle: bool,
 }
 
 /// One action of a proposal shaped for the modal.
@@ -17088,6 +17090,7 @@ fn proposal_view(
     db: &AccountDb,
     board_id: &str,
     from: &str,
+    can_settle: bool,
     proposal: &ReviewProposal,
 ) -> Result<ProposalView, AppError> {
     let mut actions = Vec::with_capacity(proposal.actions.len());
@@ -17129,6 +17132,7 @@ fn proposal_view(
             .as_ref()
             .is_some_and(|resolution| resolution.status == ProposalStatus::Dismissed),
         settleable: proposal.takes_settlement(),
+        can_settle,
     })
 }
 
@@ -17176,6 +17180,7 @@ fn fill_proposals(
     db: &AccountDb,
     board_id: &str,
     from: &str,
+    can_settle: bool,
     comments: &[TaskComment],
     views: &mut [CommentView],
 ) -> Result<(), AppError> {
@@ -17183,7 +17188,7 @@ fn fill_proposals(
         if let Some(proposal) = &comment.proposal
             && let Some(view) = views.iter_mut().find(|view| view.id == comment.id)
         {
-            view.proposal = Some(proposal_view(db, board_id, from, proposal)?);
+            view.proposal = Some(proposal_view(db, board_id, from, can_settle, proposal)?);
         }
     }
     Ok(())
@@ -19065,6 +19070,7 @@ async fn task_modal(
         db,
         &board_id,
         &column_name,
+        user.role == AccountRole::Admin,
         &row.row().comments,
         &mut task.comments,
     )?;
