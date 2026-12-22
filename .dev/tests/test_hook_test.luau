@@ -60,15 +60,58 @@ test("a filtered run runs the matching luau suite", function()
     ok(out:find("ok - gamma case", 1, true), out)
     ok(not out:find("delta case", 1, true), out)
     eq(testenv.calls(root, "node"), {})
-    eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features gamma",
+        "test --doc --all-features -- gamma",
+    })
 end)
 
 test("a filtered run whose nextest finds no test still runs the matching luau suite", function()
-    local root = project({ cargo = { 4 } })
+    local root = project({ cargo = { 4, 0 } })
     local out, code, err = testenv.command(root, { "test", "--", "gamma" }, LOCAL)
     eq(code, 0, err)
     ok(out:find("ok - gamma case", 1, true), out)
-    eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features gamma",
+        "test --doc --all-features -- gamma",
+    })
+end)
+
+test("a filtered run that names suites by path runs them and skips the doc tests", function()
+    local root = project({ cargo = { 4 } })
+    local out, code, err = testenv.command(
+        root,
+        { "test", "--", ".dev/tests/gamma_test.luau", "tests/js/beta.js" },
+        LOCAL
+    )
+    eq(code, 0, err)
+    ok(out:find("ok - gamma case", 1, true), out)
+    ok(not out:find("delta case", 1, true), out)
+    eq(testenv.calls(root, "node"), { "tests/js/beta.js static/app.js" })
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features .dev/tests/gamma_test.luau tests/js/beta.js",
+    })
+end)
+
+test("a filtered run passes only the words that name no path to the doc tests", function()
+    local root = project()
+    local _, code, err =
+        testenv.command(root, { "test", "--", "gamma", ".dev/tests/delta_test.luau" }, LOCAL)
+    eq(code, 0, err)
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features gamma .dev/tests/delta_test.luau",
+        "test --doc --all-features -- gamma",
+    })
+end)
+
+test("a filtered run fails when its doc tests fail", function()
+    local root = project({ cargo = { 0, 2 } })
+    local _, code = testenv.command(root, { "test", "--", "gamma" }, LOCAL)
+    eq(code, 2)
+    eq(testenv.calls(root, "cargo"), {
+        "nextest run --all-features gamma",
+        "test --doc --all-features -- gamma",
+    })
 end)
 
 test("a run with no filter word keeps the exit code of a nextest that finds no test", function()
@@ -127,6 +170,7 @@ test("a filter that matches only rust tests passes", function()
     eq(testenv.calls(root, "cargo"), {
         "nextest run --all-features renders",
         "nextest list --all-features --message-format oneline renders",
+        "test --doc --all-features -- renders",
     })
 end)
 

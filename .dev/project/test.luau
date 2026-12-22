@@ -12,12 +12,12 @@ type Ctx = {
     root: string,
 }
 
-local function wanted(name: string, filters: { string }): boolean
+local function wanted(name: string, path: string, filters: { string }): boolean
     if #filters == 0 then
         return true
     end
     for _, word in ipairs(filters) do
-        if name:find(word, 1, true) then
+        if word == path or name:find(word, 1, true) then
             return true
         end
     end
@@ -38,7 +38,11 @@ end
 local function run_javascript(root: string, filters: { string }): (number?, number)
     local count = 0
     for _, name in ipairs(list_names(`{root}/tests/js`)) do
-        if name:sub(1, 1) ~= "." and name:match("%.js$") and wanted(name, filters) then
+        if
+            name:sub(1, 1) ~= "."
+            and name:match("%.js$")
+            and wanted(name, `tests/js/{name}`, filters)
+        then
             local file = `tests/js/{name}`
             command.say(file)
             count += 1
@@ -69,7 +73,7 @@ local function run_luau(root: string, filters: { string }): (number, number)
     local count = 0
     local failed = 0
     for _, name in ipairs(list_names(dir)) do
-        if name:find("_test%.luau$") and wanted(name, filters) then
+        if name:find("_test%.luau$") and wanted(name, `.dev/tests/{name}`, filters) then
             command.say(`.dev/tests/{name}`)
             count += 1
             local from = #testing.tests()

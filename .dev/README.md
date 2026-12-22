@@ -89,9 +89,9 @@ Run and capture commands with `run`, `capture`, `capture_input` and
 and `quote` live here too.
 
 ```lua
-local dev_os = require("@dev/os")
+local os = require("@dev/os")
 
-local out, code = dev_os.capture({ "git", "-C", ctx.root, "status", "--short" })
+local out, code = os.capture({ "git", "-C", ctx.root, "status", "--short" })
 if code == 0 and out ~= "" then
     print(out)
 end
