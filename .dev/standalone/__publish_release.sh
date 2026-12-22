@@ -17,8 +17,14 @@ declare -A expected=(
 
 mkdir -p dist
 assets=()
+skipped=()
 for target in "${!expected[@]}"; do
     name="pomb-$target"
+    if [[ $ref_type == branch && $target != x86_64-unknown-linux-musl && ! -f "artifacts/bin-$target/pomb" ]]; then
+        echo "::warning::The $target build produced no binary, so its nightly assets are skipped."
+        skipped+=("$target")
+        continue
+    fi
     cp "artifacts/bin-$target/pomb" "dist/$name"
     description="$(file "dist/$name")"
     echo "$description"
@@ -44,11 +50,16 @@ if [[ $(git ls-remote origin refs/heads/main | cut -f1) != "$sha" ]]; then
     exit 0
 fi
 
+notes="commit: $sha"
+for target in "${skipped[@]}"; do
+    notes+=$'\n'"$target: kept from an earlier build."
+done
+
 git tag -f nightly "$sha"
 git push -f origin refs/tags/nightly
 if gh release view nightly >/dev/null 2>&1; then
-    gh release edit nightly --prerelease --target "$sha" --notes "commit: $sha"
+    gh release edit nightly --prerelease --target "$sha" --notes "$notes"
     gh release upload nightly "${assets[@]}" --clobber
 else
-    gh release create nightly "${assets[@]}" --prerelease --title nightly --target "$sha" --notes "commit: $sha"
+    gh release create nightly "${assets[@]}" --prerelease --title nightly --target "$sha" --notes "$notes"
 fi
