@@ -28,8 +28,8 @@ local RUNNER = { target = "archlinux-rust" }
 local LARGE_RUNNER = { target = "archlinux-rust", shape = "large" }
 
 -- Prefix cargo's directory on every command, since each ci.sh gets a fresh shell
-local function run(name, command)
-    return ci.sh("export PATH=$HOME/.cargo/bin:$PATH; " .. command, { name = name })
+local function run(title, command)
+    return ci.sh("export PATH=$HOME/.cargo/bin:$PATH; " .. command, { title = title })
 end
 
 local function shell_quote(word)
@@ -106,7 +106,7 @@ return {
     jobs = {
         -- Set reuse on pass or fail jobs only (the rest return a patch or an artifact)
         lint = {
-            name = "Lint Rust",
+            title = "Lint Rust",
             reuse = true,
             matrix = { RUNNER },
             run = function()
@@ -115,7 +115,7 @@ return {
             end,
         },
         test = {
-            name = "Test Rust",
+            title = "Test Rust",
             reuse = true,
             matrix = { LARGE_RUNNER },
             run = function()
@@ -128,7 +128,7 @@ return {
             end,
         },
         fmt = {
-            name = "Format Rust",
+            title = "Format Rust",
             matrix = { RUNNER },
             run = function()
                 check_rust()
@@ -142,7 +142,7 @@ return {
             end,
         },
         nixcheck = {
-            name = "Nix check",
+            title = "Nix check",
             reuse = true,
             matrix = { LARGE_RUNNER },
             run = function()
@@ -151,7 +151,7 @@ return {
             end,
         },
         build = {
-            name = "Build Rust",
+            title = "Build Rust",
             matrix = { RUNNER },
             run = function()
                 check_rust()
@@ -159,7 +159,7 @@ return {
             end,
         },
         lock = {
-            name = "Resolve Cargo.lock",
+            title = "Resolve Cargo.lock",
             matrix = { RUNNER },
             run = function()
                 local update = "cargo update -p " .. shell_quote(ci.args[1] or "")
@@ -171,13 +171,13 @@ return {
             end,
         },
         regress = {
-            name = "Regress browser",
+            title = "Regress browser",
             matrix = { BROWSER_RUNNER },
             run = function()
                 check_rust()
-                ci.sh(regress_script(ci.args), { name = "Run regress" })
+                ci.sh(regress_script(ci.args), { title = "Run regress" })
                 ci.artifact("regress-report.tgz")
-                ci.sh("exit $(cat regress-out/rc)", { name = "Check regress result" })
+                ci.sh("exit $(cat regress-out/rc)", { title = "Check regress result" })
             end,
         },
     },

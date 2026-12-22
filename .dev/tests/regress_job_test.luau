@@ -50,8 +50,8 @@ test("regress job runs its quoted words", function()
             group = function(_: string, body: () -> ())
                 body()
             end,
-            sh = function(script: string, opts: { name: string })
-                scripts[opts.name] = script
+            sh = function(script: string, opts: { title: string })
+                scripts[opts.title] = script
             end,
             artifact = function(_: string) end,
         },
