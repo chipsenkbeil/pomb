@@ -1391,7 +1391,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 144;
+pub const SCHEMA_VERSION: u64 = 145;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1542,6 +1542,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "c68bef80451a70904a510289e3d4f111656db5f75272290f75644667384e66e4",
     "0488cec8c8249b0193897f4a086af54ed110ce2d2ad6c194e4be3163afbd96f8",
     "9b5ede6a1353e0fc21687f44470b161be6828b8a47eb8d7dcce8d87d90816d72",
+    "325a6d2f0768417f514aacca84945a7031c202a311389e74780abf04fc262b0b",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -23643,11 +23644,101 @@ mod schema_fingerprint_tests {
     /// impl and records the shape it asks for: field names in sorted order,
     /// primitive kinds, options, sequences, nested structs and enum variants.
     #[derive(Copy, Clone)]
-    struct Shape<'a>(&'a RefCell<String>);
+    struct Shape<'a> {
+        out: &'a RefCell<String>,
+        walk: &'a RefCell<Walk>,
+    }
 
     impl Shape<'_> {
         fn push(&self, text: &str) {
-            self.0.borrow_mut().push_str(text);
+            self.out.borrow_mut().push_str(text);
+        }
+    }
+
+    /// The variant each stored enum takes in the current pass, as an index and the variant count,
+    /// keyed by the enum's serde name and variant list, so two enums that share a name stay apart,
+    /// and, for the enums the pass visited, the enum whose variant held each one. [`shape`] repeats
+    /// the pass, stepping every visited enum one variant further except an enum that still has a
+    /// nested enum with a variant left, so each enum takes every variant under every variant of its
+    /// parent and unrelated enums step together.
+    #[derive(Default)]
+    struct Walk {
+        enums: BTreeMap<EnumKey, (usize, usize)>,
+        visited: Vec<(EnumKey, Option<EnumKey>)>,
+        stack: Vec<EnumKey>,
+    }
+
+    type EnumKey = (&'static str, &'static [&'static str]);
+
+    impl Walk {
+        fn enter(&mut self, key: EnumKey) -> usize {
+            if !self.visited.iter().any(|(seen, _)| *seen == key) {
+                self.visited.push((key, self.stack.last().copied()));
+            }
+            self.stack.push(key);
+            let (index, _) = *self.enums.entry(key).or_insert((0, key.1.len()));
+            index
+        }
+
+        fn leave(&mut self) {
+            self.stack.pop();
+        }
+
+        fn has_room(&self, key: &EnumKey) -> bool {
+            self.enums
+                .get(key)
+                .is_some_and(|(index, count)| index + 1 < *count)
+        }
+
+        fn is_under(
+            visited: &[(EnumKey, Option<EnumKey>)],
+            key: EnumKey,
+            ancestor: EnumKey,
+        ) -> bool {
+            let mut parent = visited
+                .iter()
+                .find(|(seen, _)| *seen == key)
+                .and_then(|(_, p)| *p);
+            while let Some(found) = parent {
+                if found == ancestor {
+                    return true;
+                }
+                parent = visited
+                    .iter()
+                    .find(|(seen, _)| *seen == found)
+                    .and_then(|(_, p)| *p);
+            }
+            false
+        }
+
+        /// Starts the next pass. Returns false when no visited enum has a variant left.
+        fn advance(&mut self) -> bool {
+            let visited = std::mem::take(&mut self.visited);
+            let nested = |key: EnumKey| -> Vec<EnumKey> {
+                visited
+                    .iter()
+                    .map(|(seen, _)| *seen)
+                    .filter(|seen| Self::is_under(&visited, *seen, key))
+                    .collect()
+            };
+            let steps: Vec<EnumKey> = visited
+                .iter()
+                .map(|(seen, _)| *seen)
+                .filter(|seen| {
+                    self.has_room(seen) && !nested(*seen).iter().any(|inner| self.has_room(inner))
+                })
+                .collect();
+            for key in &steps {
+                if let Some((index, _)) = self.enums.get_mut(key) {
+                    *index += 1;
+                }
+                for inner in nested(*key) {
+                    if let Some((index, _)) = self.enums.get_mut(&inner) {
+                        *index = 0;
+                    }
+                }
+            }
+            !steps.is_empty()
         }
     }
 
@@ -23807,27 +23898,30 @@ mod schema_fingerprint_tests {
 
         fn deserialize_enum<V: Visitor<'de>>(
             self,
-            _name: &'static str,
+            name: &'static str,
             variants: &'static [&'static str],
             visitor: V,
         ) -> Result<V::Value, ShapeError> {
             let mut sorted = variants.to_vec();
             sorted.sort_unstable();
             self.push(&format!("enum({})", sorted.join("|")));
-            visitor.visit_enum(FirstVariant {
+            let index = self.walk.borrow_mut().enter((name, variants));
+            let value = visitor.visit_enum(WalkedVariant {
                 shape: self,
-                name: variants[0],
-            })
+                name: variants[index],
+            });
+            self.walk.borrow_mut().leave();
+            value
         }
     }
 
-    /// The first variant of an enum, whose payload is recorded in the shape.
-    struct FirstVariant<'a> {
+    /// The variant an enum takes in the current pass, whose payload is recorded in the shape.
+    struct WalkedVariant<'a> {
         shape: Shape<'a>,
         name: &'static str,
     }
 
-    impl<'de, 'a> EnumAccess<'de> for FirstVariant<'a> {
+    impl<'de, 'a> EnumAccess<'de> for WalkedVariant<'a> {
         type Error = ShapeError;
         type Variant = Shape<'a>;
 
@@ -24007,8 +24101,19 @@ mod schema_fingerprint_tests {
 
     fn shape<T: DeserializeOwned>(type_name: &str) -> String {
         let out = RefCell::new(String::new());
-        if let Err(err) = T::deserialize(Shape(&out)) {
-            panic!("{type_name}: cannot record its shape: {err}");
+        let walk = RefCell::new(Walk::default());
+        loop {
+            let pass = Shape {
+                out: &out,
+                walk: &walk,
+            };
+            if let Err(err) = T::deserialize(pass) {
+                panic!("{type_name}: cannot record its shape: {err}");
+            }
+            if !walk.borrow_mut().advance() {
+                break;
+            }
+            out.borrow_mut().push_str(" | ");
         }
         format!("{type_name}: {}", out.into_inner())
     }
@@ -24251,6 +24356,173 @@ mod schema_fingerprint_tests {
              dropping its new data on their next save.\n\
              Recorded fingerprint for schema version {SCHEMA_VERSION}: {recorded}\n\
              Current stored schema:\n{listing}"
+        );
+    }
+
+    /// Mirrors of [`ProposedAction`] and of a second enum with the same layout, each with one
+    /// added field or variant, so the test changes a type without touching a stored one.
+    #[expect(
+        dead_code,
+        reason = "the probes are only deserialized to record their shape"
+    )]
+    mod probes {
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        pub enum Base {
+            Move { column_id: String, reason: String },
+            Note { text: String, reason: String },
+            AddOutcome { text: String, reason: String },
+        }
+
+        #[derive(Deserialize)]
+        pub enum MoveField {
+            Move {
+                column_id: String,
+                reason: String,
+                extra: u8,
+            },
+            Note {
+                text: String,
+                reason: String,
+            },
+            AddOutcome {
+                text: String,
+                reason: String,
+            },
+        }
+
+        #[derive(Deserialize)]
+        pub enum NoteField {
+            Move {
+                column_id: String,
+                reason: String,
+            },
+            Note {
+                text: String,
+                reason: String,
+                extra: u8,
+            },
+            AddOutcome {
+                text: String,
+                reason: String,
+            },
+        }
+
+        #[derive(Deserialize)]
+        pub enum AddOutcomeField {
+            Move {
+                column_id: String,
+                reason: String,
+            },
+            Note {
+                text: String,
+                reason: String,
+            },
+            AddOutcome {
+                text: String,
+                reason: String,
+                extra: u8,
+            },
+        }
+
+        #[derive(Deserialize)]
+        pub enum NewVariant {
+            Move { column_id: String, reason: String },
+            Note { text: String, reason: String },
+            AddOutcome { text: String, reason: String },
+            Retitle { text: String, reason: String },
+        }
+
+        #[derive(Deserialize)]
+        pub enum Second {
+            Open { id: String },
+            Close { id: String },
+            Reopen { id: String },
+        }
+
+        #[derive(Deserialize)]
+        pub enum Inner {
+            Plain,
+            Rich { id: String },
+        }
+
+        #[derive(Deserialize)]
+        pub enum InnerField {
+            Plain,
+            Rich { id: String, extra: u8 },
+        }
+
+        #[derive(Deserialize)]
+        pub enum Outer {
+            First,
+            Holds(Inner),
+            Last,
+        }
+
+        #[derive(Deserialize)]
+        pub enum OuterHoldingField {
+            First,
+            Holds(InnerField),
+            Last,
+        }
+
+        #[derive(Deserialize)]
+        pub enum SecondLastField {
+            Open { id: String },
+            Close { id: String },
+            Reopen { id: String, extra: u8 },
+        }
+    }
+
+    #[test]
+    fn stored_enum_variants_should_all_change_the_fingerprint() {
+        let base = shape::<probes::Base>("Probe");
+        let changed = [
+            (
+                "a new field on the first variant",
+                shape::<probes::MoveField>("Probe"),
+            ),
+            (
+                "a new field on the second variant",
+                shape::<probes::NoteField>("Probe"),
+            ),
+            (
+                "a new field on the last variant",
+                shape::<probes::AddOutcomeField>("Probe"),
+            ),
+            ("a new variant", shape::<probes::NewVariant>("Probe")),
+        ];
+        for (change, listing) in &changed {
+            assert_ne!(
+                &base, listing,
+                "{change} of a stored enum did not change its shape"
+            );
+        }
+
+        let second = shape::<probes::Second>("Probe");
+        let second_changed = shape::<probes::SecondLastField>("Probe");
+        assert_ne!(
+            second, second_changed,
+            "a new field on a variant past the first of a second enum did not change its shape"
+        );
+
+        assert_ne!(
+            shape::<probes::Outer>("Probe"),
+            shape::<probes::OuterHoldingField>("Probe"),
+            "a new field on a variant of an enum nested in a non-last variant did not change the shape"
+        );
+
+        let proposed = shape::<ProposedAction>("ProposedAction");
+        let variants = proposed
+            .split_once("enum(")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(names, _)| names.split('|').count())
+            .expect("ProposedAction records its variants");
+        assert_eq!(
+            proposed.matches(" | ").count() + 1,
+            variants,
+            "ProposedAction must record one pass per variant: {proposed}"
         );
     }
 }
