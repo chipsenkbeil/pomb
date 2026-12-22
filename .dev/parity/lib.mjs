@@ -237,6 +237,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         await page.locator(arg).nth(step.nth || 0).hover({ timeout: 5000 });
         break;
       case 'contextmenu':
+        await waitForRequests(page);
         await page.locator(arg).nth(step.nth || 0).dispatchEvent('contextmenu', { bubbles: true, cancelable: true, clientX: step.x ?? 0, clientY: step.y ?? 0, button: 2 });
         break;
       case 'fill':
@@ -252,6 +253,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         await page.mouse.move(arg[0], arg[1]);
         break;
       case 'clickAt':
+        if (step.button === 'right') await waitForRequests(page);
         await page.mouse.click(arg[0], arg[1], { button: step.button || 'left' });
         break;
       case 'dragTo': {

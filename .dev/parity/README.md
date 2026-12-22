@@ -109,6 +109,8 @@ exceeds the viewport, naming the elements that stick out.
 
 `dev parity finder --candidate STATE.json` checks the finder on a candidate server, with `PW_NODE_MODULES` set as above.
 
+`dev parity cardmenu --candidate STATE.json` runs every action and case of the card right-click menu on a candidate server, with `PW_NODE_MODULES` set as above.
+
 ## Determinism
 
 Fixed viewport per entry, device scale factor 1, reduced motion, transitions

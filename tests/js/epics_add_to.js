@@ -57,7 +57,6 @@ var epicHoverTried, hoveredAct, hideCount, trigger0;
 var floating, calls, toasts, refreshed, reloads, menusClosed, replies, els, umbrellaLine, umbrellaNames, tmId, cardMenuCard, epicSubmenuLoading, opened;
 let pageBoard, taskModal;
 var window = {};
-var CARD_SUB_ICONS = {};
 var BoardChrome;
 const refreshBoardCard = (id) => { refreshed.push(id); };
 

@@ -1,0 +1,129 @@
+use js_sys::{Array, Function, Reflect};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{Element, console};
+
+/// The helper object the page hands the module, which holds every page action the menu runs.
+#[derive(Clone)]
+pub(crate) struct Bridge(JsValue);
+
+impl Bridge {
+    /// Wraps the helper object the page passed to the module.
+    #[must_use]
+    pub(crate) fn new(helpers: JsValue) -> Self {
+        Self(helpers)
+    }
+
+    /// Calls the helper `name` with `args`, and logs a failure to the console.
+    fn call(&self, name: &str, args: &[JsValue]) {
+        let list = Array::new();
+        for arg in args {
+            list.push(arg);
+        }
+        let result = Reflect::get(&self.0, &JsValue::from_str(name))
+            .and_then(|helper| helper.dyn_into::<Function>())
+            .and_then(|helper| helper.apply(&self.0, &list));
+        if let Err(error) = result {
+            let what = JsValue::from_str(&format!("card menu helper {name} failed"));
+            console::error_2(&what, &error);
+        }
+    }
+
+    /// Opens `menu` at the point, after closing the other floating menus.
+    pub(crate) fn place_menu(&self, menu: &Element, x: f64, y: f64) {
+        self.call("placeMenu", &[menu.clone().into(), x.into(), y.into()]);
+    }
+
+    /// Closes every floating menu.
+    pub(crate) fn hide_floating_menus(&self) {
+        self.call("hideFloatingMenus", &[]);
+    }
+
+    /// Opens the submenu beside `button`, and fills it by calling `build` with the submenu.
+    pub(crate) fn open_submenu(&self, button: &Element, build: &JsValue) {
+        self.call("openSubmenu", &[button.clone().into(), build.clone()]);
+    }
+
+    /// Closes the submenu and empties it.
+    pub(crate) fn hide_submenu(&self) {
+        self.call("hideSubmenu", &[]);
+    }
+
+    /// Closes the submenu and then every floating menu.
+    pub(crate) fn close_menus(&self) {
+        self.hide_submenu();
+        self.hide_floating_menus();
+    }
+
+    /// Tells the page the pointer is over a menu item.
+    pub(crate) fn hover(&self, item: &Element) {
+        self.call("hover", &[item.clone().into()]);
+    }
+
+    /// Opens the Add to epic submenu beside `button`.
+    pub(crate) fn add_to_epic(&self, button: &Element) {
+        self.call("addToEpic", &[button.clone().into()]);
+    }
+
+    /// Starts the timer on the card's task.
+    pub(crate) fn start_timer(&self, card: &Element) {
+        self.call("startTimer", &[card.clone().into()]);
+    }
+
+    /// Moves a task to the place `body` names, asking before it passes a WIP limit.
+    pub(crate) fn move_task(&self, task_id: &str, body: &JsValue) {
+        self.call("move", &[task_id.into(), body.clone()]);
+    }
+
+    /// Opens the Move task popover at the card.
+    pub(crate) fn move_advanced(&self, card: &Element) {
+        self.call("moveAdvanced", &[card.clone().into()]);
+    }
+
+    /// Gives the card the color with the id, value and label.
+    pub(crate) fn recolor(&self, card: &Element, color_id: &str, value: &str, label: &str) {
+        self.call(
+            "recolor",
+            &[
+                card.clone().into(),
+                color_id.into(),
+                value.into(),
+                label.into(),
+            ],
+        );
+    }
+
+    /// Makes a copy of a task from `body`, asking before it passes a WIP limit.
+    pub(crate) fn copy_here(&self, body: &JsValue) {
+        self.call("copyHere", std::slice::from_ref(body));
+    }
+
+    /// Opens the grouping date dialog for the card at the point.
+    pub(crate) fn grouping_date(&self, card: &Element, x: f64, y: f64) {
+        self.call("groupingDate", &[card.clone().into(), x.into(), y.into()]);
+    }
+
+    /// Opens the Copy task dialog for the card.
+    pub(crate) fn copy_dialog(&self, card: &Element) {
+        self.call("copyDialog", &[card.clone().into()]);
+    }
+
+    /// Copies the card's task address to the clipboard.
+    pub(crate) fn task_url(&self, card: &Element) {
+        self.call("taskUrl", &[card.clone().into()]);
+    }
+
+    /// Turns the card's task into an epic.
+    pub(crate) fn make_epic(&self, card: &Element) {
+        self.call("makeEpic", &[card.clone().into()]);
+    }
+
+    /// Asks before it deletes the card's task.
+    pub(crate) fn delete_card(&self, card: &Element) {
+        self.call("deleteCard", &[card.clone().into()]);
+    }
+
+    /// Shows a toast with `message`.
+    pub(crate) fn toast(&self, message: &str) {
+        self.call("toast", &[message.into()]);
+    }
+}

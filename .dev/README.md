@@ -468,6 +468,8 @@ drive Playwright through node, so run them where it is installed (set
   Pomb element that overlaps each golden element of a manifest entry
 - `dev parity finder --candidate FILE`: check the task finder of a candidate
   server against its state file
+- `dev parity cardmenu --candidate FILE`: check every action and case of the
+  card right-click menu of a candidate server against its state file
 - `dev parity overflow STATE_FILE WIDTH`: check that the candidate pages do
   not scroll sideways at a phone width
 - `dev parity seedepic BASE_URL COOKIE_JAR`: seed the "Pomb Epic Test" board

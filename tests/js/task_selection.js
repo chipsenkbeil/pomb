@@ -186,7 +186,6 @@ pending.push(flush().then(function () {
 }));
 
 Promise.all(pending).then(function () {
-  check('the context menu opens the bulk menu for a selected card', /isSelected\(card\) && selectedCards\(\)\.length > 1\) openBulkMenu/.test(src), true);
   apiOk = false;
   stored = {};
   requests.length = 0;

@@ -1473,6 +1473,17 @@
     placeMenu(menu, x, y);
   }
 
+  let cardMenu = null;
+
+  const importCardMenu = () => import('/static/wasm/card_menu.js');
+
+  const loadCardMenu = (bridge) => importCardMenu()
+    .then((mod) => mod.default().then(() => {
+      mod.mount(bridge);
+      cardMenu = mod;
+    }))
+    .catch((err) => console.error('card menu failed to load', err));
+
   function initBoardMenus() {
     // no ⋮ button on column headers (KanbanFlow parity) —
     // the column menu (Edit / Collapse / Show details / Delete) opens on
@@ -1499,8 +1510,7 @@
       var card = e.target.closest('.task-card');
       if (card) {
         e.preventDefault();
-        if (isSelected(card) && selectedCards().length > 1) openBulkMenu(e.clientX, e.clientY);
-        else openCardMenu(card, e.clientX, e.clientY);
+        routeCardMenu(card, e.clientX, e.clientY);
         return;
       }
       // no ⋮ button on column headers (KanbanFlow parity) —
@@ -1630,35 +1640,21 @@
 
     // ---------- card context menu ----------
     var cardMenuCard = null;
-    var cardMenuPoint = { x: 0, y: 0 };
     var groupingDateTaskId = null;
 
-    function cardMenuTask() {
-      if (!cardMenuCard) return null;
-      return {
-        id: cardMenuCard.dataset.taskId,
-        name: cardMenuCard.dataset.taskName || '',
-        groupingDate: cardMenuCard.dataset.groupingDate || '',
-      };
-    }
-
-    function openCardMenu(card, x, y) {
-      hideFloatingMenus();
+    // a single card's menu opens from the wasm module once it has loaded;
+    // a right-click before that does nothing.
+    const routeCardMenu = (card, x, y) => {
+      if (isSelected(card) && selectedCards().length > 1) {
+        openBulkMenu(x, y);
+        return;
+      }
+      if (!cardMenu) return;
       cardMenuCard = card;
-      cardMenuPoint = { x: x, y: y };
       epicHoverTried = false;
       hoveredAct = null;
-      var groupingDate = document.querySelector('#card-ctx-menu [data-card-act="grouping-date"]');
-      if (groupingDate) groupingDate.hidden = !card.closest('[data-done-column="true"]');
-      placeMenu(document.getElementById('card-ctx-menu'), x, y);
-    }
-
-    // the card's column comes from its list; cards carry no column id.
-    function cardColumnId(card) {
-      var list = card ? card.closest('.task-list') : null;
-      return list ? list.dataset.columnId : null;
-    }
-
+      cardMenu.open_menu(card, x, y);
+    };
 
     function hideCardSubmenu() {
       var sub = document.getElementById('card-ctx-submenu');
@@ -1682,21 +1678,9 @@
       }
     }
 
-    // Move submenu icons (16px line icons like the card menu's).
-    var CARD_SUB_ICONS = {
-      'move-right': '<path d="M2.5 8h11M9.5 4l4 4-4 4"/>',
-      'move-top': '<path d="M8 14V5M4.5 8.5L8 5l3.5 3.5M3 2h10"/>',
-      'move-bottom': '<path d="M8 2v9M4.5 7.5L8 11l3.5-3.5M3 14h10"/>',
-      'move-advanced': '<path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5"/><path d="M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/>',
-    };
-
     function cardSubmenuButton(label, subAct, extra) {
       var b = document.createElement('button');
       b.type = 'button';
-      if (CARD_SUB_ICONS[subAct]) {
-        b.innerHTML = '<span class="menu-item-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
-          CARD_SUB_ICONS[subAct] + '</svg></span>';
-      }
       b.appendChild(document.createTextNode(label));
       b.setAttribute('data-card-sub', subAct);
       if (extra) {
@@ -1737,92 +1721,16 @@
       var sub = document.getElementById('card-ctx-submenu');
       var act = item.getAttribute('data-card-act');
       hoveredAct = act;
-      if (act === CARD_ACT.MOVE) {
-        if (sub.hidden || sub.dataset.for !== CARD_SUBMENU.MOVE) item.click();
-      } else if (act === CARD_ACT.ADD_TO_EPIC) {
+      if (act === CARD_ACT.ADD_TO_EPIC) {
         if (epicSubmenuLoading || (!sub.hidden && sub.dataset.for === CARD_SUBMENU.EPIC)) return;
         if (BoardChrome.epicsLoaded || !epicHoverTried) {
           epicHoverTried = true;
           item.click();
         }
-      } else if (sub.dataset.for === CARD_SUBMENU.MOVE || sub.dataset.for === CARD_SUBMENU.EPIC) {
+      } else if (act !== CARD_ACT.MOVE && (sub.dataset.for === CARD_SUBMENU.MOVE || sub.dataset.for === CARD_SUBMENU.EPIC)) {
         hideCardSubmenu();
       }
     }
-
-    document.getElementById('card-ctx-menu').addEventListener('mouseover', function (e) {
-      var item = e.target.closest('[data-card-act]');
-      if (item) hoverCardMenuItem(item);
-    });
-
-    document.getElementById('card-ctx-menu').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-card-act]');
-      if (!btn || !cardMenuCard) return;
-      var act = btn.getAttribute('data-card-act');
-      var task = cardMenuTask();
-      if (act === CARD_ACT.TIMER) {
-        // KanbanFlow's "Start timer" is a direct action — no submenu,
-        // no "Select in timer" entry.
-        hideCardSubmenu();
-        hideFloatingMenus();
-        if (typeof TimerUI !== 'undefined' && TimerUI.startForTask) {
-          TimerUI.startForTask(task.id, task.name);
-        } else {
-          toast('Timer is not available on this page.');
-        }
-      } else if (act === CARD_ACT.MOVE) {
-        openCardSubmenu(btn, function (sub) {
-          // KanbanFlow-style relative-move submenu.
-          var card = cardMenuCard;
-          if (!card) return;
-          var currentColumnId = cardColumnId(card);
-          var headers = Array.prototype.slice.call(document.querySelectorAll('#column-headers-row .columnHeader'));
-          var currentIndex = headers.findIndex(function (h) { return h.dataset.columnId === currentColumnId; });
-          sub.dataset.for = CARD_SUBMENU.MOVE;
-          if (!card.closest('[data-done-column="true"]')) {
-            // "Move right" only when a column exists to the right.
-            if (currentIndex >= 0 && currentIndex < headers.length - 1) {
-              var nextColumnId = headers[currentIndex + 1].dataset.columnId;
-              sub.appendChild(cardSubmenuButton('Move right', 'move-right', { 'data-column-id': nextColumnId }));
-            }
-            sub.appendChild(cardSubmenuButton('Move to top', 'move-top'));
-            sub.appendChild(cardSubmenuButton('Move to bottom', 'move-bottom'));
-          }
-          // "Move advanced" (always available).
-          sub.appendChild(cardSubmenuButton('Move advanced', 'move-advanced'));
-        });
-      } else if (act === CARD_ACT.ADD_TO_EPIC) {
-        openEpicSubmenu(btn, task);
-      } else if (act === CARD_ACT.COLOR) {
-        openCardSubmenu(btn, function (sub) {
-          // each row is tinted with its colour; the card's own colour
-          // is bold.
-          sub.classList.add('card-sub--color');
-          var current = cardMenuCard ? cardMenuCard.dataset.colorValue : '';
-          var src = document.getElementById('board-colors');
-          if (src) {
-            Array.prototype.forEach.call(src.querySelectorAll('span[data-id]'), function (s) {
-              var b = cardSubmenuButton(s.dataset.label || s.dataset.value, CARD_SUBMENU.COLOR,
-                { 'data-color-id': s.dataset.id, 'data-color-value': s.dataset.value,
-                  // carry the human label so the card's title can be re-synced.
-                  'data-color-label': s.dataset.label || '' });
-              b.style.backgroundColor = s.dataset.bg || '#fff';
-              if (s.dataset.value === current) b.classList.add('card-color-current');
-              sub.appendChild(b);
-            });
-          }
-        });
-      } else {
-        hideCardSubmenu();
-        hideFloatingMenus();
-        if (act === CARD_ACT.GROUPING_DATE) openGroupingDateDialog(cardMenuCard, cardMenuPoint);
-        else if (act === CARD_ACT.COPY_HERE) copyCardHere(task);
-        else if (act === CARD_ACT.COPY) openCopyDialog(task ? task.id : null);
-        else if (act === CARD_ACT.TASK_URL) copyTaskUrl(task ? task.id : null);
-        else if (act === CARD_ACT.DELETE) deleteCardTask(task);
-        else if (act === CARD_ACT.MAKE_EPIC) makeCardEpic(task);
-      }
-    });
 
     var bulkCards = [];
 
@@ -1909,105 +1817,16 @@
     });
 
     document.getElementById('card-ctx-submenu').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-card-sub]');
+      var btn = e.target.closest('[data-card-sub="' + CARD_SUBMENU.EPIC + '"]');
       if (!btn || !cardMenuCard) return;
-      var sub = btn.getAttribute('data-card-sub');
-      var task = cardMenuTask();
       hideCardSubmenu();
       hideFloatingMenus();
-      if (sub === CARD_SUBMENU.EPIC) {
-        addCardToEpic(cardMenuCard, btn.getAttribute('data-epic-id'));
-      } else if (sub === 'move-right') {
-        // move to the column to the right, placed per the board's setting.
-        var colId = btn.getAttribute('data-column-id');
-        var curList = cardMenuCard ? cardMenuCard.closest('.task-list') : null;
-        var curLane = curList ? (curList.dataset.swimlaneId || null) : null;
-        var listSel = '.task-list[data-column-id="' + cssEscape(colId) + '"]';
-        var targetList = (curLane && document.querySelector(listSel + '[data-swimlane-id="' + cssEscape(curLane) + '"]')) ||
-            document.querySelector(listSel);
-        var laneId = targetList ? (targetList.dataset.swimlaneId || null) : curLane;
-        moveWithWip(task.id, { column_id: colId, swimlane_id: laneId })
-          .then((res) => res && drained(res))
-          .then(function (res) {
-            if (!res) return;
-            if (res.ok) window.location.reload();
-            else toastRefusal(res, 'Could not move task.');
-          });
-      } else if (sub === 'move-bottom' || sub === 'move-top') {
-        // move to the top or bottom of the current column.
-        var curList = cardMenuCard ? cardMenuCard.closest('.task-list') : null;
-        var curLane = curList ? (curList.dataset.swimlaneId || null) : null;
-        var colId = cardColumnId(cardMenuCard);
-        var listSel = '.task-list[data-column-id="' + cssEscape(colId) + '"]';
-        var targetList = (curLane && document.querySelector(listSel + '[data-swimlane-id="' + cssEscape(curLane) + '"]')) ||
-            document.querySelector(listSel);
-        var laneId = targetList ? (targetList.dataset.swimlaneId || null) : curLane;
-        var position = targetList && sub === 'move-bottom' ? targetList.querySelectorAll('.task-card').length : 0;
-        moveWithWip(task.id, { column_id: colId, swimlane_id: laneId, position: position })
-          .then((res) => res && drained(res))
-          .then(function (res) {
-            if (!res) return;
-            if (res.ok) window.location.reload();
-            else toastRefusal(res, 'Could not move task.');
-          });
-      } else if (sub === 'move-advanced') {
-        // the "Move task" popover, anchored at the card.
-        openMoveDialog(task.id, cardMenuCard);
-      } else if (sub === CARD_SUBMENU.COLOR) {
-        api('/api/tasks/' + encodeURIComponent(task.id), 'PATCH',
-            { color_id: btn.getAttribute('data-color-id') })
-          .then(function (res) {
-            if (!res.ok) { toast('Could not change color.'); return; }
-            var value = btn.getAttribute('data-color-value');
-            var oldVal = cardMenuCard.dataset.colorValue;
-            if (oldVal) {
-              cardMenuCard.classList.remove('taskColor-' + oldVal, 'taskBorderColor-' + oldVal);
-            }
-            if (value) {
-              cardMenuCard.classList.add('taskColor-' + value, 'taskBorderColor-' + value);
-              cardMenuCard.dataset.colorValue = value;
-            }
-            // the card's title is the color label — re-sync it so the
-            // accessible title doesn't go stale after a recolor.
-            var colorLabel = btn.getAttribute('data-color-label');
-            if (colorLabel) cardMenuCard.title = colorLabel;
-          });
-      }
+      addCardToEpic(cardMenuCard, btn.getAttribute('data-epic-id'));
     });
 
-    // Escape closes the card menu and its submenu.
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      var menu = document.getElementById('card-ctx-menu');
-      var sub = document.getElementById('card-ctx-submenu');
-      if ((menu && !menu.hidden) || (sub && !sub.hidden)) {
-        hideCardSubmenu();
-        hideFloatingMenus();
-      }
-    });
-
-    function copyCardHere(task) {
-      if (!task) return;
-      var list = cardMenuCard.closest('.task-list');
-      if (!list) { toast('Could not copy task.'); return; }
-      var src = document.querySelector(
-        '#board-colors span[data-value="' + cssEscape(cardMenuCard.dataset.colorValue) + '"]');
-      const body = {
-        column_id: list.dataset.columnId,
-        swimlane_id: list.dataset.swimlaneId || null,
-        name: task.name + ' (copy)',
-        color_id: src ? src.dataset.id : null,
-      };
-      withWip((force) => api('/api/tasks', 'POST', withForce(body, force)), 'Copy anyway', body.column_id)
-        .then((res) => res && drained(res)).then(function (res) {
-        if (!res) return;
-        if (res.ok) window.location.reload();
-        else toastRefusal(res, 'Could not copy task.');
-      });
-    }
-
-    function deleteCardTask(task) {
-      if (!task) return;
+    function deleteCardTask(card) {
+      const task = { id: card.dataset.taskId, name: card.dataset.taskName || '' };
+      cardMenuCard = card;
       // styled in-page confirmation (KanbanFlow parity); the native
       // window.confirm() auto-dismisses under automation, silently no-op'ing.
       showConfirmDialog('Delete task', deleteConfirmMessage(task.name, cardMenuCard), 'Delete', function () {
@@ -2039,6 +1858,58 @@
       window.TimerUI.refresh();
       window.TimerUI.broadcastTimer();
     }
+
+    const cardMenuBridge = {
+      placeMenu,
+      hideFloatingMenus,
+      openSubmenu: openCardSubmenu,
+      hideSubmenu: hideCardSubmenu,
+      hover: hoverCardMenuItem,
+      addToEpic: (btn) => {
+        if (cardMenuCard) openEpicSubmenu(btn, { id: cardMenuCard.dataset.taskId });
+      },
+      startTimer: (card) => {
+        if (typeof TimerUI !== 'undefined' && TimerUI.startForTask) {
+          TimerUI.startForTask(card.dataset.taskId, card.dataset.taskName || '');
+        } else {
+          toast('Timer is not available on this page.');
+        }
+      },
+      move: (taskId, body) => moveWithWip(taskId, body)
+        .then((res) => res && drained(res))
+        .then((res) => {
+          if (!res) return;
+          if (res.ok) window.location.reload();
+          else toastRefusal(res, 'Could not move task.');
+        }),
+      moveAdvanced: (card) => openMoveDialog(card.dataset.taskId, card),
+      recolor: (card, colorId, value, label) => api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'PATCH', { color_id: colorId })
+        .then((res) => {
+          if (!res.ok) { toast('Could not change color.'); return; }
+          const old = card.dataset.colorValue;
+          if (old) card.classList.remove('taskColor-' + old, 'taskBorderColor-' + old);
+          if (value) {
+            card.classList.add('taskColor-' + value, 'taskBorderColor-' + value);
+            card.dataset.colorValue = value;
+          }
+          if (label) card.title = label;
+        }),
+      copyHere: (body) => withWip((force) => api('/api/tasks', 'POST', withForce(body, force)), 'Copy anyway', body.column_id)
+        .then((res) => res && drained(res))
+        .then((res) => {
+          if (!res) return;
+          if (res.ok) window.location.reload();
+          else toastRefusal(res, 'Could not copy task.');
+        }),
+      groupingDate: (card, x, y) => openGroupingDateDialog(card, { x, y }),
+      copyDialog: (card) => openCopyDialog(card.dataset.taskId),
+      taskUrl: (card) => copyTaskUrl(card.dataset.taskId),
+      makeEpic: (card) => makeCardEpic({ id: card.dataset.taskId, name: card.dataset.taskName || '' }),
+      deleteCard: deleteCardTask,
+      toast,
+    };
+
+    loadCardMenu(cardMenuBridge);
 
     // toolbar buttons removed; guard for null (layout view calls
     // openAddColumnDialog/addSwimlane directly).

@@ -31,7 +31,10 @@ pkgs.stdenv.mkDerivation {
         cargo build --release --frozen --target wasm32-unknown-unknown
         wasm-bindgen --target web --no-typescript --out-dir bindgen --out-name card_menu \
             target/wasm32-unknown-unknown/release/card_menu.wasm
-        wasm-opt -Oz --all-features --strip-debug --strip-producers \
+        wasm-opt -Oz --strip-debug --strip-producers \
+            --enable-bulk-memory --enable-bulk-memory-opt --enable-call-indirect-overlong \
+            --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int \
+            --enable-reference-types --enable-sign-ext \
             bindgen/card_menu_bg.wasm --output card_menu_bg.wasm
         runHook postBuild
     '';
