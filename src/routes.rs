@@ -76,12 +76,12 @@ use crate::backup::{BackupFile, RunError};
 use crate::csrf::refuse_cross_origin_writes;
 use crate::db::{
     AccountAction, AccountDb, AccountDeleteOutcome, AccountSlot, AccountSummary, Addressee,
-    AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BookmarkAdd, BookmarkPatch, Bound,
-    BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef, ChildTokenRefusal,
-    ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove, ColumnPatch, ColumnWatch,
-    CommentWrite, Commit, CopyTasks, DbResult, DeviceAuthCreateOutcome, DeviceGrant,
-    DeviceGrantApproval, DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome, EventRead,
-    ExportTemplateAdd, ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome,
+    AdminActionOutcome, AgentRoleNameTaken, BoardDenied, BoardSnapshot, BookmarkAdd, BookmarkPatch,
+    Bound, BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, ChildLinks, ChildRef,
+    ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
+    ColumnPatch, ColumnWatch, CommentWrite, Commit, CopyTasks, DbResult, DeviceAuthCreateOutcome,
+    DeviceGrant, DeviceGrantApproval, DevicePoll, DuplicateAttachment, EntryEdit, EpicCloseOutcome,
+    EventRead, ExportTemplateAdd, ExportTemplatePatch, FeedAdd, FencedWrite, FieldCreateOutcome,
     FirstPasskeyOutcome, GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming,
     InstanceDb, IssuedRootRefusal, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename,
     LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetype,
@@ -9876,8 +9876,9 @@ struct SearchPage {
 ///
 /// Plain words match fuzzily over the title, description, subtasks and comments: the characters of
 /// a word must appear in the text in order, case-insensitively, and the first must start a word
-/// of the text, so `dpl` finds "Deploy to staging". A "quoted phrase" matches as an exact
-/// case-insensitive substring. Different words may match in different fields.
+/// of the text, so `dpl` finds "Deploy to staging". A "quoted phrase" matches as a
+/// case-insensitive run of whole words, so `"log"` misses "login". Different words may match in
+/// different fields.
 ///
 /// Terms of the form `key:value` filter, and a value with spaces is quoted, as in
 /// `board:"My Board"`. `in:title|description|subtasks|comments` restricts the fields the words
@@ -9890,14 +9891,41 @@ struct SearchPage {
 /// satisfies any of them, and repeating `label:` requires every label. A `-` before a word, a
 /// phrase or a filter excludes the cards that satisfy it, as in `-label:bug`,
 /// `-is:done` and `-draft`. Each exclusion applies on its own, so `-label:bug -label:wip` drops a
-/// card that has either label, and `in:` cannot be excluded. A bare word of at least 6 hex digits
-/// also matches a task whose id starts with it, so pasting `24350646` finds that card. When no task
-/// id starts with the word, it matches the card holding a comment whose id starts with it, which
-/// ranks first with `matched_field` `comments` and the comment's `matched_index`, and when no
-/// comment id starts with it either, the word matches no card at all. An `in:` term limits the
-/// text terms to the fields it names and turns this id matching off. A term with
-/// an unknown key, or a value its key does not accept, such as an `id:` shorter than 6
-/// characters, answers 400 `invalid_request` naming the term, and so does a blank `q`.
+/// card that has either label, and `in:` cannot be excluded.
+///
+/// Other qualifiers reach every stored part of a card, and each one is a filter that a card must
+/// satisfy. The text qualifiers `title:`, `description:`, `subtask:` and `comment:` match fuzzily
+/// like a bare word, and match the whole text, ignoring case, when the value is quoted, as in
+/// `title:"Fix login"`. The number qualifiers `size:` (pomodori), `estimate:` (hours) and
+/// `points:` and the date qualifiers `due:`, `created:`, `updated:`, `completed:` and `moved:`
+/// (when the card entered its column) take one value, a comparison (`<`, `<=`, `>` or `>=`) with
+/// one, or `A..B` with `*` for an open end, as in `size:3..*` and `due:<today`. A date is
+/// `YYYY-MM-DD` (the whole day), `today`, `yesterday`, `tomorrow`, an offset such as `-7d` or
+/// `+2w` from today, or a time such as `2026-12-30T10:00:00Z`, all in UTC. `assignee:` (the
+/// agent's name or the member's username), `author:` (of a comment), `attachment:` (its name) and
+/// `number:` (such as `PS-1`) match a whole name, ignoring case. `link:` takes a link kind such as
+/// `blocked_by`, or at least 6 characters of the id of the task a link targets, and `kind:` takes
+/// `task` or `epic`. `no:KEY` finds the cards with no value for a qualifier among `title`,
+/// `description`, `subtask`, `comment`, `size`, `estimate`, `points`, `due`, `created`, `updated`,
+/// `completed`, `moved`, `assignee`, `author`, `attachment`, `link`, `number`, `label` and `color`,
+/// and `-no:KEY` finds the cards that have one. A custom field is named by its key, as in
+/// `$agentctl.turn:owner`, and the `$` may be left off, as in `agentctl.turn:owner`, unless the key
+/// equals a qualifier above, in which case the bare key means the qualifier and only `$KEY:` means
+/// the field. A text or multiline field matches fuzzily, or as a whole when the value is quoted, a
+/// select or multiselect field matches an option as a whole, a number field takes the forms of
+/// `size:`, a bool field takes `true` or `false`, and a table field matches any cell as text.
+/// `no:$KEY` finds the cards with no value for the field. A card on a board without the field
+/// never matches `$KEY:value` and always matches `-$KEY:value`. A key no board the token can read
+/// defines, or a value the field's kind cannot take, answers 400 `invalid_request`, and so does a
+/// range given to a qualifier that takes none, a range that ends before it starts, and a date or
+/// number that does not parse, with a message naming the accepted forms. A bare word of at least
+/// 6 hex digits also matches a task whose id starts with it, so pasting `24350646` finds that
+/// card. When no task id starts with the word, it matches the card holding a comment whose id
+/// starts with it, which ranks first with `matched_field` `comments` and the comment's
+/// `matched_index`, and when no comment id starts with it either, the word matches no card at
+/// all. An `in:` term limits the text terms to the fields it names and turns this id matching
+/// off. A term with an unknown key, or a value its key does not accept, such as an `id:` shorter
+/// than 6 characters, answers 400 `invalid_request` naming the term, and so does a blank `q`.
 ///
 /// A card is `archived` when its board is archived, otherwise `done` when its column is a done
 /// column, otherwise `open`. Results sort the cards a bare word matched by id first, then open
@@ -10098,6 +10126,38 @@ fn run_search(
     let mut truncated = false;
     let mut hits = Vec::new();
     let boards = account.list_accessible_boards().map_err(AppError::from)?;
+    if terms.names_fields() {
+        let mut defs = Vec::new();
+        for board in &boards {
+            if let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? {
+                defs.extend(snapshot.fields().map_err(AppError::from)?);
+            }
+        }
+        terms
+            .check_fields(&defs)
+            .map_err(|message| AppError::bad_request(format!("invalid q: {message}")))?;
+    }
+    let mut held = search::Inbound::default();
+    if terms.names_links() {
+        for board in &boards {
+            let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
+                continue;
+            };
+            for id in snapshot.task_ids().map_err(AppError::from)? {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(SearchPage {
+                        items: Vec::new(),
+                        truncated: true,
+                        next_cursor: None,
+                    });
+                }
+                if let Some(task) = snapshot.task(&id).map_err(AppError::from)? {
+                    held.note(&task);
+                }
+            }
+        }
+    }
+    let inbound = Arc::new(held);
     let claimed = if terms.has_id_words() {
         let mut claimed = terms.clone();
         if !claim_id_words(account, &boards, &mut claimed, deadline)? {
@@ -10114,18 +10174,13 @@ fn run_search(
     let terms = claimed.as_ref().unwrap_or(terms);
     let mut named = HashSet::new();
     if claimed.is_some() {
-        truncated = collect_named_cards(account, &boards, terms, &mut hits, &mut named)?;
+        truncated = collect_named_cards(account, &boards, terms, &inbound, &mut hits, &mut named)?;
     }
     'boards: for board in &boards {
         let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
             continue;
         };
-        let view = search::BoardView::new(
-            board,
-            snapshot.columns().map_err(AppError::from)?,
-            snapshot.colors().map_err(AppError::from)?,
-            snapshot.swimlanes().map_err(AppError::from)?,
-        );
+        let mut view = search_view(board, &snapshot, &inbound)?;
         for id in snapshot.task_ids().map_err(AppError::from)? {
             if named.contains(&id) {
                 continue;
@@ -10137,6 +10192,7 @@ fn run_search(
             let Some(task) = snapshot.task(&id).map_err(AppError::from)? else {
                 continue;
             };
+            note_assignee(&mut view, &snapshot, &task)?;
             match terms.find(&view, &task, deadline) {
                 Ok(hit) => hits.extend(hit),
                 Err(search::TimedOut) => {
@@ -10161,6 +10217,48 @@ fn run_search(
     })
 }
 
+/// Builds the view of `board` that a search places its cards with.
+fn search_view(
+    board: &BoardRow,
+    snapshot: &BoardSnapshot,
+    inbound: &Arc<search::Inbound>,
+) -> Result<search::BoardView, AppError> {
+    let mut view = search::BoardView::new(
+        board,
+        snapshot.columns().map_err(AppError::from)?,
+        snapshot.colors().map_err(AppError::from)?,
+        snapshot.swimlanes().map_err(AppError::from)?,
+        snapshot.fields().map_err(AppError::from)?,
+    );
+    view.set_inbound(Arc::clone(inbound));
+    Ok(view)
+}
+
+/// Records the username of the member who holds `task` in `view`, which an `assignee:` term
+/// matches.
+fn note_assignee(
+    view: &mut search::BoardView,
+    snapshot: &BoardSnapshot,
+    task: &TaskRow,
+) -> Result<(), AppError> {
+    let Some(Owner {
+        holder: OwnerHolder::Human { id },
+        ..
+    }) = &task.owner
+    else {
+        return Ok(());
+    };
+    if !view.has_member(id) {
+        let username = snapshot
+            .user(id)
+            .map_err(AppError::from)?
+            .map(|user| user.username)
+            .unwrap_or_default();
+        view.add_member(id, &username);
+    }
+    Ok(())
+}
+
 /// Adds to `hits` every card whose id a bare hex word of `terms` starts, and its id to `named`.
 /// The text scan of one such card gets a fresh budget, so the card is found however much of the
 /// search budget the id reads spent. Returns `true` when a card's text ran out of that budget.
@@ -10168,6 +10266,7 @@ fn collect_named_cards(
     account: &AccountDb,
     boards: &[BoardRow],
     terms: &search::Query,
+    inbound: &Arc<search::Inbound>,
     hits: &mut Vec<search::Hit>,
     named: &mut HashSet<String>,
 ) -> Result<bool, AppError> {
@@ -10187,14 +10286,10 @@ fn collect_named_cards(
                 continue;
             };
             if view.is_none() {
-                view = Some(search::BoardView::new(
-                    board,
-                    snapshot.columns().map_err(AppError::from)?,
-                    snapshot.colors().map_err(AppError::from)?,
-                    snapshot.swimlanes().map_err(AppError::from)?,
-                ));
+                view = Some(search_view(board, &snapshot, inbound)?);
             }
-            if let Some(view) = &view {
+            if let Some(view) = &mut view {
+                note_assignee(view, &snapshot, &task)?;
                 match terms.find(view, &task, deadline) {
                     Ok(hit) => hits.extend(hit),
                     Err(search::TimedOut) => timed_out = true,

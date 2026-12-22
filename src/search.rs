@@ -1,14 +1,140 @@
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
+use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::models::{BoardRow, ColorRow, ColumnRow, SwimlaneRow, TaskRow};
+use crate::models::{
+    BoardRow, ColorRow, ColumnRow, FieldDefRow, FieldKind, LinkKind, OwnerHolder, SwimlaneRow,
+    TaskKind, TaskRow, valid_field_key,
+};
 
 /// Longest query accepted, in characters.
 pub const MAX_QUERY_CHARS: usize = 500;
+
+/// The character that starts a term naming a custom field by its key, as in `$agentctl.turn:owner`.
+pub const CUSTOM_PREFIX: char = '$';
+
+/// Every qualifier a term may start with, in the order the finder lists them.
+pub const KEYS: [&str; QUALIFIERS.len()] = qualifier_names();
+
+/// A key a term may start with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Qualifier {
+    /// The fields the text terms search.
+    In,
+    /// The board of a card.
+    Board,
+    /// The column of a card.
+    Column,
+    /// The swimlane of a card.
+    Lane,
+    /// A label of a card.
+    Label,
+    /// The color of a card.
+    Color,
+    /// The id of a card.
+    Id,
+    /// The status of a card.
+    Is,
+    /// A text of a card.
+    Text(TextTarget),
+    /// A number of a card.
+    Number(NumberTarget),
+    /// A time of a card.
+    Date(DateTarget),
+    /// A name a card holds.
+    Named(NamedTarget),
+    /// A link of a card.
+    Link,
+    /// The kind of a card.
+    Kind,
+    /// A part of a card that holds nothing.
+    No,
+}
+
+impl Qualifier {
+    /// Returns the qualifier a lowercase `key` spells.
+    #[must_use]
+    fn parse(key: &str) -> Option<Self> {
+        QUALIFIERS
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, qualifier)| *qualifier)
+    }
+
+    /// Returns the part of a card that `no:` finds empty for this qualifier.
+    #[must_use]
+    fn absent(self) -> Option<Absent> {
+        match self {
+            Self::Text(target) => Some(Absent::Text(target)),
+            Self::Number(target) => Some(Absent::Number(target)),
+            Self::Date(target) => Some(Absent::Date(target)),
+            Self::Named(target) => Some(Absent::Named(target)),
+            Self::Link => Some(Absent::Link),
+            Self::Label => Some(Absent::Label),
+            Self::Color => Some(Absent::Color),
+            Self::In
+            | Self::Board
+            | Self::Column
+            | Self::Lane
+            | Self::Id
+            | Self::Is
+            | Self::Kind
+            | Self::No => None,
+        }
+    }
+}
+
+/// Every qualifier with its key, in the order the finder lists them.
+const QUALIFIERS: [(&str, Qualifier); 27] = [
+    ("in", Qualifier::In),
+    ("board", Qualifier::Board),
+    ("column", Qualifier::Column),
+    ("lane", Qualifier::Lane),
+    ("label", Qualifier::Label),
+    ("color", Qualifier::Color),
+    ("id", Qualifier::Id),
+    ("is", Qualifier::Is),
+    ("title", Qualifier::Text(TextTarget::Title)),
+    ("description", Qualifier::Text(TextTarget::Description)),
+    ("subtask", Qualifier::Text(TextTarget::Subtask)),
+    ("comment", Qualifier::Text(TextTarget::Comment)),
+    ("size", Qualifier::Number(NumberTarget::Size)),
+    ("estimate", Qualifier::Number(NumberTarget::Estimate)),
+    ("points", Qualifier::Number(NumberTarget::Points)),
+    ("due", Qualifier::Date(DateTarget::Due)),
+    ("created", Qualifier::Date(DateTarget::Created)),
+    ("updated", Qualifier::Date(DateTarget::Updated)),
+    ("completed", Qualifier::Date(DateTarget::Completed)),
+    ("moved", Qualifier::Date(DateTarget::Moved)),
+    ("assignee", Qualifier::Named(NamedTarget::Assignee)),
+    ("author", Qualifier::Named(NamedTarget::Author)),
+    ("attachment", Qualifier::Named(NamedTarget::Attachment)),
+    ("link", Qualifier::Link),
+    ("number", Qualifier::Named(NamedTarget::Number)),
+    ("kind", Qualifier::Kind),
+    ("no", Qualifier::No),
+];
+
+/// Returns the keys of [`QUALIFIERS`].
+#[must_use]
+const fn qualifier_names() -> [&'static str; QUALIFIERS.len()] {
+    let mut names = [""; QUALIFIERS.len()];
+    let mut index = 0;
+    while index < QUALIFIERS.len() {
+        names[index] = QUALIFIERS[index].0;
+        index += 1;
+    }
+    names
+}
+
+/// Seconds in a day.
+const DAY_SECONDS: i64 = 86_400;
 
 /// Most terms a query may hold.
 pub const MAX_TERMS: usize = 20;
@@ -154,22 +280,61 @@ pub struct BoardView {
     lanes: Vec<SwimlaneRow>,
     /// The id of the board's main lane, if it has a lane.
     main_lane: Option<String>,
+    /// The custom field definitions by key.
+    fields: HashMap<String, FieldDefRow>,
+    /// The folded usernames of the members that hold cards, by user id.
+    members: HashMap<String, String>,
+    /// The links that other cards hold to the cards of this board.
+    inbound: Arc<Inbound>,
+}
+
+/// The links cards hold to other cards, found from the card they target.
+#[derive(Debug, Default)]
+pub struct Inbound {
+    /// For each target card id, the kind the target sees and the id of the card that holds it.
+    held: HashMap<String, Vec<(LinkKind, String)>>,
+}
+
+impl Inbound {
+    /// Records the links `holder` holds, as each target sees them.
+    pub fn note(&mut self, holder: &TaskRow) {
+        for link in &holder.links {
+            self.held
+                .entry(link.target_id.clone())
+                .or_default()
+                .push((link.kind.seen_by_target(), holder.id.clone()));
+        }
+    }
+
+    /// Returns the links other cards hold to card `id`, as it sees them.
+    #[must_use]
+    fn to(&self, id: &str) -> &[(LinkKind, String)] {
+        self.held.get(id).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl BoardView {
-    /// Creates the view of `board` with its `columns`, `colors` and swimlanes `lanes`.
+    /// Creates the view of `board` with its `columns`, `colors`, swimlanes `lanes` and custom
+    /// `fields`.
     #[must_use]
     pub fn new(
         board: &BoardRow,
         columns: Vec<ColumnRow>,
         colors: Vec<ColorRow>,
         lanes: Vec<SwimlaneRow>,
+        fields: Vec<FieldDefRow>,
     ) -> Self {
         Self {
             id: board.id.clone(),
             name: board.name.clone(),
             archived: board.config_bool("archived"),
             main_lane: board.main_swimlane(&lanes),
+            fields: fields
+                .into_iter()
+                .map(|field| (field.key.clone(), field))
+                .collect(),
+            members: HashMap::new(),
+            inbound: Arc::default(),
             lanes,
             columns: columns
                 .into_iter()
@@ -180,6 +345,23 @@ impl BoardView {
                 .map(|color| (color.id.clone(), color))
                 .collect(),
         }
+    }
+
+    /// Records the links that other cards hold to the cards of this board, which a `link:` term
+    /// and `no:link` read.
+    pub fn set_inbound(&mut self, inbound: Arc<Inbound>) {
+        self.inbound = inbound;
+    }
+
+    /// Returns whether the username of member `id` was recorded.
+    #[must_use]
+    pub fn has_member(&self, id: &str) -> bool {
+        self.members.contains_key(id)
+    }
+
+    /// Records the `username` of member `id`, which an `assignee:` term matches.
+    pub fn add_member(&mut self, id: &str, username: &str) {
+        self.members.insert(id.to_string(), fold_str(username));
     }
 
     /// Returns the lane that holds `task`, which for a card with no lane is the main lane.
@@ -216,6 +398,682 @@ enum Filter {
     Is(Status),
     /// The start of the task id.
     Id(String),
+    /// A text of the card.
+    Text(TextTarget, TextMatch),
+    /// A number of the card.
+    Number(NumberTarget, Span<f64>),
+    /// A time of the card, as seconds since the epoch.
+    Date(DateTarget, Span<i64>),
+    /// A name of the card, folded.
+    Named(NamedTarget, String),
+    /// A link of the card.
+    Link(LinkTerm),
+    /// Whether the card is a task or an epic.
+    Kind(TaskKind),
+    /// The card holds no value for the part.
+    Absent(Absent),
+    /// The value of a custom field.
+    Custom(CustomTerm),
+}
+
+impl Filter {
+    /// Returns whether a card must satisfy every filter of this kind, where the other kinds accept
+    /// a card that satisfies any of them.
+    #[must_use]
+    fn is_conjunctive(&self) -> bool {
+        !matches!(
+            self,
+            Self::Board(_)
+                | Self::Column(_)
+                | Self::Lane(_)
+                | Self::Color(_)
+                | Self::Is(_)
+                | Self::Id(_)
+        )
+    }
+}
+
+/// A text of a card that a keyed term searches.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TextTarget {
+    /// The task name.
+    Title,
+    /// The task description.
+    Description,
+    /// A subtask name.
+    Subtask,
+    /// A comment body.
+    Comment,
+}
+
+/// What a keyed text term looks for, folded to lowercase.
+#[derive(Clone, Debug)]
+enum TextMatch {
+    /// Characters that appear in order, the first at the start of a word.
+    Fuzzy(Vec<char>),
+    /// The whole text, ignoring case.
+    Whole(Vec<char>),
+}
+
+impl TextMatch {
+    /// Returns the folded characters the term holds.
+    #[must_use]
+    fn chars(&self) -> &[char] {
+        match self {
+            Self::Fuzzy(chars) | Self::Whole(chars) => chars,
+        }
+    }
+
+    /// Returns whether `text` satisfies the term.
+    #[must_use]
+    fn holds(&self, text: &str) -> bool {
+        match self {
+            Self::Fuzzy(word) => locate_fuzzy(word, &fold_chars(text)).is_some(),
+            Self::Whole(_) => self.holds_whole(text),
+        }
+    }
+
+    /// Returns whether `text` is the whole value of the term, ignoring case.
+    #[must_use]
+    fn holds_whole(&self, text: &str) -> bool {
+        fold_chars(text.trim()) == self.chars()
+    }
+}
+
+/// A number of a card.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum NumberTarget {
+    /// The size in pomodori.
+    Size,
+    /// The estimate in hours.
+    Estimate,
+    /// The points.
+    Points,
+}
+
+/// A time of a card.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DateTarget {
+    /// The due date.
+    Due,
+    /// When the card was created.
+    Created,
+    /// When the card was last written.
+    Updated,
+    /// When the card was completed.
+    Completed,
+    /// When the card entered its column.
+    Moved,
+}
+
+/// A name a card holds, matched as a whole.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum NamedTarget {
+    /// The holder of the card.
+    Assignee,
+    /// The author of a comment.
+    Author,
+    /// The name of an attachment.
+    Attachment,
+    /// The number such as `PS-1`.
+    Number,
+}
+
+/// What a `link:` term names.
+#[derive(Clone, Debug)]
+enum LinkTerm {
+    /// The kind of a link.
+    Kind(LinkKind),
+    /// The start of the id a link targets, folded.
+    Target(String),
+}
+
+/// A part of a card a `no:` term finds empty.
+#[derive(Clone, Debug)]
+enum Absent {
+    /// A text.
+    Text(TextTarget),
+    /// A number.
+    Number(NumberTarget),
+    /// A time.
+    Date(DateTarget),
+    /// A name.
+    Named(NamedTarget),
+    /// Any link.
+    Link,
+    /// Any label.
+    Label,
+    /// A color.
+    Color,
+    /// A custom field.
+    Custom(CustomKey),
+}
+
+/// The key of a custom field a term names.
+#[derive(Clone, Debug)]
+struct CustomKey {
+    /// The term as typed, for the messages.
+    term: String,
+    /// The field key, lowercase.
+    key: String,
+    /// Whether the term spelled the key without [`CUSTOM_PREFIX`].
+    bare: bool,
+}
+
+impl CustomKey {
+    /// Returns the definitions among `defs` that carry the key.
+    fn defs<'a>(&'a self, defs: &'a [FieldDefRow]) -> impl Iterator<Item = &'a FieldDefRow> {
+        defs.iter().filter(|def| def.key == self.key)
+    }
+
+    /// Returns an error when no definition in `defs` carries the key.
+    fn check(&self, defs: &[FieldDefRow]) -> Result<(), String> {
+        if self.defs(defs).next().is_some() {
+            return Ok(());
+        }
+        Err(if self.bare {
+            format!("unknown term {}: {}", self.term, accepted_keys())
+        } else {
+            format!(
+                "{} names no custom field on any board you can search",
+                self.term
+            )
+        })
+    }
+}
+
+/// A term on the value of a custom field, held until a board says what kind the field is.
+#[derive(Clone, Debug)]
+struct CustomTerm {
+    /// The field the term names.
+    key: CustomKey,
+    /// The value read as text.
+    text: TextMatch,
+    /// The value read as a number or a range, or the message for a malformed one.
+    number: Result<Span<f64>, String>,
+    /// The value read as a bool, or none.
+    boolean: Option<bool>,
+}
+
+impl CustomTerm {
+    /// Returns an error when no field of `defs` carrying the key can take the value.
+    fn check(&self, defs: &[FieldDefRow]) -> Result<(), String> {
+        self.key.check(defs)?;
+        let mut refusal = None;
+        for def in self.key.defs(defs) {
+            match self.refuses(def.kind) {
+                Some(message) => refusal = refusal.or(Some(message)),
+                None => return Ok(()),
+            }
+        }
+        refusal.map_or(Ok(()), Err)
+    }
+
+    /// Returns the message for a value that a field of `kind` cannot take.
+    #[must_use]
+    fn refuses(&self, kind: FieldKind) -> Option<String> {
+        match kind {
+            FieldKind::Number => self.number.as_ref().err().cloned(),
+            FieldKind::Bool if self.boolean.is_none() => Some(format!(
+                "{} is not a bool: use true or false",
+                self.key.term
+            )),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the card's value of the field satisfies the term.
+    #[must_use]
+    fn holds(&self, board: &BoardView, task: &TaskRow) -> bool {
+        let (Some(def), Some(value)) = (
+            board.fields.get(&self.key.key),
+            task.fields.get(&self.key.key),
+        ) else {
+            return false;
+        };
+        match def.kind {
+            FieldKind::Text | FieldKind::Multiline => {
+                value.as_str().is_some_and(|text| self.text.holds(text))
+            }
+            FieldKind::Select => value
+                .as_str()
+                .is_some_and(|text| self.text.holds_whole(text)),
+            FieldKind::Multiselect => value.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|text| self.text.holds_whole(text))
+            }),
+            FieldKind::Number => match (&self.number, value.as_f64()) {
+                (Ok(span), Some(number)) => span.holds(number),
+                _ => false,
+            },
+            FieldKind::Bool => self
+                .boolean
+                .is_some_and(|wanted| value.as_bool() == Some(wanted)),
+            FieldKind::Table => value.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_object)
+                    .flat_map(|row| row.values())
+                    .filter_map(cell_text)
+                    .any(|text| self.text.holds(&text))
+            }),
+        }
+    }
+}
+
+/// Returns the text of a table cell, or [`None`] for a cell that holds none.
+#[must_use]
+fn cell_text(cell: &Value) -> Option<String> {
+    match cell {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+/// One end of a [`Span`].
+#[derive(Copy, Clone, Debug)]
+struct Edge<T> {
+    /// Where the end sits.
+    at: T,
+    /// Whether a value equal to it is inside.
+    inclusive: bool,
+}
+
+/// A range of values with either end open.
+#[derive(Copy, Clone, Debug)]
+struct Span<T> {
+    /// The lower end, or none for an open end.
+    low: Option<Edge<T>>,
+    /// The upper end, or none for an open end.
+    high: Option<Edge<T>>,
+}
+
+impl<T> Span<T>
+where
+    T: PartialOrd + Copy,
+{
+    /// Returns whether `value` lies inside the range.
+    #[must_use]
+    fn holds(&self, value: T) -> bool {
+        self.low
+            .is_none_or(|edge| value > edge.at || (edge.inclusive && value == edge.at))
+            && self
+                .high
+                .is_none_or(|edge| value < edge.at || (edge.inclusive && value == edge.at))
+    }
+}
+
+/// Why a range did not parse.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SpanError {
+    /// A part is not a value.
+    Malformed,
+    /// The range ends before it starts.
+    Backwards,
+}
+
+/// Parses `value` as a single value, a comparison with one, or `A..B` with `*` for an open end.
+/// `one` reads a single value as the first and the last instant it covers, and `end_inclusive`
+/// says whether that last one is inside.
+fn parse_span<T: PartialOrd + Copy>(
+    value: &str,
+    end_inclusive: bool,
+    one: impl Fn(&str) -> Option<(T, T)>,
+) -> Result<Span<T>, SpanError> {
+    let point = |text: &str| one(text.trim()).ok_or(SpanError::Malformed);
+    let edge = |at: T, inclusive: bool| Some(Edge { at, inclusive });
+
+    // Read a bound that includes everything up to the end of its value
+    if let Some(rest) = value.strip_prefix("<=") {
+        let (_, end) = point(rest)?;
+        return Ok(Span {
+            low: None,
+            high: edge(end, end_inclusive),
+        });
+    }
+
+    // Read a bound that includes everything from the start of its value
+    if let Some(rest) = value.strip_prefix(">=") {
+        let (start, _) = point(rest)?;
+        return Ok(Span {
+            low: edge(start, true),
+            high: None,
+        });
+    }
+
+    // Read a bound that stops before the start of its value
+    if let Some(rest) = value.strip_prefix('<') {
+        let (start, _) = point(rest)?;
+        return Ok(Span {
+            low: None,
+            high: edge(start, false),
+        });
+    }
+
+    // Read a bound that starts after the end of its value
+    if let Some(rest) = value.strip_prefix('>') {
+        let (_, end) = point(rest)?;
+        return Ok(Span {
+            low: edge(end, !end_inclusive),
+            high: None,
+        });
+    }
+
+    // Read a range whose open end is a star
+    if let Some((from, to)) = value.split_once("..") {
+        let low = (from.trim() != "*").then(|| point(from)).transpose()?;
+        let high = (to.trim() != "*").then(|| point(to)).transpose()?;
+        if let (Some((first, _)), Some((later, _))) = (low, high)
+            && first > later
+        {
+            return Err(SpanError::Backwards);
+        }
+        return Ok(Span {
+            low: low.and_then(|(start, _)| edge(start, true)),
+            high: high.and_then(|(_, end)| edge(end, end_inclusive)),
+        });
+    }
+
+    // Read a single value as the range it covers
+    let (start, end) = point(value)?;
+    Ok(Span {
+        low: edge(start, true),
+        high: edge(end, end_inclusive),
+    })
+}
+
+/// Reads a decimal number as both ends of one value.
+#[must_use]
+fn parse_number(text: &str) -> Option<(f64, f64)> {
+    let number = text
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())?;
+    Some((number, number))
+}
+
+/// Returns the first second of `day` and the first second after it.
+#[must_use]
+fn day_bounds(day: NaiveDate) -> (i64, i64) {
+    let start = day.and_time(NaiveTime::MIN).and_utc().timestamp();
+    (start, start + DAY_SECONDS)
+}
+
+/// Returns the day `text` names relative to `today`, such as `-7d` or `+2w`.
+#[must_use]
+fn offset_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let sign = match text.chars().next()? {
+        '-' => -1,
+        '+' => 1,
+        _ => return None,
+    };
+    let rest = &text[1..];
+    let unit_days = match rest.chars().last()? {
+        'd' => 1,
+        'w' => 7,
+        _ => return None,
+    };
+    let digits = &rest[..rest.len() - 1];
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let days = digits.parse::<i64>().ok()?.checked_mul(sign * unit_days)?;
+    today.checked_add_signed(TimeDelta::try_days(days)?)
+}
+
+/// Reads a date term as the first second it covers and the first second after it. A day, a
+/// keyword or an offset covers the whole day, and an RFC 3339 time covers its second.
+#[must_use]
+fn parse_day(text: &str, today: NaiveDate) -> Option<(i64, i64)> {
+    let lower = text.to_ascii_lowercase();
+    let day = match lower.as_str() {
+        "today" => Some(today),
+        "yesterday" => today.pred_opt(),
+        "tomorrow" => today.succ_opt(),
+        _ => offset_day(&lower, today).or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()),
+    };
+    if let Some(day) = day {
+        return Some(day_bounds(day));
+    }
+    let stamp = DateTime::parse_from_rfc3339(text).ok()?.timestamp();
+    Some((stamp, stamp + 1))
+}
+
+/// Returns the seconds since the epoch `text` holds, as an RFC 3339 time or a day.
+#[must_use]
+fn stamp_of(text: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.timestamp())
+        .or_else(|| {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .ok()
+                .map(|day| day_bounds(day).0)
+        })
+}
+
+/// Returns the message that lists what a key accepts, for an unknown term.
+#[must_use]
+fn accepted_keys() -> String {
+    let keys: Vec<String> = KEYS.iter().map(|key| format!("{key}:")).collect();
+    format!(
+        "use {}, or {CUSTOM_PREFIX}KEY: for a custom field",
+        keys.join(", ")
+    )
+}
+
+/// What a number term accepts, as the end of its message.
+const NUMBER_FORMS: &str =
+    "a number: use 3, a comparison sign with 3, or 2..5 with * for an open end";
+
+/// What a date term accepts, as the end of its message.
+const DATE_FORMS: &str = "a date: use YYYY-MM-DD, today, yesterday, tomorrow or an offset such as -7d, alone, with a comparison sign, or as A..B with * for an open end";
+
+/// Returns the message for a range that did not parse, where `forms` says what is accepted.
+#[must_use]
+fn span_message(term: &str, error: SpanError, forms: &str) -> String {
+    match error {
+        SpanError::Malformed => format!("{term} is not {forms}"),
+        SpanError::Backwards => format!("{term} ends before it starts"),
+    }
+}
+
+/// Refuses an unquoted `value` that starts a range, for a term that takes none.
+fn refuse_range(term: &str, value: &str, quoted: bool) -> Result<(), String> {
+    if !quoted && value.starts_with(['<', '>']) {
+        return Err(format!("{term} does not take a range"));
+    }
+    Ok(())
+}
+
+/// Reads `value` as the whole text when quoted and as a fuzzy word otherwise.
+#[must_use]
+fn text_match(value: &str, quoted: bool) -> TextMatch {
+    if quoted {
+        TextMatch::Whole(fold_chars(value))
+    } else {
+        TextMatch::Fuzzy(fold_chars(value))
+    }
+}
+
+/// Reads the value of a `link:` term, a link kind or the start of a task id.
+fn link_term(term: &str, folded: &str) -> Result<LinkTerm, String> {
+    if let Some(kind) = LinkKind::parse(folded) {
+        return Ok(LinkTerm::Kind(kind));
+    }
+    if folded.chars().count() >= MIN_ID_CHARS {
+        return Ok(LinkTerm::Target(folded.to_string()));
+    }
+    Err(format!(
+        "{term} needs a link kind such as blocked_by or at least {MIN_ID_CHARS} characters of a task id"
+    ))
+}
+
+/// Reads the key of a custom field, spelled with [`CUSTOM_PREFIX`] when `bare` is false.
+fn custom_key(term: &str, name: &str, bare: bool) -> Result<CustomKey, String> {
+    if name.is_empty() {
+        return Err(format!("{term} has no key after {CUSTOM_PREFIX}"));
+    }
+    if !valid_field_key(name) {
+        return Err(format!(
+            "{term} is not a custom field key: use dotted lowercase words such as agentctl.turn"
+        ));
+    }
+    Ok(CustomKey {
+        term: term.to_string(),
+        key: name.to_string(),
+        bare,
+    })
+}
+
+/// Reads the value of a `no:` term, the part of a card that holds nothing.
+fn absent_target(term: &str, folded: &str) -> Result<Absent, String> {
+    let absent = match Qualifier::parse(folded).and_then(Qualifier::absent) {
+        Some(absent) => absent,
+        None => match folded.strip_prefix(CUSTOM_PREFIX) {
+            Some(name) => Absent::Custom(custom_key(term, name, false)?),
+            None if valid_field_key(folded) => Absent::Custom(custom_key(term, folded, true)?),
+            None => {
+                return Err(format!(
+                    "{term} names nothing: use a key such as due or assignee, or {CUSTOM_PREFIX}KEY for a custom field"
+                ));
+            }
+        },
+    };
+    Ok(absent)
+}
+
+/// Reads a term whose key is no built-in qualifier as a term on a custom field.
+fn custom_filter(term: &str, key: &str, value: &str, quoted: bool) -> Result<Filter, String> {
+    let key = match key.strip_prefix(CUSTOM_PREFIX) {
+        Some(name) => custom_key(term, name, false)?,
+        None if valid_field_key(key) => custom_key(term, key, true)?,
+        None => return Err(format!("unknown term {term}: {}", accepted_keys())),
+    };
+    let boolean = match value.to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    Ok(Filter::Custom(CustomTerm {
+        key,
+        text: text_match(value, quoted),
+        number: parse_span(value, true, parse_number)
+            .map_err(|error| span_message(term, error, NUMBER_FORMS)),
+        boolean,
+    }))
+}
+
+/// Returns the keyed text of `target` on `task` that satisfies `needle`.
+#[must_use]
+fn text_holds(target: TextTarget, needle: &TextMatch, task: &TaskRow) -> bool {
+    match target {
+        TextTarget::Title => needle.holds(&task.name),
+        TextTarget::Description => needle.holds(&task.description),
+        TextTarget::Subtask => task
+            .subtasks
+            .iter()
+            .any(|subtask| needle.holds(&subtask.name)),
+        TextTarget::Comment => task
+            .comments
+            .iter()
+            .any(|comment| needle.holds(&comment.body)),
+    }
+}
+
+/// Returns the number of `target` on `task`, or [`None`] when the card has none.
+#[must_use]
+fn number_of(target: NumberTarget, task: &TaskRow) -> Option<f64> {
+    match target {
+        NumberTarget::Size => i32::try_from(task.size).ok().map(f64::from),
+        NumberTarget::Estimate => task.estimate_hours,
+        NumberTarget::Points => task.points,
+    }
+}
+
+/// Returns the time of `target` on `task` in seconds since the epoch, or [`None`].
+#[must_use]
+fn date_of(target: DateTarget, task: &TaskRow) -> Option<i64> {
+    let text = match target {
+        DateTarget::Due => task.due_at.as_deref()?,
+        DateTarget::Created => &task.created_at,
+        DateTarget::Updated => task.last_updated(),
+        DateTarget::Completed => task.completed_at.as_deref()?,
+        DateTarget::Moved => task.column_entered_at(),
+    };
+    stamp_of(text)
+}
+
+/// Returns whether the folded `wanted` names the `target` of `task`.
+#[must_use]
+fn named_holds(target: NamedTarget, wanted: &str, board: &BoardView, task: &TaskRow) -> bool {
+    match target {
+        NamedTarget::Assignee => task
+            .owner
+            .as_ref()
+            .is_some_and(|owner| match &owner.holder {
+                OwnerHolder::Agent { name, .. } => fold_str(name) == wanted,
+                OwnerHolder::Human { id } => {
+                    fold_str(id) == wanted
+                        || board.members.get(id).is_some_and(|name| name == wanted)
+                }
+            }),
+        NamedTarget::Author => task
+            .comments
+            .iter()
+            .any(|comment| fold_str(&comment.author) == wanted),
+        NamedTarget::Attachment => task
+            .attachments
+            .iter()
+            .any(|attachment| fold_str(&attachment.name) == wanted),
+        NamedTarget::Number => task
+            .number
+            .as_ref()
+            .is_some_and(|number| fold_str(number) == wanted),
+    }
+}
+
+/// Returns whether `task` holds a link that `term` names.
+#[must_use]
+fn link_holds(term: &LinkTerm, board: &BoardView, task: &TaskRow) -> bool {
+    let held = task
+        .links
+        .iter()
+        .map(|link| (link.kind, link.target_id.as_str()));
+    let seen = board
+        .inbound
+        .to(&task.id)
+        .iter()
+        .map(|(kind, holder)| (*kind, holder.as_str()));
+    held.chain(seen).any(|(kind, target)| match term {
+        LinkTerm::Kind(wanted) => kind == *wanted,
+        LinkTerm::Target(start) => fold_str(target).starts_with(start.as_str()),
+    })
+}
+
+/// Returns whether `task` holds no value for the part `absent` names.
+#[must_use]
+fn lacks(absent: &Absent, board: &BoardView, task: &TaskRow) -> bool {
+    match absent {
+        Absent::Text(TextTarget::Title) => task.name.trim().is_empty(),
+        Absent::Text(TextTarget::Description) => task.description.trim().is_empty(),
+        Absent::Text(TextTarget::Subtask) => task.subtasks.is_empty(),
+        Absent::Text(TextTarget::Comment) => task.comments.is_empty(),
+        Absent::Number(NumberTarget::Size) => task.size == 0,
+        Absent::Number(target) => number_of(*target, task).is_none(),
+        Absent::Date(target) => date_of(*target, task).is_none(),
+        Absent::Named(NamedTarget::Assignee) => task.owner.is_none(),
+        Absent::Named(NamedTarget::Author) => task.comments.is_empty(),
+        Absent::Named(NamedTarget::Attachment) => task.attachments.is_empty(),
+        Absent::Named(NamedTarget::Number) => task.number.is_none(),
+        Absent::Link => task.links.is_empty() && board.inbound.to(&task.id).is_empty(),
+        Absent::Label => task.labels.is_empty(),
+        Absent::Color => task.color_id.is_none(),
+        Absent::Custom(custom) => !FieldDefRow::is_filled(task.fields.get(&custom.key)),
+    }
 }
 
 /// A filter, kept or inverted.
@@ -289,8 +1147,8 @@ enum Claim {
 /// A parsed card finder query.
 ///
 /// A query is a list of terms separated by spaces. A plain word matches fuzzily, a quoted phrase
-/// matches as an exact case-insensitive substring, and `key:value` terms (`in:`, `board:`,
-/// `column:`, `lane:`, `label:`, `color:`, `id:` and `is:`) filter. A leading `-` turns any term
+/// matches as a case-insensitive run of whole words, and `key:value` terms (the [`KEYS`], and the
+/// key of a custom field with or without [`CUSTOM_PREFIX`]) filter. A leading `-` turns any term
 /// into an exclusion. Every term must hold for a card to match.
 #[derive(Clone, Debug)]
 pub struct Query {
@@ -354,11 +1212,21 @@ fn unquote(quoted: &str) -> Option<&str> {
     (!inner.contains('"')).then_some(inner)
 }
 
-/// Returns whether `key` can name a filter: a letter, then letters, digits, `_` and `-`.
+/// Returns whether `key` can name a filter: a letter, then letters, digits, `_`, `-` and `.`,
+/// with [`CUSTOM_PREFIX`] allowed in front.
 fn is_key(key: &str) -> bool {
-    let mut chars = key.chars();
+    let Some(name) = key.strip_prefix(CUSTOM_PREFIX) else {
+        return is_name(key);
+    };
+    name.is_empty() || is_name(name)
+}
+
+/// Returns whether `name` is a letter, then letters, digits, `_`, `-` and `.`.
+#[must_use]
+fn is_name(name: &str) -> bool {
+    let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 impl Query {
@@ -369,6 +1237,12 @@ impl Query {
     /// Returns a message naming the term when the query is blank or too long, holds an unknown
     /// `key:value` key or a value the key does not accept, or breaks the quoting.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_on(text, Utc::now().date_naive())
+    }
+
+    /// Parses `text` into a query, reading `today`, `yesterday` and offsets of a date term from
+    /// `today`.
+    fn parse_on(text: &str, today: NaiveDate) -> Result<Self, String> {
         if text.chars().count() > MAX_QUERY_CHARS {
             return Err(format!("q is longer than {MAX_QUERY_CHARS} characters"));
         }
@@ -387,7 +1261,7 @@ impl Query {
             claims: Vec::new(),
         };
         for term in &terms {
-            query.add_term(term)?;
+            query.add_term(term, today)?;
         }
         query.narrowed = !query.fields.is_empty();
         if query.fields.is_empty() {
@@ -405,6 +1279,47 @@ impl Query {
                 .words
                 .iter()
                 .any(|word| !word.negated && word.id_chars().is_some())
+    }
+
+    /// Returns whether a term reads the links other cards hold, which [`BoardView::set_inbound`]
+    /// supplies.
+    #[must_use]
+    pub fn names_links(&self) -> bool {
+        self.conditions.iter().any(|condition| {
+            matches!(
+                condition.filter,
+                Filter::Link(_) | Filter::Absent(Absent::Link)
+            )
+        })
+    }
+
+    /// Returns whether a term names a custom field, which [`Query::check_fields`] settles.
+    #[must_use]
+    pub fn names_fields(&self) -> bool {
+        self.conditions.iter().any(|condition| {
+            matches!(
+                condition.filter,
+                Filter::Custom(_) | Filter::Absent(Absent::Custom(_))
+            )
+        })
+    }
+
+    /// Checks the custom field terms against `defs`, the field definitions of every board that
+    /// is searched.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the term when a key matches no definition, or a value does not
+    /// suit the kind of a field that has the key.
+    pub fn check_fields(&self, defs: &[FieldDefRow]) -> Result<(), String> {
+        for condition in &self.conditions {
+            match &condition.filter {
+                Filter::Custom(term) => term.check(defs)?,
+                Filter::Absent(Absent::Custom(key)) => key.check(defs)?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Returns whether a bare hex word of the query starts the card `id`.
@@ -451,7 +1366,7 @@ impl Query {
     }
 
     /// Adds one whitespace-separated `term`, a word, a phrase or a filter.
-    fn add_term(&mut self, term: &str) -> Result<(), String> {
+    fn add_term(&mut self, term: &str, today: NaiveDate) -> Result<(), String> {
         let (negated, body) = match term.strip_prefix('-') {
             Some(rest) if !rest.is_empty() => (true, rest),
             _ => (false, term),
@@ -467,7 +1382,7 @@ impl Query {
         } else if let Some((key, value)) = body.split_once(':')
             && is_key(key)
         {
-            self.add_filter(term, negated, key, value)?;
+            self.add_filter(term, negated, key, value, today)?;
         } else if body.contains('"') {
             return Err(format!("stray quote in {term}"));
         } else {
@@ -486,8 +1401,10 @@ impl Query {
         negated: bool,
         key: &str,
         value: &str,
+        today: NaiveDate,
     ) -> Result<(), String> {
-        let value = if value.starts_with('"') {
+        let quoted = value.starts_with('"');
+        let value = if quoted {
             unquote(value).ok_or_else(|| format!("bad quoted value in {term}"))?
         } else if value.contains('"') {
             return Err(format!("stray quote in {term}"));
@@ -499,8 +1416,14 @@ impl Query {
             return Err(format!("{term} has no value"));
         }
         let folded = fold_str(value);
-        let filter = match key.to_ascii_lowercase().as_str() {
-            "in" => {
+        let key_lower = key.to_ascii_lowercase();
+        let Some(qualifier) = Qualifier::parse(&key_lower) else {
+            let filter = custom_filter(term, &key_lower, value, quoted)?;
+            self.conditions.push(Condition { negated, filter });
+            return Ok(());
+        };
+        let filter = match qualifier {
+            Qualifier::In => {
                 if negated {
                     return Err(format!("{term} cannot be excluded"));
                 }
@@ -512,13 +1435,13 @@ impl Query {
                 }
                 return Ok(());
             }
-            "board" => Filter::Board(folded),
-            "column" => Filter::Column(folded),
-            "lane" if folded == "archived" => Filter::Lane(LaneTerm::Archived),
-            "lane" => Filter::Lane(LaneTerm::Named(folded)),
-            "label" => Filter::Label(folded),
-            "color" => Filter::Color(folded),
-            "id" => {
+            Qualifier::Board => Filter::Board(folded),
+            Qualifier::Column => Filter::Column(folded),
+            Qualifier::Lane if folded == "archived" => Filter::Lane(LaneTerm::Archived),
+            Qualifier::Lane => Filter::Lane(LaneTerm::Named(folded)),
+            Qualifier::Label => Filter::Label(folded),
+            Qualifier::Color => Filter::Color(folded),
+            Qualifier::Id => {
                 if folded.chars().count() < MIN_ID_CHARS {
                     return Err(format!(
                         "{term} needs at least {MIN_ID_CHARS} characters of a task id"
@@ -526,15 +1449,41 @@ impl Query {
                 }
                 Filter::Id(folded)
             }
-            "is" => Filter::Is(
+            Qualifier::Is => Filter::Is(
                 Status::parse(&folded)
                     .ok_or_else(|| format!("{term} is not a status: use open, done or archived"))?,
             ),
-            _ => {
-                return Err(format!(
-                    "unknown term {term}: use in:, board:, column:, lane:, label:, color:, id: or is:"
-                ));
+            Qualifier::Text(target) => {
+                refuse_range(term, value, quoted)?;
+                Filter::Text(target, text_match(value, quoted))
             }
+            Qualifier::Number(target) => {
+                let span = parse_span(value, true, parse_number)
+                    .map_err(|error| span_message(term, error, NUMBER_FORMS))?;
+                Filter::Number(target, span)
+            }
+            Qualifier::Date(target) => {
+                let span = parse_span(value, false, |text| parse_day(text, today))
+                    .map_err(|error| span_message(term, error, DATE_FORMS))?;
+                Filter::Date(target, span)
+            }
+            Qualifier::Named(target) => {
+                refuse_range(term, value, quoted)?;
+                Filter::Named(target, folded)
+            }
+            Qualifier::Link => {
+                refuse_range(term, value, quoted)?;
+                Filter::Link(link_term(term, &folded)?)
+            }
+            Qualifier::Kind => {
+                refuse_range(term, value, quoted)?;
+                match folded.as_str() {
+                    "task" => Filter::Kind(TaskKind::Task),
+                    "epic" => Filter::Kind(TaskKind::Epic),
+                    _ => return Err(format!("{term} is not a kind: use task or epic")),
+                }
+            }
+            Qualifier::No => Filter::Absent(absent_target(term, &folded)?),
         };
         self.conditions.push(Condition { negated, filter });
         Ok(())
@@ -621,6 +1570,18 @@ impl Query {
                 .is_some_and(|color| is_named(wanted, &color.id, &color.label)),
             Filter::Is(wanted) => *wanted == status,
             Filter::Id(wanted) => fold_str(&task.id).starts_with(wanted.as_str()),
+            Filter::Text(target, needle) => text_holds(*target, needle, task),
+            Filter::Number(target, span) => {
+                number_of(*target, task).is_some_and(|number| span.holds(number))
+            }
+            Filter::Date(target, span) => {
+                date_of(*target, task).is_some_and(|stamp| span.holds(stamp))
+            }
+            Filter::Named(target, wanted) => named_holds(*target, wanted, board, task),
+            Filter::Link(term) => link_holds(term, board, task),
+            Filter::Kind(kind) => task.kind == *kind,
+            Filter::Absent(absent) => lacks(absent, board, task),
+            Filter::Custom(term) => term.holds(board, task),
         };
         let mut alternatives: HashMap<Discriminant<Filter>, bool> = HashMap::new();
         for condition in &self.conditions {
@@ -629,7 +1590,7 @@ impl Query {
                 if kept {
                     return false;
                 }
-            } else if matches!(condition.filter, Filter::Label(_)) {
+            } else if condition.filter.is_conjunctive() {
                 if !kept {
                     return false;
                 }
@@ -836,7 +1797,14 @@ fn locate(needle: &Needle, text: &[char]) -> Option<Located> {
         Needle::Phrase(phrase) => {
             let start = text
                 .windows(phrase.len())
-                .position(|window| window == phrase.as_slice())?;
+                .enumerate()
+                .position(|(index, window)| {
+                    let before = index.checked_sub(1).and_then(|prior| text.get(prior));
+                    let after = text.get(index + phrase.len());
+                    window == phrase.as_slice()
+                        && !joins_word(before, phrase.first())
+                        && !joins_word(after, phrase.last())
+                })?;
             Some(Located {
                 gaps: 0,
                 start,
@@ -848,6 +1816,13 @@ fn locate(needle: &Needle, text: &[char]) -> Option<Located> {
         }
         Needle::Fuzzy(word) => locate_fuzzy(word, text),
     }
+}
+
+/// Returns whether the characters `outside` and `inside` of a phrase edge are both word
+/// characters, which makes the phrase part of a longer word.
+#[must_use]
+fn joins_word(outside: Option<&char>, inside: Option<&char>) -> bool {
+    outside.is_some_and(|c| c.is_alphanumeric()) && inside.is_some_and(|c| c.is_alphanumeric())
 }
 
 /// Finds the match of `word` in `text` that skips the fewest characters, trying each word start
@@ -915,6 +1890,7 @@ fn merge_ranges(mut ranges: Vec<Range>) -> Vec<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FieldOwner;
 
     type LocatedTuple = (usize, usize, Vec<(usize, usize)>);
 
@@ -982,8 +1958,8 @@ mod tests {
 
     #[test]
     fn parse_should_name_an_unknown_key() {
-        assert!(error_of("foo:bar").contains("foo:bar"));
-        assert!(error_of("-foo:bar").contains("-foo:bar"));
+        assert!(error_of("foo-bar:baz").contains("foo-bar:baz"));
+        assert!(error_of("-foo-bar:baz").contains("-foo-bar:baz"));
     }
 
     #[test]
@@ -1040,10 +2016,321 @@ mod tests {
         );
     }
 
+    #[must_use]
+    fn phrase_range(phrase: &str, text: &str) -> Option<Vec<Range>> {
+        locate(&Needle::Phrase(fold_chars(phrase)), &fold_chars(text)).map(|found| found.ranges)
+    }
+
     #[test]
-    fn phrase_should_match_as_a_case_insensitive_substring() {
-        let needle = Needle::Phrase(fold_chars("Ploy To"));
-        let found = locate(&needle, &fold_chars("Deploy to staging")).expect("a match");
-        assert_eq!(found.ranges, vec![Range { start: 2, end: 9 }]);
+    fn phrase_should_match_whole_words_ignoring_case() {
+        assert_eq!(
+            phrase_range("To Staging", "Deploy to staging now"),
+            Some(vec![Range { start: 7, end: 17 }])
+        );
+        assert_eq!(
+            phrase_range("deploy", "Deploy"),
+            Some(vec![Range { start: 0, end: 6 }])
+        );
+    }
+
+    #[test]
+    fn phrase_should_miss_a_run_inside_a_longer_word() {
+        assert_eq!(phrase_range("log", "login page"), None);
+        assert_eq!(phrase_range("gin", "login page"), None);
+        assert_eq!(phrase_range("ploy to", "Deploy to staging"), None);
+    }
+
+    #[test]
+    fn phrase_should_find_a_later_whole_word_after_a_partial_one() {
+        assert_eq!(
+            phrase_range("log", "login and log"),
+            Some(vec![Range { start: 10, end: 13 }])
+        );
+    }
+
+    #[test]
+    fn phrase_should_end_at_punctuation_and_inside_accented_words() {
+        assert_eq!(
+            phrase_range("c++", "a c++ tool"),
+            Some(vec![Range { start: 2, end: 5 }])
+        );
+        assert_eq!(
+            phrase_range("c", "c++ tool"),
+            Some(vec![Range { start: 0, end: 1 }])
+        );
+        assert_eq!(phrase_range("caf", "un café noir"), None);
+        assert_eq!(
+            phrase_range("café", "un café noir"),
+            Some(vec![Range { start: 3, end: 7 }])
+        );
+    }
+
+    #[must_use]
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
+    }
+
+    #[must_use]
+    fn parsed(text: &str) -> Query {
+        Query::parse_on(text, day("2026-12-22")).expect("a query")
+    }
+
+    #[must_use]
+    fn date_span(text: &str) -> Span<i64> {
+        let query = parsed(text);
+        match &query.conditions[0].filter {
+            Filter::Date(_, span) => *span,
+            other => panic!("not a date filter: {other:?}"),
+        }
+    }
+
+    #[must_use]
+    fn stamp(text: &str) -> i64 {
+        day_bounds(day(text)).0
+    }
+
+    #[test]
+    fn date_should_match_the_whole_of_a_bare_day() {
+        let span = date_span("due:2026-12-22");
+        assert!(span.holds(stamp("2026-12-22")));
+        assert!(span.holds(stamp("2026-12-22") + DAY_SECONDS - 1));
+        assert!(!span.holds(stamp("2026-12-23")));
+        assert!(!span.holds(stamp("2026-12-21")));
+    }
+
+    #[test]
+    fn date_should_read_keywords_and_offsets_from_today() {
+        assert!(date_span("due:today").holds(stamp("2026-12-22")));
+        assert!(date_span("due:yesterday").holds(stamp("2026-12-21")));
+        assert!(date_span("due:tomorrow").holds(stamp("2026-12-23")));
+        assert!(date_span("due:-7d").holds(stamp("2026-12-15")));
+        assert!(date_span("due:+2w").holds(stamp("2027-01-05")));
+        assert!(!date_span("due:+2w").holds(stamp("2027-01-04")));
+    }
+
+    #[test]
+    fn date_should_take_comparisons_and_ranges() {
+        let before = date_span("created:<2026-12-22");
+        assert!(before.holds(stamp("2026-12-21")));
+        assert!(!before.holds(stamp("2026-12-22")));
+        let through = date_span("created:<=2026-12-22");
+        assert!(through.holds(stamp("2026-12-22") + 5));
+        assert!(!through.holds(stamp("2026-12-23")));
+        let after = date_span("created:>2026-12-22");
+        assert!(!after.holds(stamp("2026-12-22") + 5));
+        assert!(after.holds(stamp("2026-12-23")));
+        let from = date_span("created:>=2026-12-22");
+        assert!(from.holds(stamp("2026-12-22")));
+        let between = date_span("updated:2026-12-01..2026-12-05");
+        assert!(between.holds(stamp("2026-12-05") + 5));
+        assert!(!between.holds(stamp("2026-12-06")));
+        let open = date_span("updated:2026-12-01..*");
+        assert!(open.holds(stamp("2030-01-01")));
+        assert!(!open.holds(stamp("2026-11-30")));
+        let open_start = date_span("updated:*..2026-12-01");
+        assert!(open_start.holds(stamp("2020-01-01")));
+    }
+
+    #[test]
+    fn date_should_read_an_rfc3339_time_as_its_second() {
+        let span = date_span("due:2026-12-22T10:00:00Z");
+        let at = stamp("2026-12-22") + 10 * 3600;
+        assert!(span.holds(at));
+        assert!(!span.holds(at + 1));
+    }
+
+    #[test]
+    fn number_should_take_comparisons_and_ranges() {
+        let span = |text: &str| match &parsed(text).conditions[0].filter {
+            Filter::Number(_, span) => *span,
+            other => panic!("not a number filter: {other:?}"),
+        };
+        assert!(span("size:3").holds(3.0));
+        assert!(!span("size:3").holds(4.0));
+        assert!(span("size:>=3").holds(3.0));
+        assert!(!span("size:>3").holds(3.0));
+        assert!(span("size:<3").holds(2.0));
+        assert!(span("estimate:<=2.5").holds(2.5));
+        assert!(span("points:2..5").holds(5.0));
+        assert!(!span("points:2..5").holds(5.5));
+        assert!(span("size:2..*").holds(99.0));
+        assert!(span("size:*..2").holds(-1.0));
+    }
+
+    #[test]
+    fn parse_should_refuse_a_malformed_date_naming_the_forms() {
+        let message = error_of("due:soon");
+        assert!(message.contains("due:soon is not a date"));
+        assert!(message.contains("YYYY-MM-DD"));
+        assert!(message.contains("-7d"));
+        assert!(message.contains("A..B"));
+        assert!(error_of("due:2026-13-45").contains("is not a date"));
+        assert!(error_of("created:<x").contains("is not a date"));
+    }
+
+    #[test]
+    fn parse_should_refuse_a_malformed_number_naming_the_forms() {
+        let message = error_of("size:big");
+        assert!(message.contains("size:big is not a number"));
+        assert!(message.contains("2..5"));
+        assert!(error_of("size:1..x").contains("is not a number"));
+        assert!(error_of("points:NaN").contains("is not a number"));
+    }
+
+    #[test]
+    fn parse_should_refuse_a_range_that_ends_before_it_starts() {
+        assert!(error_of("size:5..2").contains("size:5..2 ends before it starts"));
+        assert!(error_of("due:2026-12-05..2026-12-01").contains("ends before it starts"));
+    }
+
+    #[test]
+    fn parse_should_refuse_a_range_on_a_term_that_takes_none() {
+        for term in [
+            "title:<x",
+            "assignee:>x",
+            "author:<x",
+            "attachment:>x",
+            "link:<abcdef",
+            "kind:>task",
+            "number:<PS-1",
+        ] {
+            assert!(error_of(term).contains("does not take a range"), "{term}");
+        }
+        assert!(Query::parse("title:\"<x\"").is_ok());
+    }
+
+    #[test]
+    fn parse_should_refuse_a_bad_kind_and_a_short_link() {
+        assert!(error_of("kind:story").contains("use task or epic"));
+        assert!(error_of("link:abc").contains("blocked_by"));
+        assert!(Query::parse("link:blocked_by").is_ok());
+        assert!(Query::parse("link:abcdef").is_ok());
+    }
+
+    #[test]
+    fn parse_should_read_a_bare_key_and_a_prefixed_key_as_custom_fields() {
+        for term in [
+            "agentctl.turn:owner",
+            "$agentctl.turn:owner",
+            "-$agentctl.turn:owner",
+        ] {
+            let query = parsed(term);
+            assert!(
+                matches!(&query.conditions[0].filter, Filter::Custom(_)),
+                "{term}"
+            );
+            assert!(query.names_fields());
+        }
+    }
+
+    #[test]
+    fn parse_should_give_a_bare_key_that_names_a_built_in_to_the_built_in() {
+        assert!(matches!(
+            parsed("size:3").conditions[0].filter,
+            Filter::Number(..)
+        ));
+        assert!(matches!(
+            parsed("$size:3").conditions[0].filter,
+            Filter::Custom(_)
+        ));
+    }
+
+    #[test]
+    fn parse_should_refuse_a_prefix_with_no_key_or_a_bad_key() {
+        assert!(error_of("$:x").contains("has no key"));
+        assert!(error_of("$Bad-Key:x").contains("is not a custom field key"));
+        assert!(error_of("no:$").contains("has no key"));
+    }
+
+    #[test]
+    fn parse_should_read_no_for_a_built_in_and_a_custom_key() {
+        for term in [
+            "no:due",
+            "no:assignee",
+            "no:$env",
+            "no:agentctl.kind",
+            "-no:size",
+        ] {
+            assert!(matches!(
+                parsed(term).conditions[0].filter,
+                Filter::Absent(_)
+            ));
+        }
+        assert_eq!(parsed("no:$env").conditions.len(), 1);
+        assert!(parsed("-no:due").conditions[0].negated);
+        assert!(error_of("no:Bad-Key").contains("names nothing"));
+        assert!(error_of("no:").contains("no:"));
+    }
+
+    #[must_use]
+    fn definition(key: &str, kind: FieldKind) -> FieldDefRow {
+        FieldDefRow {
+            id: format!("id-{key}"),
+            board_id: "board".to_string(),
+            key: key.to_string(),
+            label: key.to_string(),
+            kind,
+            options: Vec::new(),
+            columns: Vec::new(),
+            default: None,
+            required: false,
+            owner: FieldOwner::User,
+            position: 0,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn check_fields_should_name_a_key_no_board_defines() {
+        let defs = [definition("env", FieldKind::Text)];
+        assert!(parsed("$env:prod").check_fields(&defs).is_ok());
+        assert!(parsed("env:prod").check_fields(&defs).is_ok());
+        assert!(parsed("no:$env").check_fields(&defs).is_ok());
+        let prefixed = parsed("$stage:prod")
+            .check_fields(&defs)
+            .expect_err("refused");
+        assert!(prefixed.contains("$stage:prod names no custom field on any board you can search"));
+        let bare = parsed("stage:prod")
+            .check_fields(&defs)
+            .expect_err("refused");
+        assert!(bare.contains("unknown term stage:prod"));
+        assert!(bare.contains("title:"));
+        assert!(parsed("no:$stage").check_fields(&defs).is_err());
+    }
+
+    #[test]
+    fn check_fields_should_refuse_a_value_the_field_kind_cannot_take() {
+        let defs = [
+            definition("n", FieldKind::Number),
+            definition("b", FieldKind::Bool),
+            definition("t", FieldKind::Text),
+        ];
+        assert!(parsed("$n:2..5").check_fields(&defs).is_ok());
+        assert!(
+            parsed("$n:many")
+                .check_fields(&defs)
+                .expect_err("refused")
+                .contains("is not a number")
+        );
+        assert!(parsed("$b:true").check_fields(&defs).is_ok());
+        assert!(
+            parsed("$b:maybe")
+                .check_fields(&defs)
+                .expect_err("refused")
+                .contains("$b:maybe is not a bool: use true or false")
+        );
+        assert!(parsed("$t:many").check_fields(&defs).is_ok());
+    }
+
+    #[test]
+    fn check_fields_should_accept_a_value_one_board_field_of_the_key_takes() {
+        let defs = [
+            definition("runs", FieldKind::Number),
+            definition("runs", FieldKind::Text),
+        ];
+        assert!(parsed("$runs:many").check_fields(&defs).is_ok());
+        assert!(parsed("$runs:4").check_fields(&defs).is_ok());
+        let only_numbers = [definition("runs", FieldKind::Number)];
+        assert!(parsed("$runs:many").check_fields(&only_numbers).is_err());
     }
 }

@@ -29,19 +29,43 @@ const inserts = (items) => items.map((item) => item.insert);
 const withState = (state) => Object.assign(Object.create(Finder), state);
 const inputFor = (value, caret) => ({ value: value, selectionStart: caret === undefined ? value.length : caret });
 
-check('every key the search API accepts is a known key',
-  Finder.KEYS.map((def) => def.key), ['in', 'board', 'column', 'lane', 'label', 'color', 'id', 'is']);
 const searchSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'search.rs'), 'utf8');
+const rustKeys = Array.from(searchSource.matchAll(/^    \("([a-z]+)", Qualifier::/gm), (found) => found[1]);
+check('every key the search API accepts is a known key, in the order of the Rust list',
+  Finder.KEYS.map((def) => def.key), rustKeys);
+check('the Rust list names the custom prefix the finder uses',
+  searchSource.includes("pub const CUSTOM_PREFIX: char = '" + Finder.CUSTOM_HELP.example.charAt(0) + "';"), true);
 check('every key in the one list is a key the search parser handles',
   Finder.KEYS.map((def) => searchSource.includes('"' + def.key + '"')), Finder.KEYS.map(() => true));
 check('every key becomes a chip once it has a value',
   Finder.KEYS.map((def) => Finder.isTerm(def.key + ':abcdef')), Finder.KEYS.map(() => true));
 check('an unknown key and a bare key never become chips',
   [Finder.isTerm('foo:bar'), Finder.isTerm('label:')], [false, false]);
+check('a prefixed custom key becomes a chip, and a bare one only once the boards name it',
+  [Finder.isTerm('$agentctl.turn:owner'), Finder.isTerm('agentctl.turn:owner'), withState({ fieldKeys: ['agentctl.turn'] }).isTerm('agentctl.turn:owner'), Finder.isTerm('$:x')],
+  [true, false, true, false]);
 
 check('a known key with its colon is boxed before a value is typed',
-  ['label:', 'LABEL:b', '-is:o', 'label', 'foo:bar', '"in:x"'].map((text) => Finder.boxed(text)),
-  [true, true, true, false, false, false]);
+  ['label:', 'LABEL:b', '-is:o', 'label', 'foo:bar', '"in:x"', '$env:', '-$env:p'].map((text) => Finder.boxed(text)),
+  [true, true, true, false, false, false, true, true]);
+
+check('a typed prefix offers the new qualifiers too',
+  [labels(Finder.suggest('du', [])), labels(Finder.suggest('as', [])), labels(Finder.suggest('co', []))],
+  [['due:'], ['assignee:'], ['column:', 'color:', 'comment:', 'completed:']]);
+check('the values of kind: and link: are offered', [labels(Finder.suggest('kind:', [])), labels(Finder.suggest('link:bl', []))], [['task', 'epic'], ['blocked_by', 'blocks']]);
+check('no: offers the qualifiers and, after a load, the custom keys with their prefix',
+  [labels(Finder.suggest('no:du', [])), inserts(Finder.suggest('no:$en', ['env', 'stage'])), labels(Finder.suggest('no:$', ['env']))],
+  [['due'], ['no:$env '], ['$env']]);
+check('a custom key is suggested with its prefix beside the built-in qualifiers',
+  [labels(Finder.suggest('ag', ['agentctl.turn'])), inserts(Finder.suggest('-ag', ['agentctl.turn'])), labels(Finder.suggest('$ag', ['agentctl.turn', 'env']))],
+  [['$agentctl.turn:'], ['-$agentctl.turn:'], ['$agentctl.turn:']]);
+check('a custom key that equals a built-in qualifier shows both, marked built-in and custom',
+  [Finder.suggest('size', ['size', 'env'])],
+  [[{ label: 'size:', hint: 'built-in', insert: 'size:' }, { label: '$size:', hint: 'custom field', insert: '$size:' }]]);
+check('a built-in qualifier with no custom twin keeps its example as the hint',
+  Finder.suggest('size', ['env']), [{ label: 'size:', hint: 'size:3..5', insert: 'size:' }]);
+check('a prefixed head offers only custom keys', labels(Finder.suggest('$si', ['size'])), ['$size:']);
+check('a custom key offers no values after its colon', Finder.suggest('$env:', []), []);
 
 check('a typed prefix offers the keys that start with it',
   labels(Finder.suggest('la', [])), ['lane:', 'label:']);
@@ -79,11 +103,17 @@ const queryText = (value) => withState({ input: inputFor(value), chip: null, ter
 check('a key with no value yet stays out of the search text',
   [queryText('label:'), queryText('a label:'), queryText('a label:b'), queryText('a -is:')], ['', 'a', 'a label:b', 'a']);
 
-hosted.length = 0;
-Finder.paintHelpKeys.call(Finder);
-check('the help panel lists every key and its text from the one list',
-  [hosted.filter((node, i) => i % 2 === 0).map((node) => node.textContent), hosted.filter((node, i) => i % 2 === 1).map((node) => node.textContent)],
-  [Finder.KEYS.map((def) => def.example), Finder.KEYS.map((def) => def.help)]);
+const helpRows = (fieldKeys) => {
+  hosted.length = 0;
+  Finder.paintHelpKeys.call(Finder, fieldKeys);
+  return [hosted.filter((node, i) => i % 2 === 0).map((node) => node.textContent), hosted.filter((node, i) => i % 2 === 1).map((node) => node.textContent)];
+};
+check('the help panel lists every key and its text from the one list, then the custom prefix',
+  helpRows([]),
+  [Finder.KEYS.map((def) => def.example).concat([Finder.CUSTOM_HELP.example]), Finder.KEYS.map((def) => def.help).concat([Finder.CUSTOM_HELP.help])]);
+check('the help panel lists each loaded custom field key',
+  helpRows(['agentctl.turn', 'env']).map((column) => column.slice(Finder.KEYS.length + 1)),
+  [['$agentctl.turn:value', '$env:value'], [Finder.CUSTOM_KEY_HELP, Finder.CUSTOM_KEY_HELP]]);
 
 const accepting = withState({ input: Object.assign(inputFor('a label:b'), { focus: () => {} }), options: [{ insert: 'label:bug ' }], typed: () => {} });
 accepting.accept(0);

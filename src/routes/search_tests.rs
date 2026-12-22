@@ -13,8 +13,8 @@ use super::{SEARCH_BUDGET_SECS, router, run_search};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, NewTaskPlacement};
-use crate::models::{AccountId, Actor, AuthScope, BoardAccess};
+use crate::db::{Db, GrabRequest, NewTaskPlacement};
+use crate::models::{AccountId, Actor, AuthScope, BoardAccess, OwnerHolder};
 use crate::search::{BoardView, Query, TimedOut};
 
 const GOLDEN: &str = include_str!("../../.dev/golden-master-board.json");
@@ -531,6 +531,7 @@ async fn search_should_time_out_between_the_segments_of_a_card() {
         snapshot.columns().expect("columns"),
         snapshot.colors().expect("colors"),
         snapshot.swimlanes().expect("lanes"),
+        snapshot.fields().expect("fields"),
     );
     let mut checked = 0;
     for id in snapshot.task_ids().expect("ids") {
@@ -1121,4 +1122,369 @@ async fn task_link_should_open_the_card_of_a_comment_id() {
         .await;
     assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{}", hidden.body);
     assert_eq!(hidden.location, None);
+}
+
+async fn sorted_names(fx: &Fixture, query: &str) -> Vec<String> {
+    let mut names = fx.names(query).await;
+    names.sort();
+    names
+}
+
+async fn refused(fx: &Fixture, query: &str) -> String {
+    let reply = fx.search(query).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::BAD_REQUEST,
+        "{query}: {}",
+        reply.body
+    );
+    assert_eq!(reply.code.as_deref(), Some("invalid_request"), "{query}");
+    reply.body["message"].as_str().expect("message").to_string()
+}
+
+#[tokio::test]
+async fn search_should_match_a_quoted_phrase_on_word_boundaries() {
+    let Seeded { fx, .. } = seeded().await;
+    assert_eq!(fx.names("\"to staging\"").await, ["Deploy to staging"]);
+    assert!(fx.names("\"stag\"").await.is_empty());
+    assert!(fx.names("\"ploy to\"").await.is_empty());
+    assert!(fx.names("\"deplo\"").await.is_empty());
+    assert_eq!(fx.names("\"staging\"").await, ["Deploy to staging"]);
+    assert_eq!(fx.names("deploy -\"staging\" in:title").await.len(), 3);
+}
+
+#[tokio::test]
+async fn search_should_find_cards_by_a_custom_field_with_or_without_the_prefix() {
+    let fx = Fixture::new();
+    let (plans, columns) = fx.board("Plans", &[TEST_TODO_COLUMN], "none");
+    let (_, other_columns) = fx.board("Other", &[TEST_TODO_COLUMN], "none");
+    for body in [
+        json!({"key": "agentctl.turn", "label": "Turn", "kind": "select", "options": ["owner", "reviewer"]}),
+        json!({"key": "env", "label": "Env", "kind": "text"}),
+        json!({"key": "runs", "label": "Runs", "kind": "number"}),
+        json!({"key": "size", "label": "Size", "kind": "number"}),
+        json!({"key": "flag", "label": "Flag", "kind": "bool"}),
+        json!({"key": "areas", "label": "Areas", "kind": "multiselect", "options": ["ui", "api", "db"]}),
+        json!({"key": "grid", "label": "Grid", "kind": "table", "columns": [
+            {"key": "step", "label": "Step", "kind": "text"},
+            {"key": "count", "label": "Count", "kind": "number"}]}),
+    ] {
+        fx.post(&format!("/api/boards/{plans}/fields"), body).await;
+    }
+    fx.task(json!({"column_id": columns[0], "name": "Alpha", "fields": {
+        "agentctl.turn": "owner", "env": "production eu", "runs": 4, "size": 9, "flag": true,
+        "areas": ["ui", "api"], "grid": [{"step": "Install", "count": 42}]}}))
+        .await;
+    fx.task(json!({"column_id": columns[0], "name": "Beta", "fields": {
+        "agentctl.turn": "reviewer", "env": "prod", "runs": 7, "flag": false,
+        "areas": ["db"], "grid": [{"step": "Test", "count": 7}]}}))
+        .await;
+    fx.task(json!({"column_id": columns[0], "name": "Gamma"}))
+        .await;
+    fx.task(json!({"column_id": other_columns[0], "name": "Delta"}))
+        .await;
+
+    for query in [
+        "$agentctl.turn:owner",
+        "agentctl.turn:owner",
+        "agentctl.turn:\"Owner\"",
+    ] {
+        assert_eq!(sorted_names(&fx, query).await, ["Alpha"], "{query}");
+    }
+    assert_eq!(sorted_names(&fx, "$agentctl.turn:reviewer").await, ["Beta"]);
+    assert_eq!(
+        sorted_names(&fx, "-$agentctl.turn:owner board:Plans").await,
+        ["Beta", "Gamma"]
+    );
+    assert_eq!(sorted_names(&fx, "$env:prod").await, ["Alpha", "Beta"]);
+    assert_eq!(sorted_names(&fx, "$env:\"prod\"").await, ["Beta"]);
+    assert_eq!(sorted_names(&fx, "$runs:4").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "$runs:>3").await, ["Alpha", "Beta"]);
+    assert_eq!(sorted_names(&fx, "runs:5..*").await, ["Beta"]);
+    assert_eq!(sorted_names(&fx, "$areas:ui").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "$areas:\"API\"").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "areas:db").await, ["Beta"]);
+    assert!(sorted_names(&fx, "$areas:ap").await.is_empty());
+    assert_eq!(sorted_names(&fx, "$grid:install").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "$grid:\"42\"").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "grid:7").await, ["Beta"]);
+    assert!(sorted_names(&fx, "$grid:\"inst\"").await.is_empty());
+    assert_eq!(sorted_names(&fx, "$flag:true").await, ["Alpha"]);
+    assert_eq!(sorted_names(&fx, "$flag:false").await, ["Beta"]);
+    assert_eq!(
+        sorted_names(&fx, "-$flag:true board:Plans").await,
+        ["Beta", "Gamma"]
+    );
+    assert_eq!(sorted_names(&fx, "no:$env board:Plans").await, ["Gamma"]);
+    assert_eq!(sorted_names(&fx, "no:env board:Plans").await, ["Gamma"]);
+    assert_eq!(sorted_names(&fx, "-no:$env").await, ["Alpha", "Beta"]);
+    assert_eq!(
+        sorted_names(&fx, "$env:prod board:Other").await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn search_should_give_a_custom_key_that_names_a_built_in_to_the_built_in() {
+    let fx = Fixture::new();
+    let (plans, columns) = fx.board("Plans", &[TEST_TODO_COLUMN], "none");
+    fx.post(
+        &format!("/api/boards/{plans}/fields"),
+        json!({"key": "size", "label": "Size", "kind": "number"}),
+    )
+    .await;
+    fx.task(
+        json!({"column_id": columns[0], "name": "Custom nine", "size": 1, "fields": {"size": 9}}),
+    )
+    .await;
+    fx.task(json!({"column_id": columns[0], "name": "Built-in three", "size": 3}))
+        .await;
+    assert_eq!(
+        sorted_names(&fx, "board:Plans size:3").await,
+        ["Built-in three"]
+    );
+    assert_eq!(
+        sorted_names(&fx, "board:Plans size:9").await,
+        Vec::<String>::new()
+    );
+    assert_eq!(sorted_names(&fx, "$size:9").await, ["Custom nine"]);
+}
+
+#[tokio::test]
+async fn search_should_refuse_a_custom_term_no_field_or_kind_accepts() {
+    let fx = Fixture::new();
+    let (plans, _) = fx.board("Plans", &[TEST_TODO_COLUMN], "none");
+    for body in [
+        json!({"key": "runs", "label": "Runs", "kind": "number"}),
+        json!({"key": "flag", "label": "Flag", "kind": "bool"}),
+    ] {
+        fx.post(&format!("/api/boards/{plans}/fields"), body).await;
+    }
+    assert!(
+        refused(&fx, "$nope:x")
+            .await
+            .contains("$nope:x names no custom field")
+    );
+    assert!(
+        refused(&fx, "no:$nope")
+            .await
+            .contains("names no custom field")
+    );
+    assert!(refused(&fx, "nope:x").await.contains("unknown term nope:x"));
+    assert!(
+        refused(&fx, "$runs:many")
+            .await
+            .contains("$runs:many is not a number")
+    );
+    assert!(
+        refused(&fx, "$flag:maybe")
+            .await
+            .contains("is not a bool: use true or false")
+    );
+    assert!(refused(&fx, "$:x").await.contains("has no key"));
+    assert!(refused(&fx, "no:$").await.contains("has no key"));
+    assert!(refused(&fx, "no:Bad-Key").await.contains("names nothing"));
+}
+
+#[tokio::test]
+async fn search_should_find_cards_by_every_built_in_qualifier() {
+    let fx = Fixture::new();
+
+    // Seed four cards that differ in every stored part a qualifier reads
+    let (plans, columns) = fx.board(
+        "Plans",
+        &[TEST_TODO_COLUMN, TEST_DONE_COLUMN],
+        TEST_DONE_COLUMN,
+    );
+    let small = fx
+        .task(json!({
+            "column_id": columns[0], "name": "Small job", "size": 2, "estimate_hours": 1.5,
+            "points": 3, "due_at": "2026-12-30T10:00:00Z", "description": "Quiet task"}))
+        .await;
+    let big = fx
+        .task(json!({
+            "column_id": columns[0], "name": "Big job", "size": 4,
+            "due_at": "2027-02-01T00:00:00Z"}))
+        .await;
+    let plain = fx
+        .task(json!({"column_id": columns[0], "name": "Plain", "size": 1}))
+        .await;
+    fx.send(
+        &fx.token,
+        "PUT",
+        &format!("/api/boards/{plans}/config"),
+        Some(json!({"numbering": {"name": "Product", "prefix": "PS", "start": 1}})),
+    )
+    .await;
+    let umbrella = fx
+        .task(json!({"kind": "epic", "board_id": plans, "name": "Umbrella", "size": 1}))
+        .await;
+
+    // Give them subtasks, a comment, an attachment, owners, links and a finished card
+    fx.post(
+        &format!("/api/tasks/{small}/attachments/link"),
+        json!({"name": "spec.pdf", "url": "https://example.com/spec"}),
+    )
+    .await;
+    fx.post(
+        &format!("/api/tasks/{big}/move"),
+        json!({"column_id": columns[1], "position": 0}),
+    )
+    .await;
+    let holder = GrabRequest {
+        holder: OwnerHolder::Human {
+            id: fx.admin.as_str().to_string(),
+        },
+        ttl_seconds: None,
+        take_over: false,
+        role: None,
+    };
+    fx.db
+        .grab_owner(&plain, &holder, Actor::SYSTEM)
+        .expect("grab");
+    fx.post(
+        &format!("/api/tasks/{plain}/links"),
+        json!({"kind": "parent", "target_id": umbrella}),
+    )
+    .await;
+    fx.post(
+        &format!("/api/tasks/{small}/subtasks"),
+        json!({"name": "Write the runbook"}),
+    )
+    .await;
+    fx.post(
+        &format!("/api/tasks/{small}/comments"),
+        json!({"body": "Needs a second review"}),
+    )
+    .await;
+    fx.post(
+        &format!("/api/tasks/{big}/owner"),
+        json!({"name": "claude-9"}),
+    )
+    .await;
+    fx.post(
+        &format!("/api/tasks/{plain}/links"),
+        json!({"kind": "blocked_by", "target_id": small}),
+    )
+    .await;
+    let colors = fx.db.list_colors(&plans).expect("colors");
+    let red = colors
+        .iter()
+        .find(|color| color.value == "red")
+        .expect("a red color");
+    let reply = fx
+        .send(
+            &fx.token,
+            "PATCH",
+            &format!("/api/tasks/{big}"),
+            Some(json!({"labels": ["ops"], "size": 4, "color_id": red.id})),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // Search each qualifier on its own and compare the cards found
+    let cases: [(&str, &[&str]); 62] = [
+        ("no:size", &[]),
+        ("no:estimate", &["Big job", "Plain", "Umbrella"]),
+        ("no:points", &["Big job", "Plain", "Umbrella"]),
+        ("no:label", &["Plain", "Small job", "Umbrella"]),
+        ("-no:label", &["Big job"]),
+        ("no:color", &["Plain", "Small job", "Umbrella"]),
+        ("-no:color", &["Big job"]),
+        ("size:2", &["Small job"]),
+        ("size:3..4", &["Big job"]),
+        ("size:>3", &["Big job"]),
+        ("estimate:<2", &["Small job"]),
+        ("points:3", &["Small job"]),
+        ("due:2026-12-30", &["Small job"]),
+        ("due:2026-12-31", &[]),
+        ("due:<2027-01-01", &["Small job"]),
+        ("due:2026-12-01..2027-12-31", &["Big job", "Small job"]),
+        ("due:2027-01-01..*", &["Big job"]),
+        ("no:due", &["Plain", "Umbrella"]),
+        ("-no:due", &["Big job", "Small job"]),
+        (
+            "created:>=2020-01-01",
+            &["Big job", "Plain", "Small job", "Umbrella"],
+        ),
+        ("created:<2020-01-01", &[]),
+        ("title:big", &["Big job"]),
+        ("title:\"big job\"", &["Big job"]),
+        ("title:\"big\"", &[]),
+        ("description:quiet", &["Small job"]),
+        ("description:\"quiet task\"", &["Small job"]),
+        ("description:\"quiet\"", &[]),
+        ("no:description", &["Big job", "Plain", "Umbrella"]),
+        ("subtask:runbook", &["Small job"]),
+        ("subtask:\"write the runbook\"", &["Small job"]),
+        ("subtask:\"write\"", &[]),
+        ("comment:\"needs a second review\"", &["Small job"]),
+        ("comment:\"needs\"", &[]),
+        ("no:comment", &["Big job", "Plain", "Umbrella"]),
+        ("-no:author", &["Small job"]),
+        ("assignee:claude-9", &["Big job"]),
+        ("assignee:\"CLAUDE-9\"", &["Big job"]),
+        ("assignee:admin", &["Plain"]),
+        ("no:assignee", &["Small job", "Umbrella"]),
+        ("author:api-token", &["Small job"]),
+        ("author:\"API-TOKEN\"", &["Small job"]),
+        ("author:api", &[]),
+        ("attachment:spec.pdf", &["Small job"]),
+        ("attachment:spec", &[]),
+        ("no:attachment", &["Big job", "Plain", "Umbrella"]),
+        ("number:ps-1", &["Umbrella"]),
+        ("no:number", &["Big job", "Plain", "Small job"]),
+        ("completed:>=2020-01-01", &["Big job"]),
+        ("no:completed", &["Plain", "Small job", "Umbrella"]),
+        (
+            "moved:>=2020-01-01",
+            &["Big job", "Plain", "Small job", "Umbrella"],
+        ),
+        (
+            "updated:>=2020-01-01",
+            &["Big job", "Plain", "Small job", "Umbrella"],
+        ),
+        ("moved:<2020-01-01", &[]),
+        ("updated:<2020-01-01", &[]),
+        ("kind:epic", &["Umbrella"]),
+        ("kind:task", &["Big job", "Plain", "Small job"]),
+        ("link:blocked_by", &["Plain"]),
+        ("link:blocks", &["Small job"]),
+        ("link:parent", &["Plain"]),
+        ("link:child", &["Umbrella"]),
+        ("no:link", &["Big job"]),
+        ("-no:link", &["Plain", "Small job", "Umbrella"]),
+        ("size:2 due:2026-12-30 title:small", &["Small job"]),
+    ];
+    for (query, expected) in cases {
+        let scoped = format!("board:Plans {query}");
+        assert_eq!(sorted_names(&fx, &scoped).await, expected, "{query}");
+    }
+    assert_eq!(
+        sorted_names(&fx, &format!("link:{}", &small[..8])).await,
+        ["Plain"]
+    );
+    assert_eq!(
+        sorted_names(&fx, &format!("link:{}", &plain[..8])).await,
+        ["Small job", "Umbrella"]
+    );
+
+    // Refuse the forms no qualifier accepts
+    assert!(refused(&fx, "due:soon").await.contains("YYYY-MM-DD"));
+    assert!(
+        refused(&fx, "size:5..2")
+            .await
+            .contains("ends before it starts")
+    );
+    assert!(refused(&fx, "size:many").await.contains("2..5"));
+    assert!(
+        refused(&fx, "title:<x")
+            .await
+            .contains("does not take a range")
+    );
+    assert!(
+        refused(&fx, "kind:story")
+            .await
+            .contains("use task or epic")
+    );
 }

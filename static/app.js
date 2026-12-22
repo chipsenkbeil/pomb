@@ -22460,7 +22460,8 @@
     openTaskFromHash();
   }
 
-  const FINDER_SOURCE = Object.freeze({ BOARD: 'board', COLUMN: 'column', LANE: 'lane', LABEL: 'label', COLOR: 'color' });
+  const FINDER_SOURCE = Object.freeze({ BOARD: 'board', COLUMN: 'column', LANE: 'lane', LABEL: 'label', COLOR: 'color', FIELD: 'field' });
+  const FINDER_CUSTOM_PREFIX = '$';
 
   var Finder = {
     RECENT_KEY: 'pomb-finder-recent',
@@ -22494,13 +22495,38 @@
       { key: 'color', example: 'color:Name', help: 'Only cards of that color.', source: FINDER_SOURCE.COLOR },
       { key: 'id', example: 'id:24350646', help: 'The card whose id starts with it, six characters or more. A bare word of six or more hex digits also finds that card first.' },
       { key: 'is', example: 'is:open', help: 'Only open cards. is:done and is:archived pick the others.', values: ['open', 'done', 'archived'] },
+      { key: 'title', example: 'title:login', help: 'Cards whose title matches fuzzily. A quoted value is the whole title, ignoring case: title:"Fix login".' },
+      { key: 'description', example: 'description:release', help: 'The same for the description.' },
+      { key: 'subtask', example: 'subtask:runbook', help: 'Cards with a subtask whose name matches, fuzzily or, when quoted, as a whole.' },
+      { key: 'comment', example: 'comment:review', help: 'Cards with a comment whose body matches, fuzzily or, when quoted, as a whole.' },
+      { key: 'size', example: 'size:3..5', help: 'Size in pomodori: 3, <3, <=3, >3, >=3 or 3..5, with * for an open end as in 3..*.' },
+      { key: 'estimate', example: 'estimate:<=2', help: 'Estimate in hours, in the forms of size:.' },
+      { key: 'points', example: 'points:>5', help: 'Points, in the forms of size:.' },
+      { key: 'due', example: 'due:<today', help: 'Due date: YYYY-MM-DD for the whole day, today, yesterday, tomorrow, an offset such as -7d or +2w, or a time such as 2026-12-30T10:00:00Z. Use it alone, with <, <=, > or >=, or as A..B with * for an open end.' },
+      { key: 'created', example: 'created:>=2026-12-01', help: 'When the card was created, in the forms of due:.' },
+      { key: 'updated', example: 'updated:-7d..*', help: 'When the card was last changed, in the forms of due:.' },
+      { key: 'completed', example: 'completed:today', help: 'When the card was completed, in the forms of due:.' },
+      { key: 'moved', example: 'moved:<-30d', help: 'When the card entered its column, in the forms of due:.' },
+      { key: 'assignee', example: 'assignee:name', help: 'Cards held by that agent or member, as a whole name.' },
+      { key: 'author', example: 'author:name', help: 'Cards with a comment by that author, as a whole name.' },
+      { key: 'attachment', example: 'attachment:"plan.pdf"', help: 'Cards with an attachment of that name.' },
+      { key: 'link', example: 'link:blocked_by', help: 'Cards with a link of that kind, or a link to a task whose id starts with the value, six characters or more.', values: ['blocked_by', 'related', 'parent', 'child', 'blocks'] },
+      { key: 'number', example: 'number:PS-1', help: 'The card with that number.' },
+      { key: 'kind', example: 'kind:epic', help: 'Only tasks or only epics.', values: ['task', 'epic'] },
+      { key: 'no', example: 'no:due', help: 'Cards with no value for a qualifier, such as no:due, no:assignee or no:$KEY for a custom field. -no:due finds the cards that have one.', values: ['title', 'description', 'subtask', 'comment', 'size', 'estimate', 'points', 'due', 'created', 'updated', 'completed', 'moved', 'assignee', 'author', 'attachment', 'link', 'number', 'label', 'color'], source: FINDER_SOURCE.FIELD, prefixLoaded: true },
     ],
+    CUSTOM_HELP: { example: FINDER_CUSTOM_PREFIX + 'KEY:value', help: 'A custom field by its key, as in $agentctl.turn:owner. A bare agentctl.turn:owner works too, unless the key is a qualifier above, which then keeps its own meaning. A quoted value matches the whole value, and a number field takes the forms of size:.' },
+    CUSTOM_KEY_HELP: 'A custom field of the boards.',
+    CUSTOM_HINT: 'custom field',
+    BUILTIN_HINT: 'built-in',
     SOURCES: {
+      [FINDER_SOURCE.FIELD]: { path: '/fields', names: (items) => items.map((item) => item.key) },
       [FINDER_SOURCE.COLUMN]: { path: '/columns', names: (items) => items.map((item) => item.name) },
       [FINDER_SOURCE.COLOR]: { path: '/colors', names: (items) => items.filter((item) => item.enabled !== false).map((item) => item.label) },
       [FINDER_SOURCE.LABEL]: { path: '/labels', names: (items) => items },
       [FINDER_SOURCE.LANE]: { path: '', names: (board) => board.swimlanes.filter((lane) => !lane.archived).map((lane) => lane.name) },
     },
+    fieldKeys: [],
     options: [],
     optionIndex: -1,
     suggestSeq: 0,
@@ -22530,7 +22556,7 @@
       this.preview = document.getElementById('finder-preview');
       this.mirror = document.getElementById('finder-mirror');
       this.suggestEl = document.getElementById('finder-suggest');
-      this.paintHelpKeys();
+      this.paintHelpKeys([]);
       this.input.addEventListener('input', () => { this.typed(); });
       this.input.addEventListener('scroll', () => { this.mirror.scrollLeft = this.input.scrollLeft; });
       this.suggestEl.addEventListener('mousedown', (e) => { e.preventDefault(); });
@@ -22698,7 +22724,10 @@
 
     keyDef: function (name) {
       const lower = name.toLowerCase();
-      return this.KEYS.find((def) => def.key === lower) || null;
+      const builtin = this.KEYS.find((def) => def.key === lower);
+      if (builtin) return builtin;
+      if (lower.charAt(0) === FINDER_CUSTOM_PREFIX) return lower.length > 1 ? { key: lower, custom: true } : null;
+      return this.fieldKeys.indexOf(lower) === -1 ? null : { key: lower, custom: true };
     },
 
     parseWord: function (text) {
@@ -22730,13 +22759,20 @@
       if (!word.colon) {
         if (!word.head) return [];
         const head = word.head.toLowerCase();
-        return this.KEYS
+        const stem = head.charAt(0) === FINDER_CUSTOM_PREFIX ? head.slice(1) : head;
+        const clashes = loaded.map((key) => key.toLowerCase());
+        const builtin = head.charAt(0) === FINDER_CUSTOM_PREFIX ? [] : this.KEYS
           .filter((def) => def.key.indexOf(head) === 0 && !(word.sign && def.key === 'in'))
-          .map((def) => ({ label: def.key + ':', hint: def.example, insert: word.sign + def.key + ':' }));
+          .map((def) => ({ label: def.key + ':', hint: clashes.indexOf(def.key) === -1 ? def.example : this.BUILTIN_HINT, insert: word.sign + def.key + ':' }));
+        const custom = this.unique(loaded)
+          .filter((key) => key.toLowerCase().indexOf(stem) === 0)
+          .map((key) => ({ label: FINDER_CUSTOM_PREFIX + key + ':', hint: this.CUSTOM_HINT, insert: word.sign + FINDER_CUSTOM_PREFIX + key + ':' }));
+        return builtin.concat(custom);
       }
       if (!word.def || (word.sign && word.def.key === 'in')) return [];
       const typed = word.value.replace(/^"/, '').toLowerCase();
-      return this.unique((word.def.values || []).concat(loaded))
+      const fromSource = word.def.prefixLoaded ? loaded.map((key) => FINDER_CUSTOM_PREFIX + key) : loaded;
+      return this.unique((word.def.values || []).concat(fromSource))
         .filter((name) => name.toLowerCase() !== typed && name.toLowerCase().indexOf(typed) === 0)
         .map((name) => ({ label: name, hint: '', insert: word.sign + word.def.key + ':' + this.quote(name) + ' ' }));
     },
@@ -22777,13 +22813,17 @@
       this.mirror.scrollLeft = this.input.scrollLeft;
     },
 
-    paintHelpKeys: function () {
+    paintHelpKeys: function (fieldKeys) {
       const host = document.getElementById('finder-help-keys');
-      this.KEYS.forEach((def) => {
+      host.textContent = '';
+      const rows = this.KEYS.map((def) => [def.example, def.help])
+        .concat([[this.CUSTOM_HELP.example, this.CUSTOM_HELP.help]])
+        .concat(this.unique(fieldKeys).map((key) => [FINDER_CUSTOM_PREFIX + key + ':value', this.CUSTOM_KEY_HELP]));
+      rows.forEach((row) => {
         const term = document.createElement('dt');
-        term.textContent = def.example;
+        term.textContent = row[0];
         const text = document.createElement('dd');
-        text.textContent = def.help;
+        text.textContent = row[1];
         host.appendChild(term);
         host.appendChild(text);
       });
@@ -22798,13 +22838,16 @@
         return;
       }
       const word = this.parseWord(draft);
-      const source = word.colon && word.def ? word.def.source : undefined;
+      const source = word.colon ? (word.def ? word.def.source : undefined) : (word.head ? FINDER_SOURCE.FIELD : undefined);
       const show = (loaded) => {
         if (seq === this.suggestSeq) this.setOptions(this.suggest(draft, loaded));
       };
-      show([]);
+      show(source === FINDER_SOURCE.FIELD ? this.fieldKeys : []);
       if (!source) return;
-      this.choicesFor(source).then(show).catch(() => { this.choices = {}; });
+      this.choicesFor(source).then((loaded) => {
+        if (source === FINDER_SOURCE.FIELD) this.fieldKeys = loaded.map((key) => key.toLowerCase());
+        show(loaded);
+      }).catch(() => { this.choices = {}; });
     },
 
     setOptions: function (items) {
@@ -22892,6 +22935,10 @@
       this.help.hidden = false;
       this.body.hidden = true;
       this.helpBtn.setAttribute('aria-expanded', 'true');
+      this.choicesFor(FINDER_SOURCE.FIELD).then((keys) => {
+        this.fieldKeys = keys.map((key) => key.toLowerCase());
+        this.paintHelpKeys(keys);
+      }).catch(() => { this.choices = {}; });
     },
 
     hideHelp: function () {
