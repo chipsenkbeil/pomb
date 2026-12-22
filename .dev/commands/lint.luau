@@ -20,23 +20,6 @@ Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manif
 checks. Every failed check is named at the end, and the exit code is non-zero when any failed.]]
 
 local EDITION = "2024"
-local CANONICAL =
-    { "Copy", "Clone", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash" }
-local DEPENDENCY_TABLES = [=[[.dependencies, .["dev-dependencies"], .["build-dependencies"],
-     .workspace.dependencies]]=]
-local UNPINNED = DEPENDENCY_TABLES
-    .. [=[ | .[] | select(. != null) | to_entries | .[]
-    | select(.value | tag == "!!map") | select(.value.path != null)
-    | select((.value.version // "") | test("^=") | not) | .key]=]
-local BANNED = [=[[.dependencies, .["dev-dependencies"], .["build-dependencies"],
-     .workspace.dependencies, ((.target // {}) | .[] | .dependencies)]
-    | .[] | select(. != null) | keys | .[]
-    | select(test("^(once_cell|lazy_static|async-trait)$"))]=]
-local THISERROR = [=[[.dependencies, ((.target // {}) | .[] | .dependencies)]
-    | .[] | select(. != null) | keys | .[]
-    | select(. == "thiserror")]=]
-local ALLOWED_UNSAFE = [=[.workspace.metadata.style["allow-unsafe"] // [] | .[]
-    | sub("^\./", "") | sub("/$", "")]=]
 
 local ANNOTATION = [[^\s*---@(class|field|alias|enum|type)\b]]
 
@@ -111,6 +94,34 @@ local function split_lines(text: string): { string }
     return lines
 end
 
+local function typed_description(description: string): boolean
+    ---Builtin type words a description must not open with
+    local TYPE_WORDS =
+        { "string", "number", "boolean", "table", "function", "thread", "buffer", "userdata" }
+    ---Type words that are a violation only when they are the whole description
+    local LONE_WORDS = { "nil", "any", "never", "unknown" }
+
+    -- Flag a description that opens on a builtin type word
+    for _, word in ipairs(TYPE_WORDS) do
+        if description == word or description:sub(1, #word + 1) == word .. " " then
+            return true
+        end
+    end
+
+    -- Flag a description that is one type word
+    for _, word in ipairs(LONE_WORDS) do
+        if description == word then
+            return true
+        end
+    end
+
+    -- Flag a typed form
+    return description:find("^[%w_.]+%?") ~= nil
+        or description:find("^[%w_.]+|[%w_.]+") ~= nil
+        or description:find("^{") ~= nil
+        or description:find("^%([^)]*%)%s*%->") ~= nil
+end
+
 local function param_doc_problems(lines: { string }): { string }
     local problems: { string } = {}
     for number, line in ipairs(lines) do
@@ -122,6 +133,9 @@ local function param_doc_problems(lines: { string }): { string }
         elseif description and description:find("%.%s*$") then
             problems[#problems + 1] =
                 `{number}: a ---@param or ---@return description must not end in a period`
+        elseif description and typed_description(description) then
+            problems[#problems + 1] =
+                `{number}: a ---@param or ---@return description must not carry a type (S-L61)`
         end
     end
     return problems
@@ -313,6 +327,22 @@ local function check_rust_version(state: State, manifest: string)
 end
 
 local function check_manifest(state: State, manifest: string)
+    -- Hold the yq queries the manifest checks run
+    local DEPENDENCY_TABLES = [=[[.dependencies, .["dev-dependencies"], .["build-dependencies"],
+     .workspace.dependencies]]=]
+    local UNPINNED = DEPENDENCY_TABLES
+        .. [=[ | .[] | select(. != null) | to_entries | .[]
+    | select(.value | tag == "!!map") | select(.value.path != null)
+    | select((.value.version // "") | test("^=") | not) | .key]=]
+    local BANNED = [=[[.dependencies, .["dev-dependencies"], .["build-dependencies"],
+     .workspace.dependencies, ((.target // {}) | .[] | .dependencies)]
+    | .[] | select(. != null) | keys | .[]
+    | select(test("^(once_cell|lazy_static|async-trait)$"))]=]
+    local THISERROR = [=[[.dependencies, ((.target // {}) | .[] | .dependencies)]
+    | .[] | select(. != null) | keys | .[]
+    | select(. == "thiserror")]=]
+
+    -- Reject a path dependency with no exact version
     for _, dep in ipairs(names(state, "-p", "toml", "-o", "json", UNPINNED, manifest)) do
         state.lint:fail(
             "manifests",
@@ -320,6 +350,8 @@ local function check_manifest(state: State, manifest: string)
             such as version = "=1.2.3"`
         )
     end
+
+    -- Reject a banned dependency
     for _, dep in ipairs(names(state, "-p", "toml", "-o", "json", BANNED, manifest)) do
         if dep == "async-trait" then
             state.lint:fail(
@@ -330,6 +362,8 @@ local function check_manifest(state: State, manifest: string)
             state.lint:fail("manifests", `{manifest}: depends on {dep}, use std::sync::LazyLock`)
         end
     end
+
+    -- Reject thiserror in a published library crate
     local thiserror = #names(state, "-p", "toml", "-o", "json", THISERROR, manifest) > 0
     local has_lib = fs.is_file(fs.join(state.root, fs.dirname(manifest), "src/lib.rs"))
     if thiserror and has_lib and published(state, manifest) then
@@ -339,6 +373,8 @@ local function check_manifest(state: State, manifest: string)
             write the error type by hand with Display and Error impls`
         )
     end
+
+    -- Check the edition and rust-version
     if yq(state, "-p", "toml", "-o", "yaml", ".package | kind", manifest) ~= "map" then
         local edition = field(state, manifest, ".workspace.package.edition")
         if edition ~= "" and edition ~= EDITION then
@@ -360,6 +396,9 @@ local function mentions_debug_assertions(state: State): boolean
 end
 
 local function derive_in_order(text: string): boolean
+    ---Derive traits in their required order
+    local CANONICAL =
+        { "Copy", "Clone", "Debug", "Default", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash" }
     local list = text:match("derive%(([^)]*)")
     local last = 0
     for trait in (list or ""):gmatch("[^,]+") do
@@ -452,6 +491,8 @@ local function crate_of(state: State, file: string): string
 end
 
 local function check_unsafe(state: State)
+    local ALLOWED_UNSAFE = [=[.workspace.metadata.style["allow-unsafe"] // [] | .[]
+    | sub("^\./", "") | sub("/$", "")]=]
     state.lint:step("unsafe")
     local allowed: { [string]: boolean } = {}
     local listed = names(state, "-p", "toml", "-o", "json", ALLOWED_UNSAFE, "Cargo.toml")
