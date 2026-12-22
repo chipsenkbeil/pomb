@@ -56,6 +56,7 @@ jobs:
               run: .dev/standalone/__publish_release.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA"
     verify:
         needs: publish
+        if: ${{ !cancelled() && needs.publish.result == 'success' }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
