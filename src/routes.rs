@@ -10700,7 +10700,8 @@ struct UpdateTaskInput {
     /// Replace the task's labels (KanbanFlow parity). Absent leaves them
     /// unchanged. A body that also holds `labels_add` or `labels_remove` is a 400. A write that
     /// leaves the task with a `needs:human` it lacked also drops its `needs:lead` and
-    /// `needs:planner` labels, in the same write.
+    /// `needs:planner` labels, in the same write. On a task that carries a locking label, any label
+    /// change, a removal of the locking label included, needs `tasks.edit_locked`.
     labels: Option<Vec<String>>,
     /// Labels to add to the task's current labels. The merge runs inside the write, so labels
     /// another request added meanwhile stay. Absent leaves them unchanged. Adding `needs:human`
@@ -10762,11 +10763,6 @@ struct UpdateTaskInput {
 }
 
 impl UpdateTaskInput {
-    /// Reports whether the patch sets labels and nothing else.
-    fn only_labels(&self) -> bool {
-        self.sets_labels() && self.size.is_none() && self.color_id.is_none() && self.sets_no_other()
-    }
-
     /// Reports whether the patch sets the size or its colour and nothing else.
     fn only_size(&self) -> bool {
         (self.size.is_some() || self.color_id.is_some())
@@ -11099,7 +11095,7 @@ fn update_history(
     responses(
         (status = 200, description = "Updated task detail", body = TaskDetail),
         (status = 400, description = "Invalid input, including `kind` naming the kind the task already has and `unlink_children` true without `kind` `task`"),
-        (status = 403, description = "`permission_denied`: `kind` `task` needs `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the patch sets only the size or its colour"),
+        (status = 403, description = "`permission_denied`: `kind` `task` needs `epics.manage`. `card_locked`: the task carries a locking label and the token lacks `tasks.edit_locked`, unless the patch sets only the size or its colour. A label change, a removal of the locking label included, is refused too"),
         (status = 404, description = "Task not found"),
         (status = 409, description = "`lane_archived`: the task sits in an archived swimlane. `stale_fence`: a live owner lease holds another fence. `epic_has_children`: `kind` `task` on an epic that has children, without `unlink_children`"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -11125,19 +11121,8 @@ async fn update_task(
     let owned = found(db.task(&id), "task not found")?;
     ensure_lane_open(db, owned.row())?;
     let rules = board_rules(db, owned.board_id())?;
-    let only_labels = input.only_labels();
     let only_size = input.only_size();
-    let unlocks = only_size
-        || (only_labels && {
-            let after = patched_labels(
-                &owned.row().labels,
-                input.labels.as_deref().map(clean_labels),
-                input.labels_add.as_deref().map(clean_labels).as_deref(),
-                input.labels_remove.as_deref().map(clean_labels).as_deref(),
-            );
-            !rules.locks(&after)
-        });
-    if !unlocks {
+    if !only_size {
         ensure_unlocked(db, &user, owned.board_id(), owned.row())?;
     }
     if unlink_children {
@@ -11281,15 +11266,7 @@ async fn update_task(
                 }
                 if !only_size && !user.has(Permission::TasksEditLocked) && rules.locks(&task.labels)
                 {
-                    let after = patched_labels(
-                        &task.labels,
-                        labels.clone(),
-                        labels_add.as_deref(),
-                        labels_remove.as_deref(),
-                    );
-                    if !only_labels || rules.locks(&after) {
-                        return Err(card_locked());
-                    }
+                    return Err(card_locked());
                 }
                 let before = task.clone();
                 let field_values = fields_patch

@@ -1868,27 +1868,76 @@ mod locked {
     }
 
     #[tokio::test]
-    async fn label_only_patch_that_removes_the_lock_should_be_allowed_to_a_token() {
+    async fn labels_only_patch_removing_the_lock_should_be_refused_to_a_token() {
         let fx = Fixture::new();
-        let id = fx.locked_task().await;
-        let (status, text) = fx
-            .json(
-                Who::Token,
-                "PATCH",
-                &format!("/api/tasks/{id}"),
+
+        // Three locked cards, each with a patch that removes the lock
+        let cases = [
+            (fx.locked_task().await, json!({"labels": []})),
+            (
+                fx.task(&fx.ready, json!({"labels": ["needs:human", "keep"]}))
+                    .await,
+                json!({"labels_remove": ["needs:human"]}),
+            ),
+            (
+                fx.task(&fx.backlog, json!({"labels": ["Needs:Human"]}))
+                    .await,
                 json!({"labels": []}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        let (status, text) = fx
-            .json(
-                Who::Token,
-                "PATCH",
-                &format!("/api/tasks/{id}"),
-                json!({"name": "Renamed"}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
+            ),
+        ];
+        fx.require_sections(&fx.ready, &["Problem"]).await;
+
+        // A token without edit_locked is refused and the labels stay
+        for (id, patch) in cases {
+            let before = fx.db.task(&id).expect("read").expect("task").labels;
+            let (status, text) = fx
+                .json(
+                    Who::Token,
+                    "PATCH",
+                    &format!("/api/tasks/{id}"),
+                    patch.clone(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{patch}: {text}");
+            assert_eq!(parse(&text)["code"], "card_locked", "{patch}");
+            let after = fx.db.task(&id).expect("read").expect("task").labels;
+            assert_eq!(after, before, "{patch}");
+        }
+    }
+
+    #[tokio::test]
+    async fn labels_only_patch_removing_the_lock_should_pass_with_edit_locked() {
+        for who in [Who::Granted, Who::Session] {
+            let fx = Fixture::new();
+
+            // Three locked cards, each with a patch that removes the lock
+            let cases = [
+                (fx.locked_task().await, json!({"labels": []}), vec![]),
+                (
+                    fx.task(&fx.ready, json!({"labels": ["needs:human", "keep"]}))
+                        .await,
+                    json!({"labels_remove": ["needs:human"]}),
+                    vec!["keep".to_string()],
+                ),
+                (
+                    fx.task(&fx.backlog, json!({"labels": ["Needs:Human"]}))
+                        .await,
+                    json!({"labels": []}),
+                    vec![],
+                ),
+            ];
+            fx.require_sections(&fx.ready, &["Problem"]).await;
+
+            // The credential that holds the lock grant removes the lock
+            for (id, patch, expected) in cases {
+                let (status, text) = fx
+                    .json(who, "PATCH", &format!("/api/tasks/{id}"), patch.clone())
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{who:?} {patch}: {text}");
+                let after = fx.db.task(&id).expect("read").expect("task").labels;
+                assert_eq!(after, expected, "{who:?} {patch}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -2014,26 +2063,6 @@ mod locked {
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
             assert_eq!(parse(&text)["code"], "card_locked", "{method} {uri}");
         }
-    }
-
-    #[tokio::test]
-    async fn labels_remove_of_the_lock_should_be_allowed_to_a_token_in_any_column() {
-        let fx = Fixture::new();
-        let id = fx
-            .task(&fx.ready, json!({"labels": ["needs:human", "keep"]}))
-            .await;
-        fx.require_sections(&fx.ready, &["Problem"]).await;
-        let uri = format!("/api/tasks/{id}");
-        let (status, text) = fx
-            .json(
-                Who::Token,
-                "PATCH",
-                &uri,
-                json!({"labels_remove": ["needs:human"]}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        assert_eq!(parse(&text)["labels"], json!(["keep"]));
     }
 
     #[tokio::test]
@@ -2469,28 +2498,6 @@ mod label_case {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     }
-
-    #[tokio::test]
-    async fn label_only_removal_of_a_case_variant_should_unlock_for_a_token() {
-        let fx = Fixture::new();
-        let id = fx
-            .task(&fx.backlog, json!({"labels": ["Needs:Human"]}))
-            .await;
-        let uri = format!("/api/tasks/{id}");
-        let (status, text) = fx
-            .json(
-                Who::Token,
-                "PATCH",
-                &uri,
-                json!({"labels": ["NEEDS:HUMAN"]}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
-        let (status, text) = fx
-            .json(Who::Token, "PATCH", &uri, json!({"labels": []}))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-    }
 }
 
 mod outcomes_lock {
@@ -2738,6 +2745,39 @@ mod label_moves {
             move_task(&fx, who, &task, &fx.ready).await;
             assert_eq!(labels_of(&fx, &task), vec!["keep".to_string()]);
         }
+    }
+
+    #[tokio::test]
+    async fn owner_move_out_of_blocked_should_clear_needs_human_under_a_label_move_rule() {
+        let fx = Fixture::new();
+        let blocked = &fx.stages["blocked"];
+        let rule = json!({"from": [blocked], "strip": ["needs:*"]});
+        assert_eq!(
+            fx.put_rules(json!({"label_moves": [rule]})).await,
+            StatusCode::OK
+        );
+        let held = vec!["needs:human".to_string(), "keep".to_string()];
+        let refused = fx.task(blocked, json!({"labels": held})).await;
+
+        // A token is refused the move and the card keeps its labels
+        let uri = format!("/api/tasks/{refused}/move");
+        let (status, text) = fx
+            .json(
+                Who::Token,
+                "POST",
+                &uri,
+                json!({"column_id": fx.ready, "position": 0}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert_eq!(parse(&text)["code"], "card_locked", "{text}");
+        let row = fx.db.task(&refused).expect("read").expect("task");
+        assert_eq!(row.column_id, *blocked);
+        assert_eq!(row.labels, held);
+
+        // The owner browser move strips the needs label
+        move_task(&fx, Who::Session, &refused, &fx.ready).await;
+        assert_eq!(labels_of(&fx, &refused), vec!["keep".to_string()]);
     }
 
     #[tokio::test]

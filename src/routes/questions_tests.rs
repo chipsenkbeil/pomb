@@ -728,6 +728,43 @@ async fn a_token_answer_should_need_a_quote_and_be_stored_as_relayed() {
 }
 
 #[tokio::test]
+async fn relayed_answer_should_unlock_a_card_that_refused_the_label_patch() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, asked) = ask(&fx, &task, question(&fx)).await;
+    let comment = asked["id"].as_str().expect("id");
+
+    // A token is refused the labels patch and the card stays locked
+    let (status, refused) = send(
+        &fx,
+        Caller::Token,
+        "PATCH",
+        &format!("/api/tasks/{task}"),
+        Some(json!({"labels": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["code"], "card_locked", "{refused}");
+    let still = detail(&fx, &task).await;
+    assert_eq!(still["labels"], json!(["needs:human"]), "{still}");
+
+    // The relayed answer with a quote frees the card
+    let (status, relayed) = answer(
+        &fx,
+        Caller::Token,
+        &task,
+        comment,
+        json!({"choice": 2, "quote": "review it first"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{relayed}");
+    let after = detail(&fx, &task).await;
+    assert_eq!(after["labels"], json!([]), "{after}");
+    assert_eq!(after["column_id"], json!(fx.review), "{after}");
+}
+
+#[tokio::test]
 async fn an_answer_with_a_bad_choice_or_on_a_plain_comment_should_be_refused() {
     let fx = fixture();
     mark_blocked(&fx).await;
