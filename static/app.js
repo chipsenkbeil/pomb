@@ -176,7 +176,10 @@
   // read the response body before the page reloads, so the reload
   // does not abort the request ("net::ERR_ABORTED" in the browser).
   function drained(res) {
-    return res.text().then(function () { return res; }, function () { return res; });
+    return res.text().then((text) => {
+      res.drainedText = text;
+      return res;
+    }, () => res);
   }
 
   var toastTimer = null;
@@ -354,9 +357,13 @@
     force.focus();
   });
 
-  const wipRefusal = (res) => (res.status === 409
-    ? res.clone().json().then((body) => (body && body.code === WIP_LIMIT_CODE ? body : null), () => null)
-    : Promise.resolve(null));
+  const wipRefusal = (res) => {
+    if (res.status !== 409) return Promise.resolve(null);
+    if (res.headers && res.headers.get('x-pomb-error-code') === WIP_LIMIT_CODE) {
+      return res.clone().text().then((message) => ({ message }), () => null);
+    }
+    return res.clone().json().then((body) => (body && body.code === WIP_LIMIT_CODE ? body : null), () => null);
+  };
 
   const withWip = (send, verb, columnId) => send(false).then((res) => wipRefusal(res).then((body) => {
     if (!body) return res;
@@ -7811,7 +7818,8 @@
   }
 
   function refusalMessage(res) {
-    return res.text().then((text) => {
+    const read = typeof res.drainedText === 'string' ? Promise.resolve(res.drainedText) : res.text();
+    return read.then((text) => {
       let message = text;
       try {
         message = JSON.parse(text).message || text;

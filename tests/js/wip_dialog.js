@@ -38,9 +38,16 @@ const api = (path, method, body) => {
 };
 let responses = [];
 const reply = (status, body) => ({ status, ok: status < 400, clone: () => ({ json: () => Promise.resolve(body) }) });
+const CODE_HEADER = 'x-pomb-error-code';
+const plain = (code, text) => ({
+  status: 409,
+  ok: false,
+  headers: { get: (name) => (name === CODE_HEADER ? code : null) },
+  clone: () => ({ text: () => Promise.resolve(text), json: () => Promise.reject(new SyntaxError('plain text')) }),
+});
 const full = () => reply(409, { code: 'wip_limit_reached', message: 'column WIP limit reached (3/3)' });
-eval(helpers + '\nglobalThis.under = { withWip, moveRequest, moveWithWip, withForce, WIP_DECLINED };');
-const { withWip, moveRequest, moveWithWip, withForce } = globalThis.under;
+eval(helpers + '\nglobalThis.under = { withWip, moveRequest, moveWithWip, withForce, WIP_DECLINED, WIP_LIMIT_CODE };');
+const { withWip, moveRequest, moveWithWip, withForce, WIP_LIMIT_CODE: wipCode } = globalThis.under;
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -59,6 +66,19 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   const other = reply(409, { code: 'stale_fence', message: 'x' });
   responses = [other];
   check('another 409 passes through', await withWip(() => api('/x'), 'Move anyway') === other, true);
+
+  const plainOther = plain('stale_fence', 'a fence is held');
+  responses = [plainOther];
+  check('a plain-text 409 with another code passes through', await withWip(() => api('/x'), 'Move anyway') === plainOther, true);
+
+  calls.length = 0;
+  responses = [plain(wipCode, 'column WIP limit reached (3/3)'), fine];
+  const plainForced = withWip((go) => api('/x', 'POST', { go }), 'Move anyway', 'c1');
+  await tick();
+  check('a plain-text full column opens the dialog', dialog.hidden, false);
+  check('the dialog shows the plain-text message', message.textContent, 'column WIP limit reached (3/3)');
+  force.listeners.click();
+  check('Move anyway retries a plain-text refusal with force', await plainForced === fine && calls.length === 2 && calls[1].body.go, true);
 
   calls.length = 0;
   responses = [full(), fine];
