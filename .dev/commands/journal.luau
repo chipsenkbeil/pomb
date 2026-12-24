@@ -42,7 +42,7 @@ local function utc_time(text: string): string?
 end
 
 return command({
-    summary = "Print the green-box journal for pomb or caddy between two UTC times.",
+    summary = "Print the green-box journal for pomb or caddy between two UTC times",
     remote = false,
     flags = {
         {

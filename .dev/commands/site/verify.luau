@@ -458,7 +458,7 @@ local function verify(opts: VerifyOpts): number
 end
 
 return command({
-    summary = "Check a channel after an update.",
+    summary = "Check a channel after an update",
     runs_local = true,
     remote = false,
     positional = true,

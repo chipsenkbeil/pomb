@@ -87,7 +87,7 @@ local function fetch(root: string, run: string, dir: string): number
 end
 
 return command({
-    summary = "Resolve Cargo.lock for one dependency on ci, with no cargo run on this machine.",
+    summary = "Resolve Cargo.lock for one dependency on ci, with no cargo run on this machine",
     runs_local = true,
     remote = false,
     positional = true,

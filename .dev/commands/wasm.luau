@@ -139,7 +139,7 @@ local function write_files(root: string, files: { [string]: string }): number
 end
 
 return command({
-    summary = "Build web/card-menu to wasm on ci and write static/wasm, or check the committed files.",
+    summary = "Build web/card-menu to wasm on ci and write static/wasm, or check the committed files",
     runs_local = true,
     remote = false,
     requires = { "workspace" },

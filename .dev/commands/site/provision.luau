@@ -102,7 +102,7 @@ local function provision(host: string, stage: string, sock: string): number
 end
 
 return command({
-    summary = "Provision and harden the box over SSH; idempotent.",
+    summary = "Provision and harden the box over SSH; idempotent",
     runs_local = true,
     remote = false,
     positional = true,

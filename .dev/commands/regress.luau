@@ -105,7 +105,7 @@ local function report(root: string, log: string)
 end
 
 return command({
-    summary = "Diff this tree's screenshots against a baseline revision on a ci browser runner.",
+    summary = "Diff this tree's screenshots against a baseline revision on a ci browser runner",
     runs_local = true,
     remote = false,
     positional = true,

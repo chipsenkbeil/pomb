@@ -3,7 +3,7 @@ local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Remove the files a verifier planted in the nightly backups directory.",
+    summary = "Remove the files a verifier planted in the nightly backups directory",
     hidden = true,
     runs_local = true,
     remote = false,

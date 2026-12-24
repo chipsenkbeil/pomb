@@ -3,7 +3,7 @@ local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Enable and start a channel's service and update timer.",
+    summary = "Enable and start a channel's service and update timer",
     runs_local = true,
     remote = false,
     positional = true,

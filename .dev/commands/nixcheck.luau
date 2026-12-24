@@ -13,7 +13,10 @@ local function trimmed(out: string): string
 end
 
 return command({
-    summary = "Emulate the Nix build in user, mount and network namespaces, Linux only. The archive is built with POMB_BUILD_SHA set. The real, sandboxed build is dev nixbuild.",
+    summary = "Emulate the Nix build in user, mount and network namespaces, Linux only",
+    long = [[
+The archive is built with POMB_BUILD_SHA set. The real, sandboxed build is dev nixbuild.
+]],
     positional = true,
     pass_unknown = true,
     args = { { name = "args", list = true, rest = true, help = "words for cargo nextest" } },

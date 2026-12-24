@@ -152,7 +152,7 @@ local function request_block(found: Found, sha: string, hash: string, schema_lin
 end
 
 return command({
-    summary = "Cut a release from the remote's main as it stands and print the homelab request.",
+    summary = "Cut a release from the remote's main as it stands and print the homelab request",
     remote = false,
     positional = true,
     requires = { "workspace" },

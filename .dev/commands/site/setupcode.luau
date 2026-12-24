@@ -3,7 +3,7 @@ local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Print the setup code each channel logged at its first start.",
+    summary = "Print the setup code each channel logged at its first start",
     runs_local = true,
     remote = false,
     positional = true,

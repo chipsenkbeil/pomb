@@ -5,7 +5,7 @@ local os = require("@dev/os")
 local wasmstamp = require("@lib/pomb/wasmstamp")
 
 return command({
-    summary = "Build the card menu wasm with the pinned nixpkgs and copy its files here.",
+    summary = "Build the card menu wasm with the pinned nixpkgs and copy its files here",
     hidden = true,
     long = [[
 Builds `.dev/nix/wasm.nix` with the Nix sandbox on, then copies `card_menu.js` and `card_menu_bg.wasm` from the build output into the project root, where the ci wasm job keeps them. The job runs it, and `dev wasm` is the command to run by hand.

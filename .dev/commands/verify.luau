@@ -200,7 +200,7 @@ local function cleanup_worktree(worktree: string, opts: CleanupOpts)
 end
 
 return command({
-    summary = "Check a release on green-box, and clean up its worktrees.",
+    summary = "Check a release on green-box, and clean up its worktrees",
     remote = false,
     positional = true,
     flags = {

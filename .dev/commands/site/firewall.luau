@@ -4,7 +4,7 @@ local os = require("@dev/os")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Close port 22 to everything but the tunnel.",
+    summary = "Close port 22 to everything but the tunnel",
     runs_local = true,
     remote = false,
     positional = true,

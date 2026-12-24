@@ -3,7 +3,7 @@ local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Make the next update real.",
+    summary = "Make the next update real",
     runs_local = true,
     remote = false,
     positional = true,

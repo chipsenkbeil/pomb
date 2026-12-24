@@ -850,7 +850,7 @@ local function gates(opts: GatesOpts)
 end
 
 return command({
-    summary = "Apply a verified commit onto the remote's main and push it once lint and test pass on ci, and nixcheck too for a change under tests/ or .dev/ or to a Cargo file.",
+    summary = "Apply a verified commit onto the remote's main and push it once lint and test pass on ci, and nixcheck too for a change under tests/ or .dev/ or to a Cargo file",
     positional = true,
     flags = {
         {

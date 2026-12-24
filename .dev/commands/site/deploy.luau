@@ -3,7 +3,7 @@ local command = require("@dev/command")
 local site = require("@lib/pomb/site")
 
 return command({
-    summary = "Run the box's pull agent now.",
+    summary = "Run the box's pull agent now",
     runs_local = true,
     remote = false,
     positional = true,

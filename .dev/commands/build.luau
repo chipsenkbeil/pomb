@@ -9,7 +9,7 @@ type Args = {
 }
 
 return command({
-    summary = "Build the release binary.",
+    summary = "Build the release binary",
     positional = true,
     pass_unknown = true,
     args = { { name = "args", list = true, rest = true, help = "words for cargo build" } },
