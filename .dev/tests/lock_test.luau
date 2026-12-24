@@ -42,9 +42,9 @@ exit 3
 ]]
 
 type Fixture = {
-    --- the temporary folder that holds the work tree
+    ---the temporary folder that holds the work tree
     dir: string,
-    --- the git work tree that runs this checkout's `.dev`
+    ---the git work tree that runs this checkout's `.dev`
     work: string,
 }
 

@@ -2,6 +2,7 @@
 local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")
+local glob = require("@dev/glob")
 local lintset = require("@dev/lintset")
 
 local LONG = [[
@@ -16,32 +17,46 @@ fail nextest. The run still fails unless the project module selected a suite. A 
 no second value leaves a filtered run with no nextest test passing, and a module that returns
 `false` makes it fail. The filter works on nextest test names. To narrow a run to one file's tests,
 name a test (`dev test -- lintset::`) or give a suite path (`dev test -- tests/lua/vcs_test.luau`).
-A run with no filter word still fails
-when nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`, so a failed run prints the path
-and text of each pending `.snap.new` file.]]
+A filter word with a slash, or one that ends in `.bats`, `.sh` or `.luau`, is a suite path. The run
+refuses a suite path that names no file or folder under the project root with `dev test: There is
+no suite at WORD.` and exit code 2 before nextest builds anything. A run with no filter word still
+fails when nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`, so a failed run prints the
+path and text of each pending `.snap.new` file.]]
 
 local NO_TESTS_RUN = 4
 
 local function find_pending_snapshots(root: string): { string }
-    local found = os.capture({
-        "find",
-        ".",
-        "-path",
-        "./target",
-        "-prune",
-        "-o",
-        "-name",
-        "*.snap.new",
-        "-type",
-        "f",
-        "-print",
-    }, { cwd = root, stderr = "null" })
-    local paths: { string } = {}
-    for path in found:gmatch("[^\n]+") do
-        paths[#paths + 1] = path
+    return assert(glob.walk(root, {
+        hidden = true,
+        gitignore = false,
+        include = { "*.snap.new" },
+        exclude = { "target/**" },
+    }))
+end
+
+local function is_suite_path(word: string): boolean
+    local SUITE_SUFFIXES = { ".bats", ".sh", ".luau" }
+    if word:find("/", 1, true) then
+        return true
     end
-    table.sort(paths)
-    return paths
+    for _, suffix in ipairs(SUITE_SUFFIXES) do
+        if word:sub(-#suffix) == suffix then
+            return true
+        end
+    end
+    return false
+end
+
+local function missing_suite(root: string, filters: { string }): string?
+    for _, word in ipairs(filters) do
+        if is_suite_path(word) then
+            local path = (word:gsub("^%./", ""):gsub("/+$", ""))
+            if not fs.exists(fs.join(root, path)) then
+                return word
+            end
+        end
+    end
+    return nil
 end
 
 local function clear_pending_snapshots(root: string)
@@ -70,6 +85,13 @@ return command({
         local argv = { "cargo", "nextest", "run", "--all-features" }
         for _, word in ipairs(words) do
             argv[#argv + 1] = word
+        end
+
+        -- Refuse a suite path that does not exist before anything builds
+        local missing = missing_suite(root, lintset.test_filters(words))
+        if missing then
+            command.note(`dev test: There is no suite at {missing}.`)
+            return 2
         end
 
         -- Run nextest and stop on its failure

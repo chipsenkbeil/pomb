@@ -63,20 +63,20 @@ exec git push "$@"
 ]]
 
 type Fixture = {
-    --- the temporary folder that holds the remote and the repo
+    ---the temporary folder that holds the remote and the repo
     dir: string,
-    --- the repo a release runs in
+    ---the repo a release runs in
     repo: string,
-    --- the bare remote the repo pushes to
+    ---the bare remote the repo pushes to
     remote: string,
-    --- the checkout kind, nil for a git checkout
+    ---the checkout kind, nil for a git checkout
     kind: jjenv.Kind?,
 }
 
 type RefuseExistingTagOpts = {
-    --- the tag that already exists
+    ---the tag that already exists
     tag: string,
-    --- the side that holds it, local or remote
+    ---the side that holds it, local or remote
     on: string,
 }
 

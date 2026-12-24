@@ -29,27 +29,27 @@ local CURL_BODY = table.concat({
 }, "\n")
 
 type Site = {
-    --- the build_sha the stub site reports once it has taken the build
+    ---the build_sha the stub site reports once it has taken the build
     sha: string,
-    --- how many version requests answer with another sha before the build lands
+    ---how many version requests answer with another sha before the build lands
     misses: number,
-    --- the status of /login
+    ---the status of /login
     login: string,
-    --- the location header of /login
+    ---the location header of /login
     login_to: string,
-    --- the status of /setup
+    ---the status of /setup
     setup: string,
-    --- the location header of /setup
+    ---the location header of /setup
     setup_to: string,
-    --- the content-security-policy header of /login
+    ---the content-security-policy header of /login
     csp: string,
-    --- the strict-transport-security header of /login
+    ---the strict-transport-security header of /login
     hsts: string,
-    --- the last_update member of the version answer, with its leading comma, or empty for none
+    ---the last_update member of the version answer, with its leading comma, or empty for none
     update: string,
-    --- the sha that main holds on the remote
+    ---the sha that main holds on the remote
     main: string,
-    --- the poll limit
+    ---the poll limit
     limit_secs: number,
 }
 

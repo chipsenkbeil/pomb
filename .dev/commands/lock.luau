@@ -17,15 +17,15 @@ type Args = {
 }
 
 type Opts = {
-    --- absolute path of the project root
+    ---absolute path of the project root
     root: string,
-    --- file the job's output is teed into
+    ---file the job's output is teed into
     log: string,
-    --- staged copy of the working copy that the job runs on
+    ---staged copy of the working copy that the job runs on
     tree: string,
-    --- the dependency to resolve
+    ---the dependency to resolve
     package: string,
-    --- version to pin the dependency to, nil to leave it open
+    ---version to pin the dependency to, nil to leave it open
     precise: string?,
 }
 

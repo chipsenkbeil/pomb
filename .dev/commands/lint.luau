@@ -13,15 +13,24 @@ type State = {
     root: string,
     --- repo-relative paths of the Rust files the lint set sees
     rs_files: { string },
+    --- mapping of skip word -> true when that check is left out
+    skip: { [string]: boolean },
 }
 
 local LONG = [[
 Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
-checks. Every failed check is named at the end, and the exit code is non-zero when any failed.]]
+checks. Every failed check is named at the end, and the exit code is non-zero when any failed.
+
+Each `--skip` word leaves one tool check out of this run, and a skipped check needs no tool. `clippy`
+covers the debug and the release pass, `ast-grep` the scan and the rule tests, and `deny` the data
+fetch and the check.]]
+
+--- the words that --skip accepts
+local SKIP_WORDS = { "fmt", "stylua", "luau-analyze", "clippy", "ast-grep", "sort", "deny" }
 
 local EDITION = "2024"
 
-local ANNOTATION = [[^\s*---@(class|field|alias|enum|type)\b]]
+local ANNOTATION = [[^\s*---\s*@(class|field|alias|enum|type)\b]]
 
 local function read(state: State, file: string): string
     return fs.read(fs.join(state.root, file)) or ""
@@ -537,38 +546,49 @@ end
 local function check_rust_tools(state: State)
     -- Check formatting with nightly rustfmt, or note that it is missing
     local lint = state.lint
-    local nightly = os.run(
-        { "cargo", "+nightly", "fmt", "--version" },
-        { cwd = state.root, stdout = "null", stderr = "null" }
-    )
-    if nightly == 0 then
-        lint:check("cargo fmt", { "cargo", "+nightly", "fmt", "--check" })
-    else
-        lint:missing(
-            "nightly rustfmt",
-            "Install the nightly toolchain with its rustfmt component.",
-            "cargo fmt"
+    local skip = state.skip
+    if not skip.fmt then
+        local nightly = os.run(
+            { "cargo", "+nightly", "fmt", "--version" },
+            { cwd = state.root, stdout = "null", stderr = "null" }
         )
+        if nightly == 0 then
+            lint:check("cargo fmt", { "cargo", "+nightly", "fmt", "--check" })
+        else
+            lint:missing(
+                "nightly rustfmt",
+                "Install the nightly toolchain with its rustfmt component.",
+                "cargo fmt"
+            )
+        end
     end
 
     -- Format and type-check the Lua under .dev and .ci
     local dev_lua = lint:dev_lua()
-    if #dev_lua > 0 and lint:have("stylua", "Install stylua and put it on PATH.") then
+    if
+        not skip.stylua
+        and #dev_lua > 0
+        and lint:have("stylua", "Install stylua and put it on PATH.")
+    then
         lint:check(
             "stylua",
             lintset.with_files({ "stylua", "--check", "--config-path", "stylua.toml" }, dev_lua)
         )
     end
-    lint:luau_analyze(dev_lua)
+    if not skip["luau-analyze"] then
+        lint:luau_analyze(dev_lua)
+    end
 
     -- Run clippy over every target and feature
-    lint:check(
-        "cargo clippy",
-        { "cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "warnings" }
-    )
+    if not skip.clippy then
+        lint:check(
+            "cargo clippy",
+            { "cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "warnings" }
+        )
+    end
 
     -- Run clippy again on the release build when a source mentions debug assertions
-    if mentions_debug_assertions(state) then
+    if not skip.clippy and mentions_debug_assertions(state) then
         lint:check("cargo clippy release", {
             "cargo",
             "clippy",
@@ -582,7 +602,10 @@ local function check_rust_tools(state: State)
     end
 
     -- Scan the sources with the ast-grep rules and run the rule tests
-    if lint:have("ast-grep", "Install ast-grep and put it on PATH.", "ast-grep scan") then
+    if
+        not skip["ast-grep"]
+        and lint:have("ast-grep", "Install ast-grep and put it on PATH.", "ast-grep scan")
+    then
         if #state.rs_files > 0 then
             local scan = { "ast-grep", "scan", "--config", "sgconfig.yml" }
             lint:check("ast-grep scan", lintset.with_files(scan, state.rs_files))
@@ -591,12 +614,18 @@ local function check_rust_tools(state: State)
     end
 
     -- Check that the manifests are sorted
-    if lint:have("cargo-sort", "Install cargo-sort and put it on PATH.", "cargo sort") then
+    if
+        not skip.sort
+        and lint:have("cargo-sort", "Install cargo-sort and put it on PATH.", "cargo sort")
+    then
         lint:check("cargo sort", { "cargo", "sort", "--check", "--workspace" })
     end
 
     -- Check the dependencies with cargo deny, fetching its data first with retries
-    if lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "cargo deny") then
+    if
+        not skip.deny
+        and lint:have("cargo-deny", "Install cargo-deny and put it on PATH.", "cargo deny")
+    then
         local fetched = true
         if os.getenv("CARGO_NET_OFFLINE") ~= "true" then
             fetched = fetch_deny_data(state)
@@ -687,9 +716,34 @@ return command({
     summary = "Lint the Rust workspace",
     long = LONG,
     group = "Check your work",
-    run = function(_: unknown, _: unknown, ctx: lintset.LintCtx): number
+    flags = {
+        {
+            name = "skip",
+            kind = "string",
+            repeatable = true,
+            choices = SKIP_WORDS,
+            help = "leave one tool check out of this run, repeat the flag for more",
+        },
+    },
+    run = function(opts: { skip: { string }? }, _: unknown, ctx: lintset.LintCtx): number
         local lint = lintset.new(ctx)
-        local state: State = { lint = lint, root = ctx.root, rs_files = lint:files({ "*.rs" }) }
+        local skip: { [string]: boolean } = {}
+        local skipped: { string } = {}
+        for _, word in ipairs(opts.skip or {}) do
+            if not skip[word] then
+                skip[word] = true
+                skipped[#skipped + 1] = word
+            end
+        end
+        if #skipped > 0 then
+            command.note(`Lint skips these checks on request: {table.concat(skipped, ", ")}.`)
+        end
+        local state: State = {
+            lint = lint,
+            root = ctx.root,
+            rs_files = lint:files({ "*.rs" }),
+            skip = skip,
+        }
 
         check_rust_tools(state)
         check_manifests(state)

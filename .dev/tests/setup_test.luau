@@ -32,7 +32,7 @@ local function setup_script(): string
     return assert(fs.read(`{testkit.root}/.dev/standalone/setup.sh`))
 end
 
---- Return the text of the shell function `name`, from its opening line through its closing brace.
+---Return the text of the shell function `name`, from its opening line through its closing brace.
 local function function_of(script: string, name: string): string
     local from = script:find(name .. "() {", 1, true)
     assert(from, `the {name} function is missing`)
@@ -41,7 +41,7 @@ local function function_of(script: string, name: string): string
     return script:sub(from, stop + 2)
 end
 
---- Return the env files and units section of setup.sh.
+---Return the env files and units section of setup.sh.
 local function section(): string
     local script = setup_script()
     local from = script:find('echo "== env files and units"', 1, true)
@@ -51,8 +51,8 @@ local function section(): string
     return script:sub(from, stop - 1)
 end
 
---- Run the section with the given files changed and the given units failing to restart.
---- Pass the same `root_dir` to several runs to keep the pending restart markers between them.
+---Run the section with the given files changed and the given units failing to restart.
+---Pass the same `root_dir` to several runs to keep the pending restart markers between them.
 ---@return what it printed
 ---@return its exit code
 ---@return the systemctl calls, one per line

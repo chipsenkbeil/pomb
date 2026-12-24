@@ -34,37 +34,37 @@ local COMMANDS = {
 }
 
 type Fixture = {
-    --- the temporary folder that holds the whole fixture
+    ---the temporary folder that holds the whole fixture
     dir: string,
-    --- the work tree the land runs in
+    ---the work tree the land runs in
     work: string,
-    --- the bare repository the work tree pushes to
+    ---the bare repository the work tree pushes to
     remote: string,
-    --- the name of the work tree's remote of record
+    ---the name of the work tree's remote of record
     name: string,
-    --- the short id of the card on the fixture's board
+    ---the short id of the card on the fixture's board
     card: string,
-    --- whether the board takes the check and review notes
+    ---whether the board takes the check and review notes
     mirror: boolean,
 }
 
 type ReviewRecord = {
-    --- the review kind, one of the `review.Kind` values
+    ---the review kind, one of the `review.Kind` values
     kind: string,
-    --- the name that recorded the review, `agents` when nil
+    ---the name that recorded the review, `agents` when nil
     who: string?,
-    --- the seat a recheck covers
+    ---the seat a recheck covers
     of: string?,
 }
 
 type CheckRecord = {
-    --- the full commit id the record names
+    ---the full commit id the record names
     commit: string,
-    --- the record's mode, `run` when nil
+    ---the record's mode, `run` when nil
     mode: string?,
-    --- the result of each row
+    ---the result of each row
     rows: { string },
-    --- the fingerprint the record carries, the card's own when nil
+    ---the fingerprint the record carries, the card's own when nil
     sum: string?,
 }
 
@@ -1148,19 +1148,19 @@ test("land should carry the check onto the landed commit", function()
 end)
 
 type StoredOutcome = {
-    --- whether the verifier ticked the outcome
+    ---whether the verifier ticked the outcome
     done: boolean,
 }
 
 type StoredCard = {
-    --- the full card id
+    ---the full card id
     id: string,
-    --- the card's done-when outcomes
+    ---the card's done-when outcomes
     outcomes: { StoredOutcome },
 }
 
 type StoredBoard = {
-    --- every card on the board
+    ---every card on the board
     cards: { StoredCard },
 }
 

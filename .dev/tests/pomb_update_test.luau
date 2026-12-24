@@ -16,7 +16,7 @@ local DRIVER = table.concat({
     [[record_failed "$4"]],
 }, "\n")
 
---- Return the record-writing functions of pomb-update, `record()` through `record_failed()`.
+---Return the record-writing functions of pomb-update, `record()` through `record_failed()`.
 local function writer(): string
     local script = assert(fs.read(`{testkit.root}/.dev/standalone/pomb-update`))
     local from = script:find("record() {", 1, true)
@@ -28,7 +28,7 @@ local function writer(): string
     return script:sub(from, stop + 2)
 end
 
---- Run the record writer with `id` (or none) and return the record it wrote.
+---Run the record writer with `id` (or none) and return the record it wrote.
 local function written(id: string?, message: string): string
     local root = assert(fs.realpath(testenv.tempdir()))
     assert(fs.write(`{root}/writer.sh`, writer()))

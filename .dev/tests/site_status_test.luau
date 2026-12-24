@@ -47,26 +47,26 @@ local HEALTHY = table.concat({
 }, "\n")
 
 type Box = {
-    --- what the fake ssh prints on standard output
+    ---what the fake ssh prints on standard output
     out: string,
-    --- what the fake ssh prints on standard error
+    ---what the fake ssh prints on standard error
     err: string,
-    --- the exit code of the fake ssh
+    ---the exit code of the fake ssh
     code: number,
-    --- the first line the fake pass prints, with the password store entry unset in the environment when given
+    ---the first line the fake pass prints, with the password store entry unset in the environment when given
     entry: string?,
 }
 
 type Run = {
-    --- standard output of dev
+    ---standard output of dev
     out: string,
-    --- exit code of dev
+    ---exit code of dev
     code: number,
-    --- standard error of dev
+    ---standard error of dev
     err: string,
-    --- the arguments ssh was called with, one line per call, or nil when it never ran
+    ---the arguments ssh was called with, one line per call, or nil when it never ran
     log: string?,
-    --- what ssh read on standard input, or nil when it never ran
+    ---what ssh read on standard input, or nil when it never ran
     stdin: string?,
 }
 

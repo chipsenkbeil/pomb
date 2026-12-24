@@ -14,13 +14,13 @@ local git = gitenv.git
 local Kind = jjenv.Kind
 
 type Fixture = {
-    --- the work tree on the card branch
+    ---the work tree on the card branch
     work: string,
-    --- the commit the remote main started from
+    ---the commit the remote main started from
     base: string,
-    --- the commit the card branch ends on
+    ---the commit the card branch ends on
     head: string,
-    --- the commit the remote main moved to
+    ---the commit the remote main moved to
     moved: string,
 }
 

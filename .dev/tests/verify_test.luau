@@ -21,11 +21,11 @@ local Kind = jjenv.Kind
 local STUB_HASH = "0123456789abcdef"
 
 type Reply = {
-    --- the curl answer, with its line breaks written as backslash escapes
+    ---the curl answer, with its line breaks written as backslash escapes
     body: string,
-    --- the exit code dev verify must return
+    ---the exit code dev verify must return
     code: number,
-    --- the text dev verify must print
+    ---the text dev verify must print
     text: string,
 }
 

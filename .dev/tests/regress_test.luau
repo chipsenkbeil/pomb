@@ -36,13 +36,13 @@ exit 0
 ]]
 
 type Fixture = {
-    --- the temporary folder that holds the remote and the work tree
+    ---the temporary folder that holds the remote and the work tree
     dir: string,
-    --- the work tree on the card branch
+    ---the work tree on the card branch
     work: string,
-    --- the commit the card branched from
+    ---the commit the card branched from
     base: string,
-    --- the commit main moved to
+    ---the commit main moved to
     moved: string,
 }
 

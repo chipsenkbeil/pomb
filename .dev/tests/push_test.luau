@@ -17,11 +17,11 @@ local case = jjenv.case
 local Kind = jjenv.Kind
 
 type Fixture = {
-    --- the temporary folder that holds the remote and the work tree
+    ---the temporary folder that holds the remote and the work tree
     dir: string,
-    --- the clone that runs this checkout's `.dev`
+    ---the clone that runs this checkout's `.dev`
     work: string,
-    --- the bare repository the clone pushes to
+    ---the bare repository the clone pushes to
     remote: string,
 }
 

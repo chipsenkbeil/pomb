@@ -493,6 +493,13 @@ level of a file. rustfmt never moves an import between scopes, so the attribute
 stays on the right import. A `pub use` or `pub(crate) use` re-export behind
 `#[cfg(...)]` stays at the top level.
 
+The import for a method declared in a trait body and compiled only under a cfg
+also stays at the top level, written `#[cfg(...)] pub(crate) use path::Type;`
+and never `pub use`, even when nothing imports the type through it. Deleting
+the line breaks the build with the cfg on, so it takes no comment. Any other
+item behind a cfg moves into a `#[cfg(...)] mod` that holds its own `use`, and
+S-R13 takes no exception.
+
 Lint: `lint.luau` cfg imports
 
 ```rust
@@ -518,11 +525,24 @@ fn spawn(command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) use std::os::windows::io::OwnedHandle;
+
+trait Runner {
+    #[cfg(windows)]
+    fn handle(&self) -> OwnedHandle;
+}
+
 // Bad
 use std::io;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+
+trait Runner {
+    #[cfg(windows)]
+    fn handle(&self) -> std::os::windows::io::OwnedHandle;
+}
 ```
 
 ### S-R15. Declare a module as a named file plus a directory
