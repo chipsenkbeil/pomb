@@ -25,7 +25,7 @@ Each `--skip` word leaves one tool check out of this run, and a skipped check ne
 covers the debug and the release pass, `ast-grep` the scan and the rule tests, and `deny` the data
 fetch and the check.]]
 
---- the words that --skip accepts
+---The words that --skip accepts.
 local SKIP_WORDS = { "fmt", "stylua", "luau-analyze", "clippy", "ast-grep", "sort", "deny" }
 
 local EDITION = "2024"

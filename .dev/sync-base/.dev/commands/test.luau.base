@@ -18,10 +18,10 @@ no second value leaves a filtered run with no nextest test passing, and a module
 `false` makes it fail. The filter works on nextest test names. To narrow a run to one file's tests,
 name a test (`dev test -- lintset::`) or give a suite path (`dev test -- tests/lua/vcs_test.luau`).
 A filter word with a slash, or one that ends in `.bats`, `.sh` or `.luau`, is a suite path. The run
-refuses a suite path that names no file or folder under the project root with `dev test: There is
-no suite at WORD.` and exit code 2 before nextest builds anything. A run with no filter word still
-fails when nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`, so a failed run prints the
-path and text of each pending `.snap.new` file.]]
+refuses a suite path that names no file or folder under the project root with `There is no suite at
+WORD.` and exit code 2 before nextest builds anything. A run with no filter word still fails when
+nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`, so a failed run prints the path and
+text of each pending `.snap.new` file.]]
 
 local NO_TESTS_RUN = 4
 
@@ -90,7 +90,7 @@ return command({
         -- Refuse a suite path that does not exist before anything builds
         local missing = missing_suite(root, lintset.test_filters(words))
         if missing then
-            command.note(`dev test: There is no suite at {missing}.`)
+            command.note(`There is no suite at {missing}.`)
             return 2
         end
 
