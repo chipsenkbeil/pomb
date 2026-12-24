@@ -342,7 +342,147 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Stranded, in_chain};
+    use crate::db::support::{db_with_member, leave_room};
+    use crate::db::{BOARDS, QuotaExceeded, Stranded, in_chain};
+    use crate::models::{AccountId, Quota};
+
+    fn presets() -> InboundPresets {
+        InboundPresets {
+            color_id: None,
+            labels: vec!["urgent".to_string()],
+            subtasks: Vec::new(),
+            add_sender: false,
+            attachment_allow: Vec::new(),
+            attachment_deny: Vec::new(),
+            html_line_breaks: false,
+            html_over_text: false,
+        }
+    }
+
+    fn new_inbound(board: &str, column: &str) -> NewInbound {
+        NewInbound {
+            board_id: board.to_string(),
+            name: "Mail".to_string(),
+            prefix: String::new(),
+            column_id: column.to_string(),
+        }
+    }
+
+    fn stranded_address(db: &Db, owner: &AccountId) -> (String, IssuedInbound) {
+        let board = db.create_board(owner, "Board").expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let issued = db
+            .create_inbound(new_inbound(&board, &column))
+            .expect("address");
+        let txn = db.db.begin_write().expect("write");
+        txn.open_table(BOARDS)
+            .expect("table")
+            .remove(board.as_str())
+            .expect("remove");
+        txn.commit().expect("commit");
+        (board, issued)
+    }
+
+    #[test]
+    fn create_inbound_should_carry_the_stored_bytes_text_under_its_context() {
+        // Give a member a board with a column and fill the member's storage
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("inbound.redb"));
+        let board = db.create_board(&member, "Bob").expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        leave_room(&db, &member, 0);
+
+        // Create an address on the board
+        let error = db
+            .create_inbound(new_inbound(&board, &column))
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::StoredMibPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to store the inbound address: Failed to check the stored bytes quota: {full}"
+            )
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn rotate_inbound_should_carry_the_missing_board_text_under_its_context() {
+        // Remove the board row from under a stored address
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("inbound.redb").to_str().expect("utf8")).expect("db");
+        let admin = db.create_user("admin").expect("admin");
+        let (board, issued) = stranded_address(&db, &admin);
+
+        // Rotate the address
+        let error = db
+            .rotate_inbound(&issued.row.id)
+            .expect_err("a board that is gone");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let gone = Stranded::BoardGone(board);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check that the board is not stranded: {gone}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&gone));
+    }
+
+    #[test]
+    fn set_inbound_presets_should_carry_the_missing_board_text_under_its_context() {
+        // Remove the board row from under a stored address
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("inbound.redb").to_str().expect("utf8")).expect("db");
+        let admin = db.create_user("admin").expect("admin");
+        let (board, issued) = stranded_address(&db, &admin);
+
+        // Replace the address's presets
+        let error = db
+            .set_inbound_presets(&issued.row.id, presets())
+            .expect_err("a board that is gone");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let gone = Stranded::BoardGone(board);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the inbound address's board: {gone}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&gone));
+    }
+
+    #[test]
+    fn set_inbound_presets_should_carry_the_stored_bytes_text_under_its_context() {
+        // Give a member an address and fill the member's storage
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("inbound.redb"));
+        let board = db.create_board(&member, "Bob").expect("board");
+        let column = db.create_column(&board, "Todo", None).expect("column");
+        let issued = db
+            .create_inbound(new_inbound(&board, &column))
+            .expect("address");
+        leave_room(&db, &member, 0);
+
+        // Replace the address's presets with larger ones
+        let error = db
+            .set_inbound_presets(&issued.row.id, presets())
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::StoredMibPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to store the inbound presets: Failed to check the stored bytes quota: {full}"
+            )
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
 
     #[test]
     fn create_inbound_should_carry_the_missing_board_text_under_its_context() {

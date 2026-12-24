@@ -226,7 +226,133 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Stranded, in_chain};
+    use crate::db::support::{db_with_member, leave_room};
+    use crate::db::{QuotaExceeded, Stranded, in_chain};
+    use crate::models::Quota;
+
+    fn new_webhook(board: &str, column: Option<&str>) -> NewWebhook {
+        NewWebhook {
+            board_id: board.to_string(),
+            name: "Hook".to_string(),
+            url: "https://example.com/hook".to_string(),
+            events: vec![WebhookEvent::TaskCreated],
+            column_id: column.map(str::to_string),
+            enabled: true,
+        }
+    }
+
+    fn column_patch() -> WebhookPatch {
+        WebhookPatch {
+            column_id: Some(Some("no-such-column".to_string())),
+            ..WebhookPatch::default()
+        }
+    }
+
+    #[test]
+    fn create_webhook_should_carry_the_column_filter_text_under_its_context() {
+        // Open a database with a board that has no columns
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("hooks.redb").to_str().expect("utf8")).expect("db");
+        let admin = db.create_user("admin").expect("admin");
+        let board = db.create_board(&admin, "Board").expect("board");
+
+        // Create a webhook that filters on a column the board lacks
+        let error = db
+            .create_webhook(new_webhook(&board, Some("no-such-column")))
+            .expect_err("a column that is not on the board");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the webhook column filter: {WebhookColumnMissing}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(
+            in_chain::<WebhookColumnMissing>(chain),
+            Some(&WebhookColumnMissing)
+        );
+    }
+
+    #[test]
+    fn create_webhook_should_carry_the_stored_bytes_text_under_its_context() {
+        // Give a member a board and fill the member's storage
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("hooks.redb"));
+        let board = db.create_board(&member, "Bob").expect("board");
+        leave_room(&db, &member, 0);
+
+        // Create a webhook on the board
+        let error = db
+            .create_webhook(new_webhook(&board, None))
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::StoredMibPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the webhook: Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn update_webhook_should_carry_the_column_filter_text_under_its_context() {
+        // Open a database with a webhook on a board that has no columns
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("hooks.redb").to_str().expect("utf8")).expect("db");
+        let admin = db.create_user("admin").expect("admin");
+        let board = db.create_board(&admin, "Board").expect("board");
+        let hook = db
+            .create_webhook(new_webhook(&board, None))
+            .expect("webhook");
+
+        // Point the webhook at a column the board lacks
+        let error = db
+            .update_webhook(&hook.id, column_patch())
+            .expect_err("a column that is not on the board");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the webhook column filter: {WebhookColumnMissing}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(
+            in_chain::<WebhookColumnMissing>(chain),
+            Some(&WebhookColumnMissing)
+        );
+    }
+
+    #[test]
+    fn update_webhook_should_carry_the_stored_bytes_text_under_its_context() {
+        // Give a member a webhook and fill the member's storage
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("hooks.redb"));
+        let board = db.create_board(&member, "Bob").expect("board");
+        let hook = db
+            .create_webhook(new_webhook(&board, None))
+            .expect("webhook");
+        leave_room(&db, &member, 0);
+        let patch = WebhookPatch {
+            name: Some("A much longer name than before".to_string()),
+            ..WebhookPatch::default()
+        };
+
+        // Rename the webhook to a longer name
+        let error = db
+            .update_webhook(&hook.id, patch)
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::StoredMibPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the webhook: Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
 
     #[test]
     fn create_webhook_should_carry_the_missing_board_text_under_its_context() {

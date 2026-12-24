@@ -356,11 +356,463 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use chrono::Utc;
 
     use super::*;
-    use crate::db::support::{count, recounted};
-    use crate::models::{RoleStamp, TaskAttachment};
+    use crate::db::support::{count, db_with_member, leave_room, recounted};
+    use crate::db::{MAX_FIELD_DEF_ROW_BYTES, QuotaExceeded, Stranded, in_chain};
+    use crate::models::{Cap, FieldKind, FieldOwner, RoleStamp, TaskAttachment, TooLong};
+
+    fn open_with_admin(dir: &tempfile::TempDir) -> (Db, AccountId) {
+        let db = Db::connect(dir.path().join("import.redb").to_str().expect("utf8 path"))
+            .expect("connect");
+        let admin = db.create_user("admin").expect("admin");
+        (db, admin)
+    }
+
+    fn account_import() -> AccountImport {
+        AccountImport {
+            settings: Settings::default(),
+            templates: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn template_import(snapshot: Value) -> TemplateImport {
+        TemplateImport {
+            name: "Mine".to_string(),
+            description: String::new(),
+            snapshot,
+        }
+    }
+
+    fn entry_with_note(account: &AccountId, note: String) -> TimeEntryRow {
+        TimeEntryRow {
+            id: "entry".to_string(),
+            task_id: String::new(),
+            minutes: 5,
+            seconds: 300,
+            note,
+            started_at: Utc::now().to_rfc3339(),
+            kind: "manual".to_string(),
+            interrupted: false,
+            interrupt_reason: None,
+            labels: Vec::new(),
+            created_by: "chip".to_string(),
+            activity_id: None,
+            account_id: account.as_str().to_string(),
+            role: None,
+            token_name: None,
+            parent_token: None,
+            role_id: None,
+            role_name: None,
+            cost_micros: None,
+            input_tokens: None,
+            output_tokens: None,
+        }
+    }
+
+    fn board_import() -> BoardImport {
+        BoardImport {
+            name: "Imported".to_string(),
+            settings: Map::new(),
+            colors: Vec::new(),
+            columns: Vec::new(),
+            swimlanes: Vec::new(),
+            fields: Vec::new(),
+            limit_groups: Vec::new(),
+            tasks: Vec::new(),
+        }
+    }
+
+    fn open_with_room_for_a_board(dir: &tempfile::TempDir) -> (Db, AccountId) {
+        let (db, member) = db_with_member(&dir.path().join("import.redb"));
+        let board = BoardRow {
+            id: Uuid::new_v4().to_string(),
+            name: "Imported".to_string(),
+            position: 0,
+            owner_id: member.as_str().to_string(),
+            config_json: "{}".to_string(),
+            report_bookmarks: Vec::new(),
+            export_templates: Vec::new(),
+            seats: Vec::new(),
+            limit_groups: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&board).expect("board row").len() as u64;
+        leave_room(&db, &member, bytes);
+        (db, member)
+    }
+
+    fn stored_bytes_refusal() -> QuotaExceeded {
+        QuotaExceeded::of(Quota::StoredMibPerAccount, 1)
+    }
+
+    fn one_past(cap: Cap) -> usize {
+        match cap {
+            Cap::Chars(max) | Cap::Bytes(max) | Cap::Items(max) => max + 1,
+        }
+    }
+
+    #[test]
+    fn import_account_should_carry_the_account_gone_text_under_its_context() {
+        // Open a database that holds only the admin account
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, _admin) = open_with_admin(&dir);
+        let ghost = AccountId::new("no-such-account");
+
+        // Import into an account that does not exist
+        let error = db
+            .import_account(&ghost, account_import())
+            .expect_err("a deleted account");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to check that the account is not stranded: {}",
+                Stranded::AccountGone
+            )
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&Stranded::AccountGone));
+    }
+
+    #[test]
+    fn import_account_should_carry_the_settings_cap_text_under_its_context() {
+        // Describe settings whose full name is past its cap
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, admin) = open_with_admin(&dir);
+        let mut import = account_import();
+        import.settings.full_name = "n".repeat(one_past(TextCap::FULL_NAME.cap));
+
+        // Import them
+        let error = db
+            .import_account(&admin, import)
+            .expect_err("a name past its cap");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let cap = TooLong {
+            field: TextCap::FULL_NAME.field,
+            cap: TextCap::FULL_NAME.cap,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the settings text caps: {cap}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<TooLong>(chain), Some(&cap));
+    }
+
+    #[test]
+    fn import_account_should_carry_the_template_quota_text_under_its_context() {
+        // Allow a member one template and describe two
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("import.redb"));
+        db.update_instance_settings(|settings| settings.quotas.templates_per_account = 1)
+            .expect("quotas");
+        let mut import = account_import();
+        import.templates = vec![template_import(Value::Null), template_import(Value::Null)];
+
+        // Import them
+        let error = db
+            .import_account(&member, import)
+            .expect_err("a second template past the quota");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::TemplatesPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the template quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_account_should_carry_the_template_size_text_under_its_context() {
+        // Describe a template whose snapshot is past the row cap
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, admin) = open_with_admin(&dir);
+        let mut import = account_import();
+        import.templates = vec![template_import(Value::String(
+            "x".repeat(MAX_TEMPLATE_ROW_BYTES),
+        ))];
+
+        // Import it
+        let error = db
+            .import_account(&admin, import)
+            .expect_err("a snapshot past the row cap");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let past = QuotaExceeded {
+            bound: Bound::TemplateRowBytes,
+            limit: MAX_TEMPLATE_ROW_BYTES as u64,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the template size: {past}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&past));
+    }
+
+    #[test]
+    fn import_account_should_carry_the_stored_bytes_text_under_its_context() {
+        // Fill a member's storage and describe one template
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("import.redb"));
+        leave_room(&db, &member, 0);
+        let mut import = account_import();
+        import.templates = vec![template_import(Value::Null)];
+
+        // Import it
+        let error = db
+            .import_account(&member, import)
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = stored_bytes_refusal();
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_account_should_carry_the_time_entry_text_under_its_context() {
+        // Describe a time entry whose note is past its cap
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, admin) = open_with_admin(&dir);
+        let mut import = account_import();
+        import.entries = vec![entry_with_note(
+            &admin,
+            "n".repeat(one_past(TextCap::ENTRY_NOTE.cap)),
+        )];
+
+        // Import it
+        let error = db
+            .import_account(&admin, import)
+            .expect_err("a note past its cap");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let cap = TooLong {
+            field: TextCap::ENTRY_NOTE.field,
+            cap: TextCap::ENTRY_NOTE.cap,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the time entry: Failed to check the time entry sizes: {cap}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<TooLong>(chain), Some(&cap));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_settings_cap_text_under_its_context() {
+        // Describe a board whose settings are past their cap
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, admin) = open_with_admin(&dir);
+        let mut import = board_import();
+        import.settings.insert(
+            "note".to_string(),
+            Value::String("n".repeat(one_past(TextCap::CONFIG.cap))),
+        );
+
+        // Import it
+        let error = db
+            .import_board(&admin, import, "", Actor::SYSTEM)
+            .expect_err("settings past the cap");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let cap = TooLong {
+            field: TextCap::CONFIG.field,
+            cap: TextCap::CONFIG.cap,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the board settings text cap: {cap}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<TooLong>(chain), Some(&cap));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_color_store_text_under_its_context() {
+        // Leave a member room for the board row alone and describe a board with a color
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = open_with_room_for_a_board(&dir);
+        let mut import = board_import();
+        import.colors = vec![ColorRow {
+            id: "color".to_string(),
+            board_id: String::new(),
+            value: "yellow".to_string(),
+            label: "Yellow".to_string(),
+            description: String::new(),
+            background_hex: "#fff9c4".to_string(),
+            border_hex: "#fbc02d".to_string(),
+            light_hex: "#fffde7".to_string(),
+            enabled: true,
+            is_default: true,
+            sort_order: 0,
+        }];
+
+        // Import it
+        let error = db
+            .import_board(&member, import, "", Actor::SYSTEM)
+            .expect_err("a color with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = stored_bytes_refusal();
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the color: Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_column_store_text_under_its_context() {
+        // Leave a member room for the board row alone and describe a board with a column
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = open_with_room_for_a_board(&dir);
+        let mut import = board_import();
+        import.columns = vec![ColumnRow {
+            id: "column".to_string(),
+            board_id: String::new(),
+            name: "Todo".to_string(),
+            position: 0,
+            wip_limit: None,
+            is_done: false,
+            description: String::new(),
+            collapsed: false,
+            config_json: "{}".to_string(),
+            former_names: Vec::new(),
+            watchers: Vec::new(),
+            stage: None,
+            clears_blockers: false,
+            gate_pending: false,
+        }];
+
+        // Import it
+        let error = db
+            .import_board(&member, import, "", Actor::SYSTEM)
+            .expect_err("a column with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = stored_bytes_refusal();
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the column: Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_limit_groups_store_text_under_its_context() {
+        // Leave a member room for the board row alone and describe a board with a limit group
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = open_with_room_for_a_board(&dir);
+        let mut import = board_import();
+        import.limit_groups = vec![LimitGroup {
+            id: "group".to_string(),
+            column_ids: vec!["first".to_string(), "second".to_string()],
+            limit: 3,
+        }];
+
+        // Import it
+        let error = db
+            .import_board(&member, import, "", Actor::SYSTEM)
+            .expect_err("limit groups with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = stored_bytes_refusal();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to store the limit groups: Failed to store the board: Failed to check the stored bytes quota: {full}"
+            )
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_swimlane_store_text_under_its_context() {
+        // Leave a member room for the board row alone and describe a board with a swimlane
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = open_with_room_for_a_board(&dir);
+        let mut import = board_import();
+        import.swimlanes = vec![SwimlaneRow {
+            id: "lane".to_string(),
+            board_id: String::new(),
+            name: "Lane".to_string(),
+            position: 0,
+            description: String::new(),
+            limits: Vec::new(),
+            collapsed: false,
+            archived: false,
+            height: None,
+        }];
+
+        // Import it
+        let error = db
+            .import_board(&member, import, "", Actor::SYSTEM)
+            .expect_err("a swimlane with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = stored_bytes_refusal();
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the swimlane: Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn import_board_should_carry_the_field_store_text_under_its_context() {
+        // Describe a board with a field definition past its row cap
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, admin) = open_with_admin(&dir);
+        let mut import = board_import();
+        import.fields = vec![FieldDefRow {
+            id: "field".to_string(),
+            board_id: String::new(),
+            key: "choice".to_string(),
+            label: "Choice".to_string(),
+            kind: FieldKind::Select,
+            options: vec!["o".repeat(MAX_FIELD_DEF_ROW_BYTES)],
+            columns: Vec::new(),
+            default: None,
+            required: false,
+            owner: FieldOwner::User,
+            position: 0,
+            created_at: String::new(),
+        }];
+
+        // Import it
+        let error = db
+            .import_board(&admin, import, "", Actor::SYSTEM)
+            .expect_err("a definition past the row cap");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let past = QuotaExceeded {
+            bound: Bound::FieldDefRowBytes,
+            limit: MAX_FIELD_DEF_ROW_BYTES as u64,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to store the field: Failed to check the row size: {past}")
+        );
+        let chain: &(dyn Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&past));
+    }
 
     #[test]
     fn import_board_should_count_everything_it_stores_against_its_owner() {

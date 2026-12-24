@@ -111,8 +111,9 @@ fn txn_drop_avatar_image(txn: &WriteTxn<'_>, account: &AccountId) -> DbResult<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Stranded, in_chain};
-    use crate::models::BreakActivity;
+    use crate::db::support::{db_with_member, leave_room};
+    use crate::db::{QuotaExceeded, Stranded, in_chain};
+    use crate::models::{BreakActivity, Quota};
 
     #[test]
     fn set_avatar_image_should_return_the_settings_it_wrote() {
@@ -141,6 +142,53 @@ mod tests {
         // Store an avatar for an account that does not exist
         let error = db
             .set_avatar_image(&ghost, b"image")
+            .expect_err("a deleted account");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to check that the account is not stranded: {}",
+                Stranded::AccountGone
+            )
+        );
+        let chain: &(dyn std::error::Error + 'static) = &*error;
+        assert_eq!(in_chain::<Stranded>(chain), Some(&Stranded::AccountGone));
+    }
+
+    #[test]
+    fn set_avatar_image_should_carry_the_stored_bytes_text_under_its_context() {
+        // Fill a member's storage
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (db, member) = db_with_member(&dir.path().join("avatar.redb"));
+        leave_room(&db, &member, 0);
+
+        // Store an avatar image for the member
+        let error = db
+            .set_avatar_image(&member, b"image")
+            .expect_err("a member with no room left");
+
+        // The message leads with its cause's text, and the cause stays in the chain
+        let full = QuotaExceeded::of(Quota::StoredMibPerAccount, 1);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to check the stored bytes quota: {full}")
+        );
+        let chain: &(dyn std::error::Error + 'static) = &*error;
+        assert_eq!(in_chain::<QuotaExceeded>(chain), Some(&full));
+    }
+
+    #[test]
+    fn update_settings_with_text_avatar_should_carry_the_account_gone_text_under_its_context() {
+        // Open a database that holds only the admin account
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(dir.path().join("avatar.redb").to_str().expect("utf8")).expect("db");
+        db.create_user("admin").expect("admin");
+        let ghost = AccountId::new("no-such-account");
+
+        // Save a text avatar for an account that does not exist
+        let error = db
+            .update_settings_with_text_avatar(&ghost, Avatar::default(), |_| ())
             .expect_err("a deleted account");
 
         // The message leads with its cause's text, and the cause stays in the chain

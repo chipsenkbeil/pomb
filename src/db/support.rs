@@ -6,13 +6,35 @@ use std::time::Instant;
 
 use redb::{Database, ReadableTable};
 
+use super::usage::txn_count_usage;
 use super::{
     ACCOUNT_USAGE, API_TOKENS, AccountId, Actor, ApiTokenRecord, AppState, AttachmentFiles,
     BOARD_ACTIVITY, BOARD_USAGE, Backups, Db, DbResult, DiskGuard, HistoryKind, Limits, META,
     OverQuota, Prober, RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task, mutate_task_as, push_event,
     rows_in, txn_recount_usage,
 };
-use crate::disk::DiskProbe;
+use crate::disk::{DiskProbe, MIB};
+use crate::models::InstanceMode;
+
+/// Opens the database at `path` in multi mode with its admin and a member who may store 1 MiB,
+/// and returns it with the member.
+pub(crate) fn db_with_member(path: &Path) -> (Db, AccountId) {
+    let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+    db.create_user("admin").expect("admin");
+    let member = db.create_user("bob").expect("member");
+    db.apply_mode(InstanceMode::Multi).expect("mode");
+    db.update_instance_settings(|settings| settings.quotas.stored_mib_per_account = 1)
+        .expect("quotas");
+    (db, member)
+}
+
+/// Counts bytes against `account` until it stores `room` bytes short of its 1 MiB quota.
+pub(crate) fn leave_room(db: &Db, account: &AccountId, room: u64) {
+    let fill = MIB - room - stored(db, account);
+    let txn = db.db.begin_write().expect("write");
+    txn_count_usage(&txn, account.as_str(), fill, 0).expect("fill");
+    txn.commit().expect("commit");
+}
 
 /// Returns the bytes `account` stores, as kept.
 #[must_use]
