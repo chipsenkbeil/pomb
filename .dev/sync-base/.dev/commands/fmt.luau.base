@@ -1,5 +1,6 @@
 --!strict
 local command = require("@dev/command")
+local fs = require("@dev/fs")
 local lintset = require("@dev/lintset")
 local os = require("@dev/os")
 
@@ -8,16 +9,25 @@ return command({
     long = [[
 Nightly rustfmt formats the Rust workspace, stylua formats the Lua under `.dev` and `.ci`, and each
 `//` one-liner then loses its trailing period. Nightly is needed for the unstable rustfmt.toml
-options.]],
+options, and `.dev/rust-nightly` names the one dated nightly that formats and checks. The command
+runs on this machine, never on ci.]],
     group = "Check your work",
     see_also = { "conventions" },
-    patch = { job = "fmt", file = "fmt.patch" },
+    remote = false,
     run = function(_: unknown, _: unknown, ctx: lintset.FmtCtx): number
         -- Start from the project root
         local root = ctx.root
 
-        -- Format the Rust sources with nightly rustfmt
-        local code = os.run({ "cargo", "+nightly", "fmt" }, { cwd = root })
+        -- Read the pinned nightly from the synced file
+        local pin = (fs.read(fs.join(root, ".dev/rust-nightly")) or ""):match("^%s*(%S+)")
+        if not pin then
+            command.die(
+                "The `.dev/rust-nightly` file is missing or empty. Run `dev sync` to write it."
+            )
+        end
+
+        -- Format the Rust sources with the pinned nightly rustfmt
+        local code = os.run({ "cargo", `+{pin}`, "fmt" }, { cwd = root })
         if code ~= 0 then
             return code or 1
         end

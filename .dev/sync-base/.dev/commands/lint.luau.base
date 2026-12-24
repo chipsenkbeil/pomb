@@ -543,23 +543,56 @@ local function fetch_deny_data(state: State): boolean
     return false
 end
 
+local function has_nightly(state: State, pin: string): boolean
+    local probe = os.run(
+        { "cargo", `+{pin}`, "fmt", "--version" },
+        { cwd = state.root, stdout = "null", stderr = "null" }
+    )
+    return probe == 0
+end
+
+local function install_nightly(state: State, pin: string): boolean
+    state.lint:step("rustup install")
+    local install = os.run(
+        { "rustup", "toolchain", "install", pin, "--profile", "minimal", "--component", "rustfmt" },
+        { cwd = state.root }
+    )
+    return install == 0 and has_nightly(state, pin)
+end
+
 local function check_rust_tools(state: State)
-    -- Check formatting with nightly rustfmt, or note that it is missing
+    -- Check formatting with nightly rustfmt, installing it under CI, or note that it is missing
     local lint = state.lint
     local skip = state.skip
     if not skip.fmt then
-        local nightly = os.run(
-            { "cargo", "+nightly", "fmt", "--version" },
-            { cwd = state.root, stdout = "null", stderr = "null" }
-        )
-        if nightly == 0 then
-            lint:check("cargo fmt", { "cargo", "+nightly", "fmt", "--check" })
-        else
-            lint:missing(
-                "nightly rustfmt",
-                "Install the nightly toolchain with its rustfmt component.",
-                "cargo fmt"
+        local pin = read(state, ".dev/rust-nightly"):match("^%s*(%S+)")
+        local ci = os.getenv("CI")
+        local in_ci = ci ~= nil and ci ~= ""
+        if not pin then
+            lint:fail(
+                "cargo fmt",
+                "The `.dev/rust-nightly` file is missing or empty. Run `dev sync` to write it."
             )
+        else
+            local ready = has_nightly(state, pin)
+            if not ready and in_ci then
+                ready = install_nightly(state, pin)
+                if not ready then
+                    lint:fail(
+                        "cargo fmt",
+                        `The {pin} nightly rustfmt could not be installed with rustup.`
+                    )
+                end
+            end
+            if ready then
+                lint:check("cargo fmt", { "cargo", `+{pin}`, "fmt", "--check" })
+            elseif not in_ci then
+                lint:missing(
+                    "nightly rustfmt",
+                    `Install {pin} with its rustfmt component.`,
+                    "cargo fmt"
+                )
+            end
         end
     end
 

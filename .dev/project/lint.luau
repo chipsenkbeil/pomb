@@ -182,21 +182,29 @@ return function(lint: lintset.Lint, ctx: Ctx)
     local function check_card_menu()
         -- Check the crate's formatting with nightly rustfmt, or note that it is missing
         local manifest = `{wasmstamp.CRATE}/Cargo.toml`
-        local nightly = os.run(
-            { "cargo", "+nightly", "fmt", "--version" },
-            { cwd = root, stdout = "null", stderr = "null" }
-        )
-        if nightly == 0 then
-            lint:check(
+        local pin = (fs.read(fs.join(root, ".dev/rust-nightly")) or ""):match("^%s*(%S+)")
+        if not pin then
+            lint:fail(
                 "card-menu fmt",
-                { "cargo", "+nightly", "fmt", "--manifest-path", manifest, "--check" }
+                "The `.dev/rust-nightly` file is missing or empty. Run `dev sync` to write it."
             )
         else
-            lint:missing(
-                "nightly rustfmt",
-                "Install the nightly toolchain with its rustfmt component.",
-                "card-menu fmt"
+            local nightly = os.run(
+                { "cargo", `+{pin}`, "fmt", "--version" },
+                { cwd = root, stdout = "null", stderr = "null" }
             )
+            if nightly == 0 then
+                lint:check(
+                    "card-menu fmt",
+                    { "cargo", `+{pin}`, "fmt", "--manifest-path", manifest, "--check" }
+                )
+            else
+                lint:missing(
+                    "nightly rustfmt",
+                    `Install {pin} with its rustfmt component.`,
+                    "card-menu fmt"
+                )
+            end
         end
 
         -- Run clippy on the crate with warnings denied

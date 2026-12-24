@@ -6,9 +6,26 @@ local testkit = require("@lib/pomb/testkit")
 local wasmstamp = require("@lib/pomb/wasmstamp")
 local test, eq, ok = testing.test, testing.eq, testing.ok
 
+local NIGHTLY = testkit.nightly()
+
 local FMT_CHECK_FAILS = table.concat({
-    [[if [ "$1" = "+nightly" ] && [ "$2" = "fmt" ] && [ "$3" = "--check" ]; then]],
+    `if [ "$1" = "+{NIGHTLY}" ] && [ "$2" = "fmt" ] && [ "$3" = "--check" ]; then`,
     [[    echo "Diff in src/main.rs" >&2]],
+    "    exit 1",
+    "fi",
+    "exit 0",
+}, "\n")
+
+local FMT_VERSION_FAILS = table.concat({
+    [[if [ "$2" = "fmt" ] && [ "$3" = "--version" ]; then]],
+    "    exit 1",
+    "fi",
+    "exit 0",
+}, "\n")
+
+local CARD_MENU_FMT_FAILS = table.concat({
+    `if [ "$1" = "+{NIGHTLY}" ] && [ "$2" = "fmt" ] && [ "$3" = "--manifest-path" ]; then`,
+    [[    echo "Diff in web/card-menu" >&2]],
     "    exit 1",
     "fi",
     "exit 0",
@@ -50,6 +67,38 @@ test("lint names a failed check and keeps going", function()
     ok(err:find("These checks failed: cargo fmt", 1, true), err)
     ok(out:find("> cargo fmt", 1, true), out)
     ok(out:find("> cargo clippy", 1, true), out)
+end)
+
+test("lint fails the cargo fmt check when the nightly pin file is missing", function()
+    local _, code, err = lint({}, nil, testkit.project_with_pin(nil))
+    eq(code, 1, err)
+    ok(err:find(".dev/rust-nightly", 1, true), err)
+    ok(err:find("These checks failed:.*cargo fmt"), err)
+end)
+
+test("lint fails the cargo fmt check when the nightly pin file is empty", function()
+    local _, code, err = lint({}, nil, testkit.project_with_pin(" \n"))
+    eq(code, 1, err)
+    ok(err:find(".dev/rust-nightly", 1, true), err)
+    ok(err:find("These checks failed:.*cargo fmt"), err)
+end)
+
+test("lint names the pinned nightly when its rustfmt is not installed", function()
+    local root = testkit.project_with_pin("nightly-2000-01-02\n")
+    local _, _, err = lint({}, FMT_VERSION_FAILS, root)
+    ok(err:find("Install nightly-2000-01-02 with its rustfmt component.", 1, true), err)
+end)
+
+test("lint fails the card menu fmt check with the pinned nightly", function()
+    local _, code, err = lint({}, CARD_MENU_FMT_FAILS)
+    eq(code, 1, err)
+    ok(err:find("These checks failed:.*card%-menu fmt"), err)
+end)
+
+test("lint fails the card menu fmt check when the nightly pin file is missing", function()
+    local _, code, err = lint({}, nil, testkit.project_with_pin(nil))
+    eq(code, 1, err)
+    ok(err:find("These checks failed:.*card%-menu fmt"), err)
 end)
 
 local function put(root: string, path: string, text: string)

@@ -44,4 +44,28 @@ function M.project(dir: string?): string
     return root
 end
 
+---Read the dated nightly that `.dev/rust-nightly` names in this checkout.
+---@return the toolchain name, such as the word after the plus sign in a cargo call
+function M.nightly(): string
+    return assert(assert(fs.read(`{M.root}/.dev/rust-nightly`)):match("^%s*(%S+)"))
+end
+
+---Link this checkout's `.dev` entry by entry, with its own `.dev/rust-nightly` text.
+---@param pin_text the file text, or nil to leave the file out
+---@return the directory that holds the links, with symlinks resolved
+function M.project_with_pin(pin_text: string?): string
+    local root = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.mkdir(`{root}/.dev`))
+    for _, name in ipairs(assert(fs.list(`{M.root}/.dev`))) do
+        if name ~= "rust-nightly" and name ~= "worktrees" then
+            assert(fs.symlink(`{M.root}/.dev/{name}`, `{root}/.dev/{name}`))
+        end
+    end
+    if pin_text then
+        assert(fs.write(`{root}/.dev/rust-nightly`, pin_text))
+    end
+    assert(fs.symlink(`{M.root}/.luaurc`, `{root}/.luaurc`))
+    return root
+end
+
 return M

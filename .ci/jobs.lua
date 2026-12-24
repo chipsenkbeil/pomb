@@ -50,7 +50,7 @@ local function check_rust()
             "Check cargo tools",
             "rustc --version | grep -q '^rustc "
                 .. TOOLCHAIN
-                .. " ' && cargo nextest --version >/dev/null && cargo +nightly fmt --version >/dev/null"
+                .. " ' && cargo nextest --version >/dev/null"
         )
     end)
 end
@@ -125,20 +125,6 @@ return {
                     args[#args + 1] = shell_quote(word)
                 end
                 run("Run tests", "dev test " .. table.concat(args, " "))
-            end,
-        },
-        fmt = {
-            title = "Format Rust",
-            matrix = { RUNNER },
-            run = function()
-                check_rust()
-                run(
-                    "Snapshot tree",
-                    "git init -q && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -q -m base"
-                )
-                run("Run fmt", "dev fmt")
-                run("Write patch", "git diff > fmt.patch")
-                ci.artifact("fmt.patch")
             end,
         },
         nixcheck = {

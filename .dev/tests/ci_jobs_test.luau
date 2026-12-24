@@ -3,7 +3,7 @@ local fs = require("@dev/fs")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
 
-local test, eq = testing.test, testing.eq
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
 local JOBS = assert(fs.read(testkit.root .. "/.ci/jobs.lua"))
 
@@ -40,7 +40,11 @@ test("only the lint, test and nix check jobs set reuse", function()
 end)
 
 test("the jobs that return a patch, an artifact or a build leave reuse off", function()
-    eq(names(FOUND, false), { "build", "fmt", "lock", "regress" })
+    eq(names(FOUND, false), { "build", "lock", "regress" })
+end)
+
+test("no job names the undated nightly toolchain", function()
+    ok(not JOBS:find("%+nightly%s"), "a job names the undated nightly")
 end)
 
 test("a job block with reuse is told from one without in sample text", function()
