@@ -356,33 +356,11 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use chrono::Utc;
-    use redb::ReadableTable;
 
     use super::*;
-    use crate::db::ACCOUNT_USAGE;
-    use crate::db::support::count;
-    use crate::db::usage::txn_recount_usage;
+    use crate::db::support::{count, recounted};
     use crate::models::{RoleStamp, TaskAttachment};
-
-    fn recounted(db: &Db) -> HashMap<String, u64> {
-        let txn = db.db.begin_write().expect("write");
-        txn_recount_usage(&txn).expect("recount");
-        let mut usage = HashMap::new();
-        for item in txn
-            .open_table(ACCOUNT_USAGE)
-            .expect("table")
-            .iter()
-            .expect("iter")
-        {
-            let (account, bytes) = item.expect("row");
-            usage.insert(account.value().to_string(), bytes.value());
-        }
-        txn.abort().expect("abort");
-        usage
-    }
 
     #[test]
     fn import_board_should_count_everything_it_stores_against_its_owner() {

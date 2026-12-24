@@ -886,10 +886,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::db::usage::txn_recount_usage;
+    use crate::db::support::{assert_counts_match, stored};
     use crate::db::{
-        ACCOUNT_USAGE, AccountDeleteOutcome, ColorDeleteOutcome, FencedWrite, LinkAddOutcome,
-        NewTimeEntry, mmap_get,
+        AccountDeleteOutcome, ColorDeleteOutcome, FencedWrite, LinkAddOutcome, NewTimeEntry,
+        mmap_get,
     };
     use crate::models::{AccountId, BoardRole, EntryKind, InstanceMode};
 
@@ -960,43 +960,6 @@ mod tests {
         )
         .expect("entry")
         .expect("task")
-    }
-
-    /// Returns the bytes `account` stores, as kept.
-    #[must_use]
-    fn stored(db: &Db, account: &AccountId) -> u64 {
-        db.stored_bytes_by_account()
-            .expect("usage")
-            .get(account.as_str())
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// Returns what every account stores as counted from scratch, leaving the kept counts as
-    /// they were.
-    #[must_use]
-    fn recounted(db: &Db) -> HashMap<String, u64> {
-        let txn = db.db.begin_write().expect("write");
-        txn_recount_usage(&txn).expect("recount");
-        let mut usage = HashMap::new();
-        for item in txn
-            .open_table(ACCOUNT_USAGE)
-            .expect("table")
-            .iter()
-            .expect("iter")
-        {
-            let (account, bytes) = item.expect("row");
-            usage.insert(account.value().to_string(), bytes.value());
-        }
-        txn.abort().expect("abort");
-        usage
-    }
-
-    /// Asserts that the kept counts match a count from scratch, ignoring accounts at zero.
-    fn assert_counts_match(db: &Db) {
-        let mut kept = db.stored_bytes_by_account().expect("usage");
-        kept.retain(|_, bytes| *bytes > 0);
-        assert_eq!(kept, recounted(db));
     }
 
     /// Returns the sorted ids of the time entries on the task.

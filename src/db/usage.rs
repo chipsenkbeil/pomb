@@ -1009,6 +1009,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
+    use crate::db::support::{assert_counts_match, recounted, stored};
     use crate::db::{
         AccountDeleteOutcome, BoardCopy, BoardImport, ColumnDeleteOutcome, ColumnPatch, CopyTasks,
         EntryEdit, FieldCreateOutcome, FileImport, LabelRename, META, NewTimeEntry, NewWebhook,
@@ -1051,41 +1052,6 @@ mod tests {
             board,
             column,
         }
-    }
-
-    /// Returns what every account stores as counted from scratch, leaving the kept counts as
-    /// they were.
-    fn recounted(db: &Db) -> HashMap<String, u64> {
-        let txn = db.db.begin_write().expect("write");
-        txn_recount_usage(&txn).expect("recount");
-        let mut usage = HashMap::new();
-        for item in txn
-            .open_table(ACCOUNT_USAGE)
-            .expect("table")
-            .iter()
-            .expect("iter")
-        {
-            let (account, bytes) = item.expect("row");
-            usage.insert(account.value().to_string(), bytes.value());
-        }
-        txn.abort().expect("abort");
-        usage
-    }
-
-    /// Returns the bytes `account` stores, as kept.
-    fn stored(db: &Db, account: &AccountId) -> u64 {
-        db.stored_bytes_by_account()
-            .expect("usage")
-            .get(account.as_str())
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// Asserts that the kept counts match a count from scratch, ignoring accounts at zero.
-    fn assert_counts_match(db: &Db) {
-        let mut kept = db.stored_bytes_by_account().expect("usage");
-        kept.retain(|_, bytes| *bytes > 0);
-        assert_eq!(kept, recounted(db));
     }
 
     /// Asserts that the kept bytes of each board in `boards` match a scan of that board, and

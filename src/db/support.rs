@@ -1,16 +1,55 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use redb::Database;
+use redb::{Database, ReadableTable};
 
 use super::{
-    API_TOKENS, AccountId, Actor, ApiTokenRecord, AppState, AttachmentFiles, BOARD_ACTIVITY,
-    BOARD_USAGE, Backups, Db, DbResult, DiskGuard, HistoryKind, Limits, META, OverQuota, Prober,
-    RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task, mutate_task_as, push_event, rows_in,
+    ACCOUNT_USAGE, API_TOKENS, AccountId, Actor, ApiTokenRecord, AppState, AttachmentFiles,
+    BOARD_ACTIVITY, BOARD_USAGE, Backups, Db, DbResult, DiskGuard, HistoryKind, Limits, META,
+    OverQuota, Prober, RepeatSchedule, SCHEMA_VERSION_KEY, mutate_task, mutate_task_as, push_event,
+    rows_in, txn_recount_usage,
 };
 use crate::disk::DiskProbe;
+
+/// Returns the bytes `account` stores, as kept.
+#[must_use]
+pub(crate) fn stored(db: &Db, account: &AccountId) -> u64 {
+    db.stored_bytes_by_account()
+        .expect("usage")
+        .get(account.as_str())
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Returns what every account stores as counted from scratch, leaving the kept counts as
+/// they were.
+#[must_use]
+pub(crate) fn recounted(db: &Db) -> HashMap<String, u64> {
+    let txn = db.db.begin_write().expect("write");
+    txn_recount_usage(&txn).expect("recount");
+    let mut usage = HashMap::new();
+    for item in txn
+        .open_table(ACCOUNT_USAGE)
+        .expect("table")
+        .iter()
+        .expect("iter")
+    {
+        let (account, bytes) = item.expect("row");
+        usage.insert(account.value().to_string(), bytes.value());
+    }
+    txn.abort().expect("abort");
+    usage
+}
+
+/// Asserts that the kept counts match a count from scratch, ignoring accounts at zero.
+pub(crate) fn assert_counts_match(db: &Db) {
+    let mut kept = db.stored_bytes_by_account().expect("usage");
+    kept.retain(|_, bytes| *bytes > 0);
+    assert_eq!(kept, recounted(db));
+}
 
 pub(crate) fn stamp_schema_version(path: &str, version: u64) {
     let raw = Database::create(path).expect("raw open");

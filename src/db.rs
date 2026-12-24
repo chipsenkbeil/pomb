@@ -19839,7 +19839,7 @@ mod schema_version_tests {
 
     use super::*;
     use crate::auth::new_api_token_record;
-    use crate::db::support::{drop_seeded_roles, list_api_tokens};
+    use crate::db::support::{assert_counts_match, drop_seeded_roles, list_api_tokens};
     use crate::models::{
         AgentRoleRow, FieldKind, FieldOwner, INTERRUPTED_REFUSAL, ProposedAction, RepeatKind,
     };
@@ -23154,22 +23154,7 @@ mod schema_version_tests {
 
         assert_eq!(stamp_of(&path), Some(SCHEMA_VERSION));
         let db = Db::connect(&path).expect("reopen");
-        let mut kept = db.stored_bytes_by_account().expect("usage");
-        kept.retain(|_, bytes| *bytes > 0);
-        let recount = db.db.begin_write().expect("write");
-        txn_recount_usage(&recount).expect("recount");
-        let counted: HashMap<String, u64> = recount
-            .open_table(ACCOUNT_USAGE)
-            .expect("table")
-            .iter()
-            .expect("iter")
-            .map(|item| {
-                let (account, bytes) = item.expect("row");
-                (account.value().to_string(), bytes.value())
-            })
-            .collect();
-        recount.abort().expect("abort");
-        assert_eq!(kept, counted, "usage was recounted");
+        assert_counts_match(&db);
         for id in [&parent, &grandparent] {
             assert_eq!(kind_of(&db, id), TaskKind::Epic);
         }
