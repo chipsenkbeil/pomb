@@ -508,27 +508,34 @@ async fn subtask_should_refuse_a_stale_fence() {
 }
 
 #[tokio::test]
-async fn subtask_should_accept_the_current_fence() {
+async fn task_link_should_accept_the_current_fence() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let (_, current) = lose_fence(&fx, &task).await;
-
-    // Links, with the current fence and with no header
     let links = format!("/api/tasks/{task}/links");
-    let mut linked = Vec::new();
+
+    // A link is made and deleted, with the current fence and with no header
     for fence in [Some(current.as_str()), None] {
         let target = fx.task().await;
         let body = json!({"kind": "related", "target_id": target});
         let made = fx.browse("POST", &links, fence, body).await;
         assert_ok(&made);
-        linked.push((fence, body_id(&made)));
-    }
-    for (fence, link) in linked {
+        let link = body_id(&made);
+        assert_eq!(stored_link(&fx, &task, &link)["target_id"], target);
+
         let deleted = fx
             .browse("DELETE", &format!("{links}/{link}"), fence, json!({}))
             .await;
         assert_ok(&deleted);
+        assert_eq!(stored(&fx, &task)["links"], json!([]));
     }
+}
+
+#[tokio::test]
+async fn subtask_should_accept_the_current_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (_, current) = lose_fence(&fx, &task).await;
 
     // Subtasks, with the current fence and with no header
     let subtasks = format!("/api/tasks/{task}/subtasks");
@@ -686,7 +693,6 @@ async fn checklist_rewrite_should_accept_the_current_fence() {
     let task = fx.task().await;
     let (_, current) = lose_fence(&fx, &task).await;
     let subtasks = format!("/api/tasks/{task}/subtasks");
-    let links = format!("/api/tasks/{task}/links");
 
     // Every rewrite, with the current fence and with no header
     for fence in [Some(current.as_str()), None] {
@@ -719,7 +725,18 @@ async fn checklist_rewrite_should_accept_the_current_fence() {
         let cleared = fx.browse("DELETE", &subtasks, fence, json!({})).await;
         assert_ok(&cleared);
         assert_eq!(step_names(&fx.detail(&task).await), Vec::<&str>::new());
+    }
+}
 
+#[tokio::test]
+async fn link_change_should_accept_the_current_fence() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let (_, current) = lose_fence(&fx, &task).await;
+    let links = format!("/api/tasks/{task}/links");
+
+    // Every link change, with the current fence and with no header
+    for fence in [Some(current.as_str()), None] {
         // A type change, stored
         let target = fx.task().await;
         let relation = json!({"kind": "related", "target_id": target});
