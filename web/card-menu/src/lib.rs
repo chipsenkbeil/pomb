@@ -1,4 +1,5 @@
 mod bridge;
+mod epics;
 mod submenu;
 
 use std::cell::{OnceCell, RefCell};
@@ -145,6 +146,10 @@ pub fn mount(helpers: JsValue) -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from_str("the page has no card menu"))?;
     listen(&menu, "click", on_click)?;
     listen(&menu, "mouseover", on_hover)?;
+    let submenu = page
+        .get_element_by_id(SUBMENU_ID)
+        .ok_or_else(|| JsValue::from_str("the page has no card submenu"))?;
+    listen(&submenu, "click", epics::on_pick)?;
     listen(&page, "keydown", on_key)?;
     listen(&page, "click", on_click_away)
 }
@@ -167,6 +172,7 @@ pub fn open_menu(card: Element, x: f64, y: f64) -> Result<(), JsValue> {
         item.dyn_into::<HtmlElement>()?.set_hidden(!finished);
     }
     SESSION.with(|slot| *slot.borrow_mut() = Some(Session { card, x, y }));
+    epics::reset();
     bridge.place_menu(&menu, x, y);
     Ok(())
 }
@@ -246,7 +252,7 @@ fn on_click(event: MouseEvent) {
     match act {
         Act::Move => submenu::open_move(&bridge, &session, &button),
         Act::Color => submenu::open_color(&bridge, &session, &button),
-        Act::AddToEpic => bridge.add_to_epic(&button),
+        Act::AddToEpic => epics::open(&bridge, &session, &button),
         Act::Timer => {
             bridge.close_menus();
             bridge.start_timer(card);
@@ -280,15 +286,16 @@ fn on_click(event: MouseEvent) {
     }
 }
 
-/// Tells the page about the hovered item, and opens the Move submenu over the Move item.
+/// Follows the hovered item, and opens the Move or Add to epic submenu over its item.
 fn on_hover(event: MouseEvent) {
-    let (Some(item), Some(bridge)) = (closest(&event, ACT_SELECTOR), bridge()) else {
+    let (Some(item), Some(bridge), Some(session)) =
+        (closest(&event, ACT_SELECTOR), bridge(), session())
+    else {
         return;
     };
-    bridge.hover(&item);
-    if act_of(&item) == Some(Act::Move)
-        && let Some(session) = session()
-    {
+    let act = act_of(&item);
+    epics::hover(&bridge, &session, &item, act);
+    if act == Some(Act::Move) {
         submenu::open_move_unless_shown(&bridge, &session, &item);
     }
 }

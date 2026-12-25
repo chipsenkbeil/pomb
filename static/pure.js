@@ -379,8 +379,6 @@ const rowsFromMapping = (split, mapping) => split.rows.map((cells) => {
 });
 
 const CARD_KIND = Object.freeze({ EPIC: 'epic' });
-const CARD_SUBMENU = Object.freeze({ MOVE: 'move', COLOR: 'color', EPIC: 'epic' });
-const CARD_ACT = Object.freeze({ TIMER: 'timer', MOVE: 'move', COLOR: 'color', ADD_TO_EPIC: 'add-to-epic', MAKE_EPIC: 'make-epic', GROUPING_DATE: 'grouping-date', COPY_HERE: 'copy-here', COPY: 'copy', TASK_URL: 'task-url', DELETE: 'delete' });
 const BULK_ACT = Object.freeze({ MOVE: 'move', COLOR: 'color', DELETE: 'delete' });
 const BULK_SUB = Object.freeze({ COLOR: 'color' });
 
@@ -921,5 +919,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, CARD_SUBMENU: CARD_SUBMENU, CARD_ACT: CARD_ACT, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
 }

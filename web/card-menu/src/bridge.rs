@@ -1,4 +1,4 @@
-use js_sys::{Array, Function, Reflect};
+use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, console};
 
@@ -13,16 +13,20 @@ impl Bridge {
         Self(helpers)
     }
 
-    /// Calls the helper `name` with `args`, and logs a failure to the console.
-    fn call(&self, name: &str, args: &[JsValue]) {
+    /// Calls the helper `name` with `args` and returns what it answers.
+    fn call_value(&self, name: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
         let list = Array::new();
         for arg in args {
             list.push(arg);
         }
-        let result = Reflect::get(&self.0, &JsValue::from_str(name))
+        Reflect::get(&self.0, &JsValue::from_str(name))
             .and_then(|helper| helper.dyn_into::<Function>())
-            .and_then(|helper| helper.apply(&self.0, &list));
-        if let Err(error) = result {
+            .and_then(|helper| helper.apply(&self.0, &list))
+    }
+
+    /// Calls the helper `name` with `args`, and logs a failure to the console.
+    fn call(&self, name: &str, args: &[JsValue]) {
+        if let Err(error) = self.call_value(name, args) {
             let what = JsValue::from_str(&format!("card menu helper {name} failed"));
             console::error_2(&what, &error);
         }
@@ -54,14 +58,51 @@ impl Bridge {
         self.hide_floating_menus();
     }
 
-    /// Tells the page the pointer is over a menu item.
-    pub(crate) fn hover(&self, item: &Element) {
-        self.call("hover", &[item.clone().into()]);
+    /// Starts loading the epics the task `task_id` may join, and returns the promise of the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the helper is missing, throws, or answers anything but a promise.
+    pub(crate) fn epic_choices(&self, task_id: &str) -> Result<Promise, JsValue> {
+        self.call_value("epicChoices", &[task_id.into()])?
+            .dyn_into::<Promise>()
     }
 
-    /// Opens the Add to epic submenu beside `button`.
-    pub(crate) fn add_to_epic(&self, button: &Element) {
-        self.call("addToEpic", &[button.clone().into()]);
+    /// Returns whether the page already holds its list of epics.
+    pub(crate) fn epics_loaded(&self) -> bool {
+        self.call_value("epicsLoaded", &[])
+            .is_ok_and(|loaded| loaded.is_truthy())
+    }
+
+    /// Fills `container` with one button per choice, made by `make_button`, and a New epic row.
+    pub(crate) fn append_epic_choices(
+        &self,
+        container: &Element,
+        choices: &JsValue,
+        make_button: &JsValue,
+        current: Option<&str>,
+        on_new: &JsValue,
+    ) {
+        self.call(
+            "appendEpicChoices",
+            &[
+                container.clone().into(),
+                choices.clone(),
+                make_button.clone(),
+                current.map_or(JsValue::UNDEFINED, JsValue::from),
+                on_new.clone(),
+            ],
+        );
+    }
+
+    /// Creates an epic called `name`, and calls `link` with its id once it exists.
+    pub(crate) fn create_epic_then(&self, name: &str, link: &JsValue) {
+        self.call("createEpicThen", &[name.into(), link.clone()]);
+    }
+
+    /// Links the card to the epic and refreshes the card on the board.
+    pub(crate) fn add_card_to_epic(&self, card: &Element, epic_id: &str) {
+        self.call("addCardToEpic", &[card.clone().into(), epic_id.into()]);
     }
 
     /// Starts the timer on the card's task.

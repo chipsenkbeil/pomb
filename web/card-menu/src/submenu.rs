@@ -16,10 +16,10 @@ use crate::{
 };
 
 /// Attribute that tells which submenu the shared submenu element holds.
-const FOR_ATTR: &str = "data-for";
+pub(crate) const FOR_ATTR: &str = "data-for";
 
 /// Value of [`FOR_ATTR`] while the Move submenu is open.
-const MOVE_FOR: &str = "move";
+pub(crate) const MOVE_FOR: &str = "move";
 
 /// Class the shared submenu element carries while it lists colors.
 const COLOR_CLASS: &str = "card-sub--color";
@@ -123,18 +123,26 @@ struct ColorRow {
     current: bool,
 }
 
+/// Returns what the open submenu holds, `None` while it is hidden.
+#[must_use]
+pub(crate) fn shown_kind() -> Option<String> {
+    let submenu = document().ok()?.get_element_by_id(SUBMENU_ID)?;
+    if submenu.has_attribute("hidden") {
+        return None;
+    }
+    submenu.get_attribute(FOR_ATTR)
+}
+
 /// Opens the Move submenu beside `button` unless it is already open.
 pub(crate) fn open_move_unless_shown(bridge: &Bridge, session: &Session, button: &Element) {
-    let shown = document()
-        .ok()
-        .and_then(|page| page.get_element_by_id(SUBMENU_ID))
-        .is_some_and(|submenu| {
-            !submenu.has_attribute("hidden")
-                && submenu.get_attribute(FOR_ATTR).as_deref() == Some(MOVE_FOR)
-        });
-    if !shown {
+    if shown_kind().as_deref() != Some(MOVE_FOR) {
         open_move(bridge, session, button);
     }
+}
+
+/// Keeps `value` alive until the next submenu opens.
+pub(crate) fn keep(value: Box<dyn Any>) {
+    MOUNTED.with(|slot| *slot.borrow_mut() = Some(value));
 }
 
 /// Opens the Move submenu beside `button`.
@@ -188,8 +196,7 @@ where
     let Ok(parent) = submenu.clone().dyn_into::<HtmlElement>() else {
         return;
     };
-    let handle = mount::mount_to(parent, view);
-    MOUNTED.with(|slot| *slot.borrow_mut() = Some(Box::new(handle)));
+    keep(Box::new(mount::mount_to(parent, view)));
 }
 
 /// Lists the rows of the Move submenu for `card`.

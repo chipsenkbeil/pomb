@@ -1,7 +1,6 @@
 const { block } = require('./support/slice.js');
 const { loadApiJson } = require('./support/api_json.js');
 const apiJson = loadApiJson((...args) => fetch(...args));
-const { CARD_KIND, CARD_SUBMENU, CARD_ACT } = require('../../static/pure.js');
 const fn = (start, indent) => block(start, '\n' + (indent || '  ') + '}\n');
 const chromeSrc = block('  var BoardChrome = {', '\n  };');
 
@@ -53,34 +52,26 @@ function element(tag) {
   return el;
 }
 
-var epicHoverTried, hoveredAct, hideCount, trigger0;
-var floating, calls, toasts, refreshed, reloads, menusClosed, replies, els, umbrellaLine, umbrellaNames, tmId, cardMenuCard, epicSubmenuLoading, opened;
+var trigger0;
+var calls, toasts, refreshed, reloads, menusClosed, replies, els, umbrellaLine, umbrellaNames, tmId;
 let pageBoard, taskModal;
 var window = {};
 var BoardChrome;
 const refreshBoardCard = (id) => { refreshed.push(id); };
 
 function reset() {
-  floating = 0;
   calls = [];
   toasts = [];
   refreshed = [];
   reloads = 0;
   menusClosed = 0;
   replies = [];
-  els = { 'tm-epic-list': element('div'), 'card-ctx-menu': element('div'), 'card-ctx-submenu': element('div') };
-  els['card-ctx-submenu'].hidden = true;
-  epicHoverTried = false;
-  hoveredAct = null;
-  hideCount = 0;
+  els = { 'tm-epic-list': element('div') };
   trigger0 = element('button');
   els['tm-epic-list'].hidden = true;
   umbrellaLine = false;
   umbrellaNames = [];
   tmId = 'c1';
-  cardMenuCard = null;
-  epicSubmenuLoading = false;
-  opened = [];
   pageBoard = 'b1';
   taskModal = null;
   window = { location: { reload: function () { reloads++; } } };
@@ -89,7 +80,7 @@ function reset() {
 var document = {
   getElementById: function (id) { return els[id] || null; },
   querySelector: function (sel) {
-    if (sel === '[data-tm-act="' + CARD_ACT.ADD_TO_EPIC + '"]') return trigger0;
+    if (sel === '[data-tm-act="add-to-epic"]') return trigger0;
     if (sel === '#modal-root .task-modal') return taskModal;
     return sel === '#modal-root .tm-umbrella-line' && umbrellaLine ? {} : null;
   },
@@ -105,14 +96,7 @@ function toast(message) { toasts.push(message); }
 function modalTaskId() { return tmId; }
 function closeAllTmMenus() { menusClosed++; }
 function refreshAfterLinkChange() { refreshed.push('modal'); }
-function openCardSubmenu(btn, build) {
-  var sub = element('div');
-  build(sub);
-  opened.push(sub);
-}
 function boardId() { return pageBoard; }
-function hideFloatingMenus() { floating++; }
-function hideCardSubmenu() { hideCount++; }
 
 eval(fn('  function linkError(message) {'));
 eval(fn('  function linkFailure(err, fallback) {'));
@@ -137,9 +121,6 @@ eval(fn('  function appendEpicChoices(container, choices, makeButton, currentId,
 eval(fn('  function addCardToEpic(card, epicId) {'));
 eval(fn('  function modalTaskBoard() {'));
 eval(fn('  function toggleModalEpicList(trigger) {'));
-eval(fn('    function cardSubmenuButton(label, subAct, extra) {', '    '));
-eval(fn('    function openEpicSubmenu(btn, task) {', '    '));
-eval(fn('    function hoverCardMenuItem(item) {', '    '));
 var realCloseAllTmMenus = eval('(' + fn('  function closeAllTmMenus() {').replace('function closeAllTmMenus', 'function') + ')');
 BoardChrome = eval('(function () {' + chromeSrc + '\n return BoardChrome; })()');
 const realEpicChoices = BoardChrome.epicChoices;
@@ -311,40 +292,6 @@ function trigger() {
     return b.label();
   }), ['Other', '+ New epic…']);
 
-  reset();
-  BoardChrome.epics = [epic('e1', 'Alpha'), epic('e2', 'Kid', { parent_id: 'e1' })];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  check('the board submenu lists the epics as data-card-sub=epic buttons', opened.map(function (sub) {
-    return [sub.dataset.for, sub.children.map(function (b) {
-      return [b.getAttribute('data-card-sub'), b.getAttribute('data-epic-id'), b.label()];
-    })];
-  }), [['epic', [['epic', 'e1', 'Alpha'], ['epic', 'e2', '↳ Kid'], [null, null, '+ New epic…']]]]);
-  check('the loading guard is released', epicSubmenuLoading, false);
-
-  reset();
-  BoardChrome.epics = [epic('e1', 'Alpha')];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = true;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  check('a menu that closed while loading opens no submenu', [opened.length, epicSubmenuLoading], [0, false]);
-
-  reset();
-  BoardChrome.epics = [];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  check('an empty board shows the disabled item in the submenu', opened.map(function (sub) {
-    return sub.children.map(function (b) { return [b.label(), b.disabled]; });
-  }), [[['No open epics', true], ['+ New epic…', false]]]);
-
   const labels = () => els['tm-epic-list'].children.map((b) => b.label());
   const otherEpics = [epic('o1', 'Other epic'), epic('o2', 'Other kid', { parent_id: 'o1' }), epic('o3', 'Other closed', { closed: true })];
 
@@ -387,50 +334,6 @@ function trigger() {
     calls.length, labels(),
   ], [0, ['Page epic', '+ New epic…']]);
 
-  function hoverItem(act) {
-    var item = {
-      getAttribute: function () { return act; },
-      click: function () { openEpicSubmenu({}, { id: 'c1' }); },
-    };
-    hoverCardMenuItem(item);
-  }
-
-  reset();
-  var release;
-  BoardChrome.epicsLoaded = false;
-  BoardChrome.epicChoices = function () {
-    return new Promise(function (resolve) { release = function () { resolve([{ id: 'e1', name: 'Alpha', depth: 0 }]); }; });
-  };
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  hoverItem(CARD_ACT.ADD_TO_EPIC);
-  hoverItem(CARD_ACT.COPY);
-  release();
-  await flush();
-  check('a submenu whose list arrives after the pointer left opens nothing', [opened.length, hoveredAct], [0, CARD_ACT.COPY]);
-
-  reset();
-  BoardChrome.epicsLoaded = false;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  var fetches = 0;
-  BoardChrome.epicChoices = function () { fetches++; return Promise.resolve(null); };
-  hoverItem(CARD_ACT.ADD_TO_EPIC);
-  await flush();
-  hoverItem(CARD_ACT.ADD_TO_EPIC);
-  hoverItem(CARD_ACT.ADD_TO_EPIC);
-  await flush();
-  check('a failed load is tried once per menu on hover', fetches, 1);
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  check('a click still retries', fetches, 2);
-  check('each failed load toasts', toasts, ['Could not load epics.', 'Could not load epics.']);
-  BoardChrome.epicsLoaded = true;
-  BoardChrome.epicChoices = function () { fetches++; return Promise.resolve([]); };
-  hoverItem(CARD_ACT.ADD_TO_EPIC);
-  await flush();
-  check('hover opens again once the list is loaded', [fetches, opened.length], [3, 1]);
-
   reset();
   BoardChrome.epicChoices = function () { return Promise.resolve(null); };
   toggleModalEpicList(trigger());
@@ -457,43 +360,11 @@ function trigger() {
   BoardChrome.epicChoices = realEpicChoices;
   BoardChrome.loadEpics = realLoadEpics;
   const rowState = (box) => box.children.map((b) => [b.label(), b.disabled, b.getAttribute('aria-checked')]);
-  const pillCard = (epicId) => ({
-    dataset: { taskId: 'c1' },
-    querySelector: (sel) => (sel === '.card-epic-tag' && epicId ? { dataset: { epicId: epicId } } : null),
-  });
   const nameSpan = (id) => {
     const span = element('span');
     span.setAttribute('data-open-task', id);
     return span;
   };
-
-  reset();
-  BoardChrome.epics = [epic('e1', 'Alpha'), epic('e4', 'Gamma')];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = pillCard('e1');
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu(trigger(), { id: 'c1' });
-  await flush();
-  await flush();
-  check('the board submenu checks and disables the current epic only', rowState(opened[0]), [
-    ['Alpha', true, 'true'],
-    ['Gamma', false, null],
-    ['+ New epic…', false, null],
-  ]);
-
-  reset();
-  BoardChrome.epics = [epic('e1', 'Alpha'), epic('e4', 'Gamma')];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = pillCard(null);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu(trigger(), { id: 'c1' });
-  await flush();
-  await flush();
-  check('a card in no epic checks no board row', rowState(opened[0]), [
-    ['Alpha', false, null],
-    ['Gamma', false, null],
-    ['+ New epic…', false, null],
-  ]);
 
   reset();
   BoardChrome.epics = [epic('e1', 'Alpha'), epic('e4', 'Gamma')];
@@ -540,71 +411,19 @@ function trigger() {
   const postBodies = () => calls.map((c) => [c.method, c.path, c.body]);
 
   reset();
-  reloadedEpics = 0;
-  BoardChrome.epics = [epic('e1', 'Alpha')];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  let input = typeName(opened[0], '  Fresh  ');
-  replies.push(created, response(true, '{}'));
-  input.key('Enter');
-  await flush();
-  await flush();
-  await flush();
-  check('the board row creates the epic then links the card to it and refreshes the card', [postBodies(), refreshed, reloadedEpics, hideCount, floating], [
-    [['POST', '/api/tasks', '{"kind":"epic","board_id":"b1","name":"Fresh"}'],
-      ['POST', '/api/tasks/n1/links', '{"kind":"child","target_id":"c1"}'],
-    ],
-    ['c1'], 1, 1, 1,
-  ]);
-
-  reset();
-  BoardChrome.epics = [];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = pillCard('e9');
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  input = typeName(opened[0], 'First');
-  replies.push(created, response(true, '{}'));
-  input.key('Enter');
-  await flush();
-  await flush();
-  await flush();
-  check('a card already in an epic moves to the new one by the umbrella route', postBodies().map((c) => c[1]), ['/api/tasks', '/api/tasks/c1/umbrella']);
-
-  reset();
-  BoardChrome.epics = [];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  const row = lastOf(opened[0]);
-  input = typeName(opened[0], '   ');
+  const named = [];
+  const rowBox = element('div');
+  appendEpicChoices(rowBox, [], () => element('button'), null, (name) => { named.push(name); });
+  const row = lastOf(rowBox);
+  let input = typeName(rowBox, '   ');
   check('opening the row stops the click so the click-away handler leaves the menu open', row.clickStops, 1);
   input.key('Enter');
-  await flush();
-  check('an empty name posts nothing, links nothing and toasts', [calls, toasts, refreshed], [[], ['Name the epic first.'], []]);
+  check('an empty name reaches no creator and toasts', [named, toasts], [[], ['Name the epic first.']]);
   input.key('Escape');
-  check('escape puts the row back', [lastOf(opened[0]).tag, lastOf(opened[0]).label()], ['button', '+ New epic…']);
-
-  reset();
-  BoardChrome.epics = [];
-  BoardChrome.epicsLoaded = true;
-  cardMenuCard = card(false);
-  els['card-ctx-menu'].hidden = false;
-  openEpicSubmenu({}, { id: 'c1' });
-  await flush();
-  input = typeName(opened[0], 'Taken');
-  replies.push(response(false, '{"message":"name taken"}'));
+  check('escape puts the row back', [lastOf(rowBox).tag, lastOf(rowBox).label()], ['button', '+ New epic…']);
+  input = typeName(rowBox, '  Fresh  ');
   input.key('Enter');
-  await flush();
-  await flush();
-  await flush();
-  check('a refused create adds no link and shows the refusal toast', [postBodies().map((c) => c[1]), toasts, refreshed], [['/api/tasks'], ['Could not create the epic.'], []]);
+  check('a typed name is trimmed and reaches the creator', named, ['Fresh']);
 
   reset();
   reloadedEpics = 0;

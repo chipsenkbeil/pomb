@@ -36,7 +36,7 @@ const probe = async (column, name) => {
   if (res.json?.id) created.push(res.json.id);
   return { id: res.json?.id, name };
 };
-const names = ['timer', 'move', 'advanced', 'color', 'epic', 'member', 'copy', 'delete', 'wip', 'multi-a', 'multi-b'];
+const names = ['timer', 'move', 'advanced', 'color', 'epic', 'member', 'late', 'twice', 'fail', 'refuse', 'copy', 'delete', 'wip', 'multi-a', 'multi-b'];
 const cards = {};
 for (const n of names) cards[n] = await probe(first, `Cardmenu probe ${n}`);
 const inDone = await probe(done, 'Cardmenu probe done');
@@ -74,17 +74,49 @@ await page.route('**/wasm/card_menu_bg.wasm', async (route) => {
   await route.continue();
 });
 
+await page.addInitScript(() => {
+  window.epicFetches = 0;
+  const realFetch = window.fetch;
+  window.fetch = function (input, ...rest) {
+    if (String(input?.url ?? input).endsWith('/epics')) window.epicFetches += 1;
+    return realFetch.call(this, input, ...rest);
+  };
+});
+let epicGate = null;
+let failEpics = false;
+await page.route('**/api/boards/*/epics', async (route) => {
+  if (epicGate) await epicGate;
+  if (failEpics) {
+    return route.fulfill({ status: 500, contentType: 'application/json', body: '{"code":"internal","message":"epics unavailable"}' });
+  }
+  return route.continue();
+});
+let refuseCreate = false;
+await page.route('**/api/tasks', (route) => {
+  if (refuseCreate && route.request().method() === 'POST') {
+    refuseCreate = false;
+    return route.fulfill({ status: 400, contentType: 'application/json', body: '{"code":"invalid_request","message":"epic refused"}' });
+  }
+  return route.continue();
+});
+let linkRequests = 0;
+page.on('request', (r) => {
+  if (/\/(links|umbrella)$/.test(new URL(r.url()).pathname)) linkRequests += 1;
+});
+
 const cardSel = (id) => `.task-card[data-task-id="${id}"]`;
 const shown = (sel) => page.$eval(sel, (e) => !e.hidden).catch(() => false);
 const subLabels = () => page.$$eval('#card-ctx-submenu button', (b) => b.map((x) => x.textContent.trim()));
-const until = async (fn) => {
-  for (let i = 0; i < POLL_TRIES; i++) {
+const pollFor = async (fn, tries) => {
+  for (let i = 0; i < tries; i++) {
     const v = await fn();
     if (v) return v;
     await page.waitForTimeout(POLL_MS);
   }
   return null;
 };
+const until = (fn) => pollFor(fn, POLL_TRIES);
+const epicShown = () => page.$eval('#card-ctx-submenu', (e) => !e.hidden && e.dataset.for === 'epic').catch(() => false);
 const task = async (id) => (await api('GET', `/api/tasks/${id}`)).json;
 const load = async () => {
   await page.goto(`${base}/b/${board}`, { waitUntil: 'domcontentloaded' });
@@ -113,6 +145,24 @@ const openMove = async (id) => {
 };
 const listIds = (id) => page.$eval(cardSel(id), (c) => [...c.closest('.task-list').querySelectorAll('.task-card')].map((x) => x.dataset.taskId));
 const toastText = () => page.$eval('#toast', (e) => (e.hidden ? '' : e.textContent));
+const epicFetches = () => page.evaluate(() => window.epicFetches);
+const settle = () => page.evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+const epicRows = () => page.$$eval('#card-ctx-submenu [data-card-sub="epic"]', (b) => b.map((x) => [x.textContent.trim(), x.disabled, x.getAttribute('aria-checked')]));
+const epicByName = async (name) => (await api('GET', `/api/boards/${board}/epics`)).json?.find((e) => e.name === name);
+const tagOf = (id) => page.$eval(`${cardSel(id)} .card-epic-tag`, (t) => t.dataset.epicId).catch(() => null);
+const newEpic = async (name) => {
+  await page.click('#card-ctx-submenu button:text-is("+ New epic…")');
+  await page.fill('#card-ctx-submenu .epic-new-input', name);
+  await page.press('#card-ctx-submenu .epic-new-input', 'Enter');
+};
+const holdEpics = () => {
+  let letGo;
+  epicGate = new Promise((resolve) => { letGo = resolve; });
+  return () => {
+    epicGate = null;
+    letGo();
+  };
+};
 
 try {
   await load();
@@ -190,6 +240,116 @@ try {
   await page.click(epicPick);
   const tagged = await until(() => page.$eval(`${cardSel(cards.member.id)} .card-epic-tag`, (tag) => tag.dataset.epicId).catch(() => null));
   check(tagged === cards.epic.id, 'Add to epic puts the card under the picked epic');
+
+  await openMenu(cards.member.id);
+  await page.click(act('add-to-epic'));
+  await page.waitForSelector(epicPick);
+  const marked = await epicRows();
+  check(marked.filter((r) => r[1]).length === 1 && marked.some((r) => r[0] === cards.epic.name && r[1] && r[2] === 'true'), 'the epic submenu disables and checks only the epic the card is in');
+  const freshName = 'Cardmenu probe new epic';
+  const linksBeforeNew = linkRequests;
+  await newEpic(freshName);
+  const fresh = await until(() => epicByName(freshName));
+  if (fresh) created.push(fresh.id);
+  const linked = await until(() => (linkRequests > linksBeforeNew ? true : null));
+  const menuClosed = !(await shown('#card-ctx-menu'));
+  const moved = await until(async () => {
+    await load().catch(() => page.waitForSelector('.task-card'));
+    return fresh && linked && (await tagOf(cards.member.id)) === fresh.id ? true : null;
+  });
+  check(Boolean(moved) && menuClosed, 'a new epic named in the submenu is created and the card moves under it');
+
+  await load();
+  await openMenu(cards.late.id);
+  await page.click(act('add-to-epic'));
+  await page.waitForSelector(epicPick);
+  const untagged = await epicRows();
+  check(untagged.length > 0 && untagged.every((r) => !r[1] && r[2] !== 'true'), 'the epic submenu of a card in no epic disables and checks nothing');
+  await page.keyboard.press('Escape');
+
+  await load();
+  const releaseClosed = holdEpics();
+  await openMenu(cards.late.id);
+  await page.hover(act('add-to-epic'));
+  await until(async () => (await epicFetches()) === 1);
+  await page.keyboard.press('Escape');
+  releaseClosed();
+  await page.waitForFunction(() => window.BoardChrome.epicsLoaded);
+  await settle();
+  check(!(await shown('#card-ctx-menu')) && !(await epicShown()), 'a list arriving after the menu closed opens nothing');
+
+  await load();
+  const releaseOther = holdEpics();
+  await openMenu(cards.late.id);
+  await page.hover(act('add-to-epic'));
+  await until(async () => (await epicFetches()) === 1);
+  await page.keyboard.press('Escape');
+  await page.dispatchEvent(cardSel(cards.twice.id), 'contextmenu');
+  await page.waitForSelector('#card-ctx-menu:not([hidden])');
+  releaseOther();
+  await page.waitForFunction(() => window.BoardChrome.epicsLoaded);
+  await settle();
+  check(!(await epicShown()), 'a list arriving after the menu reopened on another card opens nothing');
+  await page.keyboard.press('Escape');
+
+  await load();
+  const releaseLate = holdEpics();
+  await openMenu(cards.late.id);
+  await page.hover(act('add-to-epic'));
+  check(Boolean(await until(async () => (await epicFetches()) === 1)), 'hovering Add to epic asks for the epic list');
+  await page.hover(act('copy'));
+  releaseLate();
+  await page.waitForFunction(() => window.BoardChrome.epicsLoaded);
+  await settle();
+  check(!(await epicShown()), 'a list arriving after the pointer moved to Copy task opens nothing');
+
+  await load();
+  const releaseTwice = holdEpics();
+  await openMenu(cards.twice.id);
+  await page.hover(act('add-to-epic'));
+  await until(async () => (await epicFetches()) === 1);
+  await page.dispatchEvent(act('add-to-epic'), 'mouseover');
+  await page.dispatchEvent(act('add-to-epic'), 'mouseover');
+  await settle();
+  check((await epicFetches()) === 1, 'a second hover during one load fetches nothing more');
+  releaseTwice();
+  await page.waitForSelector('#card-ctx-submenu:not([hidden]) [data-card-sub="epic"]');
+  check((await subLabels()).includes(cards.epic.name) && (await epicFetches()) === 1, 'the list that was held opens once it arrives, from the one fetch');
+  await page.keyboard.press('Escape');
+
+  await load();
+  failEpics = true;
+  await openMenu(cards.fail.id);
+  await page.hover(act('add-to-epic'));
+  const loadToast = await until(async () => (await toastText()).startsWith('Could not load epics.'));
+  await settle();
+  check(Boolean(loadToast) && !(await epicShown()), 'a failed epic list request toasts Could not load epics and opens no submenu');
+  await page.hover(act('copy'));
+  await page.hover(act('add-to-epic'));
+  await settle();
+  check((await epicFetches()) === 1, 'a further hover in that menu fetches nothing');
+  const retried = page.waitForResponse((r) => r.url().endsWith('/epics'));
+  await page.click(act('add-to-epic'));
+  await retried;
+  await settle();
+  check((await epicFetches()) === 2 && !(await epicShown()), 'a click on Add to epic fetches again, and still opens no submenu while it fails');
+  failEpics = false;
+  await page.keyboard.press('Escape');
+  await openMenu(cards.fail.id);
+  await page.hover(act('add-to-epic'));
+  await page.waitForSelector('#card-ctx-submenu:not([hidden]) [data-card-sub="epic"]');
+  check((await epicFetches()) === 3, 'opening the menu again lets a hover fetch the list');
+  await page.keyboard.press('Escape');
+
+  await load();
+  await openMenu(cards.refuse.id);
+  await page.click(act('add-to-epic'));
+  await page.waitForSelector('#card-ctx-submenu [data-card-sub="epic"]');
+  const linksBefore = linkRequests;
+  refuseCreate = true;
+  await newEpic('Cardmenu refused epic');
+  const refused = await until(async () => (await toastText()).includes('Could not create the epic.'));
+  check(Boolean(refused) && linkRequests === linksBefore && (await tagOf(cards.refuse.id)) === null && !(await epicByName('Cardmenu refused epic')), 'a refused new epic toasts Could not create the epic and links the card to nothing');
 
   await openMenu(cards.copy.id);
   await reloading(act('copy-here'));

@@ -1651,8 +1651,6 @@
       }
       if (!cardMenu) return;
       cardMenuCard = card;
-      epicHoverTried = false;
-      hoveredAct = null;
       cardMenu.open_menu(card, x, y);
     };
 
@@ -1675,60 +1673,6 @@
       var sr = sub.getBoundingClientRect();
       if (r.right + sr.width > window.innerWidth - 4) {
         positionMenu(sub, r.left - sr.width, r.top);
-      }
-    }
-
-    function cardSubmenuButton(label, subAct, extra) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.appendChild(document.createTextNode(label));
-      b.setAttribute('data-card-sub', subAct);
-      if (extra) {
-        Object.keys(extra).forEach(function (k) { b.setAttribute(k, extra[k]); });
-      }
-      return b;
-    }
-
-    var epicSubmenuLoading = false;
-    var epicHoverTried = false;
-    var hoveredAct = null;
-
-    function openEpicSubmenu(btn, task) {
-      var card = cardMenuCard;
-      if (!card || epicSubmenuLoading) return;
-      epicSubmenuLoading = true;
-      BoardChrome.epicChoices(task.id).then(function (choices) {
-        epicSubmenuLoading = false;
-        if (cardMenuCard !== card || document.getElementById('card-ctx-menu').hidden) return;
-        if (hoveredAct !== null && hoveredAct !== CARD_ACT.ADD_TO_EPIC) return;
-        if (!choices) { toast('Could not load epics.'); return; }
-        openCardSubmenu(btn, function (sub) {
-          sub.dataset.for = CARD_SUBMENU.EPIC;
-          sub.classList.add('card-sub--epics');
-          const pill = card.querySelector('.card-epic-tag');
-          appendEpicChoices(sub, choices, function (label, epicId) {
-            return cardSubmenuButton(label, CARD_SUBMENU.EPIC, { 'data-epic-id': epicId });
-          }, pill && pill.dataset.epicId, (name) => {
-            hideCardSubmenu();
-            hideFloatingMenus();
-            createEpicThen(name, (epicId) => addCardToEpic(card, epicId));
-          });
-        });
-      }, function () { epicSubmenuLoading = false; });
-    }
-
-    function hoverCardMenuItem(item) {
-      var sub = document.getElementById('card-ctx-submenu');
-      var act = item.getAttribute('data-card-act');
-      hoveredAct = act;
-      if (act === CARD_ACT.ADD_TO_EPIC) {
-        if (epicSubmenuLoading || (!sub.hidden && sub.dataset.for === CARD_SUBMENU.EPIC)) return;
-        if (BoardChrome.epicsLoaded || !epicHoverTried) {
-          epicHoverTried = true;
-          item.click();
-        }
-      } else if (act !== CARD_ACT.MOVE && (sub.dataset.for === CARD_SUBMENU.MOVE || sub.dataset.for === CARD_SUBMENU.EPIC)) {
-        hideCardSubmenu();
       }
     }
 
@@ -1816,14 +1760,6 @@
       if (e.target === e.currentTarget) e.currentTarget.hidden = true;
     });
 
-    document.getElementById('card-ctx-submenu').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-card-sub="' + CARD_SUBMENU.EPIC + '"]');
-      if (!btn || !cardMenuCard) return;
-      hideCardSubmenu();
-      hideFloatingMenus();
-      addCardToEpic(cardMenuCard, btn.getAttribute('data-epic-id'));
-    });
-
     function deleteCardTask(card) {
       const task = { id: card.dataset.taskId, name: card.dataset.taskName || '' };
       cardMenuCard = card;
@@ -1864,10 +1800,11 @@
       hideFloatingMenus,
       openSubmenu: openCardSubmenu,
       hideSubmenu: hideCardSubmenu,
-      hover: hoverCardMenuItem,
-      addToEpic: (btn) => {
-        if (cardMenuCard) openEpicSubmenu(btn, { id: cardMenuCard.dataset.taskId });
-      },
+      epicChoices: (taskId) => BoardChrome.epicChoices(taskId),
+      epicsLoaded: () => BoardChrome.epicsLoaded,
+      appendEpicChoices,
+      createEpicThen,
+      addCardToEpic,
       startTimer: (card) => {
         if (typeof TimerUI !== 'undefined' && TimerUI.startForTask) {
           TimerUI.startForTask(card.dataset.taskId, card.dataset.taskName || '');
