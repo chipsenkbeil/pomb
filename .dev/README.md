@@ -620,9 +620,18 @@ Check a release on green-box and clean up its worktrees.
 The read-only checks run over ssh and print PASS or FAIL each: `build_sha`
 equals the release sha, prod `app.js` equals the release tree's, a
 cross-site POST gets 403, the journal shows the schema and listening lines,
-public `/login` answers, `servers[0].url` in OpenAPI is the public URL, and a
-bad Bearer token gets `token_invalid`. Any FAIL exits non-zero and nothing
-else happens.
+the AI start check holds, the leak check holds, public `/login` answers,
+`servers[0].url` in OpenAPI is the public URL, and a bad Bearer token gets
+`token_invalid`. Any FAIL exits non-zero and nothing else happens.
+
+The AI start check reads whether `pomb.service` sets a non-blank
+`POMB_AI_URL`. With one set, the journal since the last start must hold the
+line `pomb: AI calls go to HOST with model MODEL`, which verify prints. With
+none, a blank value included, it must hold no such line. The leak check fails
+when a journal line since the last start holds a prompt tag (`<instructions>`,
+`<card prompt_version=` or `<part kind=`) or a reply key (`"brief"`, `"reply"`
+or `"actions"` followed by a colon, raw or with escaped quotes). It prints how
+many lines matched and never a line.
 
 Example:
 

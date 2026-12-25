@@ -79,7 +79,9 @@ local function verify_with_fake_ssh(args: { string }): (number, string, string?)
     return code, err, ssh
 end
 
-local function passing_ssh_body(sha: string): string
+local BASE_JOURNAL = "pomb: schema v1\npomb: listening on 3000"
+
+local function journal_ssh_body(sha: string, environment: string, journal: string): string
     return table.concat({
         'case "$*" in',
         `*version*) echo '\{"build_sha":"{sha}"}' ;;`,
@@ -87,10 +89,18 @@ local function passing_ssh_body(sha: string): string
         "*http_code*) printf 403 ;;",
         `*pomb_nope*) echo '\{"code":"token_invalid"}' ;;`,
         `*openapi*) echo '\{"servers":[\{"url":"https://pomb.chip.network"}]}' ;;`,
-        "*journalctl*) echo 'pomb: schema v1'; echo 'pomb: listening on 3000' ;;",
+        `*Environment*) echo '{environment}' ;;`,
+        "*journalctl*) cat <<'JOURNAL'",
+        journal,
+        "JOURNAL",
+        ";;",
         "*sudo\\ test*) exit 0 ;;",
         "esac",
     }, "\n")
+end
+
+local function passing_ssh_body(sha: string): string
+    return journal_ssh_body(sha, "", BASE_JOURNAL)
 end
 
 local function verify_on_release_fixture(
@@ -373,6 +383,201 @@ case("verify messages are full sentences for every login answer", function(kind:
     end
     login_reply = "HTTP/2 200\\r\\n\\r\\n"
 end)
+
+local START_LINE = "pomb: AI calls go to 127.0.0.1 with model review"
+local JOB_LINE = "pomb: ai review card=abc prompt_version=4 prompt_tokens=729 completion_tokens=12"
+
+local function golden(name: string): string
+    return (assert(fs.read(`{ROOT}/tests/golden/{name}`)):gsub("\n+$", ""))
+end
+
+local function verify_journal(
+    kind: jjenv.Kind,
+    environment: string,
+    journal: string
+): (number, string)
+    local code, text = verify_on_release_fixture(kind, { "HEAD" }, function(sha: string): string
+        return journal_ssh_body(sha, environment, journal)
+    end)
+    assert_every_line_is_a_sentence(text)
+    return code, text
+end
+
+local function count_marker_lines(text: string): number
+    local count = 0
+    for line in text:gmatch("[^\n]+") do
+        if
+            line:find("^<instructions>")
+            or line:find("^<card prompt_version=")
+            or line:find("^<part kind=")
+            or line:find('^{"%a+": ')
+        then
+            count += 1
+        end
+    end
+    return count
+end
+
+case(
+    "verify passes the AI start check when the unit sets the URL and the line is there",
+    function(kind: jjenv.Kind)
+        local journal = `{BASE_JOURNAL}\n{START_LINE}\n{JOB_LINE}`
+        local code, text =
+            verify_journal(kind, "A=b POMB_AI_URL=http://127.0.0.1:8081/v1 C=d", journal)
+        eq(code, 0, text)
+        ok(text:find(`      {START_LINE}\n`, 1, true) ~= nil, text)
+        ok(
+            text:find(
+                "PASS The unit sets POMB_AI_URL, and the journal shows the AI start line",
+                1,
+                true
+            ) ~= nil,
+            text
+        )
+        ok(text:find("PASS The journal holds no prompt or reply text", 1, true) ~= nil, text)
+    end
+)
+
+case(
+    "verify fails the AI start check when the unit sets the URL and the line is not there",
+    function(kind: jjenv.Kind)
+        local wrong: { string } = {
+            BASE_JOURNAL,
+            `{BASE_JOURNAL}\npomb: AI calls go to 127.0.0.1`,
+            `{BASE_JOURNAL}\npomb: with model review, AI calls go to 127.0.0.1`,
+        }
+        for _, journal in ipairs(wrong) do
+            local code, text = verify_journal(kind, 'A=b "POMB_AI_URL=http://x y"', journal)
+            eq(code, 1, text)
+            ok(
+                text:find(
+                    "FAIL The unit sets POMB_AI_URL, and the journal lacks the AI start line",
+                    1,
+                    true
+                ) ~= nil,
+                text
+            )
+        end
+    end
+)
+
+case("verify treats a missing or blank URL as no AI client", function(kind: jjenv.Kind)
+    local unset: { string } =
+        { "", "A=b C=d", "POMB_AI_URL=", 'A=b "POMB_AI_URL=" C=d', "XPOMB_AI_URL=http://x" }
+    for _, environment in ipairs(unset) do
+        local code, text = verify_journal(kind, environment, BASE_JOURNAL)
+        eq(code, 0, text)
+        ok(
+            text:find(
+                "PASS The unit sets no POMB_AI_URL, and the journal shows no AI start line",
+                1,
+                true
+            ) ~= nil,
+            text
+        )
+        code, text = verify_journal(kind, environment, `{BASE_JOURNAL}\n{START_LINE}`)
+        eq(code, 1, text)
+        ok(text:find(`      {START_LINE}\n`, 1, true) ~= nil, text)
+        ok(
+            text:find(
+                "FAIL The unit sets no POMB_AI_URL, and the journal shows an AI start line",
+                1,
+                true
+            ) ~= nil,
+            text
+        )
+    end
+end)
+
+case(
+    "verify fails the leak check on a golden prompt and counts its lines",
+    function(kind: jjenv.Kind)
+        local prompts = { "ai_review/prompt.txt", "ai_chat/prompt.txt" }
+        for _, name in ipairs(prompts) do
+            local prompt = golden(name)
+            local expected = count_marker_lines(prompt)
+            ok(expected > 1, name)
+            for _, environment in ipairs({ "", "POMB_AI_URL=http://x" }) do
+                local start = if environment == "" then "" else `{START_LINE}\n`
+                local journal = `{BASE_JOURNAL}\n{start}{prompt}`
+                local code, text = verify_journal(kind, environment, journal)
+                eq(code, 1, text)
+                ok(
+                    text:find(
+                        `FAIL The journal holds {expected} line(s) with prompt or reply text`,
+                        1,
+                        true
+                    ) ~= nil,
+                    text
+                )
+                ok(text:find("<instructions>", 1, true) == nil, text)
+                ok(text:find("<part kind=", 1, true) == nil, text)
+                ok(text:find("<card prompt_version=", 1, true) == nil, text)
+            end
+        end
+    end
+)
+
+case(
+    "verify fails the leak check on a golden reply raw and with escaped quotes",
+    function(kind: jjenv.Kind)
+        local escaped = golden("ai_chat/actions_01.json")
+        local raw = escaped:gsub('\\"', '"')
+        ok(escaped:find('\\"reply\\":', 1, true) ~= nil, escaped)
+        ok(raw:find('"reply":', 1, true) ~= nil and raw:find('\\"', 1, true) == nil, raw)
+        for _, reply in ipairs({ escaped, raw, '{"brief" : "x"}', '{"actions":[]}' }) do
+            local code, text = verify_journal(kind, "", `{BASE_JOURNAL}\n{reply}`)
+            eq(code, 1, text)
+            ok(
+                text:find("FAIL The journal holds 1 line(s) with prompt or reply text", 1, true)
+                    ~= nil,
+                text
+            )
+            ok(text:find("Docs describe", 1, true) == nil, text)
+            ok(text:find("brief", 1, true) == nil, text)
+            ok(text:find("actions", 1, true) == nil, text)
+        end
+    end
+)
+
+case("verify prints no leak line even when it holds the schema word", function(kind: jjenv.Kind)
+    local journal = `<instructions> schema listening\n{BASE_JOURNAL}`
+    local code, text = verify_journal(kind, "", journal)
+    eq(code, 1, text)
+    ok(text:find("holds 1 line(s)", 1, true) ~= nil, text)
+    ok(text:find("<instructions>", 1, true) == nil, text)
+    ok(text:find("PASS The journal shows schema and listening lines", 1, true) ~= nil, text)
+end)
+
+case("verify prints only the last two schema and listening lines", function(kind: jjenv.Kind)
+    local journal = `pomb: schema v0\npomb: listening on 2000\n{BASE_JOURNAL}`
+    local code, text = verify_journal(kind, "", journal)
+    eq(code, 0, text)
+    ok(text:find("schema v0", 1, true) == nil, text)
+    ok(text:find("listening on 2000", 1, true) == nil, text)
+    ok(text:find("      pomb: schema v1\n      pomb: listening on 3000\n", 1, true) ~= nil, text)
+end)
+
+case(
+    "verify passes every journal check on the start line and a per-job line",
+    function(kind: jjenv.Kind)
+        local journal =
+            `{BASE_JOURNAL}\n{START_LINE}\n{JOB_LINE}\nprompt tokens, a reply and brief actions`
+        local code, text = verify_journal(kind, "POMB_AI_URL=http://x", journal)
+        eq(code, 0, text)
+        ok(text:find("PASS The journal shows schema and listening lines", 1, true) ~= nil, text)
+        ok(
+            text:find(
+                "PASS The unit sets POMB_AI_URL, and the journal shows the AI start line",
+                1,
+                true
+            ) ~= nil,
+            text
+        )
+        ok(text:find("PASS The journal holds no prompt or reply text", 1, true) ~= nil, text)
+        ok(text:find("All checks passed.", 1, true) ~= nil, text)
+    end
+)
 
 case("verify messages are full sentences when the backup is missing", function(kind: jjenv.Kind)
     local missing = function(sha: string): string

@@ -37,6 +37,15 @@ type CleanupOpts = {
     forced: { [string]: boolean },
 }
 
+type Scan = {
+    ---the schema and listening lines, in journal order
+    schema: { string },
+    ---the last AI start line
+    start: string?,
+    ---how many lines hold prompt or reply text
+    leaks: number,
+}
+
 local function trim(text: string): string
     return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
@@ -84,6 +93,57 @@ end
 
 local function or_none(value: string): string
     return if value ~= "" then value else "none"
+end
+
+local function ai_url_set(environment: string): boolean
+    local value = (` {environment}`):match('[%s"]POMB_AI_URL=([^%s"]*)')
+    return value ~= nil and value ~= ""
+end
+
+local function is_start_line(line: string): boolean
+    local START_HEAD = "pomb: AI calls go to "
+    local START_TAIL = " with model "
+    local head, last = line:find(START_HEAD, 1, true)
+    if head == nil or last == nil then
+        return false
+    end
+    return line:find(START_TAIL, last + 1, true) ~= nil
+end
+
+local function is_leak_line(line: string): boolean
+    ---Prompt tags that must never reach the journal.
+    local LEAK_TAGS = { "<instructions>", "<card prompt_version=", "<part kind=" }
+    ---Reply keys that must never reach the journal.
+    local LEAK_KEYS = { "brief", "reply", "actions" }
+    for _, tag in ipairs(LEAK_TAGS) do
+        if line:find(tag, 1, true) then
+            return true
+        end
+    end
+    for _, key in ipairs(LEAK_KEYS) do
+        if line:find(`"{key}\\?"%s*:`) then
+            return true
+        end
+    end
+    return false
+end
+
+local function scan_journal(journal: string): Scan
+    local scan: Scan = { schema = {}, start = nil, leaks = 0 }
+    for line in (`{journal}\n`):gmatch("([^\n]*)\n") do
+        if is_leak_line(line) then
+            scan.leaks += 1
+            continue
+        end
+        local lowered = line:lower()
+        if lowered:find("schema", 1, true) or lowered:find("listening", 1, true) then
+            scan.schema[#scan.schema + 1] = line
+        end
+        if is_start_line(line) then
+            scan.start = line
+        end
+    end
+    return scan
 end
 
 local function login_case(public: string, location: string): (boolean, string)
@@ -227,7 +287,7 @@ return command({
         { name = "worktree", list = true, help = "more worktrees to clean up, after --cleanup" },
     },
     long = [[
-Read-only checks against the live service over ssh, each printed as PASS or FAIL: build_sha equals the release sha, prod app.js equals the release tree's, a cross-site POST gets 403, the journal shows the schema and listening lines, public /login answers as an install should, OpenAPI servers[0].url is the public URL, and a bad Bearer token gets code token_invalid. --backup takes a file name or a path under /var/lib/pomb-backups/, and also checks that the named database copy exists on the host. Any FAIL exits non-zero and nothing else happens.
+Read-only checks against the live service over ssh, each printed as PASS or FAIL: build_sha equals the release sha, prod app.js equals the release tree's, a cross-site POST gets 403, the journal shows the schema and listening lines, the AI start check holds (with a non-blank POMB_AI_URL in the pomb.service Environment the journal since the last start must hold the line pomb: AI calls go to HOST with model MODEL, which is printed, and with none it must hold no such line), the leak check holds (no journal line since the last start holds a prompt tag or a reply key, and a failure prints how many lines matched, never a line), public /login answers as an install should, OpenAPI servers[0].url is the public URL, and a bad Bearer token gets code token_invalid. --backup takes a file name or a path under /var/lib/pomb-backups/, and also checks that the named database copy exists on the host. Any FAIL exits non-zero and nothing else happens.
 The --cleanup flag removes the named .dev/worktrees/* worktrees and the named dev ws workspaces (a name or a path that dev ws ls lists, removed with dev ws rm, which keeps one holding unsaved changes and says why), and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. Words after the sha that follow --cleanup name more worktrees or workspaces.
 ]],
     run = function(opts: Flags, args: Args, ctx: command.Ctx): number
@@ -322,17 +382,22 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
             ("A cross-site POST got status %s, and 403 is expected."):format(or_none(xsite))
         )
 
-        -- Check the journal for the schema and listening lines
+        -- Read the journal since the last start once for the journal checks
+        local ai_url = ai_url_set(remote("systemctl show pomb -p Environment --value"))
         local journal = remote(
             'journalctl -u pomb --since "$(systemctl show pomb -p ActiveEnterTimestamp --value)"'
-                .. ' --no-pager | grep -iE "schema|listening" | tail -2'
+                .. " --no-pager"
         ):gsub("\n+$", "")
-        if journal ~= "" then
-            for line in (`{journal}\n`):gmatch("([^\n]*)\n") do
+        local scan = scan_journal(journal)
+
+        -- Check the journal for the schema and listening lines
+        local shown = table.concat(scan.schema, "\n", math.max(1, #scan.schema - 1))
+        if shown ~= "" then
+            for line in (`{shown}\n`):gmatch("([^\n]*)\n") do
                 command.say(`      {line}`)
             end
         end
-        local lowered = journal:lower()
+        local lowered = shown:lower()
         local journal_ok = lowered:find("schema", 1, true) ~= nil
             and lowered:find("listening", 1, true) ~= nil
         check(
@@ -340,6 +405,37 @@ The --cleanup flag removes the named .dev/worktrees/* worktrees and the named de
             if journal_ok
                 then "The journal shows schema and listening lines since the last start."
                 else "The journal lacks a schema or listening line since the last start."
+        )
+
+        -- Check the AI start line against the unit environment
+        local start = scan.start
+        if start then
+            command.say(`      {start}`)
+        end
+        if ai_url then
+            check(
+                start ~= nil,
+                if start
+                    then "The unit sets POMB_AI_URL, and the journal shows the AI start line since the last start."
+                    else "The unit sets POMB_AI_URL, and the journal lacks the AI start line since the last start."
+            )
+        else
+            check(
+                start == nil,
+                if start
+                    then "The unit sets no POMB_AI_URL, and the journal shows an AI start line, so the client was set some way verify does not read."
+                    else "The unit sets no POMB_AI_URL, and the journal shows no AI start line since the last start."
+            )
+        end
+
+        -- Check that no prompt or reply text reached the journal
+        check(
+            scan.leaks == 0,
+            if scan.leaks == 0
+                then "The journal holds no prompt or reply text since the last start."
+                else ("The journal holds %d line(s) with prompt or reply text since the last start, and none is printed."):format(
+                    scan.leaks
+                )
         )
 
         -- Check the public login page
