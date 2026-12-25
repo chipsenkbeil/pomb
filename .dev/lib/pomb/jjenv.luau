@@ -23,6 +23,16 @@ function M.case(name: string, body: (kind: Kind) -> ())
 end
 
 local JJ_STUB = [[
+snapshot_tree() (
+    cd '@work@' || exit 1
+    export GIT_INDEX_FILE='@bin@/snapshot.index'
+    rm -f "$GIT_INDEX_FILE"
+    '@git@' read-tree HEAD || exit 1
+    '@git@' add -A || exit 1
+    tree=$('@git@' write-tree) || exit 1
+    rm -f "$GIT_INDEX_FILE"
+    echo "$tree"
+)
 [ "$1" = root ] && exit 1
 echo "$*" >>'@bin@/jj.log'
 case " $* " in
@@ -36,7 +46,10 @@ file)
     case "$*" in
     "file list -r "*) exec '@git@' ls-tree -r --name-only "$4" ;;
     "file show -r "*) exec '@git@' show "$4:$5" ;;
-    *) exec '@git@' ls-files --cached --others --exclude-standard ;;
+    *)
+        tree=$(snapshot_tree) || exit 1
+        exec '@git@' ls-tree -r --name-only "$tree"
+        ;;
     esac
     ;;
 tag)
@@ -55,12 +68,8 @@ case "$rev" in
 *..*) exec '@git@' rev-list "$rev" ;;
 '@-') exec '@git@' rev-parse HEAD ;;
 '@')
+    tree=$(snapshot_tree) || exit 1
     cd '@work@' || exit 1
-    export GIT_INDEX_FILE='@bin@/snapshot.index'
-    rm -f "$GIT_INDEX_FILE"
-    '@git@' add -A || exit 1
-    tree=$('@git@' write-tree) || exit 1
-    rm -f "$GIT_INDEX_FILE"
     parent=$('@git@' rev-parse HEAD) || exit 1
     export GIT_AUTHOR_NAME=jj GIT_AUTHOR_EMAIL=jj GIT_AUTHOR_DATE='2001-01-01T00:00:00Z'
     export GIT_COMMITTER_NAME=jj GIT_COMMITTER_EMAIL=jj GIT_COMMITTER_DATE='2001-01-01T00:00:00Z'
@@ -96,8 +105,9 @@ end
 ---Turn the git repository at `work` into a jj fixture.
 ---
 ---It adds a `.jj` directory, a `jj` in `work/bin` that answers from the git repository, and a
----logging `git` there. The stub's `@` is a commit of the whole work tree, untracked files
----included, and `@-` is the git HEAD.
+---logging `git` there. The stub's `@` is a commit of the work tree as jj snapshots it, so
+---a new file joins, a deleted file leaves and a tracked file stays when an ignore rule matches
+---it, and `@-` is the git HEAD. Its file list reads the tree of that commit.
 ---@param work absolute path of an existing git repository
 function M.install(work: string)
     local bin = work .. "/bin"
