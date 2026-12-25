@@ -44,6 +44,14 @@ names the ids you chose and why. Reading the code or the CSS alone is not
 evidence for such an outcome. A full `dev regress` stays the evidence when no
 single entry set covers the change.
 
+A `dev regress` run is evidence for a commit only when the `shipped:` line of its
+log (`ci logs RUN`) names that commit's tree. Read the tree with `git rev-parse
+COMMIT^{tree}`, and in a jj workspace set `--git-dir` to what `jj git root`
+prints. The commit that line names can differ from the one you verify. In jj the
+staged head is the working-copy commit, so compare trees and never commit ids. A
+line that says `shipped: no tree` is evidence for no commit. Name the run and the
+tree you compared in your note.
+
 "Looks the same" is not a finding. Agent reports are hypotheses; exact
 commands, verbatim output, and screenshots are evidence.
 

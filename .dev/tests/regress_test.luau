@@ -30,6 +30,7 @@ cat extra >'@dir@/staged_extra'
 if [ -e ignored ]; then echo yes >'@dir@/staged_ignored'; fi
 git status --porcelain >'@dir@/staged_status'
 git log -1 --format=%H >'@dir@/staged_head'
+cat .ci-shipped >'@dir@/shipped'
 git -C '@work@' status --porcelain >'@dir@/status_during'
 if [ -e '@dir@/fail' ]; then exit 1; fi
 exit 0
@@ -234,6 +235,34 @@ test("regress vouches for no tree when a tracked file is edited", function()
     ok(err:find("uncommitted changes", 1, true), err)
 end)
 
+case("regress names the shipped tree and commit apart from the baseline", function(kind: jjenv.Kind)
+    local fix = fixture(kind)
+    commit_extras(fix)
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    eq(code, 0, err)
+    local head = (slurp(`{fix.dir}/staged_head`):gsub("%s+$", ""))
+    local line = `shipped: tree {tree_of(fix, head)} of commit {head}`
+    ok(err:find(`{line}\n`, 1, true), err)
+    ok(err:find(`baseline: {fix.base}\n`, 1, true), err)
+    eq(fs.read(`{fix.dir}/shipped`), `{line}\nbaseline: {fix.base}\n`)
+    local args = slurp(`{fix.dir}/args`)
+    ok(args:find(`|--source-tree|{tree_of(fix, head)}|`, 1, true), args)
+end)
+
+test("regress names no shipped tree for a copy with uncommitted changes", function()
+    local fix = fixture(Kind.GIT)
+    commit_extras(fix)
+    assert(fs.write(`{fix.work}/marker`, "edited\n"))
+    local _, code, err = testenv.command(fix.work, { "regress" }, { env = {} })
+    eq(code, 0, err)
+    local line = "shipped: no tree, the working copy has uncommitted changes"
+    ok(err:find(`{line}\n`, 1, true), err)
+    ok(not err:find("of commit", 1, true), err)
+    eq(fs.read(`{fix.dir}/shipped`), `{line}\nbaseline: {fix.base}\n`)
+    local args = slurp(`{fix.dir}/args`)
+    ok(not args:find("--source-tree", 1, true), args)
+end)
+
 test("regress vouches for no tree when a new file is added", function()
     local fix = fixture(Kind.GIT)
     commit_extras(fix)
@@ -277,7 +306,7 @@ test("regress reads the checkout through jj when .jj exists", function()
     local gitlog = git_calls(fix)
     ok(not gitlog:find("ls-files", 1, true), gitlog)
     ok(not gitlog:find("merge-base", 1, true), gitlog)
-    ok(not gitlog:find("rev-parse HEAD", 1, true), gitlog)
+    ok(not gitlog:find(`-C {fix.work} rev-parse HEAD`, 1, true), gitlog)
 end)
 
 test("regress resolves an explicit REV through jj when .jj exists", function()

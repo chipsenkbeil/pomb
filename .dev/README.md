@@ -498,7 +498,11 @@ runner.
 - `[REV]`: positional, the baseline revision (default: the merge-base of
   `HEAD` and main on the remote of record)
 
-The baseline sha prints to stderr before the run. The working tree is never
+The baseline sha prints to stderr before the run, and a `shipped:` line then
+names the tree the run vouches for and the commit of the staged copy, or says the
+run vouches for no tree. The shipped line and the baseline line go to
+`.ci-shipped` in the staged copy, and the first step of the job prints that file,
+so `ci logs RUN` shows them after the agent rev line. The working tree is never
 written. The report, diff images included, is kept as a ci artifact, and the
 run id and the `ci cp` command that fetches it print at the end.
 

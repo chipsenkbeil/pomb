@@ -91,6 +91,47 @@ test("regress job runs its quoted words", function()
     )
 end)
 
+test("the regress job prints the shipped file before the toolchain checks", function()
+    -- Record the steps in the order the job runs them
+    local titles: { string } = {}
+    local scripts: { [string]: string } = {}
+    local env = {
+        ci = {
+            args = {},
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, opts: { title: string })
+                table.insert(titles, opts.title)
+                scripts[opts.title] = script
+            end,
+            artifact = function(_: string) end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs.regress.run()
+    eq(titles[1], "Print shipped tree")
+    eq(titles[2], "Check toolchain")
+    local script = assert(scripts["Print shipped tree"])
+
+    -- Run the step where the file exists and where it is missing
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.mkdir(`{dir}/with`))
+    assert(fs.mkdir(`{dir}/without`))
+    assert(fs.write(`{dir}/with/.ci-shipped`, "shipped: line\nbaseline: sha\n"))
+    local out, code = os.capture({ "bash", "-c", script }, { cwd = `{dir}/with` })
+    eq(code, 0)
+    eq(out, "shipped: line\nbaseline: sha\n")
+    local said, missing = os.capture(
+        { "bash", "-c", 'bash -c "$1" 2>&1', "bash", script },
+        { cwd = `{dir}/without` }
+    )
+    ok(missing ~= 0, "the step passed with no .ci-shipped")
+    ok(said:find("has no .ci-shipped file", 1, true) ~= nil, said)
+end)
+
 test("seeder logs are read from start-server", function()
     ok(#LOGS > 0, "startserver.luau names no seeder log")
     for _, log in ipairs(LOGS) do

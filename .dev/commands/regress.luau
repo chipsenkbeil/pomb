@@ -6,6 +6,7 @@ local os = require("@dev/os")
 local vcs = require("@lib/pomb/vcs")
 
 local BASELINE = ".ci-baseline"
+local SHIPPED = ".ci-shipped"
 local INTERRUPTED = 130
 
 type Args = {
@@ -47,6 +48,17 @@ local function baseline_rev(root: string, requested: string?): (string?, number?
         return nil, code
     end
     return merge_base(root, `{found.remote}/main`), nil
+end
+
+local function shipped_line(tree: string, source_tree: string?): string
+    if not source_tree then
+        return "shipped: no tree, the working copy has uncommitted changes"
+    end
+    local sha = vcs.head(tree)
+    if not sha then
+        return command.die("Cannot read the commit of the staged copy.")
+    end
+    return `shipped: tree {source_tree} of commit {sha}`
 end
 
 local function run_job(
@@ -123,7 +135,7 @@ return command({
 usage: dev regress [REV] [--only IDS]
 IDS is a comma-separated list of manifest entry ids, and an id also matches every entry that starts with it and a dash. The job runs only those entries and its report lists the entries it ran and the ones it skipped. An id that matches no entry fails the run.
 
-REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run. A temporary directory holds a copy of the working copy's tracked and unignored files plus the revision exported to .ci-baseline/, the ci regress job runs on that directory, and the directory is removed on every exit, so the working tree is never written. When the copy has no uncommitted change, the run is started with `--source-tree` set to the tree of its head commit, which lets a board check hold the run to the checked commit. A copy with an uncommitted change gets no such flag and a note says so. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
+REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run, and a `shipped:` line then names the tree the run vouches for and the commit of the staged copy, or says the run vouches for no tree. The shipped line and the baseline line go to .ci-shipped in the staged copy, and the first step of the job prints that file. A temporary directory holds a copy of the working copy's tracked and unignored files plus the revision exported to .ci-baseline/, the ci regress job runs on that directory, and the directory is removed on every exit, so the working tree is never written. When the copy has no uncommitted change, the run is started with `--source-tree` set to the tree of its head commit, which lets a board check hold the run to the checked commit. A copy with an uncommitted change gets no such flag and a note says so. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
 ]],
     run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         -- Check the arguments
@@ -165,6 +177,11 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
                 return staged
             end
             local source_tree = vcs.staged_tree(tree)
+            local shipped = shipped_line(tree, source_tree)
+            command.note(shipped)
+            if not fs.write(`{tree}/{SHIPPED}`, `{shipped}\nbaseline: {rev}\n`) then
+                return 1
+            end
             if not source_tree then
                 command.note(
                     "The working copy has uncommitted changes, so the run vouches for no tree and its board check row cannot pass until the change is committed."

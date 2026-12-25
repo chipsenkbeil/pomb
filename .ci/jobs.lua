@@ -16,6 +16,8 @@
 -- again. A copy with no uncommitted change also passes `--source-tree` with its commit's tree,
 -- so the run's tree is the one a board check expects.
 --
+-- The job prints the copy's .ci-shipped first and fails when it is missing.
+--
 -- The job keeps regress-report.tgz (report.json plus candidate, baseline and
 -- diff screenshots). `ci ps RUN` lists the files and `ci cp RUN:PATH DST`
 -- fetches one.
@@ -56,6 +58,11 @@ local function check_rust()
 end
 
 local BROWSER_RUNNER = { target = "archlinux-browser" }
+
+local SHIPPED_SCRIPT = [=[
+[ -f .ci-shipped ] || { echo "The shipped tree has no .ci-shipped file." >&2; exit 1; }
+cat .ci-shipped
+]=]
 
 local function regress_script(words)
     local quoted = {}
@@ -161,6 +168,7 @@ return {
             title = "Regress browser",
             matrix = { BROWSER_RUNNER },
             run = function()
+                ci.sh(SHIPPED_SCRIPT, { title = "Print shipped tree" })
                 check_rust()
                 ci.sh(regress_script(ci.args), { title = "Run regress" })
                 ci.artifact("regress-report.tgz")
