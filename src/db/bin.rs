@@ -17,7 +17,7 @@ use super::{
     push_event, read_in, read_one, remove_label, rename_label, row_board_bytes, task_in,
     task_owner_in, txn_board_accounts, txn_board_task_count, txn_clear_timer_if, txn_limit_mode,
     txn_mmap_get, txn_read_one, txn_refuse_board_over_quota, txn_task_bytes, txn_wip_refusal,
-    unlink_deleted_tasks, write_one,
+    unlink_deleted_tasks, waits_on, write_one,
 };
 use crate::models::{
     Actor, BIN_PERMANENT_DELETE_KEY, BinLink, BinRow, BoardRow, ColorRow, ColumnRow, HistoryKind,
@@ -439,8 +439,12 @@ fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> 
             || (link.kind == LinkKind::Related
                 && target.links.iter().any(|held| same(&held, holder_id)));
         let refused = match link.kind {
-            LinkKind::BlockedBy => blocked_by_reaches(&tasks, &link.target_id, holder_id)
-                .context("Failed to check the blocked by links")?,
+            LinkKind::BlockedBy => {
+                blocked_by_reaches(&tasks, &link.target_id, holder_id)
+                    .context("Failed to check the blocked by links")?
+                    || waits_on(txn, &tasks, &link.target_id, holder_id)
+                        .context("Failed to check for a cycle through an epic")?
+            }
             LinkKind::Parent => {
                 holder
                     .links
@@ -449,6 +453,8 @@ fn restore_links_in(txn: &WriteTxn<'_>, links: &[BinLink], actor: Actor<'_>) -> 
                     || target.kind != TaskKind::Epic
                     || parent_chain_reaches(&tasks, &link.target_id, holder_id)
                         .context("Failed to check the parent links")?
+                    || waits_on(txn, &tasks, holder_id, &link.target_id)
+                        .context("Failed to check for a cycle through an epic")?
             }
             _ => false,
         };
@@ -1241,6 +1247,65 @@ mod tests {
         restore(&fx);
         assert!(links_of(&fx.db, &fx.task).is_empty());
         assert!(links_of(&fx.db, &umbrella).is_empty());
+    }
+
+    /// Makes an epic in the column of the fixture's task and returns its id.
+    fn epic_task(fx: &Fixture, name: &str) -> String {
+        let id = other_task(fx, name);
+        fx.db
+            .apply_task_change(&id, Actor::SYSTEM, |row| {
+                row.kind = TaskKind::Epic;
+                ((), true)
+            })
+            .expect("kind");
+        id
+    }
+
+    #[test]
+    fn restoring_should_drop_a_link_that_would_close_a_loop_through_an_epic() {
+        for parent_first in [true, false] {
+            let fx = fixture();
+            let epic = epic_task(&fx, "Epic");
+            let waited_on = other_task(&fx, "Waited on");
+            let related = other_task(&fx, "Related");
+            let link = |task: &str, kind, target: &str| {
+                fx.db
+                    .add_task_link(task, kind, target, None, Actor::SYSTEM, None)
+                    .expect("link")
+            };
+            let parent = LinkKind::Parent;
+            let blocked_by = LinkKind::BlockedBy;
+
+            // The task holds a parent, a blocked_by and a related link, in either order
+            if parent_first {
+                link(&fx.task, parent, &epic);
+                link(&fx.task, blocked_by, &waited_on);
+            } else {
+                link(&fx.task, blocked_by, &waited_on);
+                link(&fx.task, parent, &epic);
+            }
+            link(&fx.task, LinkKind::Related, &related);
+
+            // While the task sits in the bin, the card it waits on gets blocked by the epic
+            assert!(fx.db.delete_task(&fx.task, Actor::SYSTEM).expect("delete"));
+            assert!(matches!(
+                link(&waited_on, LinkKind::BlockedBy, &epic),
+                FencedWrite::Written(LinkAddOutcome::Added(_))
+            ));
+
+            // The restore drops whichever link comes second and keeps the related one
+            restore(&fx);
+            let mut expected = vec![
+                if parent_first {
+                    (LinkKind::Parent, epic.clone())
+                } else {
+                    (LinkKind::BlockedBy, waited_on.clone())
+                },
+                (LinkKind::Related, related.clone()),
+            ];
+            expected.sort_by(|a, b| a.1.cmp(&b.1));
+            assert_eq!(links_of(&fx.db, &fx.task), expected, "{parent_first}");
+        }
     }
 
     #[test]

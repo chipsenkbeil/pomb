@@ -11136,6 +11136,169 @@ async fn a_parent_link_to_a_plain_task_should_be_refused_as_not_an_epic() {
     assert_eq!(detail(&fx, &kid).await["parent"]["id"], epic.as_str());
 }
 
+const EPIC_CYCLE_MESSAGE: &str =
+    "the link would create a cycle through an epic, which waits on each of its children";
+
+#[tokio::test]
+async fn a_blocked_by_link_to_an_epic_above_the_task_should_be_refused() {
+    let (_dir, fx) = fixture();
+    let top = create_epic(&fx, "Top").await;
+    let mid = create_epic(&fx, "Mid").await;
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Task"})).await;
+
+    // The task sits under mid, which sits under top
+    assert_eq!(link(&fx, &mid, "parent", &top).await.0, StatusCode::OK);
+    assert_eq!(link(&fx, &task, "parent", &mid).await.0, StatusCode::OK);
+    let before = links_of(&fx, &task).await;
+
+    // Each epic above refuses in both spellings and stores nothing
+    for (holder, kind, target) in [
+        (&task, "blocked_by", &mid),
+        (&task, "blocked_by", &top),
+        (&mid, "blocks", &task),
+        (&top, "blocks", &task),
+    ] {
+        let (status, error) = link(&fx, holder, kind, target).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {error}");
+        assert!(
+            error.to_string().contains(EPIC_CYCLE_MESSAGE),
+            "{kind}: {error}"
+        );
+    }
+    assert_eq!(links_of(&fx, &task).await, before);
+    assert_eq!(links_of(&fx, &mid).await.len(), 2);
+    assert!(!blocked(&fx, &task).await);
+
+    // Retyping a related link to blocked_by is refused and keeps the link
+    let (_, related) = link(&fx, &task, "related", &top).await;
+    let related_id = related["id"].as_str().expect("id");
+    let before = links_of(&fx, &task).await;
+    let (status, error) = call(
+        &fx,
+        "PATCH",
+        &format!("/api/tasks/{task}/links/{related_id}"),
+        Some(json!({"kind": "blocked_by"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.to_string().contains(EPIC_CYCLE_MESSAGE), "{error}");
+    assert_eq!(links_of(&fx, &task).await, before);
+}
+
+#[tokio::test]
+async fn a_parent_link_to_an_epic_the_task_waits_on_should_be_refused() {
+    let (_dir, fx) = fixture();
+    let epic = create_epic(&fx, "Epic").await;
+    let old = create_epic(&fx, "Old").await;
+    let by_parent = create(&fx, json!({"column_id": fx.col_todo, "name": "By parent"})).await;
+    let by_child = create(&fx, json!({"column_id": fx.col_todo, "name": "By child"})).await;
+    let moved = create(&fx, json!({"column_id": fx.col_todo, "name": "Moved"})).await;
+
+    // Three tasks already wait on the epic, and one of them sits under another umbrella
+    assert_eq!(link(&fx, &moved, "parent", &old).await.0, StatusCode::OK);
+    for task in [&by_parent, &by_child, &moved] {
+        assert_eq!(link(&fx, task, "blocked_by", &epic).await.0, StatusCode::OK);
+    }
+    let before = links_of(&fx, &epic).await;
+
+    // The parent and child spellings are refused
+    for (holder, kind, target) in [(&by_parent, "parent", &epic), (&epic, "child", &by_child)] {
+        let (status, error) = link(&fx, holder, kind, target).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {error}");
+        assert!(
+            error.to_string().contains(EPIC_CYCLE_MESSAGE),
+            "{kind}: {error}"
+        );
+    }
+
+    // An umbrella change is refused too and keeps the old umbrella
+    let (status, error) = change_umbrella(&fx, &moved, &epic).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.to_string().contains(EPIC_CYCLE_MESSAGE), "{error}");
+    assert_eq!(detail(&fx, &moved).await["parent"]["id"], old.as_str());
+    assert_eq!(links_of(&fx, &epic).await, before);
+    assert!(detail(&fx, &by_parent).await["parent"].is_null());
+    assert!(detail(&fx, &by_child).await["parent"].is_null());
+}
+
+#[tokio::test]
+async fn a_blocked_by_link_that_closes_a_loop_through_an_epic_should_be_refused() {
+    let (_dir, fx) = fixture();
+    let epic = create_epic(&fx, "Epic").await;
+    let child = create(&fx, json!({"column_id": fx.col_todo, "name": "Child"})).await;
+    let middle = create(&fx, json!({"column_id": fx.col_todo, "name": "Middle"})).await;
+    let task = create(&fx, json!({"column_id": fx.col_todo, "name": "Task"})).await;
+    let bystander = create(&fx, json!({"column_id": fx.col_todo, "name": "Bystander"})).await;
+
+    // A child of the epic waits on the task through another card
+    assert_eq!(link(&fx, &child, "parent", &epic).await.0, StatusCode::OK);
+    assert_eq!(
+        link(&fx, &child, "blocked_by", &middle).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        link(&fx, &middle, "blocked_by", &task).await.0,
+        StatusCode::OK
+    );
+    let before = links_of(&fx, &task).await;
+
+    // Blocking the task on the epic is refused in both spellings
+    let (status, error) = link(&fx, &task, "blocked_by", &epic).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.to_string().contains(EPIC_CYCLE_MESSAGE), "{error}");
+    let (status, error) = link(&fx, &epic, "blocks", &task).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.to_string().contains(EPIC_CYCLE_MESSAGE), "{error}");
+
+    // A bulk edit that asks for it changes no task, the valid one included
+    let (status, error) = call(
+        &fx,
+        "POST",
+        &format!("/api/boards/{}/tasks/bulk", fx.board_id),
+        Some(json!({
+            "task_ids": [bystander, task],
+            "action": "relations",
+            "add_links": [{"kind": "blocked_by", "target_id": epic}],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.to_string().contains(EPIC_CYCLE_MESSAGE), "{error}");
+    assert!(links_of(&fx, &bystander).await.is_empty());
+    assert_eq!(links_of(&fx, &task).await, before);
+}
+
+#[tokio::test]
+async fn links_that_close_no_loop_through_an_epic_should_still_be_added() {
+    let (_dir, fx) = fixture();
+    let epic = create_epic(&fx, "Epic").await;
+    let other_epic = create_epic(&fx, "Other epic").await;
+    let first = create(&fx, json!({"column_id": fx.col_todo, "name": "First"})).await;
+    let second = create(&fx, json!({"column_id": fx.col_todo, "name": "Second"})).await;
+    let outsider = create(&fx, json!({"column_id": fx.col_todo, "name": "Outsider"})).await;
+
+    // Two siblings sit under one epic
+    for child in [&first, &second] {
+        assert_eq!(link(&fx, child, "parent", &epic).await.0, StatusCode::OK);
+    }
+
+    // Each blocker closes no loop, so every link is added
+    for (holder, target) in [
+        (&first, &second),
+        (&outsider, &epic),
+        (&epic, &first),
+        (&epic, &other_epic),
+    ] {
+        let (status, added) = link(&fx, holder, "blocked_by", target).await;
+        assert_eq!(status, StatusCode::OK, "{added}");
+    }
+    assert!(
+        links_of(&fx, &outsider)
+            .await
+            .contains(&("blocked_by".to_string(), epic.clone()))
+    );
+}
+
 async fn nested_tree(fx: &Fixture) -> [String; 4] {
     let root = create_epic(fx, "Root").await;
     let mid = create_epic(fx, "Mid").await;

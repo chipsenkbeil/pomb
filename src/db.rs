@@ -520,6 +520,8 @@ pub enum LinkRefusal {
     ParentCycle,
     /// When the umbrella is not an epic.
     NotEpic,
+    /// When the link would close a loop through an epic, which waits on each of its children.
+    EpicCycle,
     /// When a link to remove was not created by the API token the removal is limited to.
     NotOwner,
 }
@@ -581,6 +583,8 @@ pub enum UmbrellaChange {
     ParentCycle,
     /// When the new umbrella is not an epic.
     NotEpic,
+    /// When the task already waits on the new umbrella, which waits on each of its children.
+    EpicCycle,
 }
 
 /// Typed outcome for a change to one comment.
@@ -5354,6 +5358,37 @@ where
                     .filter(|link| link.kind.blocks_holder())
                     .map(|link| link.target_id.clone()),
             );
+        }
+    }
+    Ok(false)
+}
+
+/// Returns whether `from` waits on `to`: following `blocked_by` links from `from`, and from an
+/// epic to each task that holds a `parent` link to it, reaches `to`.
+fn waits_on<T>(txn: &WriteTxn<'_>, tbl: &T, from: &str, to: &str) -> DbResult<bool>
+where
+    T: ReadableTable<&'static str, &'static [u8]>,
+{
+    let mut pending = vec![from.to_string()];
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if id == to {
+            return Ok(true);
+        }
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(task) = task_in(tbl, &id).context("Failed to read the task")? else {
+            continue;
+        };
+        pending.extend(
+            task.links
+                .iter()
+                .filter(|link| link.kind.blocks_holder())
+                .map(|link| link.target_id.clone()),
+        );
+        if task.kind == TaskKind::Epic {
+            pending.extend(child_ids_in(txn, tbl, &id).context("Failed to list the children")?);
         }
     }
     Ok(false)
@@ -14301,11 +14336,17 @@ impl Db {
             {
                 return Ok(LinkAddOutcome::Refused(LinkRefusal::Duplicate));
             }
-            if stored_kind.blocks_holder()
-                && blocked_by_reaches(&tbl, stored_target, holder_id)
+            if stored_kind.blocks_holder() {
+                if blocked_by_reaches(&tbl, stored_target, holder_id)
                     .context("Failed to check for a blocking cycle")?
-            {
-                return Ok(LinkAddOutcome::Refused(LinkRefusal::Cycle));
+                {
+                    return Ok(LinkAddOutcome::Refused(LinkRefusal::Cycle));
+                }
+                if waits_on(txn, &tbl, stored_target, holder_id)
+                    .context("Failed to check for a cycle through an epic")?
+                {
+                    return Ok(LinkAddOutcome::Refused(LinkRefusal::EpicCycle));
+                }
             }
             if stored_kind == LinkKind::Parent {
                 let has_parent =
@@ -14320,6 +14361,11 @@ impl Db {
                 }
                 if other.kind != TaskKind::Epic {
                     return Ok(LinkAddOutcome::Refused(LinkRefusal::NotEpic));
+                }
+                if waits_on(txn, &tbl, holder_id, stored_target)
+                    .context("Failed to check for a cycle through an epic")?
+                {
+                    return Ok(LinkAddOutcome::Refused(LinkRefusal::EpicCycle));
                 }
             }
             let now = Utc::now().to_rfc3339();
@@ -14413,6 +14459,11 @@ impl Db {
             }
             if umbrella.kind != TaskKind::Epic {
                 return Ok(FencedWrite::Written(UmbrellaChange::NotEpic));
+            }
+            if waits_on(&txn, &tbl, task_id, umbrella_id)
+                .context("Failed to check for a cycle through an epic")?
+            {
+                return Ok(FencedWrite::Written(UmbrellaChange::EpicCycle));
             }
             let old = task.links.remove(index);
             let old_name = task_in(&tbl, &old.target_id)

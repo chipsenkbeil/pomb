@@ -13051,6 +13051,13 @@ fn not_epic() -> AppError {
         .with_code(ErrorCode::NotEpic)
 }
 
+/// Returns the 400 for a link that would close a loop through an epic.
+fn epic_cycle() -> AppError {
+    AppError::bad_request(
+        "the link would create a cycle through an epic, which waits on each of its children",
+    )
+}
+
 /// Returns the error for a refused link change.
 fn link_refusal(refusal: LinkRefusal) -> AppError {
     match refusal {
@@ -13063,6 +13070,7 @@ fn link_refusal(refusal: LinkRefusal) -> AppError {
             AppError::bad_request("the link would put the umbrella under its own child")
         }
         LinkRefusal::NotEpic => not_epic(),
+        LinkRefusal::EpicCycle => epic_cycle(),
         LinkRefusal::NotOwner => AppError::permission_denied(Permission::LinksDelete),
     }
 }
@@ -14076,7 +14084,7 @@ struct CreateLinkInput {
     request_body = CreateLinkInput,
     responses(
         (status = 200, description = "The link, as seen from this task", body = TaskLink),
-        (status = 400, description = "unknown link kind, target is the task itself, link would create a cycle, the tasks already have a relation of another type, the child already has an umbrella, the link would put the umbrella under its own child, or the umbrella is not an epic (`not_epic`)"),
+        (status = 400, description = "unknown link kind, target is the task itself, link would create a cycle, the tasks already have a relation of another type, the child already has an umbrella, the link would put the umbrella under its own child, the link would create a cycle through an epic, which waits on each of its children, or the umbrella is not an epic (`not_epic`)"),
         (status = 403, description = "`card_locked`: the task carries a locking label, or the kind is not `blocked_by` or `related` and the target carries one"),
         (status = 404, description = "Task or target not found"),
         (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
@@ -14150,7 +14158,7 @@ struct ChangeUmbrellaInput {
     request_body = ChangeUmbrellaInput,
     responses(
         (status = 200, description = "The `parent` link now held by the task", body = TaskLink),
-        (status = 400, description = "target is the task itself, the task has no umbrella, the target sits under the task, or the target is not an epic (`not_epic`)"),
+        (status = 400, description = "target is the task itself, the task has no umbrella, the target sits under the task, the task already waits on the target, an epic that waits on each of its children, or the target is not an epic (`not_epic`)"),
         (status = 404, description = "Task or target not found"),
         (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -14201,6 +14209,7 @@ async fn change_task_umbrella(
             "the link would put the umbrella under its own child",
         )),
         FencedWrite::Written(UmbrellaChange::NotEpic) => Err(not_epic()),
+        FencedWrite::Written(UmbrellaChange::EpicCycle) => Err(epic_cycle()),
         FencedWrite::StaleFence => Err(stale_fence()),
     }
 }
@@ -14321,7 +14330,7 @@ struct ChangeLinkInput {
     request_body = ChangeLinkInput,
     responses(
         (status = 200, description = "The new link, as seen from this task", body = TaskLink),
-        (status = 400, description = "unknown link kind, the link or the new kind is a `parent` or a `child`, or the new type would create a cycle"),
+        (status = 400, description = "unknown link kind, the link or the new kind is a `parent` or a `child`, the new type would create a cycle, or the new type would create a cycle through an epic, which waits on each of its children"),
         (status = 403, description = "`permission_denied`: the token lacks `links.write`, or lacks `links.delete` and did not create the link. `card_locked`: the task carries a locking label, or the link is not `blocked_by` or `related` and the other task carries one"),
         (status = 404, description = "Task or link not found"),
         (status = 409, description = "`stale_fence`: a live owner lease on the task in the path holds another fence"),
@@ -35388,6 +35397,10 @@ column is a done column, moves nothing.
 Umbrellas. A `parent` link makes its target the umbrella of the task that holds it, and `child` is
 its inverse: a `child` link is stored as `parent` on its target. A task has at most one umbrella,
 umbrellas nest to any depth, and a link that would put an umbrella under its own child is refused.
+An epic waits on each of its children, so a `blocked_by` or `parent` link that would close a loop
+through an epic is refused with 400, such as a task blocked by its own epic or by an epic above it,
+or a task blocked by an epic while one of that epic's children waits on the task. A plain `blocked_by` cycle
+keeps its own 400. Links stored before this rule stay.
 A task shows its umbrella as `parent` and its tasks as `children`, with `children_done`
 counting those in a done column of their own board. Deleting an umbrella removes the `parent`
 link of each child and changes nothing else about them. `children_done` is not covered by

@@ -6,7 +6,9 @@ use tower::ServiceExt;
 
 use super::router;
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{TEST_DOING_COLUMN, TEST_SHIPPED_COLUMN, held_disk, make_epic};
+use super::test_support::{
+    TEST_DOING_COLUMN, TEST_SHIPPED_COLUMN, held_disk, make_epic, make_plain,
+};
 use crate::AppState;
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
@@ -1059,7 +1061,11 @@ async fn ready_task_should_stay_in_ready_when_the_waiting_column_is_done() {
         matches!(outcome, FencedWrite::Written(LinkAddOutcome::Added(_))),
         "{outcome:?}"
     );
+
+    // The API refuses this blocker now, so store it while the umbrella is a plain task
+    make_plain(&fx.db, &[&epic]);
     fx.block(&child, &epic);
+    make_epic(&fx.db, &[&epic]);
     fx.db
         .move_task(&child, &flow.ready, None, 0.0)
         .expect("move");
