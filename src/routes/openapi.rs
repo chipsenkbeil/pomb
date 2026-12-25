@@ -112,11 +112,13 @@ fn spec_should_expose_exactly_the_operation_ids_the_annotations_set() {
         .map(|(_, operation)| operation["operationId"].as_str().expect("operationId"))
         .collect();
 
-    let mut annotations = annotated_handlers(include_str!("../routes.rs"));
-    annotations.extend(annotated_handlers(include_str!("ai_review.rs")));
-    annotations.extend(annotated_handlers(include_str!("inbound.rs")));
-    annotations.extend(annotated_handlers(include_str!("limit_groups.rs")));
-    annotations.extend(annotated_handlers(include_str!("reports.rs")));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    let annotations: Vec<_> = files
+        .iter()
+        .flat_map(|(_, text)| annotated_handlers(text))
+        .collect();
     let missing: Vec<_> = annotations
         .iter()
         .filter(|(_, id)| id.is_none())
@@ -469,7 +471,8 @@ fn flattened(source: &str) -> String {
     one_line(&lines.collect::<Vec<_>>().join(" "))
 }
 
-/// Reads every source file under `dir` except this lint file, whose rule list would match itself.
+/// Reads the raw text of every source file under `dir` except this lint file,
+/// whose rule list would match itself.
 fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .expect("read source dir")
@@ -481,7 +484,7 @@ fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
             sources(&path, out);
         } else if !path.ends_with("routes/openapi.rs") {
             let text = std::fs::read_to_string(&path).expect("read source");
-            out.push((path.display().to_string(), flattened(&text)));
+            out.push((path.display().to_string(), text));
         }
     }
 }
@@ -491,6 +494,10 @@ fn concept_rules_should_appear_once_in_the_source_and_in_the_reference() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     sources(&root.join("src"), &mut files);
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|(name, text)| (name, flattened(&text)))
+        .collect();
     assert!(
         files
             .iter()
