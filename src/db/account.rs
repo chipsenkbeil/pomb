@@ -23,7 +23,7 @@ use super::{
     FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
     INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal, LINKS_BY_TARGET,
     LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetype,
-    LinkRetypeOutcome, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
+    LinkRetypeOutcome, LinkedChange, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
     NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
     OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim,
     PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads,
@@ -2923,6 +2923,31 @@ impl AccountDb {
             actor,
             fence,
         )
+    }
+
+    /// Adds `link`, when given, and runs `f` on `task` in one write that commits only when both
+    /// succeed. `link` is the holder, the kind and the other task, as [`AccountDb::add_task_link`]
+    /// takes them. A live owner lease on `task` holding a fence other than `fence` refuses the
+    /// write. Only `task` is fenced, never the other task of the link.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error when a read, the link or the store fails, and writes nothing.
+    pub fn link_and_change_task<R, F>(
+        &self,
+        task: &OwnedTask,
+        link: Option<(&OwnedTask, LinkKind, &OwnedTask)>,
+        token_id: Option<&str>,
+        actor: Actor<'_>,
+        fence: Option<u64>,
+        f: F,
+    ) -> DbResult<FencedWrite<LinkedChange<R>>>
+    where
+        F: FnOnce(&mut TaskRow) -> (R, bool),
+    {
+        let link = link.map(|(holder, kind, target)| (&*holder.row().id, kind, &*target.row().id));
+        self.db
+            .link_and_change_task(&task.row().id, link, token_id, actor, fence, f)
     }
 
     /// Moves `task` under `umbrella`, both on the account's boards, in one write. A live owner

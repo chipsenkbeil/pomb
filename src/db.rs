@@ -614,6 +614,17 @@ pub enum FencedWrite<T> {
     StaleFence,
 }
 
+/// Typed outcome for [`Db::link_and_change_task`].
+#[derive(Clone, Debug)]
+pub enum LinkedChange<R> {
+    /// The link and the change committed together, and `R` is what the change returned.
+    Committed(R),
+    /// The change reported none, so nothing was written, the link included.
+    Unchanged(R),
+    /// When a task of the link is missing or a rule refuses it, so nothing was written.
+    LinkFailed,
+}
+
 /// Fields of an owner grab.
 #[derive(Clone, Debug)]
 pub struct GrabRequest {
@@ -14156,6 +14167,78 @@ impl Db {
             txn.commit().context("Failed to commit the link")?;
         }
         Ok(FencedWrite::Written(outcome))
+    }
+
+    /// Adds `link`, when given, and then runs `f` on `task_id` in one write transaction, which
+    /// commits only when the link is added and `f` reports a change. `link` names the task that
+    /// holds it, its kind and the other task, as [`Db::add_task_link`] takes them. A live owner
+    /// lease on `task_id` holding a fence other than `fence` refuses the write and writes nothing.
+    /// Only `task_id` is fenced, never the other task of the link.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error when a read, the link or the store fails, and writes nothing.
+    pub fn link_and_change_task<R, F>(
+        &self,
+        task_id: &str,
+        link: Option<(&str, LinkKind, &str)>,
+        token_id: Option<&str>,
+        actor: Actor<'_>,
+        fence: Option<u64>,
+        f: F,
+    ) -> DbResult<FencedWrite<LinkedChange<R>>>
+    where
+        F: FnOnce(&mut TaskRow) -> (R, bool),
+    {
+        // Refuse a superseded lease before anything is written
+        let txn = self
+            .db
+            .begin_write()
+            .context("Failed to begin the link and task change")?;
+        let Some(task) = txn_read_one::<TaskRow>(&txn, TASKS, task_id)
+            .context("Failed to read the task to change")?
+        else {
+            return Ok(FencedWrite::NotFound);
+        };
+        if !task.fence_allows(fence) {
+            return Ok(FencedWrite::StaleFence);
+        }
+
+        // Add the link first, so the history keeps its order
+        if let Some((holder_id, kind, target_id)) = link {
+            let outcome = Self::add_link_in(&txn, holder_id, kind, target_id, token_id, actor)
+                .context_with_cause("Failed to add the link")?;
+            if !matches!(outcome, LinkAddOutcome::Added(_)) {
+                return Ok(FencedWrite::Written(LinkedChange::LinkFailed));
+            }
+        }
+
+        // Change the task as the link left it
+        let result = {
+            let mut tbl = txn
+                .open_table(TASKS)
+                .context("Failed to open the tasks table")?;
+            let Some(mut task) = task_in(&tbl, task_id).context("Failed to read the task")? else {
+                return Ok(FencedWrite::NotFound);
+            };
+            let (result, changed) = f(&mut task);
+            if changed {
+                task.updated_at = Some(Utc::now().to_rfc3339());
+                txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
+                    .context_with_cause("Failed to store the changed task")?;
+            }
+            (result, changed)
+        };
+
+        // Commit only when the change wrote, which drops the link otherwise
+        match result {
+            (result, true) => {
+                txn.commit()
+                    .context("Failed to commit the link and task change")?;
+                Ok(FencedWrite::Written(LinkedChange::Committed(result)))
+            }
+            (result, false) => Ok(FencedWrite::Written(LinkedChange::Unchanged(result))),
+        }
     }
 
     /// Links `task_id` to `target_id` inside the caller's write transaction, which the caller

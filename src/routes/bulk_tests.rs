@@ -7,8 +7,8 @@ use super::test_support::{
 };
 use crate::db::support::set_task_due;
 use crate::db::{
-    BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, Commit, LinkEdit, MoveOutcome, NewWebhook,
-    WipCheck,
+    BulkDeleted, BulkMove, BulkWrite, ChangeOutcome, Commit, FencedWrite, LinkEdit, LinkedChange,
+    MoveOutcome, NewWebhook, WipCheck,
 };
 use crate::models::{
     Actor, AuthScope, EscalationTier, HistoryKind, LinkKind, NEEDS_HUMAN_LABEL, TaskRow,
@@ -1695,6 +1695,168 @@ async fn change_links_logged_should_refuse_a_stale_fence_and_write_nothing() {
     assert_eq!(outcome, ChangeOutcome::StaleFence);
     assert!(fx.row(&a).links.is_empty());
     assert!(fx.row(&b).links.is_empty());
+}
+
+const CONVERT_RELATIONS: [&str; 4] = [
+    "none",
+    "related",
+    "parent_depends_on_new",
+    "parent_required_by_new",
+];
+
+#[must_use]
+fn conversion_link<'a>(
+    relation: &str,
+    parent: &'a str,
+    new: &'a str,
+) -> Option<(&'a str, LinkKind, &'a str)> {
+    match relation {
+        "related" => Some((parent, LinkKind::Related, new)),
+        "parent_depends_on_new" => Some((parent, LinkKind::BlockedBy, new)),
+        "parent_required_by_new" => Some((new, LinkKind::BlockedBy, parent)),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn convert_subtask_should_leave_the_parent_unchanged_after_a_takeover() {
+    let fx = Fixture::new();
+    let (_board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    for relation in CONVERT_RELATIONS {
+        // A parent whose lease was taken over after the early fence check
+        let parent = fx.task(&columns[0], "parent").await;
+        let sub = fx
+            .db
+            .add_subtask(&parent, "step")
+            .expect("subtask")
+            .expect("parent");
+        let new = fx.task(&columns[0], "step").await;
+        let old = superseded_fence(&fx, &parent).await;
+        let parent_before = fx.row(&parent);
+        let new_before = fx.row(&new);
+        let link = conversion_link(relation, &parent, &new);
+
+        // The conversion write with the old fence
+        let outcome = fx
+            .db
+            .link_and_change_task(&parent, link, None, Actor::SYSTEM, Some(old), |task| {
+                task.subtasks.retain(|held| held.id != sub.id);
+                ((), true)
+            })
+            .expect("write");
+
+        // Both rows stay as they were
+        assert!(matches!(outcome, FencedWrite::StaleFence), "{relation}");
+        assert_eq!(fx.row(&parent), parent_before, "{relation}");
+        assert_eq!(fx.row(&new), new_before, "{relation}");
+    }
+}
+
+#[tokio::test]
+async fn convert_subtask_should_leave_no_link_when_the_removal_is_refused() {
+    let fx = Fixture::new();
+    let (_board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    for relation in &CONVERT_RELATIONS[1..] {
+        // A subtask deleted from the parent after the new task was made
+        let parent = fx.task(&columns[0], "parent").await;
+        let sub = fx
+            .db
+            .add_subtask(&parent, "step")
+            .expect("subtask")
+            .expect("parent");
+        let new = fx.task(&columns[0], "step").await;
+        assert!(fx.db.remove_subtask(&parent, &sub.id).expect("remove"));
+        let parent_before = fx.row(&parent);
+        let new_before = fx.row(&new);
+        let link = conversion_link(relation, &parent, &new);
+
+        // The conversion write, whose removal finds nothing
+        let outcome = fx
+            .db
+            .link_and_change_task(&parent, link, None, Actor::SYSTEM, None, |task| {
+                let Some(index) = task.subtasks.iter().position(|held| held.id == sub.id) else {
+                    return ((), false);
+                };
+                task.subtasks.remove(index);
+                ((), true)
+            })
+            .expect("write");
+
+        // No link is left on either task
+        assert!(
+            matches!(outcome, FencedWrite::Written(LinkedChange::Unchanged(()))),
+            "{relation}"
+        );
+        assert_eq!(fx.row(&parent), parent_before, "{relation}");
+        assert_eq!(fx.row(&new), new_before, "{relation}");
+    }
+}
+
+#[tokio::test]
+async fn link_and_change_task_should_write_nothing_when_the_link_is_refused() {
+    let fx = Fixture::new();
+    let (_board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+
+    // A parent and a link to a task that does not exist
+    let parent = fx.task(&columns[0], "parent").await;
+    let parent_before = fx.row(&parent);
+    let link = Some((parent.as_str(), LinkKind::Related, "missing"));
+
+    // The write whose link is refused
+    let outcome = fx
+        .db
+        .link_and_change_task(&parent, link, None, Actor::SYSTEM, None, |task| {
+            task.name = "changed".to_string();
+            ((), true)
+        })
+        .expect("write");
+
+    // Nothing changed on the parent
+    assert!(matches!(
+        outcome,
+        FencedWrite::Written(LinkedChange::LinkFailed)
+    ));
+    assert_eq!(fx.row(&parent), parent_before);
+}
+
+#[tokio::test]
+async fn link_and_change_task_should_commit_the_link_and_the_change_together() {
+    let fx = Fixture::new();
+    let (_board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    for relation in &CONVERT_RELATIONS[1..] {
+        // A parent with the live fence
+        let parent = fx.task(&columns[0], "parent").await;
+        let new = fx.task(&columns[0], "step").await;
+        let live = grab_fence(&fx, &parent).await;
+        let link = conversion_link(relation, &parent, &new);
+
+        // The conversion write with it
+        let outcome = fx
+            .db
+            .link_and_change_task(&parent, link, None, Actor::SYSTEM, Some(live), |task| {
+                task.name = "changed".to_string();
+                ((), true)
+            })
+            .expect("write");
+
+        assert!(
+            matches!(outcome, FencedWrite::Written(LinkedChange::Committed(()))),
+            "{relation}"
+        );
+
+        // The task that holds the link, as the relation says, and the change
+        assert_eq!(fx.row(&parent).name, "changed", "{relation}");
+        let (holder, other, kind) = match *relation {
+            "related" => (&parent, &new, LinkKind::Related),
+            "parent_depends_on_new" => (&parent, &new, LinkKind::BlockedBy),
+            _ => (&new, &parent, LinkKind::BlockedBy),
+        };
+        let held = fx.row(holder).links;
+        assert_eq!(held.len(), 1, "{relation}");
+        assert_eq!(held[0].kind, kind, "{relation}");
+        assert_eq!(&held[0].target_id, other, "{relation}");
+        assert_eq!(fx.row(other).links.len(), 0, "{relation}");
+    }
 }
 
 #[tokio::test]

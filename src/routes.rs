@@ -85,21 +85,21 @@ use crate::db::{
     FirstPasskeyOutcome, GrabRequest, InboundColorMissing, InboundColumnMissing, Incoming,
     InstanceDb, IssuedRootRefusal, LAST_ACTIVE_BOARD, LAST_BOARD, LabelAdd, LabelRename,
     LargestUse, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkReads, LinkRefusal, LinkRetype,
-    LinkRetypeOutcome, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS, MAX_EVENTS_PER_BOARD,
-    MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome, NO_LANE_POSITION, NO_TASK_NAME,
-    NewAccount, NewComment, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
-    NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask, OwnerChange,
-    OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome, PublicDb,
-    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, QuotaExceeded,
-    RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied, RoleTokenRefusal,
-    RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken, SettingsDb,
-    Stranded, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, TokenNameTaken, UNKNOWN_COLOR,
-    UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing, WebhookPatch, WidgetAdded,
-    WidgetEdit, WidgetsReordered, WipCheck, WipHeld, WipRefused, board_delete_refusal,
-    carry_fields, clean_labels, first_unarchived_lane_id, in_chain, labels_event, local_day,
-    merge_metadata, push_change_event, push_column_event, push_event, release_for_owner,
-    round_estimate,
+    LinkRetypeOutcome, LinkedChange, MAX_AGENT_ROLES_PER_ACCOUNT, MAX_DASHBOARDS,
+    MAX_EVENTS_PER_BOARD, MAX_PASSKEYS_PER_ACCOUNT, MemberSet, MoveGuards, MoveOutcome,
+    NO_LANE_POSITION, NO_TASK_NAME, NewAccount, NewComment, NewTaskPlacement, NewTimeEntry,
+    NewWebhook, NewWidget, NumberingExhausted, OpenQuestion, OwnedBoard, OwnedColumn, OwnedTask,
+    OwnerChange, OwnerOutcome, PaletteStrandsColor, PasskeyAddOutcome, PasskeyDeleteOutcome,
+    PublicDb, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite,
+    QuotaExceeded, RecoverOutcome, RegisterOutcome, RestoreOutcome, Revoked, RoleDenied,
+    RoleTokenRefusal, RootAdminDb, SessionEndOutcome, SessionListing, SessionRefused, SessionToken,
+    SettingsDb, Stranded, SwimlaneDeleteOutcome, SwimlaneMergeOutcome, SwimlanePatch,
+    SwimlaneUpdateOutcome, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
+    TokenNameTaken, UNKNOWN_COLOR, UmbrellaChange, UmbrellaPart, UmbrellaRef, WebhookColumnMissing,
+    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, WipHeld, WipRefused,
+    board_delete_refusal, carry_fields, clean_labels, first_unarchived_lane_id, in_chain,
+    labels_event, local_day, merge_metadata, push_change_event, push_column_event, push_event,
+    release_for_owner, round_estimate,
 };
 use crate::disk::{DiskGuard, DiskSample, MIB};
 use crate::egress::count_egress;
@@ -15293,25 +15293,8 @@ async fn convert_subtask(
         ConvertRelation::ParentDependsOnNew => Some((&parent, LinkKind::BlockedBy, &new_task)),
         ConvertRelation::ParentRequiredByNew => Some((&new_task, LinkKind::BlockedBy, &parent)),
     };
-    let linked = match link {
-        None => Ok(()),
-        Some((holder, kind, target)) => {
-            let token_id = user.token_id.as_deref();
-            match db.add_task_link(holder, kind, target, token_id, actor, fence) {
-                Ok(FencedWrite::Written(LinkAddOutcome::Added(_))) => Ok(()),
-                Ok(FencedWrite::StaleFence) => Err(stale_fence()),
-                Ok(_) => Err(AppError::internal("the new task could not be linked")),
-                Err(error) => Err(AppError::from(error)),
-            }
-        }
-    };
-    if let Err(error) = linked {
-        return Err(undo_conversion(db, &new_task, actor, error));
-    }
-    let removal = db.apply_task_change(&parent, actor, |task| {
-        if !task.fence_allows(fence) {
-            return (ConvertRemoval::Stale, false);
-        }
+    let token_id = user.token_id.as_deref();
+    let written = db.link_and_change_task(&parent, link, token_id, actor, fence, |task| {
         let Some(index) = task.subtasks.iter().position(|held| held.id == sub_id) else {
             return (ConvertRemoval::Missing, false);
         };
@@ -15331,12 +15314,21 @@ async fn convert_subtask(
         push_change_event(task, HistoryKind::SubtaskConverted, detail, actor, change);
         (ConvertRemoval::Removed, true)
     });
-    let failure = match removal {
-        Ok(Some(ConvertRemoval::Removed)) => None,
-        Ok(Some(ConvertRemoval::Changed)) => Some(AppError::conflict("subtask changed, retry")),
-        Ok(Some(ConvertRemoval::Refused(error))) => Some(error),
-        Ok(Some(ConvertRemoval::Stale)) => Some(stale_fence()),
-        Ok(Some(ConvertRemoval::Missing) | None) => Some(AppError::not_found(missing)),
+    let failure = match written {
+        Ok(FencedWrite::Written(LinkedChange::Committed(_))) => None,
+        Ok(FencedWrite::Written(LinkedChange::Unchanged(ConvertRemoval::Changed))) => {
+            Some(AppError::conflict("subtask changed, retry"))
+        }
+        Ok(FencedWrite::Written(LinkedChange::Unchanged(ConvertRemoval::Refused(error)))) => {
+            Some(error)
+        }
+        Ok(FencedWrite::Written(LinkedChange::Unchanged(_)) | FencedWrite::NotFound) => {
+            Some(AppError::not_found(missing))
+        }
+        Ok(FencedWrite::Written(LinkedChange::LinkFailed)) => {
+            Some(AppError::internal("the new task could not be linked"))
+        }
+        Ok(FencedWrite::StaleFence) => Some(stale_fence()),
         Err(error) => Some(AppError::from(error)),
     };
     if let Some(error) = failure {
@@ -15370,8 +15362,6 @@ enum ConvertRemoval {
     Missing,
     /// When the subtask's name or due date changed since the new task was made from it.
     Changed,
-    /// When a live owner lease on the parent holds another fence.
-    Stale,
     /// When the column rule of the parent refuses it without the subtask.
     Refused(AppError),
 }
