@@ -385,7 +385,7 @@ struct TaskInfo {
     /// longer writes it.
     #[serde(default, skip_serializing)]
     claim: Option<TaskClaim>,
-    /// The fence of the latest claim, 0 when never claimed.
+    /// Owner fence, which each new owner grab advances, and 0 until the first grab.
     claim_fence: u64,
     /// The caller-owned metadata object, or null.
     metadata: Option<Map<String, Value>>,

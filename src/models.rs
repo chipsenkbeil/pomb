@@ -1190,7 +1190,7 @@ pub struct TaskRow {
     /// for rows written before links existed.
     #[serde(default)]
     pub links: Vec<TaskLink>,
-    /// Fence of the latest successful claim; 0 when never claimed.
+    /// Owner fence, which each new owner grab advances, and 0 until the first grab.
     #[serde(default)]
     pub claim_fence: u64,
     /// Custom field values by field key. Empty for rows written before
@@ -1766,7 +1766,7 @@ pub struct TaskCard {
     /// The one holder of the task, or null.
     #[serde(default)]
     pub owner: Option<Owner>,
-    /// Fence of the latest successful claim, or 0 when never claimed.
+    /// Owner fence, which each new owner grab advances, and 0 until the first grab.
     #[serde(default)]
     pub claim_fence: u64,
     /// The review seats of the task.
@@ -1787,8 +1787,7 @@ impl TaskCard {
         self.kind.is_work()
     }
 
-    /// Returns the owner whose lease holds at `now`. An owner with no claim fence behind it holds
-    /// nothing.
+    /// Returns the owner whose lease holds at `now`. No owner holds while the owner fence is 0.
     #[must_use]
     pub fn live_owner(&self, now: DateTime<Utc>) -> Option<&Owner> {
         self.owner
@@ -2059,8 +2058,7 @@ impl TaskRow {
         self.kind.is_work()
     }
 
-    /// Returns the owner whose lease holds at `now`. An owner with no claim fence behind it holds
-    /// nothing.
+    /// Returns the owner whose lease holds at `now`. No owner holds while the owner fence is 0.
     #[must_use]
     pub fn live_owner(&self, now: DateTime<Utc>) -> Option<&Owner> {
         self.owner

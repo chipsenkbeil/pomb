@@ -877,7 +877,7 @@ pub enum ChangeOutcome<E> {
     Refused(E),
     /// When a task is missing, and no task changed.
     NotFound,
-    /// When a task's claim or owner fence is no longer the one given, and no task changed.
+    /// When a task's owner fence is no longer the one given, and no task changed.
     StaleFence,
 }
 
@@ -888,7 +888,7 @@ pub enum BulkDeleted {
     Deleted,
     /// When a task is missing, and no task was deleted.
     NotFound,
-    /// When a task's claim or owner fence is no longer the one given, and no task was deleted.
+    /// When a task's owner fence is no longer the one given, and no task was deleted.
     StaleFence,
 }
 
