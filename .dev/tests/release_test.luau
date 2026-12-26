@@ -2,6 +2,7 @@
 local fs = require("@dev/fs")
 local gitenv = require("@lib/pomb/gitenv")
 local jjenv = require("@lib/pomb/jjenv")
+local nixpin = require("@lib/pomb/nixpin")
 local os = require("@dev/os")
 local runtime = require("@dev/runtime")
 local schema = require("@lib/pomb/schema")
@@ -18,6 +19,9 @@ os.defaults.unset = { "DEV_AGENT" }
 local RELEASE = { "release", "--batch", "7", "--summary", "cut it" }
 local LOCAL, REMOTE = "local", "remote"
 local ALL_GATES = "build,lint,nixcheck,test"
+local PIN = string.rep("a", 40)
+local OTHER_PIN = string.rep("b", 40)
+local LOCK_PATH = "projects/homelab/branches/main/files/flake.lock/content"
 local FILES = {
     "commands/release.luau",
     "helpers/gate.luau",
@@ -28,6 +32,7 @@ local FILES = {
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
     "lib/pomb/lock.luau",
+    "lib/pomb/nixpin.luau",
     "lib/pomb/schema.luau",
     "lib/pomb/syncgate.luau",
     "lib/pomb/vcs.luau",
@@ -93,6 +98,23 @@ local function lock(version: string): string
     )
 end
 
+local function recipe(rev: string): string
+    return ('# recipe\nlet\n    pkgs = import (fetchTarball {\n        url = "https://github.com/NixOS/nixpkgs/archive/%s.tar.gz";\n    }) { };\nin\npkgs\n'):format(
+        rev
+    )
+end
+
+local function flake_lock(rev: string): string
+    return ('{"nodes":{"nixpkgs":{"locked":{"rev":"%s"}},"root":{"inputs":{"nixpkgs":"nixpkgs"}}},"root":"root","version":7}'):format(
+        rev
+    )
+end
+
+local function serve_lock(dir: string, text: string)
+    local encoded = os.capture_input({ "base64" }, text)
+    testenv.fake(dir, "curl", { out = encoded })
+end
+
 local git = gitenv.git
 
 local function stub(dir: string, name: string, body: string)
@@ -127,7 +149,8 @@ local function fixture(
     current: string,
     cards: number,
     kind: jjenv.Kind?,
-    schemas: { number }?
+    schemas: { number }?,
+    pomb_nix: string?
 ): Fixture
     local dir = assert(fs.realpath(testenv.tempdir()))
     local repo = `{dir}/repo`
@@ -139,6 +162,8 @@ local function fixture(
         assert(fs.mkdir(fs.dirname(to), { parents = true }))
         assert(fs.write(to, assert(fs.read(`{ROOT}/.dev/{file}`))))
     end
+    assert(fs.mkdir(`{repo}/.dev/nix`, { parents = true }))
+    assert(fs.write(`{repo}/.dev/nix/pomb.nix`, pomb_nix or recipe(PIN)))
     assert(fs.write(`{repo}/.luaurc`, assert(fs.read(`{ROOT}/.luaurc`))))
     git(repo, "add", "-f", ".dev", ".luaurc")
     git(repo, "commit", "-q", "-m", "Add dev commands")
@@ -163,6 +188,7 @@ local function fixture(
     stub(dir, "ci", STUB_CI)
     stub(dir, "jj-git-guard", STUB_GUARD)
     stub(dir, "nix", "echo sha256-stubhash\n")
+    serve_lock(dir, flake_lock(PIN))
     if kind == jjenv.Kind.JJ then
         git(repo, "remote", "rename", "origin", "gerrit")
         jjenv.install(repo)
@@ -295,6 +321,119 @@ jjenv.case(
         done(fix)
     end
 )
+
+local function expect_nothing_made(fix: Fixture, before: string)
+    eq(gates(fix), "")
+    eq(remote_ref(fix, "main"), before)
+    ok(not fs.exists(`{fix.repo}/.dev/worktrees/release-7`))
+    eq(tags(fix.remote), "v0.5.85")
+end
+
+jjenv.case(
+    "release should refuse before the worktree when the nixpkgs rev differs from the homelab pin",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local before = remote_ref(fix, "main")
+        serve_lock(fix.dir, flake_lock(OTHER_PIN))
+        local _, code, err = release(fix, RELEASE)
+        eq(code, 1)
+        ok(err:find(PIN, 1, true), err)
+        ok(err:find(OTHER_PIN, 1, true), err)
+        ok(err:find(".dev/nix/pomb.nix", 1, true), err)
+        expect_nothing_made(fix, before)
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release dry run should refuse before the worktree when the nixpkgs rev differs from the homelab pin",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local before = remote_ref(fix, "main")
+        serve_lock(fix.dir, flake_lock(OTHER_PIN))
+        local _, code, err = release(fix, with(RELEASE, "--dry-run"))
+        eq(code, 1)
+        ok(err:find(PIN, 1, true), err)
+        ok(err:find(OTHER_PIN, 1, true), err)
+        expect_nothing_made(fix, before)
+        done(fix)
+    end
+)
+
+local function refuse_unread_pin(kind: jjenv.Kind, fake: testenv.Fake, want: string)
+    local fix = fixture("0.5.85", "0.5.85", 1, kind)
+    local before = remote_ref(fix, "main")
+    testenv.fake(fix.dir, "curl", fake)
+    local _, code, err = release(fix, RELEASE)
+    eq(code, 1)
+    ok(err:find(want, 1, true), err)
+    expect_nothing_made(fix, before)
+    done(fix)
+end
+
+jjenv.case(
+    "release should refuse before the worktree when the homelab pin cannot be read",
+    function(kind: jjenv.Kind)
+        refuse_unread_pin(kind, { code = 22 }, "Cannot fetch the homelab flake.lock")
+        refuse_unread_pin(
+            kind,
+            { out = os.capture_input({ "base64" }, "{}") },
+            "names no nixpkgs rev"
+        )
+    end
+)
+
+jjenv.case(
+    "release should refuse before the worktree when the recipe holds no nixpkgs rev",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind, nil, "# no pin here\n")
+        local before = remote_ref(fix, "main")
+        local _, code, err = release(fix, RELEASE)
+        eq(code, 1)
+        ok(err:find("Cannot read a 40 character nixpkgs rev from .dev/nix/pomb.nix", 1, true), err)
+        eq(#testenv.calls(fix.dir, "curl"), 0)
+        expect_nothing_made(fix, before)
+        done(fix)
+    end
+)
+
+jjenv.case(
+    "release should go on when the nixpkgs rev matches the homelab pin",
+    function(kind: jjenv.Kind)
+        local fix = fixture("0.5.85", "0.5.85", 1, kind)
+        local out, code, err = release(fix, RELEASE)
+        eq(code, 0, err)
+        local fetches = testenv.calls(fix.dir, "curl")
+        eq(#fetches, 1)
+        ok(fetches[1]:find(`https://gerrit.chip.network/{LOCK_PATH}`, 1, true), fetches[1])
+        eq(gates(fix), ALL_GATES)
+        ok(out:find("homelab request", 1, true), out)
+        eq(tags(fix.remote), "batch-7,v0.5.85,v0.5.86")
+        done(fix)
+    end
+)
+
+test("nixpkgs pin should come from the lock node that the root nixpkgs input names", function()
+    local function lock_with(root_inputs: string, nodes: string): string
+        return ('{"nodes":{%s,"root":{"inputs":{%s}}}}'):format(nodes, root_inputs)
+    end
+    local named = '"nixpkgs":"nixpkgs"'
+    local decoy = lock_with(
+        '"nixpkgs":"nixpkgs_2"',
+        ('"nixpkgs":{"locked":{"rev":"%s"}},"nixpkgs_2":{"locked":{"rev":"%s"}}'):format(
+            PIN,
+            OTHER_PIN
+        )
+    )
+    eq(nixpin.lock_rev(decoy), OTHER_PIN)
+    eq(nixpin.lock_rev(flake_lock(PIN)), PIN)
+    local unnamed =
+        lock_with('"other":"nixpkgs"', ('"nixpkgs":{"locked":{"rev":"%s"}}'):format(PIN))
+    eq(nixpin.lock_rev(unnamed), nil)
+    eq(nixpin.lock_rev(lock_with(named, '"nixpkgs":{"locked":{}}')), nil)
+    eq(nixpin.lock_rev(lock_with(named, '"nixpkgs":{"locked":{"rev":"abc"}}')), nil)
+    eq(nixpin.lock_rev("not json"), nil)
+end)
 
 test("release should run the sync gate in the release worktree", function()
     local fix = fixture("0.5.85", "0.5.85", 1)
