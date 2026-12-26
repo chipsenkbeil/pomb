@@ -68,54 +68,55 @@ type CheckRecord = {
     sum: string?,
 }
 
-local STUB_DEV = [[
-case "$1" in -l) exec '@dev@' "$@";; esac
-if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
-case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
-[ "$1" != --remote ] || shift
-[ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"
-if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi
-if [ "$1" = board ] && [ "$2" = show ] && [ -e '@dir@/move-on-show' ]; then
-g='@dir@/remote.git'
-c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")
-git --git-dir="$g" update-ref refs/heads/main "$c"
-rm '@dir@/move-on-show'
-fi
-if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi
-if [ "$1" = board ] && [ "$2" = note ] && [ "$(cat '@dir@/note-fails' 2>/dev/null || echo 0)" -gt 0 ]; then
-echo $(($(cat '@dir@/note-fails') - 1)) >'@dir@/note-fails'
-echo "$*" >>'@dir@/note-failures'
-echo 'dev: Pomb answered 502' >&2
-exit 1
-fi
-if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi
-if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi
-touch '@dir@/runs.jsonl'
-echo "$1" >>'@dir@/calls'
-echo "$1 $(cat '@dir@/work/.dev/land.lock' 2>/dev/null)" >>'@dir@/gate-locks'
-echo "$1 ${DEV_CI_PRIORITY:-unset}" >>'@dir@/priority'
-if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then
-echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"
-if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi
-exit 1
-fi
-if [ "$1" = lint ] && [ -e '@dir@/lock-on-lint' ]; then
-printf 'batch=9 pid=%s\n' "$(cat '@dir@/lock-on-lint')" >'@dir@/work/.dev/release.lock'
-rm '@dir@/lock-on-lint'
-fi
-if [ "$1" = lint ] && [ -e '@dir@/move-on-lint' ]; then
-g='@dir@/remote.git'
-c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")
-git --git-dir="$g" update-ref refs/heads/main "$c"
-rm '@dir@/move-on-lint'
-fi
-if [ -e '@dir@/gate-sleep' ]; then sleep "$(cat '@dir@/gate-sleep')"; fi
-status=passed
-code=0
-if [ -e '@dir@/fail-'"$1" ]; then status=failed; code=1; fi
-printf '{"run":"r%s","repo":"%s-0123456789abcdef","source":"local@%s","created_by":"%s","status":"%s"}\n' "$(wc -l <'@dir@/runs.jsonl' | tr -d ' ')" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$status" >>'@dir@/runs.jsonl'
-exit $code
-]]
+local STUB_DEV = table.concat({
+    [[case "$1" in -l) exec '@dev@' "$@";; esac]],
+    [[if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi]],
+    [[case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac]],
+    [[[ "$1" != --remote ] || shift]],
+    [[[ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"]],
+    [[if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi]],
+    [[if [ "$1" = board ] && [ "$2" = show ] && [ -e '@dir@/move-on-show' ]; then]],
+    [[g='@dir@/remote.git']],
+    [[c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")]],
+    [[git --git-dir="$g" update-ref refs/heads/main "$c"]],
+    [[rm '@dir@/move-on-show']],
+    "fi",
+    [[if [ "$1" = board ] && [ "$2" = show ]; then [ -e '@dir@/fail-show' ] && exit 1; printf 'abc123  Ready  1 Pomodoro  -  name\n'; cat '@dir@/check-note' 2>/dev/null; cat '@dir@/reviews' 2>/dev/null; exit 0; fi]],
+    [[if [ "$1" = board ] && [ "$2" = note ] && [ "$(cat '@dir@/note-fails' 2>/dev/null || echo 0)" -gt 0 ]; then]],
+    [[echo $(($(cat '@dir@/note-fails') - 1)) >'@dir@/note-fails']],
+    [[echo "$*" >>'@dir@/note-failures']],
+    [[echo 'dev: Pomb answered 502' >&2]],
+    "exit 1",
+    "fi",
+    [[if [ "$1" = board ] && [ "$2" = note ] && [ -e '@dir@/note-warns' ]; then echo 'dev: card prose holds a hex id or hash' >&2; fi]],
+    [[if [ "$1" = board ]; then echo "$*" >>'@dir@/notes'; echo "${DEV_CI_PRIORITY:-unset}" >>'@dir@/board-priority'; exit 0; fi]],
+    [[touch '@dir@/runs.jsonl']],
+    [[echo "$1" >>'@dir@/calls']],
+    [[echo "$1 $(cat '@dir@/work/.dev/land.lock' 2>/dev/null)" >>'@dir@/gate-locks']],
+    [[echo "$1 ${DEV_CI_PRIORITY:-unset}" >>'@dir@/priority']],
+    [[if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then]],
+    [[echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"]],
+    [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi]],
+    "exit 1",
+    "fi",
+    [[if [ "$1" = lint ] && [ -e '@dir@/lock-on-lint' ]; then]],
+    [[printf 'batch=9 pid=%s\n' "$(cat '@dir@/lock-on-lint')" >'@dir@/work/.dev/release.lock']],
+    [[rm '@dir@/lock-on-lint']],
+    "fi",
+    [[if [ "$1" = lint ] && [ -e '@dir@/move-on-lint' ]; then]],
+    [[g='@dir@/remote.git']],
+    [[c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")]],
+    [[git --git-dir="$g" update-ref refs/heads/main "$c"]],
+    [[rm '@dir@/move-on-lint']],
+    "fi",
+    [[if [ -e '@dir@/gate-sleep' ]; then sleep "$(cat '@dir@/gate-sleep')"; fi]],
+    "status=passed",
+    "code=0",
+    [[if [ -e '@dir@/fail-'"$1" ]; then status=failed; code=1; fi]],
+    [[printf '{"run":"r%s","repo":"%s-0123456789abcdef","source":"local@%s","created_by":"%s","status":"%s"}\n' "$(wc -l <'@dir@/runs.jsonl' | tr -d ' ')" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$status" >>'@dir@/runs.jsonl']],
+    "exit $code",
+    "",
+}, "\n")
 
 local STUB_WS = table.concat({
     "echo \"$*\" >>'@dir@/wscalls'",
@@ -129,22 +130,23 @@ local STUB_WS = table.concat({
     "",
 }, "\n")
 
-local STUB_CI = [[
-if [ "$1 $2 $3" = 'fleet drain --json' ]; then
-echo drain >>'@dir@/drain-asks'
-[ ! -e '@dir@/drain-unreadable' ] || { echo 'not json'; exit 0; }
-n=$(cat '@dir@/hub-drain' 2>/dev/null || echo 0)
-if [ "$n" -gt 0 ]; then
-echo $((n - 1)) >'@dir@/hub-drain'
-echo '{"hub":{"draining":true},"targets":[]}'
-else
-echo '{"hub":{"draining":false},"targets":[]}'
-fi
-exit 0
-fi
-touch '@dir@/runs.jsonl'
-jq -s '{runs: .}' '@dir@/runs.jsonl'
-]]
+local STUB_CI = table.concat({
+    [[if [ "$1 $2 $3" = 'fleet drain --json' ]; then]],
+    [[echo drain >>'@dir@/drain-asks']],
+    [[[ ! -e '@dir@/drain-unreadable' ] || { echo 'not json'; exit 0; }]],
+    [[n=$(cat '@dir@/hub-drain' 2>/dev/null || echo 0)]],
+    [[if [ "$n" -gt 0 ]; then]],
+    [[echo $((n - 1)) >'@dir@/hub-drain']],
+    [[echo '{"hub":{"draining":true},"targets":[]}']],
+    "else",
+    [[echo '{"hub":{"draining":false},"targets":[]}']],
+    "fi",
+    "exit 0",
+    "fi",
+    [[touch '@dir@/runs.jsonl']],
+    [[jq -s '{runs: .}' '@dir@/runs.jsonl']],
+    "",
+}, "\n")
 
 local STUB_JJ = table.concat({
     [[[ "$1" != root ] || exit 1]],
@@ -158,21 +160,22 @@ local STUB_JJ = table.concat({
     "",
 }, "\n")
 
-local STUB_GUARD = [[
-echo "$*" >>'@dir@/pushes'
-if [ -e '@dir@/fail-push' ]; then echo 'remote: denied' >&2; exit 1; fi
-n=$(cat '@dir@/refuse' 2>/dev/null || echo 0)
-if [ "$n" -gt 0 ]; then
-echo $((n - 1)) >'@dir@/refuse'
-g='@dir@/remote.git'
-c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")
-git --git-dir="$g" update-ref refs/heads/main "$c"
-echo '! [rejected] main -> main (fetch first)' >&2
-exit 1
-fi
-shift 2
-exec git push "$@"
-]]
+local STUB_GUARD = table.concat({
+    [[echo "$*" >>'@dir@/pushes']],
+    [[if [ -e '@dir@/fail-push' ]; then echo 'remote: denied' >&2; exit 1; fi]],
+    [[n=$(cat '@dir@/refuse' 2>/dev/null || echo 0)]],
+    [[if [ "$n" -gt 0 ]; then]],
+    [[echo $((n - 1)) >'@dir@/refuse']],
+    [[g='@dir@/remote.git']],
+    [[c=$(git --git-dir="$g" commit-tree -p main -m moved "$(git --git-dir="$g" rev-parse 'main^{tree}')")]],
+    [[git --git-dir="$g" update-ref refs/heads/main "$c"]],
+    [[echo '! [rejected] main -> main (fetch first)' >&2]],
+    "exit 1",
+    "fi",
+    "shift 2",
+    [[exec git push "$@"]],
+    "",
+}, "\n")
 
 local function manifest(version: string): string
     return ('[package]\nname = "pomb"\nversion = "%s"\n'):format(version)
@@ -489,19 +492,21 @@ local function land(
     return land_in(fix, fix.work, { "land", commit, "--card", fix.card }, env)
 end
 
-local STUB_SLEEP = [=[
-echo "$*" >>'@dir@/sleeps'
-]=]
+local STUB_SLEEP = table.concat({
+    [[echo "$*" >>'@dir@/sleeps']],
+    "",
+}, "\n")
 
-local STUB_TICK_SLEEP = [=[
-echo "$*" >>'@dir@/sleeps'
-n=$(cat '@dir@/sleeps-until-tick' 2>/dev/null || echo 0)
-if [ "$n" -gt 1 ]; then echo $((n - 1)) >'@dir@/sleeps-until-tick'; fi
-if [ "$n" -eq 1 ]; then
-echo 0 >'@dir@/sleeps-until-tick'
-'@dev@' board outcome '@card@' --tick 1 --as verifier
-fi
-]=]
+local STUB_TICK_SLEEP = table.concat({
+    [[echo "$*" >>'@dir@/sleeps']],
+    [[n=$(cat '@dir@/sleeps-until-tick' 2>/dev/null || echo 0)]],
+    [[if [ "$n" -gt 1 ]; then echo $((n - 1)) >'@dir@/sleeps-until-tick'; fi]],
+    [[if [ "$n" -eq 1 ]; then]],
+    [[echo 0 >'@dir@/sleeps-until-tick']],
+    [['@dev@' board outcome '@card@' --tick 1 --as verifier]],
+    "fi",
+    "",
+}, "\n")
 
 local WAIT_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2" }
 local BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "0.4" }
@@ -1638,16 +1643,17 @@ test("land should wait while a live land holds the land lock", function()
 end)
 
 local MOVING_BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "1" }
-local MOVING_WRITER = [=[
-i=0
-while [ "$i" -lt 25 ]; do
-    i=$((i + 1))
-    printf 'card=other pid=%s gate=g%s\n' "$1" "$i" >"$2.tmp"
-    mv -f "$2.tmp" "$2"
-    sleep 0.1
-done
-rm -f "$2"
-]=]
+local MOVING_WRITER = table.concat({
+    "i=0",
+    [[while [ "$i" -lt 25 ]; do]],
+    [[    i=$((i + 1))]],
+    [[    printf 'card=other pid=%s gate=g%s\n' "$1" "$i" >"$2.tmp"]],
+    [[    mv -f "$2.tmp" "$2"]],
+    "    sleep 0.1",
+    "done",
+    [[rm -f "$2"]],
+    "",
+}, "\n")
 
 test("land should keep waiting while the holder moves between gates", function()
     local fix = fixture()

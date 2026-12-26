@@ -35,32 +35,35 @@ local FILES = {
     "helpers/version_guard.luau",
 }
 
-local STUB_DEV = [[
-case "$1" in -l) case "$2" in */release_gate.luau) echo "$PWD" >>'@dir@/gate_cwd.log';; esac; exec '@dev@' "$@";; esac
-if [ "$1" = sync ]; then echo "$PWD" >>'@dir@/sync_cwd.log'; [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi
-case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac
-[ "$1" != --remote ] || shift
-echo "$1" >>'@dir@/gates.log'
-[ ! -e '@dir@/repo/.dev/release.lock' ] || cat '@dir@/repo/.dev/release.lock' >>'@dir@/locked.log'
-[ -z "$MOVE_MAIN" ] || git -C "$MOVE_MAIN" push -q origin HEAD:main
-[ -z "$SLOW" ] || { echo "start $1" >>'@dir@/events.log'; sleep 1; echo "end $1" >>'@dir@/events.log'; }
-[ "$1" != "$FAIL_GATE" ] || exit 1
-[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { echo 'Error: the hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; exit 1; }
-touch '@dir@/runs.jsonl'
-printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"passed"}\n' "$1" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" >>'@dir@/runs.jsonl'
-echo 'Summary [1s] 1 tests run: 1 passed'
-]]
+local STUB_DEV = table.concat({
+    [[case "$1" in -l) case "$2" in */release_gate.luau) echo "$PWD" >>'@dir@/gate_cwd.log';; esac; exec '@dev@' "$@";; esac]],
+    [[if [ "$1" = sync ]; then echo "$PWD" >>'@dir@/sync_cwd.log'; [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi]],
+    [[case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac]],
+    [[[ "$1" != --remote ] || shift]],
+    [[echo "$1" >>'@dir@/gates.log']],
+    [[[ ! -e '@dir@/repo/.dev/release.lock' ] || cat '@dir@/repo/.dev/release.lock' >>'@dir@/locked.log']],
+    [[[ -z "$MOVE_MAIN" ] || git -C "$MOVE_MAIN" push -q origin HEAD:main]],
+    [[[ -z "$SLOW" ] || { echo "start $1" >>'@dir@/events.log'; sleep 1; echo "end $1" >>'@dir@/events.log'; }]],
+    [[[ "$1" != "$FAIL_GATE" ] || exit 1]],
+    [[[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { echo 'Error: the hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; exit 1; }]],
+    [[touch '@dir@/runs.jsonl']],
+    [[printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"passed"}\n' "$1" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" >>'@dir@/runs.jsonl']],
+    [[echo 'Summary [1s] 1 tests run: 1 passed']],
+    "",
+}, "\n")
 
-local STUB_CI = [[
-touch '@dir@/runs.jsonl'
-jq -s '{protocol: 48, runs: .}' '@dir@/runs.jsonl'
-]]
+local STUB_CI = table.concat({
+    [[touch '@dir@/runs.jsonl']],
+    [[jq -s '{protocol: 48, runs: .}' '@dir@/runs.jsonl']],
+    "",
+}, "\n")
 
-local STUB_GUARD = [[
-[ "$1" != push ] || shift
-[ "$1" != -- ] || shift
-exec git push "$@"
-]]
+local STUB_GUARD = table.concat({
+    [[[ "$1" != push ] || shift]],
+    [[[ "$1" != -- ] || shift]],
+    [[exec git push "$@"]],
+    "",
+}, "\n")
 
 type Fixture = {
     ---the temporary folder that holds the remote and the repo
