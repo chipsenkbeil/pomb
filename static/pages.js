@@ -954,6 +954,7 @@
     svg.setAttribute('height', '12');
     svg.setAttribute('viewBox', '0 0 12 12');
     svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
     var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', up ? 'M2 8l4-4 4 4' : 'M2 4l4 4 4-4');
     path.setAttribute('fill', 'none');
@@ -1374,6 +1375,7 @@
       plus.setAttribute('height', '12');
       plus.setAttribute('viewBox', '0 0 12 12');
       plus.setAttribute('aria-hidden', 'true');
+      plus.setAttribute('focusable', 'false');
       var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.setAttribute('d', 'M6 1v10M1 6h10');
       path.setAttribute('stroke', 'currentColor');

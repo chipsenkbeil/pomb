@@ -528,7 +528,7 @@ button.user-avatar:focus-visible { outline: 2px solid var(--topbar-focus-ring); 
 /* Bell icon glyph — pixel-exact 17x17 reconstruction of the
    golden (dome / mouth slit / rim bar / clapper); true 17x17px box so the
    rendered glyph bbox matches the golden exactly. */
-.topbar-icon-btn .topbar-bell-icon { display: block; width: 17px; height: 17px; }
+.topbar-icon-btn .topbar-bell-icon { display: block; width: 17px; height: 17px; color: var(--topbar-ink-strong); }
 .topbar-search {
   display: inline-flex;
   align-items: center;
@@ -5616,7 +5616,6 @@ body.dark #board-menu-btn {
   color: #ffffff;
   opacity: 0.7;
 }
-body.dark #board-menu-btn .menu-bars rect { fill: #ffffff; }
 
 /* Board: #363636 gutter, #4a4a4a table, #222222 main borders and #2b2b2b
    separators. Crossings blend the two lines, as KanbanFlow renders them. */

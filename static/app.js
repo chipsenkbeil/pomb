@@ -8027,7 +8027,7 @@
         if (minutes < 1) return null;
         time = document.createElement('span');
         time.className = 'card-ico-time card-live-made';
-        time.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+        time.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
         var row = card.querySelector('.card-iconrow');
         if (row) {
           row.insertBefore(time, row.querySelector('.card-avatar'));
@@ -19819,7 +19819,7 @@
         icon.setAttribute('aria-label', flag.label);
         icon.dataset.flagLabel = flag.label;
         icon.style.color = flag.color;
-        icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1v10M2 1h7l-2 2.5L9 6H2" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+        icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2 1v10M2 1h7l-2 2.5L9 6H2" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
         head.appendChild(icon);
       });
       head.appendChild(self.locateButton(epic));
@@ -19833,7 +19833,7 @@
       });
       funnel.title = 'Filter the board to this epic';
       funnel.setAttribute('aria-label', 'Filter the board to this epic');
-      funnel.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12L9.5 8.5V13l-3 1.6V8.5L2 3z"/></svg>';
+      funnel.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 3h12L9.5 8.5V13l-3 1.6V8.5L2 3z"/></svg>';
       head.appendChild(funnel);
       row.appendChild(head);
       if (parent) {
@@ -19876,7 +19876,7 @@
       button.dataset.epicId = epic.id;
       button.title = 'Show on board';
       button.setAttribute('aria-label', 'Show on board');
-      button.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      button.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
       button.addEventListener('click', () => this.locateEpic(epic.id));
       return button;
     },

@@ -436,7 +436,7 @@ async fn flag_path_should_live_in_one_template() {
     );
     assert!(html.contains(&card_flag), "{html}");
     let column_mark = format!(
-        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"{FLAG_PATH}\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/></svg> <span class=\"columnHeader-markCount\">"
+        "<svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\" focusable=\"false\"><path d=\"{FLAG_PATH}\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/></svg> <span class=\"columnHeader-markCount\">"
     );
     assert!(html.contains(&column_mark), "{html}");
 }
