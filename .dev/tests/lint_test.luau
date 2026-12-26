@@ -155,6 +155,50 @@ test("lint fails the wasm stamp when a crate file changed after the stamp", func
     ok(err:find("These checks failed:.*wasm stamp"), err)
 end)
 
+test("lint fails a dev require bound to a name other than the last segment of its path", function()
+    local root = testkit.project()
+    put(
+        root,
+        ".ci/names.luau",
+        table.concat({
+            'local devos = require("@dev/os")',
+            'local t: Testing = require("@dev/testing")',
+            'local cmd = require("@dev/command")',
+            "",
+        }, "\n")
+    )
+    local _, code, err = lint({}, nil, root)
+    eq(code, 1, err)
+    ok(err:find("These checks failed:.*dev require names"), err)
+    ok(
+        err:find(".ci/names.luau:1: @dev/os is bound as devos. Bind it as os or dev_os", 1, true),
+        err
+    )
+    ok(err:find(".ci/names.luau:2: @dev/testing is bound as t. Bind it as testing,", 1, true), err)
+    ok(
+        err:find(".ci/names.luau:3: @dev/command is bound as cmd. Bind it as command,", 1, true),
+        err
+    )
+end)
+
+test("lint passes a dev_os binding and a comment or string that names devos", function()
+    local root = testkit.project()
+    put(
+        root,
+        ".ci/names.luau",
+        table.concat({
+            'local dev_os = require("@dev/os")',
+            'local check = require("@dev/board/check")',
+            'local testing = require("@dev/testing")',
+            '-- local devos = require("@dev/os")',
+            'local note = [[local t = require("@dev/testing")]]',
+            "",
+        }, "\n")
+    )
+    local _, _, err = lint({}, nil, root)
+    ok(not err:find("dev require names", 1, true), err)
+end)
+
 test("lint fails the wasm stamp when the stamp is missing", function()
     local root = stamped("0.2.129")
     assert(fs.remove(`{root}/{wasmstamp.STAMP}`))

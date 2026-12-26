@@ -400,7 +400,29 @@ return function(lint: lintset.Lint, ctx: Ctx)
         end
     end
 
-    -- Refuse inline scripts and C build tools
+    -- Refuse a dev require bound to anything but the last segment of its module path
+    local function check_dev_require_names()
+        local name = "dev require names"
+        lint:step(name)
+        local pattern =
+            [[^\s*local\s+[A-Za-z_][A-Za-z0-9_]*\s*(:[^=]*)?=\s*require\("@dev/[^"]+"\)]]
+        for _, hit in ipairs(lint:grep(pattern, lint:dev_lua())) do
+            local bound = hit.text:match("^%s*local%s+([%w_]+)")
+            local module = hit.text:match('require%("@dev/([^"]+)"%)')
+            local want = module and module:match("([^/]+)$")
+            if bound and want and bound ~= want and not (module == "os" and bound == "dev_os") then
+                local fix = module == "os" and "os or dev_os" or want
+                lint:fail(
+                    name,
+                    `{hit.file}:{hit.line}: @dev/{module} is bound as {bound}. `
+                        .. `Bind it as {fix}, the last segment of its path (S-L44).`
+                )
+            end
+        end
+    end
+
+    -- Refuse dev require names, inline scripts and C build tools
+    check_dev_require_names()
     check_inline_scripts()
     check_c_build_tools()
 
