@@ -771,7 +771,8 @@ pub(crate) fn txn_remove_entry(
         serde_json::from_slice(guard.value()).context("Failed to parse the time entry")?;
     txn_count_usage(txn, &entry.account_id, 0, guard.value().len() as u64)
         .context("Failed to count the usage of the account")?;
-    txn_unindex_entry(txn, &entry).context("Failed to unindex the time entry")?;
+    txn_unindex_entry(txn, &entry)
+        .context("Failed to remove the time entry from its account and day indexes")?;
     Ok(Some(entry))
 }
 

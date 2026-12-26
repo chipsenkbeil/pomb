@@ -5025,7 +5025,8 @@ fn bump_flipped(
     before: &HashMap<String, bool>,
     cleared: &[String],
 ) -> DbResult<()> {
-    let flipped = stamp_flipped(txn, before).context("Failed to stamp the flipped tasks")?;
+    let flipped = stamp_flipped(txn, before)
+        .context("Failed to stamp the tasks whose blocked state changed")?;
     for id in &flipped.freed {
         promote_waiting(txn, id, cleared).context("Failed to promote a waiting task")?;
     }
@@ -5059,10 +5060,12 @@ fn stamp_flipped(txn: &WriteTxn<'_>, before: &HashMap<String, bool>) -> DbResult
             if after.get(id) == Some(was_blocked) {
                 continue;
             }
-            if let Some(mut task) = task_in(&tasks, id).context("Failed to read a flipped task")? {
+            if let Some(mut task) =
+                task_in(&tasks, id).context("Failed to read a task whose blocked state changed")?
+            {
                 task.updated_at = Some(Utc::now().to_rfc3339());
                 txn_store_task(txn, &mut tasks, &task, OverQuota::Allow, Actor::SYSTEM)
-                    .context("Failed to stamp a flipped task")?;
+                    .context("Failed to store a task whose blocked state changed")?;
                 if *was_blocked {
                     flipped.freed.push(id.clone());
                 } else {
@@ -6058,7 +6061,7 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
             .context("Failed to open the boards table")?;
         boards.remove(id).context("Failed to remove the board")?;
         mmap_remove(txn, BOARDS_BY_OWNER, &board.owner_id, id)
-            .context("Failed to unindex the board")?;
+            .context("Failed to remove the board from its owner index")?;
         txn.open_table(BOARD_ACTIVITY)
             .context("Failed to open the board activity table")?
             .remove(id)
@@ -6083,7 +6086,7 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
                 .remove(column_id.as_str())
                 .context("Failed to remove the column")?;
             mmap_remove(txn, COLUMNS_BY_BOARD, id, column_id)
-                .context("Failed to unindex the column")?;
+                .context("Failed to remove the column from its board index")?;
         }
         let mut swimlanes = txn
             .open_table(SWIMLANES)
@@ -6093,7 +6096,7 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
                 .remove(swimlane_id.as_str())
                 .context("Failed to remove the swimlane")?;
             mmap_remove(txn, SWIMLANES_BY_BOARD, id, swimlane_id)
-                .context("Failed to unindex the swimlane")?;
+                .context("Failed to remove the swimlane from its board index")?;
         }
         let mut colors = txn
             .open_table(TASK_COLORS)
@@ -6103,7 +6106,7 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
                 .remove(color_id.as_str())
                 .context("Failed to remove the task color")?;
             mmap_remove(txn, COLORS_BY_BOARD, id, color_id)
-                .context("Failed to unindex the task color")?;
+                .context("Failed to remove the task color from its board index")?;
         }
         let mut fields = txn
             .open_table(FIELD_DEFS)
@@ -6113,7 +6116,7 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
                 .remove(field_id.as_str())
                 .context("Failed to remove the field definition")?;
             mmap_remove(txn, FIELDS_BY_BOARD, id, field_id)
-                .context("Failed to unindex the field definition")?;
+                .context("Failed to remove the field definition from its board index")?;
         }
         let mut webhooks = txn
             .open_table(WEBHOOKS)
@@ -6123,12 +6126,12 @@ fn txn_remove_board(txn: &WriteTxn<'_>, board: &BoardRow) -> DbResult<Vec<String
                 .remove(webhook_id.as_str())
                 .context("Failed to remove the webhook")?;
             mmap_remove(txn, WEBHOOKS_BY_BOARD, id, webhook_id)
-                .context("Failed to unindex the webhook")?;
+                .context("Failed to remove the webhook from its board index")?;
         }
         for inbound_id in &inbound_ids {
             txn_drop_inbound(txn, inbound_id).context("Failed to drop the inbound address")?;
             mmap_remove(txn, INBOUND_BY_BOARD, id, inbound_id)
-                .context("Failed to unindex the inbound address")?;
+                .context("Failed to remove the inbound address from its board index")?;
         }
         let mut tasks = txn
             .open_table(TASKS)
@@ -6618,7 +6621,7 @@ fn txn_index_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<
 fn txn_unindex_role_token(txn: &WriteTxn<'_>, token: &ApiTokenRecord) -> DbResult<()> {
     for key in role_board_keys(token) {
         mmap_remove(txn, TOKENS_BY_ROLE_BOARD, &key, &token.id)
-            .context("Failed to unindex the role token")?;
+            .context("Failed to remove the role token from its role and board index")?;
     }
     Ok(())
 }
@@ -7054,12 +7057,14 @@ fn txn_delete_token_rows(txn: &WriteTxn<'_>, account: &str, id: &str) -> DbResul
         .transpose()
         .context("Failed to parse the suspended token")?;
     if let Some(token) = live.as_ref().or(suspended.as_ref()) {
-        txn_unindex_token_key(txn, token).context("Failed to unindex the token key")?;
-        txn_unindex_role_token(txn, token).context("Failed to unindex the role token")?;
+        txn_unindex_token_key(txn, token)
+            .context("Failed to remove the token from its lookup index")?;
+        txn_unindex_role_token(txn, token)
+            .context("Failed to remove the role token from its role and board index")?;
         txn_unindex_token_name(txn, token).context("Failed to drop the token name")?;
     }
     mmap_remove(txn, TOKENS_BY_ACCOUNT, account, id)
-        .context("Failed to unindex the token by account")?;
+        .context("Failed to remove the token from its account index")?;
     Ok(u64::from(live.is_some()))
 }
 
@@ -7108,7 +7113,8 @@ fn txn_end_sessions_of(txn: &WriteTxn<'_>, user: &str, keep: Option<&str>) -> Db
             .context("Failed to open the sessions table")?
             .remove(key.as_str())
             .context("Failed to remove the session")?;
-        mmap_remove(txn, SESSIONS_BY_USER, user, &key).context("Failed to unindex the session")?;
+        mmap_remove(txn, SESSIONS_BY_USER, user, &key)
+            .context("Failed to remove the session from its user index")?;
         ended += 1;
     }
     Ok(ended)
@@ -7211,7 +7217,7 @@ fn txn_sweep_sessions(txn: &WriteTxn<'_>, now: i64) -> DbResult<u64> {
     for (token, user) in &ended {
         if let Some(user) = user {
             mmap_remove(txn, SESSIONS_BY_USER, user, token)
-                .context("Failed to unindex the session")?;
+                .context("Failed to remove the session from its user index")?;
         }
     }
     Ok(ended.len() as u64)
@@ -7308,7 +7314,7 @@ fn txn_unindex_device_expiry(txn: &WriteTxn<'_>, expires_at: i64, key: &str) -> 
     txn.open_multimap_table(DEVICES_BY_EXPIRY)
         .context("Failed to open the device expiry index")?
         .remove(expires_at, key)
-        .context("Failed to unindex the device request")?;
+        .context("Failed to remove the device request from its expiry index")?;
     Ok(())
 }
 
@@ -8560,7 +8566,7 @@ pub(crate) fn txn_prune_token_sets(
                         &role_board_key(role_id, board_id),
                         &token_id,
                     )
-                    .context("Failed to unindex the token's role and board entry")?;
+                    .context("Failed to remove the token from its role and board index")?;
                 }
             }
         }
@@ -9749,7 +9755,7 @@ impl Db {
         }
         txn_remove_passkey(&txn, id).context("Failed to remove the passkey")?;
         mmap_remove(&txn, PASSKEYS_BY_USER, user.as_str(), id)
-            .context("Failed to unindex the passkey")?;
+            .context("Failed to remove the passkey from its user index")?;
         let keep = keep.map(hash_session_token);
         txn_end_sessions_of(&txn, user.as_str(), keep.as_deref())
             .context("Failed to end the user's other sessions")?;
@@ -9823,7 +9829,7 @@ impl Db {
                     .remove(key.as_str())
                     .context("Failed to remove the session")?;
                 mmap_remove(&txn, SESSIONS_BY_USER, user.as_str(), &key)
-                    .context("Failed to unindex the session")?;
+                    .context("Failed to remove the session from its user index")?;
                 SessionEndOutcome::Ended
             }
         };
@@ -10130,7 +10136,7 @@ impl Db {
             };
             if !current.salt.is_empty() {
                 txn_unindex_token_key(&txn, &record)
-                    .context("Failed to unindex the old token key")?;
+                    .context("Failed to remove the old token from its lookup index")?;
                 write_one(&txn, table, &record.id, &keyed)
                     .context("Failed to store the rekeyed token")?;
                 txn_index_token_key(&txn, &keyed).context("Failed to index the new token key")?;
@@ -10267,7 +10273,7 @@ impl Db {
             .context("Failed to decode the removed session")?;
         if let Some(session) = removed {
             mmap_remove(&txn, SESSIONS_BY_USER, &session.user_id, &key)
-                .context("Failed to unindex the session")?;
+                .context("Failed to remove the session from its user index")?;
         }
         txn.commit()
             .context("Failed to commit the session delete")?;
@@ -14496,7 +14502,7 @@ impl Db {
                 .any(|other| other.target_id == old.target_id)
             {
                 mmap_remove(&txn, LINKS_BY_TARGET, &old.target_id, task_id)
-                    .context("Failed to unindex the old umbrella link")?;
+                    .context("Failed to remove the old umbrella link from its target index")?;
             }
             link
         };
@@ -14881,7 +14887,7 @@ impl Db {
                 if !still_linked {
                     by_target
                         .remove(link.target_id.as_str(), holder_id.as_str())
-                        .context("Failed to unindex the link")?;
+                        .context("Failed to remove the link from its target index")?;
                 }
                 found = true;
                 break;
@@ -14892,15 +14898,14 @@ impl Db {
         }
         match defer {
             Some(deferred) => {
-                let flipped =
-                    stamp_flipped(txn, &before).context("Failed to stamp the flipped tasks")?;
+                let flipped = stamp_flipped(txn, &before)
+                    .context("Failed to stamp the tasks whose blocked state changed")?;
                 deferred
                     .freed
                     .extend(flipped.freed.into_iter().map(|id| (id, cleared.clone())));
             }
-            None => {
-                bump_flipped(txn, &before, &cleared).context("Failed to bump the flipped tasks")?
-            }
+            None => bump_flipped(txn, &before, &cleared)
+                .context("Failed to bump the tasks whose blocked state changed")?,
         }
         Ok(LinkDeleteOutcome::Deleted)
     }
@@ -15145,7 +15150,7 @@ impl Db {
             }
         }
         mmap_remove(&txn, FIELDS_BY_BOARD, &field.board_id, id)
-            .context("Failed to unindex the field")?;
+            .context("Failed to remove the field from its board index")?;
         let board: Option<BoardRow> = txn
             .open_table(BOARDS)
             .context("Failed to open the boards table")?
@@ -15192,13 +15197,14 @@ impl Db {
                 tbl.remove(key.as_str())
                     .context("Failed to remove an expired device authorization")?;
                 if let Some(account) = &stale.account_id {
-                    mmap_remove(&txn, DEVICES_BY_ACCOUNT, account, key)
-                        .context("Failed to unindex an expired device authorization")?;
+                    mmap_remove(&txn, DEVICES_BY_ACCOUNT, account, key).context(
+                        "Failed to remove an expired device authorization from its account index",
+                    )?;
                 }
                 mmap_remove(&txn, DEVICES_BY_USER_CODE, &stale.user_code, key)
-                    .context("Failed to unindex an expired device code")?;
+                    .context("Failed to remove an expired device code from its user code index")?;
                 txn_unindex_device_expiry(&txn, stale.expires_at, key)
-                    .context("Failed to unindex the device expiry")?;
+                    .context("Failed to remove the expired device request from its expiry index")?;
             }
             if count.total >= Self::MAX_PENDING_DEVICE_AUTHS
                 || count.here >= Self::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK
@@ -16955,7 +16961,7 @@ impl Db {
             txn_remove_entry(txn, &mut tbl, entry_id).context("Failed to remove a time entry")?;
         }
         mmap_remove(txn, ENTRIES_BY_TASK, &entry.task_id, entry_id)
-            .context("Failed to unindex the time entry")?;
+            .context("Failed to remove the time entry from its task index")?;
         if !entry.task_id.is_empty() {
             let change = EventChange {
                 from: Some(format_minutes(before)),
@@ -17406,7 +17412,7 @@ impl Db {
 
         if column_id != old_column_id {
             mmap_remove(txn, TASKS_BY_COLUMN, &old_column_id, id)
-                .context("Failed to unindex the task from its old column")?;
+                .context("Failed to remove the task from its old column index")?;
             mmap_insert(txn, TASKS_BY_COLUMN, column_id, id)
                 .context("Failed to index the task in its new column")?;
         }
@@ -18091,7 +18097,7 @@ impl Db {
         if old_task != task_id {
             if !old_task.is_empty() {
                 mmap_remove(&txn, ENTRIES_BY_TASK, &old_task, entry_id)
-                    .context("Failed to unindex the time entry")?;
+                    .context("Failed to remove the time entry from its task index")?;
             }
             if !task_id.is_empty() {
                 mmap_insert(&txn, ENTRIES_BY_TASK, task_id, entry_id)

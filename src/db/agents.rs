@@ -98,9 +98,9 @@ fn txn_remove_grant(txn: &WriteTxn<'_>, role_id: &str, board_id: &str) -> DbResu
         .context("Failed to remove the role grant")?
         .is_some();
     mmap_remove(txn, GRANTS_BY_BOARD, board_id, role_id)
-        .context("Failed to unindex the grant by board")?;
+        .context("Failed to remove the role grant from its board index")?;
     mmap_remove(txn, GRANTS_BY_ROLE, role_id, board_id)
-        .context("Failed to unindex the grant by role")?;
+        .context("Failed to remove the role grant from its role index")?;
     Ok(removed)
 }
 
@@ -670,7 +670,7 @@ impl Db {
             .remove(role_id)
             .context("Failed to remove the agent role")?;
         mmap_remove(&txn, AGENT_ROLES_BY_ACCOUNT, account, role_id)
-            .context("Failed to unindex the agent role")?;
+            .context("Failed to remove the agent role from its account index")?;
         txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(removed))
     }
