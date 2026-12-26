@@ -18,13 +18,13 @@ type HookCtx = {
 }
 
 type State = {
-    --- the dev lint module that reports findings
+    ---the dev lint module that reports findings
     lint: Lint,
-    --- absolute path of the checked repo
+    ---absolute path of the checked repo
     root: string,
-    --- repo-relative paths of the Rust files the lint set sees
+    ---repo-relative paths of the Rust files the lint set sees
     rs_files: { string },
-    --- mapping of skip word -> true when that check is left out
+    ---mapping of skip word -> true when that check is left out
     skip: { [string]: boolean },
 }
 
@@ -817,7 +817,7 @@ return command({
             kind = "string",
             repeatable = true,
             choices = ALL_SKIP_WORDS,
-            help = "leave one check out of this run, repeat the flag for more, a project adds words under [lint] skip",
+            help = "leave one check out of this run (repeat the flag for more, and a project adds words under [lint] skip)",
         },
     },
     run = function(opts: { skip: { string }? }, _: unknown, ctx: lintset.LintCtx): number
