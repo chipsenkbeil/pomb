@@ -7062,6 +7062,8 @@ mod history_kind_tests {
         assert_eq!(HistoryKind::TimeLogged.label(), "Time spent");
         assert_eq!(HistoryKind::SubtaskDueCleared.label(), "Subtask due date");
         assert_eq!(HistoryKind::Comment.label(), "Comment");
+        assert_eq!(HistoryKind::OwnerGrabbed.label(), "Owner grabbed");
+        assert_eq!(HistoryKind::OwnerReleased.label(), "Owner released");
     }
 
     #[test]
