@@ -32,7 +32,8 @@ local function list_names(dir: string): { string }
     return names :: { string }
 end
 
----Run each JavaScript test file the filters name against the app script.
+---Run each JavaScript test file the filters name against the app script, and print a PASS or FAIL
+---line with its path and file name that dev board check reads as the file's result.
 ---@return the failing exit code, nil when every file passed
 ---@return how many files ran
 local function run_javascript(root: string, filters: { string }): (number?, number)
@@ -52,11 +53,14 @@ local function run_javascript(root: string, filters: { string }): (number?, numb
             )
             command.relay(output)
             if code ~= 0 then
+                command.say(`FAIL {file} {name}`)
                 return code, count
             end
             if not (`\n{output}`):find("\nok\n$") then
+                command.say(`FAIL {file} {name}`)
                 command.die(`{file} exited without printing its ok line.`)
             end
+            command.say(`PASS {file} {name}`)
         end
     end
     return nil, count
