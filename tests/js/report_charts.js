@@ -207,7 +207,7 @@ const hideChecks = (name, chart, points) => {
 
   const filter = cyc.world.filter();
   check('the cycle controls run From, To, the lines, the window, the period and the task filters', controlIds(filter.innerHTML),
-    ['spanFrom', 'spanTo', 'lines', 'window', 'period', 'from', 'to', 'days', 'user', 'color', 'labels', 'labelMode']);
+    ['spanFrom', 'spanTo', 'lines', 'window', 'period', 'from', 'to', 'days', 'color', 'labels', 'labelMode']);
   check('From offers created, the first move and each column', filter.select('spanFrom').options,
     [{ value: 'created', text: 'Created' }, { value: 'first-move', text: 'First column move' },
       { value: 'todo', text: 'To do' }, { value: 'shipped', text: 'Shipped' }]);
@@ -221,10 +221,10 @@ const hideChecks = (name, chart, points) => {
   filter.pick('lines', 'static');
   filter.pick('window', '45');
   filter.pick('period', '24w');
-  filter.pick('user', 'u1');
+  filter.pick('labelMode', 'or');
   await filter.reload();
   check('the request carries both points, the period and the filters', cyc.world.queries()[1],
-    { span_from: 'first-move', span_to: 'shipped', lines: 'static', window: '45', period: '24w', user: 'u1', label_mode: 'and' });
+    { span_from: 'first-move', span_to: 'shipped', lines: 'static', window: '45', period: '24w', label_mode: 'or' });
   check('the lines name follows the picked lines', cyc.world.element('cycle-lead-lines-name').textContent, 'Static percentiles');
 
   const bare = await boot('cycle', { completed: 0, weeks: weeks(1, 0), lines: [], tasks: [] }, 'cycle-lead-chart', { data: {} });

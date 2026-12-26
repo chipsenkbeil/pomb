@@ -3,7 +3,7 @@ const { check, finish } = require('./support/check.js');
 const shared = require('./support/slice.js');
 const block = (start) => shared.block(start, '\n  })();');
 
-const ids = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
+const ids = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
 const elements = {};
 const listeners = {};
 ids.forEach((id) => {

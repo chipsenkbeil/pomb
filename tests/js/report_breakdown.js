@@ -124,7 +124,7 @@ const fakeGroup = () => {
   return group;
 };
 const fillWith = (data, prefix, extra) => {
-  const els = Object.assign({ user: fakeSelect(), color: fakeSelect(), label: fakeSelect(), swimlane: fakeSelect(), group: fakeGroup() }, extra);
+  const els = Object.assign({ color: fakeSelect(), label: fakeSelect(), swimlane: fakeSelect(), group: fakeGroup() }, extra);
   document.getElementById = (id) => (id.indexOf(prefix) === 0 ? els[id.slice(prefix.length)] || null : null);
   ReportBreakdown.fillFilters(data, prefix, data.tasks || []);
   document.getElementById = () => null;
@@ -138,7 +138,7 @@ const one = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l3', 'Old', true)] 
 check('one non-archived lane keeps the label hidden and drops the group option',
   [one.swimlane.children.length, one.swimlane.parentNode.hidden, one.group.removed], [0, true, 1]);
 const bare = fillWith({ swimlanes: [lane('l1', 'Main'), lane('l2', 'Second')] }, 'mc-', { swimlane: undefined });
-check('a form with no swimlane select still fills', bare.user.children.length, 1);
+check('a form with no swimlane select still fills', bare.color.children.length, 1);
 
 var tc = fs.readFileSync('templates/_report_breakdown.html', 'utf8');
 check('four Group by values, Color the default', [(tc.match(/<option value="(total|color|label|swimlane)"/g) || []).length, /value="color" selected/.test(tc), /<option value="user"/.test(tc)], [4, true, false]);

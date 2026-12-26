@@ -46,9 +46,9 @@ const main = async () => {
     }]);
   check('one non-archived lane lists no control', ReportFilter.swimlaneControl(oneLane), []);
   check('the shared panel ends with the swimlane control',
-    ReportFilter.taskControls(twoLanes).map((c) => c.id), ['user', 'color', 'labels', 'labelMode', 'swimlane']);
+    ReportFilter.taskControls(twoLanes).map((c) => c.id), ['color', 'labels', 'labelMode', 'swimlane']);
   check('the shared panel has no swimlane control for one lane',
-    ReportFilter.taskControls(oneLane).map((c) => c.id), ['user', 'color', 'labels', 'labelMode']);
+    ReportFilter.taskControls(oneLane).map((c) => c.id), ['color', 'labels', 'labelMode']);
 
   const world = await openThroughput(twoLanes);
   const panel = world.filter();

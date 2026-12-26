@@ -45,7 +45,7 @@ const controlChecks = async () => {
   };
   const filter = (await start(data, {})).filter();
   check('the controls run in the panel order', controlIds(filter.innerHTML),
-    ['valueType', 'target', 'period', 'from', 'to', 'days', 'user', 'color', 'labels', 'labelMode', 'group']);
+    ['valueType', 'target', 'period', 'from', 'to', 'days', 'color', 'labels', 'labelMode', 'group']);
   const valueType = filter.select('valueType');
   check('the value type offers both percentages', [valueType.texts, valueType.value], [['On time %', 'Overdue %'], 'on_time']);
   const target = filter.select('target');
@@ -66,18 +66,15 @@ const requestChecks = async () => {
     { group: 'week', period: '12w', label_mode: 'and' });
   filter.pick('group', 'month');
   filter.pick('target', 'done');
-  filter.pick('user', 'u1');
+  filter.pick('labelMode', 'or');
   await filter.reload();
   check('the request carries the group, target, period and filters', world.lastQuery(),
-    { group: 'month', target: 'done', period: '12w', user: 'u1', label_mode: 'and' });
+    { group: 'month', target: 'done', period: '12w', label_mode: 'or' });
   filter.pick('group', 'week');
   filter.pick('target', '');
-  filter.pick('user', '');
+  filter.pick('labelMode', 'and');
   await filter.reload();
   check('any done column sends no target', world.lastQuery(), { group: 'week', period: '12w', label_mode: 'and' });
-  filter.pick('user', 'unassigned');
-  await filter.reload();
-  check('the unassigned owner is sent as none', world.lastQuery().user, 'none');
 };
 
 const rowChecks = async () => {

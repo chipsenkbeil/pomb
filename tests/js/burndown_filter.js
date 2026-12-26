@@ -91,26 +91,19 @@ const reload = (world) => world.filter().reload();
   await reload(world);
   check('every column again leaves the list out', 'columns' in world.queries()[4], false);
 
-  filter.pick('user', 'unassigned');
-  await reload(world);
-  check('unassigned becomes none', world.queries()[5].user, 'none');
-  filter.pick('user', 'u1');
-  await reload(world);
-  check('a user is passed as it is', world.queries()[6].user, 'u1');
-  filter.pick('user', '');
   filter.pick('color', 'red');
   await reload(world);
-  check('a color is passed as it is', [world.queries()[7].color, 'user' in world.queries()[7]], ['red', false]);
+  check('a color is passed as it is', [world.queries()[5].color, 'user' in world.queries()[5]], ['red', false]);
   filter.pick('color', '');
   filter.toggle('labels', 'a,b');
   filter.toggle('labels', 'x');
   filter.pick('labelMode', 'or');
   await reload(world);
-  check('labels go as a JSON array with their mode', [world.queries()[8].labels, world.queries()[8].label_mode],
+  check('labels go as a JSON array with their mode', [world.queries()[6].labels, world.queries()[6].label_mode],
     ['["a,b","x"]', 'or']);
   filter.toggle('labels', 'a,b');
   await reload(world);
-  check('one label goes alone', world.queries()[9].labels, '["x"]');
+  check('one label goes alone', world.queries()[7].labels, '["x"]');
 
   world = await open(reply(200, report({ projection: [1, 0], days: ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05'] })));
   check('the report keeps its counts and the day each is for',

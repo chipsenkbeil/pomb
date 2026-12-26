@@ -16,7 +16,7 @@ const oneLane = { columns, users: [], colors: [], tasks: [], swimlanes: [lane('m
 const flush = () => new Promise((resolve) => { global.setImmediate(resolve); });
 
 const mount = async (data) => {
-  const ids = ['tic-filters', 'tic-table', 'tic-status', 'tic-columns', 'tic-period', 'tic-user',
+  const ids = ['tic-filters', 'tic-table', 'tic-status', 'tic-columns', 'tic-period',
     'tic-color', 'tic-label', 'tic-swimlane', 'tic-format', 'tic-export-kind', 'tic-export-format', 'tic-export'];
   const elements = {};
   const listeners = {};

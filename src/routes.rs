@@ -40878,7 +40878,6 @@ mod tests {
         for id in [
             "tic-columns",
             "tic-period",
-            "tic-user",
             "tic-color",
             "tic-label",
             "tic-format",

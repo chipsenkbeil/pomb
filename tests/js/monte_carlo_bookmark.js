@@ -15,8 +15,8 @@ const pageSource = block('  var MonteCarloPage = (function () {');
 const { check, finish } = require('./support/check.js');
 const { reply, flush, createWorld, queryOf } = driver;
 
-const SELECTS = ['mc-period', 'mc-target-column', 'mc-user', 'mc-color', 'mc-label',
-  'mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'];
+const SELECTS = ['mc-period', 'mc-target-column', 'mc-color', 'mc-label',
+  'mc-count-column', 'mc-count-color', 'mc-count-label'];
 
 const board = {
   columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
@@ -79,9 +79,10 @@ const setup = () => {
 };
 
 const saved = {
-  period: '90', from: '2026-01-01', to: '2026-02-01', target: 'done', user: 'u1', color: 'red', label: 'bug',
-  start: '2026-12-01', mode: 'board', count: '7', countColumn: 'todo', countUser: 'u1', countColor: 'red', countLabel: 'bug',
+  period: '90', from: '2026-01-01', to: '2026-02-01', target: 'done', color: 'red', label: 'bug',
+  start: '2026-12-01', mode: 'board', count: '7', countColumn: 'todo', countColor: 'red', countLabel: 'bug',
 };
+const legacy = Object.assign({ user: 'u1', countUser: 'u1' }, saved);
 
 (async () => {
   const a = setup();
@@ -101,7 +102,7 @@ const saved = {
   check('bookmark restores the form: the forecast runs once', a.runs(), 1);
   check('bookmark restores the form: the forecast is shown', /Forecast to complete 1 task/.test(a.el('mc-headline').textContent), true);
   check('bookmark restores the form: the server is asked for the forecast', a.lastQuery(), {
-    period: '90', target: 'done', user: 'u1', color: 'red', label: 'bug', count_column: 'todo', count_user: 'u1',
+    period: '90', target: 'done', color: 'red', label: 'bug', count_column: 'todo',
     count_color: 'red', count_label: 'bug', start: '2026-12-01', tasks: 'board',
   });
   check('bookmark restores the form: the board count comes from the server', a.el('mc-count-current').textContent, 1);
@@ -111,8 +112,19 @@ const saved = {
   check('bookmark restores the form: the fixed count is set', [a.el('mc-count-fixed').value, a.el('mc-task-count').textContent], ['3', '3']);
   check('bookmark restores the form: a text start date reads Today', [a.el('mc-start-date').type, a.el('mc-start-date').value], ['text', 'Today']);
 
-  a.config().applyFilters({ target: 'gone', user: 'nobody', period: '60' });
-  check('a value naming a missing option is skipped', [a.el('mc-target-column').value, a.el('mc-user').value, a.el('mc-period').value], ['done', 'u1', '60']);
+  a.config().applyFilters({ target: 'gone', color: 'nobody', period: '60' });
+  check('a value naming a missing option is skipped', [a.el('mc-target-column').value, a.el('mc-color').value, a.el('mc-period').value], ['done', 'red', '60']);
+
+  const d = setup();
+  d.deliver();
+  await flush();
+  d.config().applyFilters(legacy);
+  await flush();
+  check('a bookmark saved with user and countUser restores its other filters', d.config().getFilters(), saved);
+  check('a bookmark saved with user and countUser runs a forecast that asks for neither', [d.runs(), d.lastQuery()], [1, {
+    period: '90', target: 'done', color: 'red', label: 'bug', count_column: 'todo',
+    count_color: 'red', count_label: 'bug', start: '2026-12-01', tasks: 'board',
+  }]);
 
   const b = setup();
   b.config().applyFilters(saved);

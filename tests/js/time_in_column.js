@@ -51,7 +51,7 @@ const data = {
     { id: 'e', kind: 'epic', labels: ['only-epic'] },
   ],
 };
-const SELECTS = ['tic-columns', 'tic-user', 'tic-color', 'tic-label', 'tic-swimlane'];
+const SELECTS = ['tic-columns', 'tic-color', 'tic-label', 'tic-swimlane'];
 
 const open = async (body, exportData) => {
   const world = createWorld({ data, selects: SELECTS });
@@ -93,10 +93,9 @@ const ROW_A = { todo: 4 * DAY, rev: 2 * DAY - 3 * HOUR - 7 * MIN, done: 4 * DAY 
   const table = world.element('tic-table');
   check('time in column page: the first request asks the board report with the period',
     [world.reportUrls()[0].startsWith('/api/boards/b1/reports/time-in-column?tz='), world.queries()], [true, [{ period: 'all' }]]);
-  check('time in column page: the filters list the board columns, users, colors and work labels',
-    SELECTS.slice(0, 4).map((id) => world.element(id).options.map((o) => [o.value, o.textContent])), [
+  check('time in column page: the filters list the board columns, colors and work labels',
+    SELECTS.slice(0, 3).map((id) => world.element(id).options.map((o) => [o.value, o.textContent])), [
       [['todo', 'To-do'], ['rev', 'Reviewing'], ['done', 'Done']],
-      [['u1', 'ann']],
       [['none', 'No color'], ['c1', 'Red']],
       [['work', 'work'], ['zeta', 'zeta']],
     ]);
@@ -130,15 +129,15 @@ const ROW_A = { todo: 4 * DAY, rev: 2 * DAY - 3 * HOUR - 7 * MIN, done: 4 * DAY 
   world.element('tic-format').value = 'minutes';
 
   world.element('tic-columns').options[1].selected = true;
-  world.element('tic-user').value = 'u1';
+  world.element('tic-color').value = 'c1';
   world.report = reply(200, {
     columns: [columns[1]],
     rows: [{ id: 'a', name: 'A', ms: { rev: aRev.ms }, periods: { rev: [aRev] } }],
   });
-  world.element('tic-user').fire('change', {});
+  world.element('tic-color').fire('change', {});
   await flush();
   check('time in column page: picked filters go in the request', world.queries()[world.queries().length - 1],
-    { period: 'all', columns: 'rev', user: 'u1' });
+    { period: 'all', columns: 'rev', color: 'c1' });
   check('time in column page: a single task reads in the singular', status.textContent, '1 task shown.');
   const filtered = await exportFile(world, 'seconds', 'csv');
   check('time in column page: an export follows the columns the report names', filtered.rows,
@@ -146,7 +145,7 @@ const ROW_A = { todo: 4 * DAY, rev: 2 * DAY - 3 * HOUR - 7 * MIN, done: 4 * DAY 
 
   world.report = reply(200, boardReport);
   world.element('tic-columns').options[1].selected = false;
-  world.element('tic-user').value = '';
+  world.element('tic-color').value = '';
   world.element('tic-period').fire('change', {});
   await flush();
 
@@ -179,6 +178,8 @@ const ROW_A = { todo: 4 * DAY, rev: 2 * DAY - 3 * HOUR - 7 * MIN, done: 4 * DAY 
   const periodsSheet = await exportFile(world, 'periods', 'xlsx');
   check('time in column page: a periods export in xlsx holds the same stays', periodsSheet.rows[2],
     ['B', iso(NOW - 2 * DAY) + ' - ' + iso(NOW), '', '']);
+  check('time in column page: a load, a filter change and every export never ask for the user select',
+    ['tic-user' in world.elements, world.queries().some((query) => 'user' in query)], [false, false]);
 
   world.report = reply(200, { columns, rows: [] });
   world.element('tic-period').fire('change', {});

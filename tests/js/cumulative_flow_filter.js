@@ -51,7 +51,7 @@ const main = async () => {
   check('the pickers show for their period only',
     [...html.matchAll(/data-when="period" data-when-value="(\w+)"/g)].map((m) => m[1]), ['absolute', 'absolute', 'relative']);
   check('the panel lists the shared task controls after the period',
-    controlIds(html), ['valueType', 'period', 'from', 'to', 'days', 'user', 'color', 'labels', 'labelMode']);
+    controlIds(html), ['valueType', 'period', 'from', 'to', 'days', 'color', 'labels', 'labelMode']);
 
   check('a picker starts hidden', filter.pickers().map((p) => p.hidden), [true, true, true]);
   filter.pick('period', 'absolute');
@@ -78,15 +78,9 @@ const main = async () => {
   await filter.reload();
   check('a relative period sends its number of days', lastQuery(), { value_type: 'estimate', period: '10', label_mode: 'and' });
 
-  filter.pick('user', 'unassigned');
-  await filter.reload();
-  check('unassigned becomes none', lastQuery().user, 'none');
-  filter.pick('user', 'u1');
-  await filter.reload();
-  check('a user is passed as it is', lastQuery().user, 'u1');
   filter.pick('color', 'red');
   await filter.reload();
-  check('a color is passed as it is', lastQuery().color, 'red');
+  check('a color is passed as it is', [lastQuery().color, 'user' in lastQuery()], ['red', false]);
   filter.toggle('labels', 'x');
   filter.toggle('labels', 'a,b');
   filter.pick('labelMode', 'or');

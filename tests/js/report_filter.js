@@ -45,9 +45,9 @@ const data = {
   ],
 };
 const controls = ReportFilter.taskControls(data);
-check('control ids', controls.map((c) => c.id), ['user', 'color', 'labels', 'labelMode']);
-check('color without a label shows its value', controls[1].options[2].text, '#0f0');
-check('labels are listed once, sorted', controls[2].options.map((o) => o.value), ['x', 'y']);
+check('control ids', controls.map((c) => c.id), ['color', 'labels', 'labelMode']);
+check('color without a label shows its value', controls[0].options[2].text, '#0f0');
+check('labels are listed once, sorted', controls[1].options.map((o) => o.value), ['x', 'y']);
 
 const reloads = [];
 const host = fakeHost();
@@ -57,14 +57,14 @@ check('panel has a Reload button', /data-reload/.test(host.html), true);
 check('panel has Select all and Clear all for labels',
   /data-select-all="labels"/.test(host.html) && /data-clear-all="labels"/.test(host.html), true);
 
-change(host, 'user', 'u2');
+change(host, 'color', 'c2');
 host.boxes[0].checked = true;
 tick(host, host.boxes[0]);
 check('a changed control applies nothing', reloads.length, 1);
-check('the applied values stay at their defaults', state.applied().user, '');
+check('the applied values stay at their defaults', state.applied().color, '');
 press(host, 'data-reload');
 check('Reload applies once', reloads.length, 2);
-check('Reload applies the draft', [reloads[1].user, reloads[1].labels], ['u2', ['x']]);
+check('Reload applies the draft', [reloads[1].color, reloads[1].labels], ['c2', ['x']]);
 
 press(host, 'data-select-all', 'labels');
 check('Select all ticks every box', ticked(host), [true, true]);
@@ -83,11 +83,11 @@ check('a checkbox change drafts the checked values', reloads[4].labels, ['y']);
 
 const seen = [];
 const wired = fakeHost();
-ReportFilter.open(wired, controls, (values) => seen.push(values.user), () => {});
-change(wired, 'user', 'u1');
+ReportFilter.open(wired, controls, (values) => seen.push(values.color), () => {});
+change(wired, 'color', 'c1');
 check('a select change applies nothing', seen, ['']);
 press(wired, 'data-reload');
-check('the Reload button applies the change', seen, ['', 'u1']);
+check('the Reload button applies the change', seen, ['', 'c1']);
 
 const conditional = [
   { id: 'mode', label: 'Mode', value: 'a', options: [{ value: 'a', text: 'A' }, { value: 'b', text: 'B' }] },
@@ -117,15 +117,16 @@ const applied = [];
 const drawn = fakeHost();
 const bookmarked = ReportFilter.open(drawn, controls, (values) => applied.push(values), () => {});
 const before = drawn.html;
-bookmarked.apply({ user: 'u2', labels: ['x', 'gone'], labelMode: 'nope', color: 5, unknown: 'ignored' });
+bookmarked.apply({ color: 'c2', labels: ['x', 'gone'], labelMode: 'nope', user: 'u2', unknown: 'ignored' });
 check('apply reloads once', applied.length, 2);
-check('apply sets a known option', applied[1].user, 'u2');
+check('apply sets a known option', applied[1].color, 'c2');
 check('apply drops options the board no longer has', applied[1].labels, ['x']);
 check('apply keeps the value of an unknown option out', applied[1].labelMode, 'and');
-check('apply ignores a value of the wrong type', applied[1].color, '');
-check('apply ignores a key no control has', 'unknown' in applied[1], false);
-check('apply redraws the panel with the new value', drawn.html !== before && /value="u2" selected/.test(drawn.html), true);
+check('apply ignores a key no control has', ['unknown' in applied[1], 'user' in applied[1]], [false, false]);
+check('apply redraws the panel with the new value', drawn.html !== before && /value="c2" selected/.test(drawn.html), true);
 check('apply ticks the boxes of the kept labels', ticked(drawn), [true, false]);
+bookmarked.apply({ color: 5 });
+check('apply ignores a value of the wrong type', applied[2].color, 'c2');
 
 const agentOwner = (name) => ({ holder: { kind: 'agent', name } });
 const withEpic = {
@@ -146,7 +147,7 @@ check('report_filter_should_leave_epics_out: the label list holds no label only 
 check('report_filter_should_leave_epics_out: the user list holds no agent only an epic holds',
   optionValues(ReportFilter.ownerOptions(withEpic)), ['', 'unassigned', 'u:u1', 'a:worker']);
 check('report_filter_should_leave_epics_out: the task controls list neither',
-  [optionValues(ReportFilter.taskControls(withEpic)[2].options), optionValues(ReportFilter.ownerControl(withEpic).options)],
+  [optionValues(ReportFilter.taskControls(withEpic)[1].options), optionValues(ReportFilter.ownerControl(withEpic).options)],
   [['plain', 'work'], ['', 'unassigned', 'u:u1', 'a:worker']]);
 
 finish();

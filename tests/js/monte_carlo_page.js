@@ -19,8 +19,8 @@ const pageSource = block('  var MonteCarloPage = (function () {');
 const { check, finish } = require('./support/check.js');
 const { reply, flush, createWorld, queryOf } = driver;
 
-const SELECTS = ['mc-period', 'mc-target-column', 'mc-user', 'mc-color', 'mc-label',
-  'mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'];
+const SELECTS = ['mc-period', 'mc-target-column', 'mc-color', 'mc-label',
+  'mc-count-column', 'mc-count-color', 'mc-count-label'];
 const board = {
   columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }],
   users: [{ id: 'u1', username: 'ann' }],
@@ -112,22 +112,20 @@ const queryChecks = async () => {
 
   world = await boot();
   setCount(world, 12);
-  world.element('mc-user').value = 'none';
   world.element('mc-color').value = 'red';
   world.element('mc-label').value = 'ui';
   await run(world);
   check('monte carlo page: the history filters are passed as they are', forecastQuery(world),
-    { period: '30', target: 'done', user: 'none', color: 'red', label: 'ui', tasks: '12' });
+    { period: '30', target: 'done', color: 'red', label: 'ui', tasks: '12' });
 
   world = await boot();
   setCount(world, 12);
   world.element('mc-count-column').value = 'todo';
-  world.element('mc-count-user').value = 'u1';
   world.element('mc-count-color').value = 'blue';
   world.element('mc-count-label').value = 'bug';
   await run(world);
   check('monte carlo page: the count filters are passed under their own names', forecastQuery(world),
-    { period: '30', target: 'done', count_column: 'todo', count_user: 'u1', count_color: 'blue', count_label: 'bug', tasks: '12' });
+    { period: '30', target: 'done', count_column: 'todo', count_color: 'blue', count_label: 'bug', tasks: '12' });
 };
 
 const startChecks = async () => {
@@ -249,8 +247,10 @@ const templateChecks = () => {
   const hasIds = (ids) => ids.every((id) => page.indexOf('id="' + id + '"') > 0);
   check('monte carlo page: task count opens a popover with both modes',
     [/id="mc-count-mode-fixed"/.test(page), /Count tasks on board \(current count: <span id="mc-count-current">/.test(page)], [true, true]);
-  check('monte carlo page: popover filters', hasIds(['mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label']), true);
-  check('monte carlo page: more options reveal user, colour and label', hasIds(['mc-user', 'mc-color', 'mc-label']), true);
+  check('monte carlo page: popover filters', hasIds(['mc-count-column', 'mc-count-color', 'mc-count-label']), true);
+  check('monte carlo page: more options reveal colour and label', hasIds(['mc-color', 'mc-label']), true);
+  check('monte carlo page: no user select in the popover or the more options',
+    [page.indexOf('mc-count-user'), page.indexOf('mc-user')], [-1, -1]);
   check('monte carlo page: period has six choices', (page.match(/<option value="(30|60|90|6m|12m|custom)"/g) || []).length, 6);
   check('monte carlo page: export buttons', [/id="mc-export-pdf"/.test(page), /id="mc-export-xlsx"/.test(page)], [true, true]);
   check('monte carlo page: task count is a button that starts unset',

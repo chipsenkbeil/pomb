@@ -13764,11 +13764,6 @@
       tasks.forEach(function (t) {
         (t.labels || []).forEach(function (l) { labels[l] = true; });
       });
-      const userSelect = document.getElementById(prefix + 'user');
-      if (userSelect) {
-        fill(userSelect, [{ value: NONE, text: 'Unassigned' }].concat(
-          (data.users || []).map(function (u) { return { value: u.id, text: u.username }; })));
-      }
       fill(document.getElementById(prefix + 'color'), [{ value: NONE, text: 'No color' }].concat(
         (data.colors || []).map(function (c) { return { value: c.id, text: c.label || c.value }; })));
       fill(document.getElementById(prefix + 'label'), Object.keys(labels).sort().map(function (l) {
@@ -13806,7 +13801,6 @@
           period: qs('rb-period').value,
           from: qs('rb-from').value,
           to: qs('rb-to').value,
-          user: qs('rb-user').value,
           color: qs('rb-color').value,
           label: qs('rb-label').value,
           swimlane: qs('rb-swimlane').value,
@@ -13834,7 +13828,7 @@
       var from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - DEFAULT_RANGE_DAYS);
       qs('rb-from').value = isoDate(from);
       qs('rb-to').value = isoDate(today);
-      ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane'].forEach(function (id) {
+      ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-color', 'rb-label', 'rb-swimlane'].forEach(function (id) {
         qs(id).addEventListener('change', refresh);
       });
       apiJson('/api/boards/' + encodeURIComponent(boardId) + '/export-data', 'GET').then(function (r) {
@@ -13929,11 +13923,6 @@
       return out;
     };
 
-    const user = (value) => {
-      if (!value) return {};
-      return { user: value === ReportFilter.UNASSIGNED ? ReportBreakdown.NONE : value };
-    };
-
     const loader = (boardId, report, options = {}) => {
       let inflight = null;
       return (params, handlers) => {
@@ -13952,7 +13941,7 @@
       };
     };
 
-    return { period: period, filters: filters, user: user, loader: loader };
+    return { period: period, filters: filters, loader: loader };
   })();
 
   // Throughput report page. Counts the tasks that arrive in a target
@@ -14636,14 +14625,6 @@
       return state;
     }
 
-    function userControl(data) {
-      return {
-        id: 'user', label: 'User', value: '',
-        options: [{ value: '', text: 'Show all' }, { value: UNASSIGNED, text: 'Unassigned' }].concat(
-          (data.users || []).map(function (u) { return { value: u.id, text: u.username }; })),
-      };
-    }
-
     const workTasks = (data) => (data.tasks || []).filter((t) => t.kind !== 'epic');
 
     const ownerOptions = (data) => {
@@ -14687,7 +14668,7 @@
     }
 
     function taskControls(data) {
-      return [userControl(data), colorControl(data)].concat(labelControls(data)).concat(swimlaneControl(data));
+      return [colorControl(data)].concat(labelControls(data)).concat(swimlaneControl(data));
     }
 
     function whenAttrs(c, values) {
@@ -14862,7 +14843,7 @@
     const reportParams = (values, columnCount) => {
       const out = { value_type: values.valueType, target: values.target, start: values.start, basis: values.basis };
       if (values.from.length !== columnCount) out.columns = values.from.join(',');
-      return Object.assign(out, ReportFetch.user(values.user), ReportFetch.filters(values));
+      return Object.assign(out, ReportFetch.filters(values));
     };
 
     function chartSvg(series) {
@@ -15119,7 +15100,7 @@
         span_from: values.spanFrom, span_to: values.spanTo, lines: values.lines, window: values.window,
       },
         ReportFetch.period(values, period.ABSOLUTE, period.RELATIVE),
-        ReportFetch.user(values.user), ReportFetch.filters(values));
+        ReportFetch.filters(values));
     };
 
     function fmtDays(v) {
@@ -15373,7 +15354,7 @@
     const reportParams = (values) => {
       return Object.assign({ value_type: values.valueType },
         ReportFetch.period(values, PERIOD.ABSOLUTE, PERIOD.RELATIVE),
-        ReportFetch.user(values.user), ReportFetch.filters(values));
+        ReportFetch.filters(values));
     };
 
     function shownBands(s) {
@@ -15661,7 +15642,7 @@
       return Object.assign({ group: values.group },
         values.target ? { target: values.target } : {},
         ReportFetch.period(values, period.ABSOLUTE, period.RELATIVE),
-        ReportFetch.user(values.user), ReportFetch.filters(values));
+        ReportFetch.filters(values));
     };
 
     // Give each group of the report its start day and the chosen percentage as text.
@@ -18477,8 +18458,8 @@
       const out = { period: values.period, target: values.target };
       if (values.period === 'custom') Object.assign(out, { from: values.from, to: values.to });
       const optional = {
-        user: values.user, color: values.color, label: values.label, count_column: values.countColumn,
-        count_user: values.countUser, count_color: values.countColor, count_label: values.countLabel,
+        color: values.color, label: values.label, count_column: values.countColumn,
+        count_color: values.countColor, count_label: values.countLabel,
       };
       Object.keys(optional).forEach((key) => {
         if (optional[key]) out[key] = optional[key];
@@ -18633,7 +18614,7 @@
           showCount();
         });
       });
-      ['mc-count-column', 'mc-count-user', 'mc-count-color', 'mc-count-label'].forEach(function (id) {
+      ['mc-count-column', 'mc-count-color', 'mc-count-label'].forEach(function (id) {
         qs(id).addEventListener('change', refresh);
       });
     }
@@ -18643,14 +18624,12 @@
       from: qs('mc-from').value,
       to: qs('mc-to').value,
       target: qs('mc-target-column').value,
-      user: qs('mc-user').value,
       color: qs('mc-color').value,
       label: qs('mc-label').value,
       start: qs('mc-start-date').value,
       mode: countMode,
       count: qs('mc-count-fixed').value,
       countColumn: qs('mc-count-column').value,
-      countUser: qs('mc-count-user').value,
       countColor: qs('mc-count-color').value,
       countLabel: qs('mc-count-label').value,
     });
@@ -18665,12 +18644,11 @@
     const restoreForm = (values) => {
       const controls = {
         period: 'mc-period', from: 'mc-from', to: 'mc-to', target: 'mc-target-column',
-        user: 'mc-user', color: 'mc-color', label: 'mc-label', count: 'mc-count-fixed',
-        countColumn: 'mc-count-column', countUser: 'mc-count-user',
-        countColor: 'mc-count-color', countLabel: 'mc-count-label',
+        color: 'mc-color', label: 'mc-label', count: 'mc-count-fixed',
+        countColumn: 'mc-count-column', countColor: 'mc-count-color', countLabel: 'mc-count-label',
       };
       Object.keys(controls).forEach((key) => setControl(controls[key], values[key]));
-      if (qs('mc-user').value || qs('mc-color').value || qs('mc-label').value) {
+      if (qs('mc-color').value || qs('mc-label').value) {
         qs('mc-more').checked = true;
         qs('mc-more-wrap').hidden = false;
       }
@@ -18707,7 +18685,7 @@
         qs('mc-custom').hidden = qs('mc-period').value !== 'custom';
         refresh();
       });
-      ['mc-target-column', 'mc-from', 'mc-to', 'mc-user', 'mc-color', 'mc-label'].forEach(function (id) {
+      ['mc-target-column', 'mc-from', 'mc-to', 'mc-color', 'mc-label'].forEach(function (id) {
         qs(id).addEventListener('change', refresh);
       });
       var more = qs('mc-more'), moreWrap = qs('mc-more-wrap');
@@ -19024,9 +19002,6 @@
         fill(qs('tic-columns'), (data.columns || []).map(function (c) {
           return { value: c.id, text: c.name };
         }));
-        fill(qs('tic-user'), (data.users || []).map(function (u) {
-          return { value: u.id, text: u.username };
-        }));
         fill(qs('tic-color'), [{ value: 'none', text: 'No color' }].concat(
           (data.colors || []).map(function (c) {
             return { value: c.id, text: c.label || c.value };
@@ -19051,7 +19026,7 @@
           });
           const columns = selectedColumns();
           if (columns) query.set('columns', columns.join(','));
-          ['user', 'color', 'label', 'swimlane'].forEach((key) => {
+          ['color', 'label', 'swimlane'].forEach((key) => {
             const value = qs('tic-' + key).value;
             if (value) query.set(key, value);
           });
@@ -19073,7 +19048,7 @@
             if (mine === requestId) setStatus('Could not load time in column data: ' + err.message);
           });
         }
-        ['tic-columns', 'tic-period', 'tic-user', 'tic-color', 'tic-label', 'tic-swimlane', 'tic-format']
+        ['tic-columns', 'tic-period', 'tic-color', 'tic-label', 'tic-swimlane', 'tic-format']
           .forEach(function (id) { qs(id).addEventListener('change', refresh); });
         qs('tic-export-kind').innerHTML = exportKindOptions();
         qs('tic-export-format').innerHTML = exportFormatOptions();

@@ -4,7 +4,7 @@ const { reply, flush, createWorld, element, queryOf } = require('./support/repor
 const block = (start) => shared.block(start, '\n  })();');
 const { ReportLanes, isoDate, escapeHtml } = require('../../static/pure.js');
 
-const filterIds = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-user', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
+const filterIds = ['rb-group', 'rb-period', 'rb-from', 'rb-to', 'rb-color', 'rb-label', 'rb-swimlane', 'rb-custom'];
 const makeSelect = () => {
   const select = element();
   select.value = '';
