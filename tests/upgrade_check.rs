@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use pomb::db::{Db, SCHEMA_VERSION};
+use pomb::models::{AccountId, Actor};
 use redb::{Database, TableDefinition};
 
 const META: TableDefinition<'_, &str, u64> = TableDefinition::new("meta");
+const TASKS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("tasks");
 
 fn upgrade_check(database: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pomb"))
@@ -31,6 +34,30 @@ fn closed_file_at(dir: &Path, version: u64) -> PathBuf {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn copy_with_task(dir: &Path) -> (PathBuf, String, PathBuf) {
+    let path = dir.join("copy.redb");
+    let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+    let board = db
+        .create_board(&AccountId::ownerless(), "Board")
+        .expect("board");
+    let column = db.create_column(&board, "Todo", None).expect("column");
+    let task = db
+        .create_task(&column, None, "Task", 1, None)
+        .expect("task");
+    (path, task, db.attachments_dir().to_path_buf())
+}
+
+fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| {
+            let entry = entry.expect("entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(entry.path()).expect("read file"))
+        })
+        .collect()
 }
 
 #[test]
@@ -135,6 +162,91 @@ fn upgrade_check_should_exit_1_while_a_server_holds_the_file() {
         "{}",
         text(&output.stderr)
     );
+}
+
+#[test]
+fn upgrade_check_should_exit_1_when_a_later_start_up_step_fails() {
+    // Leave a current-stamped copy holding a task row that no build decodes
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, _, _) = copy_with_task(dir.path());
+    let raw = Database::create(&path).expect("raw open");
+    let txn = raw.begin_write().expect("write txn");
+    txn.open_table(TASKS)
+        .expect("tasks table")
+        .insert("broken", b"not json".as_slice())
+        .expect("insert");
+    txn.commit().expect("commit");
+    drop(raw);
+
+    // Run the subcommand on it
+    let output = upgrade_check(&path);
+
+    // One error line names the copy and the pass that failed
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    let stderr = text(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(&path.display().to_string()), "{stderr}");
+    assert!(
+        stderr.contains("Failed to normalize the grouping dates"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn upgrade_check_should_sweep_only_the_copy_attachments_and_print_one_line() {
+    // Leave a copy with an unfinished upload, beside another database's attachments directory
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, _, own) = copy_with_task(dir.path());
+    std::fs::write(own.join("upload.part"), b"half").expect("own part");
+    let other = dir.path().join("pomb.redb.attachments");
+    std::fs::create_dir(&other).expect("other dir");
+    std::fs::write(other.join("upload.part"), b"half").expect("other part");
+    std::fs::write(other.join("whole"), b"whole").expect("other file");
+    let before = files_in(&other);
+
+    // Run the subcommand on the copy
+    let output = upgrade_check(&path);
+
+    // Its own unfinished upload is gone and the other directory is untouched
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "pomb: {} is at schema version {SCHEMA_VERSION}\n",
+            path.display()
+        )
+    );
+    assert_eq!(text(&output.stderr), "");
+    assert!(!own.join("upload.part").exists());
+    assert_eq!(files_in(&other), before);
+}
+
+#[test]
+fn upgrade_check_should_pass_a_copy_without_its_attachments_directory() {
+    // Leave a copy whose task names an attachment, with no attachments directory
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, task, attachments) = copy_with_task(dir.path());
+    let db = Db::connect(path.to_str().expect("utf8 path")).expect("reconnect");
+    db.add_attachment(&task, "note.txt", "text/plain", b"note", Actor::SYSTEM)
+        .expect("attach")
+        .expect("task exists");
+    drop(db);
+    std::fs::remove_dir_all(&attachments).expect("remove directory");
+
+    // Run the subcommand on the copy
+    let output = upgrade_check(&path);
+
+    // The missing file only warns, so the check passes with its one line
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "pomb: {} is at schema version {SCHEMA_VERSION}\n",
+            path.display()
+        )
+    );
+    assert_eq!(text(&output.stderr), "");
 }
 
 #[test]

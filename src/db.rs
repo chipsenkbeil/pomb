@@ -1670,15 +1670,39 @@ fn preflight_schema_version(path: &str) -> DbResult<bool> {
 /// Gives the free pages of the database file at `path` back to the file system, so a file that
 /// grew past the size limit shrinks once data is deleted, and logs its size before and after. A
 /// failed compaction is logged and leaves the file as it was.
-fn compact(db: &mut Store, path: &str) {
+fn compact(db: &mut Store, path: &str, log: StartLog<'_>) {
     let size = || std::fs::metadata(path).map_or(0, |meta| meta.len()) as f64 / MIB as f64;
     let before = size();
     match db.compact() {
-        Ok(_) => println!(
-            "pomb: compacted database {path} from {before:.1} MiB to {:.1} MiB",
-            size()
+        Ok(_) => log(
+            StartStream::Stdout,
+            format!(
+                "pomb: compacted database {path} from {before:.1} MiB to {:.1} MiB",
+                size()
+            ),
         ),
-        Err(error) => eprintln!("pomb: could not compact database {path}: {error}"),
+        Err(error) => log(
+            StartStream::Stderr,
+            format!("pomb: could not compact database {path}: {error}"),
+        ),
+    }
+}
+
+/// The stream a start prints a start-up line to.
+#[derive(Copy, Clone)]
+enum StartStream {
+    Stdout,
+    Stderr,
+}
+
+/// Receives each line a start-up step reports, as it happens.
+type StartLog<'a> = &'a dyn Fn(StartStream, String);
+
+/// Prints a start-up line to its stream at once, so the journal stamps it when it happens.
+fn print_start_line(stream: StartStream, line: String) {
+    match stream {
+        StartStream::Stdout => println!("{line}"),
+        StartStream::Stderr => eprintln!("{line}"),
     }
 }
 
@@ -8941,26 +8965,25 @@ impl Db {
         Self::open(path).map_err(|err| name_database(path, err))
     }
 
-    /// Opens the existing database file at `path` writable as a start does, so redb repairs a file
-    /// that was not closed cleanly, runs the schema upgrade on it and closes it, and returns the
-    /// line `pomb upgrade-check` prints. It is for a scratch copy and changes the file.
+    /// Opens the existing database file at `path` writable and runs every start-up step of
+    /// [`Db::connect`] on it, so redb repairs a file that was not closed cleanly, the schema
+    /// upgrade, the table creation, the compaction, the start-up passes and the attachment check
+    /// all run. It closes the file and returns the line `pomb upgrade-check` prints, and the lines
+    /// the steps report are dropped. It is for a scratch copy: it changes the file and the
+    /// attachments directory named after it, and no other file.
     ///
     /// # Errors
     ///
     /// Returns [`SchemaTooNew`] for a file from a newer binary, which stays byte-identical when it
     /// was closed cleanly, and an error naming `path` for a missing file, a file that a running
-    /// pomb holds open, or one that cannot be repaired or upgraded.
+    /// pomb holds open, or one that cannot be repaired, upgraded or started.
     pub fn upgrade_check(path: &str) -> DbResult<String> {
-        let checked = || -> DbResult<SchemaChange> {
-            if !Path::new(path).is_file() {
-                return Err("does not exist".into());
-            }
-            let (store, repaired) = Self::open_store(path)?;
-            ensure_schema_version(&store, path, repaired)
-        };
-        checked()
-            .map(|change| change.check_line(path))
-            .map_err(|err| name_database(path, err))
+        if !Path::new(path).is_file() {
+            return Err(name_database(path, "does not exist".into()));
+        }
+        let (db, change) = Self::start(path, &|_, _| {}).map_err(|err| name_database(path, err))?;
+        drop(db);
+        Ok(change.check_line(path))
     }
 
     /// Opens the file at `path`, creating it when missing, and tells whether redb repaired it.
@@ -8991,17 +9014,23 @@ impl Db {
             std::fs::create_dir_all(parent).context("Failed to create the database directory")?;
         }
 
-        let (mut db, repaired) =
-            Self::open_store(path).context("Failed to open the database file")?;
+        Self::start(path, &print_start_line).map(|(db, _)| db)
+    }
+
+    /// Runs every start-up step on the file at `path`, from the open of the file through the
+    /// attachment check, handing each line a step reports to `log` as it happens. Returns the
+    /// database with what the schema step did to the file.
+    fn start(path: &str, log: StartLog<'_>) -> DbResult<(Self, SchemaChange)> {
+        let (mut db, repaired) = Self::open_store(path)?;
         if repaired {
-            println!("pomb: Database {path} was not closed cleanly. Redb repaired it.");
+            log(
+                StartStream::Stdout,
+                format!("pomb: Database {path} was not closed cleanly. Redb repaired it."),
+            );
         }
-        println!(
-            "{}",
-            ensure_schema_version(&db, path, repaired)
-                .context("Failed to check the schema version")?
-                .log_line(path)
-        );
+        let change = ensure_schema_version(&db, path, repaired)
+            .context("Failed to check the schema version")?;
+        log(StartStream::Stdout, change.log_line(path));
         let txn = db
             .begin_write()
             .context("Failed to begin the schema transaction")?;
@@ -9153,7 +9182,7 @@ impl Db {
         }
         txn.commit()
             .context("Failed to commit the schema transaction")?;
-        compact(&mut db, path);
+        compact(&mut db, path, log);
 
         let this = Self {
             db: Arc::new(db),
@@ -9175,20 +9204,20 @@ impl Db {
             .context("Failed to restore the Pomodori color labels")?;
         this.backfill_board_colors()
             .context("Failed to backfill the board colors")?;
-        this.assign_main_swimlanes()
+        this.assign_main_swimlanes(log)
             .context("Failed to assign the main swimlanes")?;
-        this.normalize_grouping_dates()
+        this.normalize_grouping_dates(log)
             .context("Failed to normalize the grouping dates")?;
-        this.clear_orphan_repeats()
+        this.clear_orphan_repeats(log)
             .context("Failed to clear the orphaned repeats")?;
-        this.interrupt_applying_proposals()
+        this.interrupt_applying_proposals(log)
             .context("Failed to interrupt the applying proposals")?;
         this.seed().context("Failed to seed the starter board")?;
-        this.move_legacy_attachments()
+        this.move_legacy_attachments(log)
             .context("Failed to move the legacy attachments into files")?;
-        this.check_attachment_files()
+        this.check_attachment_files(log)
             .context("Failed to check the attachment files")?;
-        Ok(this)
+        Ok((this, change))
     }
 
     /// One-time backfill for the per-board "Color legend" toggle. Boards that predate the toggle
@@ -9253,7 +9282,7 @@ impl Db {
     /// Rewrites grouping dates stored before the strict YYYY-MM-DD rule into that form, clearing
     /// ones that are not dates, and print each change so the admin sees what moved between Done
     /// groups.
-    fn normalize_grouping_dates(&self) -> DbResult<()> {
+    fn normalize_grouping_dates(&self, log: StartLog<'_>) -> DbResult<()> {
         let txn = self
             .db
             .begin_write()
@@ -9274,16 +9303,17 @@ impl Db {
                 if normalized.as_deref() == Some(raw.as_str()) {
                     continue;
                 }
-                match &normalized {
-                    Some(date) => println!(
+                let line = match &normalized {
+                    Some(date) => format!(
                         "pomb: task {}: grouping date \"{raw}\" rewritten as \"{date}\"",
                         task.id
                     ),
-                    None => println!(
+                    None => format!(
                         "pomb: task {}: grouping date \"{raw}\" is not a date. Cleared it.",
                         task.id
                     ),
-                }
+                };
+                log(StartStream::Stdout, line);
                 task.grouping_date = normalized;
                 changed.push(task);
             }
@@ -9308,7 +9338,7 @@ impl Db {
 
     /// Clears the repeat on tasks without a due date, which older binaries left behind, and prints
     /// each change. Running it again changes nothing, and the rows keep their `updated_at`.
-    fn clear_orphan_repeats(&self) -> DbResult<()> {
+    fn clear_orphan_repeats(&self, log: StartLog<'_>) -> DbResult<()> {
         let txn = self
             .db
             .begin_write()
@@ -9323,9 +9353,12 @@ impl Db {
                 let mut task: TaskRow =
                     serde_json::from_slice(value.value()).context("Failed to decode the task")?;
                 if task.due_at.is_none() && task.due_repeat.is_some() {
-                    println!(
-                        "pomb: task {}: cleared a repeat that has no due date",
-                        task.id
+                    log(
+                        StartStream::Stdout,
+                        format!(
+                            "pomb: task {}: cleared a repeat that has no due date",
+                            task.id
+                        ),
                     );
                     task.due_repeat = None;
                     changed.push(task);
@@ -9353,7 +9386,7 @@ impl Db {
     /// Turns every proposal still applying, on a task or on one in the recycle bin, into an
     /// interrupted one in one write, because no apply survives a restart, and logs how many it
     /// changed.
-    fn interrupt_applying_proposals(&self) -> DbResult<()> {
+    fn interrupt_applying_proposals(&self, log: StartLog<'_>) -> DbResult<()> {
         let txn = self
             .db
             .begin_write()
@@ -9414,7 +9447,10 @@ impl Db {
             .context("Failed to commit the interrupted proposals")?;
         let total: usize = changed.iter().map(|(_, count)| count).sum::<usize>()
             + binned.iter().map(|(_, _, count)| count).sum::<usize>();
-        println!("pomb: marked {total} applying proposals interrupted");
+        log(
+            StartStream::Stdout,
+            format!("pomb: marked {total} applying proposals interrupted"),
+        );
         Ok(())
     }
 
@@ -11550,7 +11586,7 @@ impl Db {
     /// Stores a main swimlane on every board that has none.
     ///
     /// Runs at startup and is idempotent, so reads never write.
-    fn assign_main_swimlanes(&self) -> DbResult<()> {
+    fn assign_main_swimlanes(&self, log: StartLog<'_>) -> DbResult<()> {
         for board in self.list_boards().context("Failed to list the boards")? {
             if board.main_swimlane_id().is_some() {
                 continue;
@@ -11561,7 +11597,10 @@ impl Db {
             if let Some(id) = board.main_swimlane(&lanes) {
                 self.merge_board_config(&board.id, main_swimlane_entry(&id))
                     .context("Failed to store the main swimlane")?;
-                println!("pomb: board {} got main swimlane {id}", board.id);
+                log(
+                    StartStream::Stdout,
+                    format!("pomb: board {} got main swimlane {id}", board.id),
+                );
             }
         }
         Ok(())
@@ -15986,7 +16025,7 @@ impl Db {
     }
 
     /// Moves the rows of the legacy `attachment_data` table into attachment files and drops it.
-    fn move_legacy_attachments(&self) -> DbResult<()> {
+    fn move_legacy_attachments(&self, log: StartLog<'_>) -> DbResult<()> {
         let txn = self
             .db
             .begin_write()
@@ -16034,9 +16073,12 @@ impl Db {
             .context("Failed to drop the legacy attachment table")?;
         txn.commit()
             .context("Failed to commit the legacy attachment move")?;
-        println!(
-            "pomb: Moved {moved} attachments from the database into files. Dropped {dropped} \
-             that no task names."
+        log(
+            StartStream::Stdout,
+            format!(
+                "pomb: Moved {moved} attachments from the database into files. Dropped \
+                 {dropped} that no task names."
+            ),
         );
         Ok(())
     }
@@ -16045,7 +16087,7 @@ impl Db {
     /// reports the complete files no task row names, which it keeps because a restore of an older
     /// backup leaves the files of newer attachments there, and the attachments whose file is
     /// missing.
-    fn check_attachment_files(&self) -> DbResult<()> {
+    fn check_attachment_files(&self, log: StartLog<'_>) -> DbResult<()> {
         let named = self
             .named_attachments()
             .context("Failed to list the named attachments")?;
@@ -16054,31 +16096,41 @@ impl Db {
             .sweep_parts()
             .context("Failed to sweep the unfinished attachment files")?;
         if swept > 0 {
-            println!("pomb: removed {swept} unfinished attachment files");
+            log(
+                StartStream::Stdout,
+                format!("pomb: removed {swept} unfinished attachment files"),
+            );
         }
         let unnamed = self
             .files
             .unnamed(&named)
             .context("Failed to list the unnamed attachment files")?;
         if !unnamed.is_empty() {
-            println!(
-                "pomb: {} attachment files in {} belong to no task and were kept. Remove them \
-                 from the Backups section of the settings page once you have checked them",
-                unnamed.len(),
-                self.files.dir().display()
+            log(
+                StartStream::Stdout,
+                format!(
+                    "pomb: {} attachment files in {} belong to no task and were kept. Remove \
+                     them from the Backups section of the settings page once you have checked \
+                     them",
+                    unnamed.len(),
+                    self.files.dir().display()
+                ),
             );
         }
         let missing = self
             .missing_attachment_files()
             .context("Failed to list the missing attachment files")?;
         if let Some(first) = missing.first() {
-            eprintln!(
-                "pomb: {} of {} attachments have no file in {}, first {first}. Restore the \
-                 attachments directory that belongs to this database, for example from the \
-                 backup copy beside the backup that was restored",
-                missing.len(),
-                named.len(),
-                self.files.dir().display()
+            log(
+                StartStream::Stderr,
+                format!(
+                    "pomb: {} of {} attachments have no file in {}, first {first}. Restore the \
+                     attachments directory that belongs to this database, for example from the \
+                     backup copy beside the backup that was restored",
+                    missing.len(),
+                    named.len(),
+                    self.files.dir().display()
+                ),
             );
         }
         Ok(())

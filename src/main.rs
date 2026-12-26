@@ -34,11 +34,13 @@
 //! and it stops with an error while a server holds the file.
 //!
 //! `pomb upgrade-check --database-path FILE` opens a scratch copy of a database file writable, as a
-//! start does, so redb repairs a file that was not closed cleanly, then runs the schema upgrade on
-//! it. It prints `pomb: FILE upgrades from schema version N to M` (or `is at schema version M`)
-//! and exits 0, or prints one error line and exits 1, naming the stamped and the newest supported
-//! version for a file from a newer build. It changes the file and stops with an error while a
-//! server holds it, so run it only on a copy.
+//! start does, so redb repairs a file that was not closed cleanly, then runs every start-up step
+//! of `Db::connect` on it: the schema upgrade, the compaction, the start-up passes and the
+//! attachment check. It prints `pomb: FILE upgrades from schema version N to M` (or `is at schema
+//! version M`) and exits 0, or prints one error line and exits 1, naming the stamped and the
+//! newest supported version for a file from a newer build. It changes the file and the attachments
+//! directory named after it and no other file, and stops with an error while a server holds the
+//! file, so run it only on a copy.
 //!
 //! Without `--auth`, a public URL whose host is not loopback stops the start, since a proxy in
 //! front would open the board to everyone it serves, and `--auth none` with a `--trust-proxy` other
@@ -219,12 +221,15 @@ enum Command {
     #[command(after_long_help = board_cli::AFTER_LONG_HELP)]
     Board(BoardArgs),
 
-    /// Opens a scratch copy of a database file writable, as a start does, and upgrades its schema.
+    /// Opens a scratch copy of a database file writable, as a start does, and runs every start-up
+    /// step of the database on it.
     ///
-    /// It repairs a file that was not closed cleanly, changes the file, and refuses one that a
-    /// running pomb holds open. Run it on a copy, never on the live file. It prints one line and
-    /// exits 0 when the file upgrades or is current, and prints one line and exits 1 when it
-    /// cannot, for example on a file from a newer schema version.
+    /// It repairs a file that was not closed cleanly, upgrades its schema and runs the start-up
+    /// passes and the attachment check. It changes the file and the attachments directory named
+    /// after it and no other file, and refuses one that a running pomb holds open. Run it on a
+    /// copy, never on the live file. It prints one line and exits 0 when the file passes, and
+    /// prints one line and exits 1 when it cannot, for example on a file from a newer schema
+    /// version or a task row this build cannot decode.
     UpgradeCheck(UpgradeCheckArgs),
 }
 
