@@ -565,7 +565,7 @@ fn main() -> anyhow::Result<()> {
     let bootstrap_token = db::BootstrapToken::from_env();
     if bootstrap_token.is_some() && args.mode == InstanceMode::Multi {
         eprintln!(
-            "pomb: POMB_BOOTSTRAP_TOKEN would be a standing admin credential, so --mode multi \
+            "POMB_BOOTSTRAP_TOKEN would be a standing admin credential, so --mode multi \
              refuses it. Unset it."
         );
         std::process::exit(1);
@@ -609,7 +609,7 @@ fn main() -> anyhow::Result<()> {
         }
         Ok(ModeSwitch::Refused { accounts }) => {
             eprintln!(
-                "pomb: --mode single serves one account, but this instance has {accounts}. \
+                "This instance has {accounts} accounts, but --mode single serves one account. \
                  Keep --mode multi, or delete the other accounts first."
             );
             std::process::exit(1);
@@ -639,10 +639,12 @@ fn main() -> anyhow::Result<()> {
     // check that redb closed the file before claiming a clean stop
     runtime.shutdown_timeout(SHUTDOWN_DRAIN);
     if !database_closed_cleanly(&store, &database_path, SHUTDOWN_DRAIN) {
-        eprintln!("pomb: The database was still in use at shutdown. The next start repairs it.");
+        eprintln!(
+            "Pomb found that the database was still in use at shutdown. The next start repairs it."
+        );
         std::process::exit(1);
     }
-    println!("pomb: shut down cleanly");
+    println!("Pomb shut down cleanly.");
     Ok(())
 }
 
@@ -684,7 +686,7 @@ async fn serve(
     let bootstrap_token = config.bootstrap_token;
     if bootstrap_token.is_some() {
         println!(
-            "pomb: POMB_BOOTSTRAP_TOKEN is set. That token acts as the admin account with full \
+            "POMB_BOOTSTRAP_TOKEN is set. That token acts as the admin account with full \
              API access."
         );
     }
@@ -755,11 +757,11 @@ async fn serve(
             let _ = stop_count.wait_for(|count| *count >= 1).await;
             tokio::select! {
                 () = tokio::time::sleep(SHUTDOWN_DRAIN) => format!(
-                    "pomb: Requests still open after {}s. Dropping them.",
+                    "Requests still open after {}s. Dropping them.",
                     SHUTDOWN_DRAIN.as_secs()
                 ),
                 _ = stop_count.wait_for(|count| *count >= 2) => {
-                    "pomb: Second stop signal. Dropping open requests.".to_string()
+                    "Second stop signal. Dropping open requests.".to_string()
                 }
             }
         } => println!("{message}"),

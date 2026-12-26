@@ -9025,7 +9025,7 @@ impl Db {
         if repaired {
             log(
                 StartStream::Stdout,
-                format!("pomb: Database {path} was not closed cleanly. Redb repaired it."),
+                format!("The database {path} was not closed cleanly. Pomb repaired it on open."),
             );
         }
         let change = ensure_schema_version(&db, path, repaired)
@@ -9305,11 +9305,11 @@ impl Db {
                 }
                 let line = match &normalized {
                     Some(date) => format!(
-                        "pomb: task {}: grouping date \"{raw}\" rewritten as \"{date}\"",
+                        "Rewrote the grouping date \"{raw}\" of task {} as \"{date}\".",
                         task.id
                     ),
                     None => format!(
-                        "pomb: task {}: grouping date \"{raw}\" is not a date. Cleared it.",
+                        "The grouping date \"{raw}\" of task {} is not a date. Cleared it.",
                         task.id
                     ),
                 };
@@ -16076,7 +16076,7 @@ impl Db {
         log(
             StartStream::Stdout,
             format!(
-                "pomb: Moved {moved} attachments from the database into files. Dropped \
+                "Moved {moved} attachments from the database into files. Dropped \
                  {dropped} that no task names."
             ),
         );

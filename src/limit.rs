@@ -530,14 +530,14 @@ static PROXY_HEADERS_IGNORED: AtomicBool = AtomicBool::new(false);
 fn proxy_ignored_warning(peer: IpAddr, auth: AuthMode) -> String {
     match auth {
         AuthMode::None => format!(
-            "pomb: a request from {peer} names a client in a proxy header, which is ignored, \
-             so every client of that proxy shares one address; only --auth passkey can trust \
-             a proxy header"
+            "A request from {peer} names a client in a proxy header, which is ignored, \
+             so every client of that proxy shares one address. Only --auth passkey can trust \
+             a proxy header."
         ),
         AuthMode::Passkey => format!(
-            "pomb: a request from {peer} names a client in a proxy header, which \
+            "A request from {peer} names a client in a proxy header, which \
              POMB_TRUST_PROXY=none ignores, so every client of that proxy shares one \
-             address; set POMB_TRUST_PROXY to cloudflare or forwarded"
+             address. Set POMB_TRUST_PROXY to cloudflare or forwarded."
         ),
     }
 }
@@ -587,7 +587,7 @@ pub fn client_ip(
         None => {
             if !PROXY_HEADER_MISSING.swap(true, AtomicOrdering::Relaxed) {
                 eprintln!(
-                    "pomb: A request from the proxy carried no usable {header} header, so it \
+                    "A request from the proxy carried no usable {header} header, so it \
                      counts as {peer}. Check --trust-proxy."
                 );
             }
@@ -966,9 +966,9 @@ mod tests {
         let warning = proxy_ignored_warning(ip("127.0.0.1"), AuthMode::Passkey);
         assert_eq!(
             warning,
-            "pomb: a request from 127.0.0.1 names a client in a proxy header, which \
+            "A request from 127.0.0.1 names a client in a proxy header, which \
              POMB_TRUST_PROXY=none ignores, so every client of that proxy shares one \
-             address; set POMB_TRUST_PROXY to cloudflare or forwarded"
+             address. Set POMB_TRUST_PROXY to cloudflare or forwarded."
         );
     }
 }

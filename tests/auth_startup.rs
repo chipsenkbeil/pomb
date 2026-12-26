@@ -56,7 +56,7 @@ fn multi_to_single_should_be_refused_with_two_accounts() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "--mode single serves one account, but this instance has 2. Keep --mode multi"
+            "This instance has 2 accounts, but --mode single serves one account. Keep --mode multi"
         ),
         "{stderr}"
     );
