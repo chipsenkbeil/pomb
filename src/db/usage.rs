@@ -1013,15 +1013,16 @@ mod tests {
     use crate::db::support::{assert_counts_match, recounted, stored};
     use crate::db::{
         AccountDeleteOutcome, BoardCopy, BoardImport, ColumnDeleteOutcome, ColumnPatch, CopyTasks,
-        EntryEdit, FieldCreateOutcome, FileImport, LabelRename, META, NewTimeEntry, NewWebhook,
-        OwnerChange, PurgeOutcome, RestoreOutcome, SCHEMA_VERSION_KEY, SwimlanePatch, TaskImport,
-        WebhookPatch, WipCheck, in_chain, mutate_task_as, push_column_event,
+        EntryEdit, FencedWrite, FieldCreateOutcome, FileImport, LabelRename, LinkAddOutcome, META,
+        MoveGuards, NewTimeEntry, NewWebhook, OwnerChange, PurgeOutcome, RestoreOutcome,
+        SCHEMA_VERSION_KEY, SwimlanePatch, TaskImport, WebhookPatch, WipCheck, in_chain,
+        mutate_task_as, push_column_event,
     };
     use crate::models::{
         AccountId, Actor, BIN_PERMANENT_DELETE_KEY, BIN_RETENTION_DAYS, BoardRole, Cap, ColumnRow,
-        EntryKind, FieldColumn, FieldKind, FieldOwner, HistoryKind, InstanceMode, LinkKind,
-        RoleStamp, SECONDS_PER_DAY, TaskAttachment, TaskEvent, TaskKind, TextCap, TooLong,
-        WebhookEvent,
+        ColumnStage, EntryKind, FieldColumn, FieldKind, FieldOwner, HistoryKind, InstanceMode,
+        LinkKind, RoleStamp, SECONDS_PER_DAY, TaskAttachment, TaskEvent, TaskKind, TextCap,
+        TooLong, WebhookEvent,
     };
 
     /// An open database with its admin and a member with one column.
@@ -2626,6 +2627,82 @@ mod tests {
 
         assert!(fx.db.delete_task(&task, Actor::SYSTEM).expect("delete"));
         assert_eq!(stored(&fx.db, &carol), 0);
+        assert_counts_match_but(&fx.db, &fx.member, filler);
+    }
+
+    #[test]
+    fn deleting_the_last_blocker_should_move_its_waiting_task_to_ready_when_the_owner_is_full() {
+        // Give the board a Waiting and a Ready column
+        let fx = fixture();
+        let staged = |name: &str, stage: ColumnStage| {
+            let id = fx.db.create_column(&fx.board, name, None).expect(name);
+            let patch = ColumnPatch {
+                stage: Some(Some(stage)),
+                ..ColumnPatch::default()
+            };
+            fx.db.update_column(&id, &patch).expect(name);
+            id
+        };
+        let waiting = staged("Hold", ColumnStage::Waiting);
+        let ready = staged("Up next", ColumnStage::Ready);
+
+        // Block the holder on the blocker
+        let blocker = fx
+            .db
+            .create_task(&fx.column, None, "Retired blocker", 1, None)
+            .expect("blocker");
+        let holder = fx
+            .db
+            .create_task(&waiting, None, "Holder", 1, None)
+            .expect("holder");
+        let link = fx
+            .db
+            .add_task_link(
+                &holder,
+                LinkKind::BlockedBy,
+                &blocker,
+                None,
+                Actor::SYSTEM,
+                None,
+            )
+            .expect("link");
+        assert!(matches!(
+            link,
+            FencedWrite::Written(LinkAddOutcome::Added(_))
+        ));
+
+        // Fill the member to its quota
+        fx.db
+            .update_instance_settings(|settings| settings.quotas.stored_mib_per_account = 1)
+            .expect("quotas");
+        let filler = MIB - stored(&fx.db, &fx.member);
+        fill(&fx, &fx.member, filler);
+
+        // Show the member is full with a refused logged move
+        let detail = "Moved by hand";
+        let guards = MoveGuards {
+            event: Some(detail),
+            ..MoveGuards::default()
+        };
+        assert_quota_refusal(fx.db.move_task_logged(
+            &holder,
+            &ready,
+            None,
+            f64::MAX,
+            guards,
+            Actor::SYSTEM,
+        ));
+        let task = fx.db.task(&holder).expect("read").expect("holder");
+        assert_eq!(task.column_id, waiting);
+
+        // Delete the blocker and check the promotion
+        assert!(fx.db.delete_task(&blocker, Actor::SYSTEM).expect("delete"));
+        let task = fx.db.task(&holder).expect("read").expect("holder");
+        assert_eq!(task.column_id, ready);
+        let moved = events_of(&fx.db, &holder, HistoryKind::Moved);
+        let newest = moved.last().expect("moved");
+        assert_eq!(newest.actor, Actor::SYSTEM.name);
+        assert!(newest.detail.contains("Retired blocker"), "{newest:?}");
         assert_counts_match_but(&fx.db, &fx.member, filler);
     }
 }
