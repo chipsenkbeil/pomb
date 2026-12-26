@@ -3,8 +3,19 @@ local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")
 local lintset = require("@dev/lintset")
+local config = require("@dev/config")
+local project = require("@dev/project")
 
 type Lint = lintset.Lint
+
+type HookCtx = {
+    ---the project root, an absolute path
+    root: string,
+    ---0 to 4, after the `-v` flags
+    verbose: number,
+    ---mapping of every --skip word given, tool words included -> true
+    skip: { [string]: boolean },
+}
 
 type State = {
     --- the dev lint module that reports findings
@@ -23,10 +34,61 @@ checks. Every failed check is named at the end, and the exit code is non-zero wh
 
 Each `--skip` word leaves one tool check out of this run, and a skipped check needs no tool. `clippy`
 covers the debug and the release pass, `ast-grep` the scan and the rule tests, and `deny` the data
-fetch and the check.]]
+fetch and the check.
 
----The words that --skip accepts.
+A project lists more words under `[lint]` `skip` in `.dev/config.toml`, and the project lint hook reads
+the words given in `ctx.skip`.]]
+
+---The tool words that --skip accepts.
 local SKIP_WORDS = { "fmt", "stylua", "luau-analyze", "clippy", "ast-grep", "sort", "deny" }
+
+local PROJECT_SKIP_MESSAGE =
+    "The lint.skip setting in .dev/config.toml must be a list of words of lowercase letters, digits and hyphens, none of them a tool word."
+
+local function project_skip_words(root: string): { string }
+    -- Accept a missing key as no project words
+    local value = config.get(root, "lint.skip")
+    if value == nil then
+        return {}
+    end
+    if typeof(value) ~= "table" then
+        error(PROJECT_SKIP_MESSAGE, 0)
+    end
+
+    -- Collect the tool words, to refuse a repeat of one
+    local tool_words: { [string]: boolean } = {}
+    for _, word in ipairs(SKIP_WORDS) do
+        tool_words[word] = true
+    end
+
+    -- Validate each entry and drop a repeated project word
+    local words: { string } = {}
+    local seen: { [string]: boolean } = {}
+    for key, word in pairs(value :: { [unknown]: unknown }) do
+        if
+            typeof(key) ~= "number"
+            or typeof(word) ~= "string"
+            or not string.match(word, "^[%l%d][%l%d%-]*$")
+            or tool_words[word]
+        then
+            error(PROJECT_SKIP_MESSAGE, 0)
+        end
+        if not seen[word] then
+            seen[word] = true
+            words[#words + 1] = word
+        end
+    end
+
+    -- Sort for a stable help and completion order
+    table.sort(words)
+    return words
+end
+
+---Every word that --skip accepts, the tool words then the project words.
+local ALL_SKIP_WORDS = table.clone(SKIP_WORDS)
+for _, word in ipairs(project_skip_words(project.root())) do
+    ALL_SKIP_WORDS[#ALL_SKIP_WORDS + 1] = word
+end
 
 local EDITION = "2024"
 
@@ -754,8 +816,8 @@ return command({
             name = "skip",
             kind = "string",
             repeatable = true,
-            choices = SKIP_WORDS,
-            help = "leave one tool check out of this run, repeat the flag for more",
+            choices = ALL_SKIP_WORDS,
+            help = "leave one check out of this run, repeat the flag for more, a project adds words under [lint] skip",
         },
     },
     run = function(opts: { skip: { string }? }, _: unknown, ctx: lintset.LintCtx): number
@@ -812,7 +874,8 @@ return command({
         local ok, err = pcall(function()
             local run_project: lintset.LintProject? = lintset.project_module(ctx.root, "lint")
             if run_project then
-                run_project(lint, ctx)
+                local hook_ctx: HookCtx = { root = ctx.root, verbose = ctx.verbose, skip = skip }
+                run_project(lint, hook_ctx)
             end
         end)
         if not ok then
