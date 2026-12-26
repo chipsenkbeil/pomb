@@ -605,15 +605,17 @@ impl Db {
         Ok(Some(removed))
     }
 
-    /// Deletes the tokens issued as role `role_id` of `account` that reach `board_id`, or every
-    /// token issued as it when `board_id` is [`None`], with the tokens they issued, and keeps the
-    /// role and its grants. Returns how many live tokens it deleted, or [`None`] when the account
-    /// holds no such role.
+    /// Deletes the tokens issued as role `role_id` of `account` that reach any board in
+    /// `board_ids`, or every token issued as it when `board_ids` is [`None`], with the tokens they
+    /// issued, and keeps the role and its grants. All boards go in one write, so a failure on one
+    /// deletes nothing. A token that reaches several boards is deleted on the first and counts
+    /// once. Returns how many live tokens it deleted, or [`None`] when the account holds no such
+    /// role.
     pub fn revoke_role_tokens(
         &self,
         account: &str,
         role_id: &str,
-        board_id: Option<&str>,
+        board_ids: Option<&[&str]>,
     ) -> DbResult<Option<u64>> {
         let txn = self
             .db
@@ -625,8 +627,18 @@ impl Db {
         if !held {
             return Ok(None);
         }
-        let removed = txn_revoke_role_tokens(&txn, account, role_id, board_id)
-            .context("Failed to revoke the tokens of the role")?;
+        let removed = match board_ids {
+            Some(board_ids) => {
+                let mut removed = 0;
+                for board_id in board_ids {
+                    removed += txn_revoke_role_tokens(&txn, account, role_id, Some(board_id))
+                        .context("Failed to revoke the tokens of the role")?;
+                }
+                removed
+            }
+            None => txn_revoke_role_tokens(&txn, account, role_id, None)
+                .context("Failed to revoke the tokens of the role")?,
+        };
         txn.commit().context("Failed to commit the transaction")?;
         Ok(Some(removed))
     }

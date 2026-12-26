@@ -20454,7 +20454,7 @@ mod schema_version_tests {
             .expect("board by token");
         assert!(role_index(&db).contains(&key(&created, &both)));
         assert_eq!(
-            db.revoke_role_tokens(account.as_str(), &role.id, Some(&created))
+            db.revoke_role_tokens(account.as_str(), &role.id, Some(&[created.as_str()]))
                 .expect("revoke"),
             Some(1)
         );
@@ -20601,6 +20601,11 @@ mod schema_version_tests {
             None
         );
         assert_eq!(
+            db.revoke_role_tokens(other.as_str(), &role.id, Some(&[board.as_str()]))
+                .expect("foreign set"),
+            None
+        );
+        assert_eq!(
             db.revoke_agent_role(other.as_str(), &role.id, &board)
                 .expect("foreign"),
             None
@@ -20626,6 +20631,72 @@ mod schema_version_tests {
                 .expect("revoke"),
             Some(1)
         );
+    }
+
+    #[test]
+    fn revoking_role_tokens_on_boards_should_change_nothing_when_a_later_board_fails() {
+        let (_dir, path) = temp_path();
+        let db = Db::connect(&path).expect("connect");
+        let owner = db.create_user("alice").expect("account");
+        drop_seeded_roles(&db, &owner);
+        let a = db.create_board(&owner, "A").expect("board");
+        let b = db.create_board(&owner, "B").expect("board");
+        let role = db
+            .create_agent_role(owner.as_str(), "planner", BTreeSet::new(), false)
+            .expect("role");
+        role_token(&db, &owner, &role.id, "only-a", &[&a], 1);
+        role_token(&db, &owner, &role.id, "only-b", &[&b], 1);
+        role_token(&db, &owner, &role.id, "both", &[&a, &b], 1);
+        let live_before = db.list_account_api_tokens(&owner).expect("tokens").len();
+        let index_before = role_index(&db);
+
+        // Plant an unreadable token under the role on board B
+        let planted = "planted";
+        let key = role_board_key(&role.id, &b);
+        let txn = db.db.begin_write().expect("write");
+        txn.open_table(API_TOKENS)
+            .expect("table")
+            .insert(planted, b"not json".as_slice())
+            .expect("insert");
+        txn.open_multimap_table(TOKENS_BY_ROLE_BOARD)
+            .expect("index")
+            .insert(key.as_str(), planted)
+            .expect("insert");
+        txn.commit().expect("commit");
+        let planted_index = role_index(&db);
+
+        // Revoke over both boards and expect nothing to change
+        let boards = [a.as_str(), b.as_str()];
+        assert!(
+            db.revoke_role_tokens(owner.as_str(), &role.id, Some(&boards))
+                .is_err()
+        );
+        assert_eq!(role_index(&db), planted_index);
+        assert_eq!(
+            db.list_account_api_tokens(&owner).expect("tokens").len(),
+            live_before
+        );
+
+        // Remove the planted rows
+        let txn = db.db.begin_write().expect("write");
+        txn.open_table(API_TOKENS)
+            .expect("table")
+            .remove(planted)
+            .expect("remove");
+        txn.open_multimap_table(TOKENS_BY_ROLE_BOARD)
+            .expect("index")
+            .remove(key.as_str(), planted)
+            .expect("remove");
+        txn.commit().expect("commit");
+        assert_eq!(role_index(&db), index_before);
+
+        // Revoke again and expect all three tokens gone
+        assert_eq!(
+            db.revoke_role_tokens(owner.as_str(), &role.id, Some(&boards))
+                .expect("revoke"),
+            Some(3)
+        );
+        assert!(role_index(&db).is_empty());
     }
 
     #[test]

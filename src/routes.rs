@@ -33801,7 +33801,7 @@ async fn revoke_agent_role_board_tokens(
     let role = role_or_404(account.agent_role(&id))?;
     let board = held_board(&account, &board_id)?;
     let revoked = account
-        .revoke_role_tokens(&role.id, Some(&board.row().id))?
+        .revoke_role_tokens(&role.id, Some(&[board.row().id.as_str()]))?
         .ok_or_else(|| {
             AppError::not_found("no such agent role").with_code(ErrorCode::UnknownRole)
         })?;
@@ -33834,13 +33834,11 @@ async fn revoke_agent_role_tokens(
     let role = role_or_404(account.agent_role(&id))?;
     let unknown = || AppError::not_found("no such agent role").with_code(ErrorCode::UnknownRole);
     let revoked = if account.restricted() {
-        let mut total = 0;
-        for board in account.list_boards()? {
-            total += account
-                .revoke_role_tokens(&role.id, Some(&board.id))?
-                .ok_or_else(unknown)?;
-        }
-        total
+        let boards = account.list_boards()?;
+        let ids: Vec<&str> = boards.iter().map(|board| board.id.as_str()).collect();
+        account
+            .revoke_role_tokens(&role.id, Some(&ids))?
+            .ok_or_else(unknown)?
     } else {
         account
             .revoke_role_tokens(&role.id, None)?

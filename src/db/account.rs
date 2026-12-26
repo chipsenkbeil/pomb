@@ -3545,16 +3545,17 @@ impl AccountDb {
             .revoke_agent_role(self.account.as_str(), role_id, board_id)
     }
 
-    /// Deletes the tokens issued as role `role_id` that reach `board_id`, or every token issued as
-    /// it when `board_id` is [`None`], and keeps the role and its grants. Returns how many live
-    /// tokens it deleted, or [`None`] when the account holds no such role.
+    /// Deletes the tokens issued as role `role_id` that reach any board in `board_ids`, or every
+    /// token issued as it when `board_ids` is [`None`], and keeps the role and its grants. All
+    /// boards go in one write, and a token that reaches several boards counts once. Returns how
+    /// many live tokens it deleted, or [`None`] when the account holds no such role.
     pub fn revoke_role_tokens(
         &self,
         role_id: &str,
-        board_id: Option<&str>,
+        board_ids: Option<&[&str]>,
     ) -> DbResult<Option<u64>> {
         self.db
-            .revoke_role_tokens(self.account.as_str(), role_id, board_id)
+            .revoke_role_tokens(self.account.as_str(), role_id, board_ids)
     }
 
     /// Deletes role `role_id` with its grants and every token issued as it. Returns how many live
