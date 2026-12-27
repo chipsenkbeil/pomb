@@ -48,6 +48,7 @@ local STUB_DEV = table.concat({
     [[echo "$1" >>'@dir@/gates.log']],
     [[[ ! -e '@dir@/repo/.dev/release.lock' ] || cat '@dir@/repo/.dev/release.lock' >>'@dir@/locked.log']],
     [[[ -z "$MOVE_MAIN" ] || git -C "$MOVE_MAIN" push -q origin HEAD:main]],
+    [[[ -z "$HIDE_REMOTE" ] || [ ! -d '@dir@/remote.git' ] || mv '@dir@/remote.git' '@dir@/remote.away']],
     [[[ -z "$SLOW" ] || { echo "start $1" >>'@dir@/events.log'; sleep 1; echo "end $1" >>'@dir@/events.log'; }]],
     [[[ "$1" != "$FAIL_GATE" ] || exit 1]],
     [[[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { echo 'Error: the hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; exit 1; }]],
@@ -60,6 +61,13 @@ local STUB_DEV = table.concat({
 local STUB_CI = table.concat({
     [[touch '@dir@/runs.jsonl']],
     [[jq -s '{protocol: 48, runs: .}' '@dir@/runs.jsonl']],
+    "",
+}, "\n")
+
+local STUB_RESTORE_SLEEP = table.concat({
+    [[echo "$*" >>'@dir@/sleeps']],
+    [[n=$(wc -l <'@dir@/sleeps')]],
+    [[[ "$n" -lt "${RESTORE_AFTER:-99}" ] || [ ! -d '@dir@/remote.away' ] || mv '@dir@/remote.away' '@dir@/remote.git']],
     "",
 }, "\n")
 
@@ -571,6 +579,54 @@ test("release should refuse to push when main moved during the gates", function(
     eq(remote_ref(fix, "main"), git(rival, "rev-parse", "HEAD"))
     done(fix)
 end)
+
+test("release should retry the fetch before the push until it passes", function()
+    -- Hide the remote after the gates and bring it back after two waits
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    stub(fix.dir, "sleep", STUB_RESTORE_SLEEP)
+    local out, code, err = release(fix, RELEASE, { HIDE_REMOTE = "1", RESTORE_AFTER = "2" })
+
+    -- Two failed tries wait and print a line each
+    eq(code, 0, err)
+    eq(fs.read(`{fix.dir}/sleeps`), "15\n15\n")
+    ok(out:find("The fetch of origin failed on try 1 of 5. Waiting 15 seconds.", 1, true), out)
+    ok(out:find("The fetch of origin failed on try 2 of 5. Waiting 15 seconds.", 1, true), out)
+    ok(not out:find("on try 3 of 5", 1, true), out)
+
+    -- The release is pushed and tagged
+    local head = remote_ref(fix, "main")
+    eq(remote_ref(fix, "refs/tags/batch-7^{commit}"), head)
+    eq(remote_ref(fix, "refs/tags/v0.5.86^{commit}"), head)
+    done(fix)
+end)
+
+test(
+    "release should stop with nothing pushed when the fetch before the push fails every try",
+    function()
+        -- Hide the remote after the gates and never bring it back
+        local fix = fixture("0.5.85", "0.5.85", 1)
+        local before = remote_ref(fix, "main")
+        local tags_before = tags(fix.remote)
+        stub(fix.dir, "sleep", STUB_RESTORE_SLEEP)
+        local _, code, err = release(fix, RELEASE, { HIDE_REMOTE = "1" })
+
+        -- Four waits, then the refusal names the remote, the tries and the worktree
+        eq(code, 1)
+        eq(fs.read(`{fix.dir}/sleeps`), "15\n15\n15\n15\n")
+        ok(
+            err:find("The fetch of origin failed on all 5 tries, so nothing was pushed.", 1, true),
+            err
+        )
+        ok(err:find("The worktree is left at", 1, true), err)
+        ok(not fs.exists(lock_path(fix)))
+
+        -- Put the remote back and see that nothing was pushed
+        assert(os.run({ "mv", `{fix.dir}/remote.away`, fix.remote }) == 0)
+        eq(remote_ref(fix, "main"), before)
+        eq(tags(fix.remote), tags_before)
+        done(fix)
+    end
+)
 
 test("release should tag batch and version at the pushed sha", function()
     local fix = fixture("0.5.85", "0.5.85", 2)

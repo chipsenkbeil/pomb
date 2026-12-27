@@ -12,6 +12,8 @@ local vcs = require("@lib/pomb/vcs")
 
 local QUIET: os.RunOpts = { stderr = "null" }
 local GATES = { "lint", "test", "nixcheck", "build" }
+local FETCH_TRIES = 5
+local FETCH_WAIT_SECS = 15
 
 local lock_repo: string?
 
@@ -129,6 +131,23 @@ local function git_schema(dir: string, rev: string): number?
     return code == 0 and schema.version(text) or nil
 end
 
+local function fetch_before_push(repo: string, remote: string, wt: string)
+    for tried = 1, FETCH_TRIES do
+        if vcs.fetch(repo, remote) == 0 then
+            return
+        end
+        if tried < FETCH_TRIES then
+            say(
+                `The fetch of {remote} failed on try {tried} of {FETCH_TRIES}. Waiting {FETCH_WAIT_SECS} seconds.\n`
+            )
+            os.run({ "sleep", tostring(FETCH_WAIT_SECS) })
+        end
+    end
+    die(
+        `The fetch of {remote} failed on all {FETCH_TRIES} tries, so nothing was pushed. The worktree is left at {wt}.`
+    )
+end
+
 local function repo_schema(repo: string, rev: string): number?
     local text = vcs.show(repo, rev, "src/db.rs")
     return text and schema.version(text) or nil
@@ -178,7 +197,7 @@ Each card lands on main through dev land after its own verification, so a releas
 1. Refuse unless <remote>/main has a commit since its last v* tag.
 2. Refuse unless the nixpkgs rev in .dev/nix/pomb.nix at <remote>/main equals the rev that the root nixpkgs input of homelab's flake.lock locks on Gerrit (read once from homelab main with curl), naming both revs and the file to bump, and refuse when either rev cannot be read. Nothing is made before this check, and --dry-run runs it too. Then make .dev/worktrees/release-<N> on <remote>/main. Refuse when dev sync --check --strict run there exits non-zero and reports that the dev commands are behind or ahead of the lint templates, naming the .dev/sync-rev found in that worktree and leaving it behind. A dev with no sync command or no template clone refuses nothing. Then bump the version with the bump_version helper in it and commit "Release batch-<N>: <summary>" with only Cargo.toml and Cargo.lock. Then refuse unless the new version differs from the last v* tag's and Cargo.lock's pomb entry matches it, and refuse when batch-<N> or v<version> already exists locally or on the remote.
 3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. Refuse when a live release holds it. Run dev --remote lint, dev --remote test, dev --remote nixcheck and dev --remote build through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
-4. Refuse attribution trailers in the new commit and refuse when <remote>/main moved since step 1, then push to main on the remote of record.
+4. Refuse attribution trailers in the new commit and refuse when <remote>/main moved since step 1, then push to main on the remote of record. The fetch that checks this is tried up to 5 times, 15 seconds apart, whatever way it failed.
 5. Tag batch-<N> and v<version> at the pushed commit with the push_tag helper, then compute the nix hash of the commit's tree and print the request block. A failed tag prints the `dev -l .dev/helpers/push_tag.luau` command to rerun for it.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. On gerrit the release commit carries a Change-Id trailer.
 The --hash-only <sha> flag fetches main from the remote of record and prints the request block for an already pushed sha: the recovery path when the hash step fails after the push.
@@ -456,9 +475,7 @@ Repeat --env to list pomb.service environment changes in the request.
         if os.run({ "dev", "-l", helper(ctx, "push_main"), wt, "--check" }, { cwd = wt }) ~= 0 then
             die(("The attribution check failed. The worktree is left at %s."):format(wt))
         end
-        if vcs.fetch(repo, remote) ~= 0 then
-            die(("The fetch of %s failed."):format(remote))
-        end
+        fetch_before_push(repo, remote, wt)
         if vcs.resolve(repo, remote .. "/main") ~= base then
             die(
                 ("The %s/main branch moved past %s while the gates ran. Rerun dev release. The worktree is left at %s."):format(
