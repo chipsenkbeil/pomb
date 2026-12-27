@@ -957,6 +957,35 @@ async fn settings_page_should_show_the_docs_button_and_the_token_list_above_the_
 }
 
 #[tokio::test]
+async fn board_api_tab_should_show_no_token_list_to_a_bearer_token() {
+    let fx = Browser::new(None);
+
+    // Open the tab as the browser and as a token
+    let browser = fx.get(&fx.page("")).await;
+    let bearer = fx.as_token("GET", &fx.page(""), None).await;
+
+    // Keep the list for the browser and the rest of the tab for the token
+    assert!(html_of(&browser).contains("data-name=\"admin\""));
+    assert_eq!(bearer.status, StatusCode::OK);
+    let html = html_of(&bearer);
+    assert!(
+        html.contains("<h3>Webhooks</h3>"),
+        "the rest of the tab stays"
+    );
+
+    // Drop every part of the list from the token page
+    for gone in [
+        "Personal tokens",
+        "token-table",
+        "tk-empty",
+        "tk-add",
+        "data-name=\"admin\"",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
+}
+
+#[tokio::test]
 async fn settings_page_should_say_so_when_the_board_has_no_webhook() {
     let fx = Browser::new(None);
     let page = fx.get(&fx.page("")).await;

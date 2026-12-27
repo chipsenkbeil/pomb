@@ -90,7 +90,8 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   lists and revokes its own children over Bearer, and no other token's children. Any token, with no permission, revokes
   itself and every token it issued with `POST /api/v1/auth/tokens/revoke-self` over Bearer, and
   a browser session is refused there. A token never
-  adds a passkey. The device page (`/device`), reauth
+  adds a passkey. The Settings page (`/settings`) is browser-only too, and the personal token list
+  of the board settings API tab renders for the browser only. The device page (`/device`), reauth
   (`/api/v1/auth/reauth`), recovery codes (`/api/v1/account/recovery-code`), account deletion
   (`/api/v1/account/delete`) and auth sessions (`/api/v1/auth/sessions`) are browser-only on
   purpose: a token that could refresh its session proof, replace the

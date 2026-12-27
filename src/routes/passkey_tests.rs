@@ -33,6 +33,11 @@ fn owner_passkeys(db: &Db) -> Vec<PasskeyRow> {
     db.passkeys_of(&owner.account_id()).expect("passkeys")
 }
 
+/// Returns the account of the instance's owner.
+fn owner_account(db: &Db) -> AccountId {
+    db.owner().expect("read").expect("owner").account_id()
+}
+
 fn open_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("passkeys.redb");
@@ -592,6 +597,70 @@ async fn passkey_management_should_need_the_browser_session() {
         let reply = call(&app, method, uri, &headers, None).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
         assert_eq!(reply.body["code"], "session_required", "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn settings_page_should_refuse_a_bearer_token_with_session_required() {
+    // Make a token of each scope
+    let (_dir, db) = open_db();
+    let mut bearers = Vec::new();
+    for (name, scope) in [("admin-bot", AuthScope::Admin), ("reader", AuthScope::Read)] {
+        let (record, raw) = new_api_token_record(&AccountId::ownerless(), name, scope, None);
+        db.create_api_token(&record).expect("token");
+        bearers.push((name, format!("Bearer {raw}")));
+    }
+
+    // Start the app with passkey auth
+    let (app, _) = passkey_app(db);
+
+    // Refuse every token and leak no pane
+    for (name, bearer) in &bearers {
+        let reply = call(
+            &app,
+            "GET",
+            "/settings",
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(reply.body["code"], "session_required", "{name}");
+        let text = reply.body.to_string();
+        for pane in ["token-list", "passkey-list", "sessions-table", "backups"] {
+            assert!(!text.contains(pane), "{name}: {pane}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_page_should_still_show_every_pane_to_the_browser() {
+    // Sign the owner in
+    let (_dir, db) = open_db();
+    let (app, code) = passkey_app(db.clone());
+    let mut laptop = SoftAuthenticator::new(7);
+    let here = session_of(&set_up(&app, &code, &mut laptop, json!({ "username": "chip" })).await);
+
+    // Add a token to list
+    let owner = owner_account(&db);
+    let (record, _) = new_api_token_record(&owner, "ci-bot", AuthScope::Read, None);
+    db.create_api_token(&record).expect("token");
+
+    // Check every pane renders
+    let page = call(&app, "GET", "/settings", &[("cookie", here.as_str())], None).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = page.body.to_string();
+    for pane in [
+        "id=\\\"token-list\\\"",
+        "data-name=\\\"ci-bot\\\"",
+        "id=\\\"passkey-list\\\"",
+        "id=\\\"sessions-table\\\"",
+        "[Your current session]",
+        "id=\\\"backups\\\"",
+        "id=\\\"storage\\\"",
+    ] {
+        assert!(html.contains(pane), "{pane}");
     }
 }
 

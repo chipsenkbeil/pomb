@@ -395,6 +395,7 @@
           <li><code>PATCH /api/boards/{{ board_id }}/colors/&lt;color_id&gt;</code> &mdash; rename / reorder / set default</li>
           <li><code>POST /api/boards/{{ board_id }}/colors/copy-from</code> &mdash; copy another board's palette</li>
         </ul>
+        {% if let Some(tokens) = tokens %}
         <h3>Personal tokens</h3>
         <p class="settings-hint">These tokens act for your account on every board it holds. A token's
           secret is shown once, when you add it.</p>
@@ -423,6 +424,7 @@
           </tbody>
         </table></div>
         <div class="kf-btn-row"><a href="/settings#api-tokens" class="kf-btn kf-btn-success" id="tk-add">Add token</a></div>
+        {% endif %}
         <h3>Webhooks</h3>
         <p class="settings-hint">A webhook calls a URL with a signed <code>POST</code> when events
           happen on this board. Each delivery carries the <code>X-Pomb-Signature</code> header.</p>

@@ -28129,8 +28129,9 @@ struct BoardSettingsTemplate {
     webhooks: Vec<WebhookListItem>,
     /// The webhook the Add and Edit page shows.
     webhook_form: WebhookFormView,
-    /// The account's API tokens, for the API & Webhooks tab.
-    tokens: Vec<ApiTokenListItem>,
+    /// The account's API tokens for the API & Webhooks tab, `None` for a Bearer token, which
+    /// never reads the inventory.
+    tokens: Option<Vec<ApiTokenListItem>>,
     /// The board's inbound addresses, for the Add task from email tab.
     inbound: Vec<InboundListItem>,
     /// The labels the Task settings dialog of an inbound address offers.
@@ -28710,10 +28711,12 @@ fn board_settings_context(
     } else {
         Vec::new()
     };
-    let tokens = if tab == "api" {
-        token_list_items(&db.list_api_tokens().map_err(AppError::from)?)
+    let tokens = if tab == "api" && require_cookie_auth(user).is_ok() {
+        Some(token_list_items(
+            &db.list_api_tokens().map_err(AppError::from)?,
+        ))
     } else {
-        Vec::new()
+        None
     };
     Ok(BoardSettingsTemplate {
         seats_tab,
@@ -29781,6 +29784,7 @@ async fn settings_page(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<SettingsTemplate, AppError> {
+    require_cookie_auth(&user)?;
     let settings = account.settings().map_err(AppError::from)?;
     let records = account.list_api_tokens().map_err(AppError::from)?;
     let now = Utc::now().timestamp();

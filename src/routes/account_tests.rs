@@ -125,6 +125,15 @@ impl Fixture {
         reply.body.as_str().expect("html").to_string()
     }
 
+    /// Returns the Settings page as the admin's browser session, which a token never reads.
+    async fn settings_page(&self) -> String {
+        let session = self.db.create_session(&self.admin, "").expect("session");
+        let cookie = format!("session={session}");
+        let reply = call(&self.app, "GET", "/settings", &[("cookie", &cookie)], None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.body.as_str().expect("html").to_string()
+    }
+
     /// Returns a task the admin owns.
     fn assigned_task(&self) -> String {
         let task = self
@@ -228,7 +237,7 @@ async fn board_and_settings_pages_should_show_the_full_name() {
     .await;
     let board = fx.page(&format!("/b/{}", fx.board)).await;
     assert!(board.contains(r#"title="Ada Lovelace, owner""#), "{board}");
-    let settings = fx.page("/settings").await;
+    let settings = fx.settings_page().await;
     assert!(
         settings.contains(r#"id="profile-full-name""#)
             && settings.contains(r#"value="Ada Lovelace""#),
@@ -522,11 +531,11 @@ async fn settings_pages_should_carry_the_dark_class_when_dark_is_on() {
     let fx = Fixture::new();
     let board_settings = format!("/b/{}/settings", fx.board);
     let dark = r#"<body class="dark">"#;
-    assert!(!fx.page("/settings").await.contains(dark));
+    assert!(!fx.settings_page().await.contains(dark));
     assert!(!fx.page(&board_settings).await.contains(dark));
     fx.send("PUT", "/api/settings", Some(json!({ "dark": true })))
         .await;
-    assert!(fx.page("/settings").await.contains(dark));
+    assert!(fx.settings_page().await.contains(dark));
     assert!(fx.page(&board_settings).await.contains(dark));
 }
 
@@ -664,7 +673,7 @@ async fn the_clock_should_belong_to_one_account() {
 #[tokio::test]
 async fn the_settings_page_should_offer_the_date_and_time_dialogs() {
     let fx = Fixture::new();
-    let settings = fx.page("/settings").await;
+    let settings = fx.settings_page().await;
     for needle in [
         "Date &amp; time",
         "Time format",
@@ -1332,7 +1341,7 @@ async fn account_archive_route_should_leave_templates_out_for_a_board_restricted
 #[tokio::test]
 async fn account_archive_settings_should_link_the_download() {
     let fx = Fixture::new();
-    let page = fx.page("/settings").await;
+    let page = fx.settings_page().await;
     let profile = page
         .split_once(r#"id="profile" class="settings-pane""#)
         .and_then(|(_, rest)| rest.split_once(r#"id="date-time""#))
@@ -1348,7 +1357,7 @@ async fn account_archive_settings_should_link_the_download() {
 #[tokio::test]
 async fn account_archive_settings_should_offer_the_import() {
     let fx = Fixture::new();
-    let page = fx.page("/settings").await;
+    let page = fx.settings_page().await;
     let profile = page
         .split_once(r#"id="profile" class="settings-pane""#)
         .and_then(|(_, rest)| rest.split_once(r#"id="date-time""#))
