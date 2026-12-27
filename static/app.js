@@ -1639,7 +1639,6 @@
     });
 
     // ---------- card context menu ----------
-    var cardMenuCard = null;
     var groupingDateTaskId = null;
 
     // a single card's menu opens from the wasm module once it has loaded;
@@ -1650,7 +1649,6 @@
         return;
       }
       if (!cardMenu) return;
-      cardMenuCard = card;
       cardMenu.open_menu(card, x, y);
     };
 
@@ -1762,10 +1760,9 @@
 
     function deleteCardTask(card) {
       const task = { id: card.dataset.taskId, name: card.dataset.taskName || '' };
-      cardMenuCard = card;
       // styled in-page confirmation (KanbanFlow parity); the native
       // window.confirm() auto-dismisses under automation, silently no-op'ing.
-      showConfirmDialog('Delete task', deleteConfirmMessage(task.name, cardMenuCard), 'Delete', function () {
+      showConfirmDialog('Delete task', deleteConfirmMessage(task.name, card), 'Delete', function () {
         api('/api/tasks/' + encodeURIComponent(task.id), 'DELETE')
           .then(drained)
           .then(function (res) {
@@ -1773,12 +1770,11 @@
             // the header count went stale after context-menu deletes —
             // capture the column before detaching the card, then refresh it
             // (mirrors the add-task and drag/drop paths via updateColumnCount).
-            var list = cardMenuCard ? cardMenuCard.closest('.task-list') : null;
+            const list = card.closest('.task-list');
             var colId = list ? list.dataset.columnId : null;
-            var estimate = cardEstimateMinutes(cardMenuCard);
-            const wasEpic = !!cardMenuCard && cardMenuCard.dataset.kind === CARD_KIND.EPIC;
-            if (cardMenuCard && cardMenuCard.parentNode) cardMenuCard.remove();
-            cardMenuCard = null;
+            const estimate = cardEstimateMinutes(card);
+            const wasEpic = card.dataset.kind === CARD_KIND.EPIC;
+            if (card.parentNode) card.remove();
             if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
             if (wasEpic) BoardChrome.refreshMarks();
             else if (colId) updateColumnCount(colId, -1, -estimate);

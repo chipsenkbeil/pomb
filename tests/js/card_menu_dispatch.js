@@ -10,9 +10,8 @@ const routeSrc = block('    const routeCardMenu = ', '\n    };\n');
 const build = (deps) => new Function(
   'deps',
   'const { importCardMenu, isSelected, selectedCards, openBulkMenu } = deps;\n' +
-  'let cardMenuCard = null;\n' +
   loaderSrc + routeSrc +
-  'return { load: loadCardMenu, route: routeCardMenu, state: () => ({ cardMenuCard }) };',
+  'return { load: loadCardMenu, route: routeCardMenu };',
 )(deps);
 
 const setup = (over = {}) => {
@@ -45,7 +44,6 @@ const run = async () => {
   check('single_card: the card and its point go to the crate', one.log.opened, [{ card, x: 10, y: 20 }]);
   check('single_card: the bulk menu stays shut', one.log.bulk, []);
   check('single_card: the crate is mounted with the bridge', one.log.mounted, [bridge]);
-  check('single_card: the page remembers the card', one.page.state().cardMenuCard, card);
 
   one = setup({ isSelected: () => true, selectedCards: () => [card, { id: 'card-2' }] });
   await one.page.load(bridge);
@@ -68,7 +66,6 @@ const run = async () => {
     threw = String(err);
   }
   check('before_load: a right-click opens nothing and throws nothing', [threw, before.log.opened, before.log.bulk], [null, [], []]);
-  check('before_load: the card is not remembered', before.page.state().cardMenuCard, null);
 
   one = setup({ isSelected: () => false, selectedCards: () => [card, { id: 'card-2' }] });
   await one.page.load(bridge);
