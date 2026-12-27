@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::get;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
 use chrono::{DateTime, Duration, Utc};
 use clap::{CommandFactory, Parser, ValueEnum};
 use serde_json::{Value, json};
@@ -15,10 +16,11 @@ use tower::ServiceExt;
 
 use super::{
     AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, LabelArgs, LinkArgs, LinkKind,
-    LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status, report, resolve, run, usage,
+    LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status, failure_object, report,
+    resolve, run, usage,
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
-use crate::client::Client;
+use crate::client::{Client, Limits};
 use crate::db::support::with_disk;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
@@ -29,6 +31,12 @@ use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 const BOARD: &str = "Pomb";
 const BACKLOG: &str = "Backlog";
 const DOING: &str = "Doing";
+
+/// Seconds the short limits wait to connect.
+const CONNECT_WAIT_SECS: u64 = 5;
+
+/// Milliseconds the short limits allow one request in all.
+const TOTAL_WAIT_MILLIS: u64 = 300;
 
 struct Server {
     _dir: tempfile::TempDir,
@@ -252,17 +260,32 @@ impl Server {
     }
 
     async fn run(&self, args: BoardArgs, now: DateTime<Utc>) -> anyhow::Result<String> {
-        let client = Client::new(&self.url, self.token.clone());
+        let client = Client::new(&self.url, self.token.clone(), Limits::default());
         tokio::task::spawn_blocking(move || run(&client, &args, now))
             .await
             .expect("join")
     }
 
     async fn write(&self, args: BoardArgs) -> anyhow::Result<String> {
-        let client = Client::new(&self.url, self.admin.clone());
+        let client = Client::new(&self.url, self.admin.clone(), Limits::default());
         tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
             .await
             .expect("join")
+    }
+
+    async fn with_token(&self, token: &str, args: BoardArgs) -> anyhow::Result<String> {
+        let client = Client::new(&self.url, token.to_string(), Limits::default());
+        tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
+            .await
+            .expect("join")
+    }
+
+    async fn json(&self, args: BoardArgs) -> Value {
+        let text = self
+            .write(BoardArgs { json: true, ..args })
+            .await
+            .expect("output");
+        serde_json::from_str(&text).expect("one JSON document")
     }
 
     async fn write_together(&self, all: Vec<BoardArgs>) -> Vec<anyhow::Result<String>> {
@@ -270,7 +293,7 @@ impl Server {
         let handles: Vec<_> = all
             .into_iter()
             .map(|args| {
-                let client = Client::new(&self.url, self.admin.clone());
+                let client = Client::new(&self.url, self.admin.clone(), Limits::default());
                 let barrier = Arc::clone(&barrier);
                 tokio::task::spawn_blocking(move || {
                     barrier.wait();
@@ -293,6 +316,7 @@ impl Server {
 fn ls(column: Option<&str>, label: Option<&str>, size: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Ls(LsArgs {
             column: column.map(str::to_string),
             label: label.map(str::to_string),
@@ -304,6 +328,7 @@ fn ls(column: Option<&str>, label: Option<&str>, size: Option<&str>) -> BoardArg
 fn show(card: &str) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Show(ShowArgs {
             card: card.to_string(),
         }),
@@ -313,6 +338,7 @@ fn show(card: &str) -> BoardArgs {
 fn add(name: &str, column: Option<&str>, size: Option<&str>, labels: &[&str]) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Add(AddArgs {
             name: name.to_string(),
             column: column.map(str::to_string),
@@ -326,6 +352,7 @@ fn add(name: &str, column: Option<&str>, size: Option<&str>, labels: &[&str]) ->
 fn move_to(card: &str, column: &str) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Move(MoveArgs {
             card: card.to_string(),
             column: column.to_string(),
@@ -340,6 +367,7 @@ fn kind_of(word: &str) -> CommentKind {
 fn note(card: &str, text: &str, kind: &str, role: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Note(NoteArgs {
             card: card.to_string(),
             text: text.to_string(),
@@ -357,6 +385,7 @@ fn outcome(
 ) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Outcome(OutcomeArgs {
             card: card.to_string(),
             text: text.map(str::to_string),
@@ -369,6 +398,7 @@ fn outcome(
 fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Link(LinkArgs {
             card: card.to_string(),
             kind,
@@ -380,6 +410,7 @@ fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
 fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Label(LabelArgs {
             card: card.to_string(),
             add: add.iter().map(ToString::to_string).collect(),
@@ -391,6 +422,7 @@ fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
 fn attach(card: &str, file: &Path, mime: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
+        json: false,
         command: BoardCommand::Attach(AttachArgs {
             card: card.to_string(),
             file: file.to_path_buf(),
@@ -957,7 +989,14 @@ fn board_show_should_refuse_an_id_prefix_that_names_two_cards() {
         .into_iter()
         .map(|id| {
             let task = serde_json::from_value(json!({"id": id, "name": id})).expect("task");
-            Card::new(task, &[], &HashMap::new(), &HashMap::new(), Utc::now())
+            Card::new(
+                task,
+                Value::Null,
+                &[],
+                &HashMap::new(),
+                &HashMap::new(),
+                Utc::now(),
+            )
         })
         .collect();
     let message = |word| {
@@ -1075,7 +1114,7 @@ async fn board_cli_should_never_print_the_token_in_its_output_or_its_debug() {
     let ids = server.seed().await;
     let listing = server.output(ls(None, None, None)).await;
     let card = server.output(show(&ids.client)).await;
-    let client = Client::new(&server.url, server.token.clone());
+    let client = Client::new(&server.url, server.token.clone(), Limits::default());
     assert_without(
         &server.token,
         &[
@@ -1092,7 +1131,7 @@ async fn board_cli_should_never_print_the_token_when_the_server_answers_401() {
     let server = start().await;
     server.seed().await;
     let wrong = "pomb_not-a-real-token";
-    let client = Client::new(&server.url, wrong.to_string());
+    let client = Client::new(&server.url, wrong.to_string(), Limits::default());
     let args = ls(None, None, None);
     let error = tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
         .await
@@ -1109,7 +1148,7 @@ async fn board_cli_should_never_print_the_token_when_the_server_is_unreachable()
     let url = format!("http://{}", listener.local_addr().expect("address"));
     drop(listener);
     let token = "pomb_unreachable-token";
-    let client = Client::new(&url, token.to_string());
+    let client = Client::new(&url, token.to_string(), Limits::default());
     let args = ls(None, None, None);
     let error = tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
         .await
@@ -1155,7 +1194,7 @@ async fn board_cli_should_never_print_the_token_when_the_server_echoes_it() {
         .route("/api/boards/x", get(echo_text));
     let url = serve(stub).await;
     let token = "pomb_echoed-token";
-    let client = Client::new(&url, token.to_string());
+    let client = Client::new(&url, token.to_string(), Limits::default());
     let (json_error, text_error) = tokio::task::spawn_blocking(move || {
         (
             client.get::<Value>("/api/boards").expect_err("500"),
@@ -1632,4 +1671,464 @@ fn board_note_should_refuse_a_kind_outside_the_set() {
         "pomb", "board", "note", "75ecb314", "text", "--kind", "bogus",
     ]);
     assert!(parsed.is_err());
+}
+
+#[must_use]
+fn json_ls() -> BoardArgs {
+    BoardArgs {
+        json: true,
+        ..ls(None, None, None)
+    }
+}
+
+fn canned(
+    status: u16,
+    headers: &'static [(&'static str, &'static str)],
+    body: &'static str,
+) -> Router {
+    Router::new().fallback(move || async move {
+        let mut response = Response::new(axum::body::Body::from(body));
+        *response.status_mut() = StatusCode::from_u16(status).expect("status");
+        for (name, value) in headers {
+            response.headers_mut().insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        response
+    })
+}
+
+async fn listen(hold: bool) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            if hold {
+                held.push(stream);
+            }
+        }
+    });
+    url
+}
+
+async fn stall_after_headers() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let head =
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n[";
+            if tokio::io::AsyncWriteExt::write_all(&mut stream, head.as_bytes())
+                .await
+                .is_ok()
+            {
+                held.push(stream);
+            }
+        }
+    });
+    url
+}
+
+async fn failure_from(url: &str, token: &str, limits: Limits, args: BoardArgs) -> (i32, Value) {
+    let client = Client::new(url, token.to_string(), limits);
+    let result = tokio::task::spawn_blocking(move || run(&client, &args, Utc::now()))
+        .await
+        .expect("join");
+    json_failure(result)
+}
+
+fn json_failure(result: anyhow::Result<String>) -> (i32, Value) {
+    let error = result.expect_err("a failure");
+    (exit_status(&error), failure_object(&error))
+}
+
+fn assert_coded(failure: (i32, Value), exit: i32, code: &str, status: Value) {
+    let (got_exit, object) = failure;
+    assert_eq!(got_exit, exit, "{object}");
+    assert_eq!(object["code"], code, "{object}");
+    assert_eq!(object["status"], status, "{object}");
+    assert!(object["message"].is_string(), "{object}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_json_should_print_the_server_answer_of_each_command() {
+    // The flag parses before and after the subcommand
+    for line in [
+        ["pomb", "board", "--json", "ls"],
+        ["pomb", "board", "ls", "--json"],
+    ] {
+        let Some(Command::Board(board)) = Args::try_parse_from(line).expect("parse").command else {
+            panic!("not a board command");
+        };
+        assert!(board.json, "{line:?}");
+    }
+
+    // Each read command prints the export or the task as sent
+    let server = start().await;
+    let ids = server.seed().await;
+    let export = server
+        .api(
+            "GET",
+            &format!("/api/boards/{}/export-data", server.board_id),
+            None,
+        )
+        .await;
+    let sent = |id: &str| {
+        export["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|task| task["id"] == id)
+            .expect("task")
+            .clone()
+    };
+    let open = [&ids.docs, &ids.triage, &ids.client, &ids.review].map(|id| sent(id));
+    assert_eq!(
+        server.json(ls(None, None, None)).await,
+        Value::Array(open.to_vec())
+    );
+    assert_eq!(server.json(ls(None, Some("nope"), None)).await, json!([]));
+    assert_eq!(
+        server.json(show(&ids.client)).await,
+        server
+            .api("GET", &format!("/api/tasks/{}", ids.client), None)
+            .await
+    );
+
+    // Each writing command prints the answer the server gave it
+    let added = server.json(add("Fresh card", Some(DOING), None, &[])).await;
+    assert_eq!(added["name"], "Fresh card");
+    assert_eq!(added["column_id"], server.doing);
+    let moved = server.json(move_to(short(&ids.docs), DOING)).await;
+    assert_eq!(moved["id"], ids.docs);
+    assert_eq!(moved["column_id"], server.doing);
+    let noted = server
+        .json(note(short(&ids.docs), "Started", "status", Some("builder")))
+        .await;
+    assert_eq!(noted["body"], "Started");
+    assert_eq!(noted["kind"], "status");
+    let appended = server
+        .json(outcome(
+            short(&ids.docs),
+            Some("The docs build"),
+            None,
+            None,
+        ))
+        .await;
+    assert_eq!(appended["name"], "The docs build");
+    let ticked = server
+        .json(outcome(short(&ids.docs), None, Some(1), None))
+        .await;
+    assert_eq!(ticked["done"], true);
+    let linked = server
+        .json(link(
+            short(&ids.docs),
+            LinkKind::Related,
+            short(&ids.review),
+        ))
+        .await;
+    assert_eq!(linked["target_id"], ids.review, "{linked}");
+    assert_eq!(linked["kind"], "related", "{linked}");
+    let labelled = server.json(label(short(&ids.docs), &["ui"], &[])).await;
+    assert!(labelled["labels"].to_string().contains("ui"), "{labelled}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("trace.txt");
+    fs::write(&path, b"line one\n").expect("write");
+    let attached = server
+        .json(attach(short(&ids.docs), &path, Some("text/plain")))
+        .await;
+    assert_eq!(attached["name"], "trace.txt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_json_should_print_the_server_error_body_with_its_status() {
+    let server = start().await;
+    let ids = server.seed().await;
+    let owner = server
+        .db
+        .owner()
+        .expect("read")
+        .expect("admin")
+        .account_id();
+    let past = Utc::now().timestamp() - 60;
+    let (record, expired) = new_api_token_record(&owner, "lapsed", AuthScope::Read, Some(past));
+    server.db.create_api_token(&record).expect("expired token");
+    let locked = server
+        .card(&server.backlog, "Locked card", None, &["needs:human"])
+        .await;
+
+    // Each refusal keeps the code and the fields of the server body
+    let invalid = server.with_token("pomb_unknown", json_ls()).await;
+    let (code, object) = json_failure(invalid);
+    assert_eq!(code, 1);
+    assert_eq!(object["status"], 401, "{object}");
+    assert_eq!(object["code"], "token_invalid", "{object}");
+    assert!(object["message"].is_string(), "{object}");
+
+    let (_, object) = json_failure(server.with_token(&expired, json_ls()).await);
+    assert_eq!(object["status"], 401, "{object}");
+    assert_eq!(object["code"], "token_expired", "{object}");
+
+    let (code, object) = json_failure(
+        server
+            .write(BoardArgs {
+                json: true,
+                ..move_to(short(&locked), DOING)
+            })
+            .await,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(object["status"], 403, "{object}");
+    assert_eq!(object["code"], "card_locked", "{object}");
+    assert!(object["message"].is_string(), "{object}");
+
+    server
+        .db
+        .set_column_wip(&server.shipped, Some(1))
+        .expect("wip");
+    refuse_over_limits(&server.db, &server.board_id);
+    let (_, object) = json_failure(
+        server
+            .write(BoardArgs {
+                json: true,
+                ..move_to(short(&ids.docs), TEST_SHIPPED_COLUMN)
+            })
+            .await,
+    );
+    assert_eq!(object["status"], 409, "{object}");
+    assert_eq!(object["code"], "wip_limit_reached", "{object}");
+
+    let (code, object) = json_failure(
+        server
+            .with_token(
+                &server.token,
+                BoardArgs {
+                    json: true,
+                    ..note(short(&ids.docs), "Not allowed", "agent", None)
+                },
+            )
+            .await,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(object["status"], 403, "{object}");
+    assert_eq!(object["code"], "permission_denied", "{object}");
+    assert!(object["permission"].is_string(), "{object}");
+    assert!(object.get("board_id").is_some(), "{object}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_json_should_carry_the_retry_wait_the_gateway_status_and_no_token() {
+    const TOKEN: &str = "pomb_echoed-secret";
+    const LIMITED: &str = r#"{"code":"rate_limited","message":"slow down"}"#;
+    let wait =
+        |url: String| async move { failure_from(&url, TOKEN, Limits::default(), json_ls()).await };
+
+    // A whole-second wait is kept and a date wait is dropped
+    let (code, object) = wait(serve(canned(429, &[("retry-after", "7")], LIMITED)).await).await;
+    assert_eq!(code, 1);
+    assert_eq!(
+        object,
+        json!({"status": 429, "code": "rate_limited", "message": "slow down", "retry_after": 7})
+    );
+
+    let dated = canned(
+        429,
+        &[("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")],
+        LIMITED,
+    );
+    let (_, object) = wait(serve(dated).await).await;
+    assert_eq!(
+        object,
+        json!({"status": 429, "code": "rate_limited", "message": "slow down"})
+    );
+
+    // A gateway body that is not an error object still gets a code and a message
+    let page = "<html><body>Bad gateway</body></html>";
+    let (_, object) = wait(serve(canned(502, &[], page)).await).await;
+    assert_eq!(
+        object,
+        json!({"status": 502, "code": null, "message": page})
+    );
+
+    let (_, object) = wait(serve(canned(502, &[], r#"["bad gateway"]"#)).await).await;
+    assert_eq!(
+        object,
+        json!({"status": 502, "code": null, "message": r#"["bad gateway"]"#})
+    );
+
+    // A body that echoes the token comes out with the token replaced
+    let echo = r#"{"code":"oops","message":"you sent Bearer pomb_echoed-secret","detail":"pomb_echoed-secret"}"#;
+    let (_, object) = wait(serve(canned(500, &[], echo)).await).await;
+    assert_eq!(
+        object,
+        json!({"status": 500, "code": "oops", "message": "you sent Bearer ***", "detail": "***"})
+    );
+    let (_, object) = wait(serve(canned(500, &[], "token pomb_echoed-secret")).await).await;
+    assert_without(TOKEN, &[&object.to_string()]);
+    assert_eq!(object["message"], "token ***");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_json_should_name_each_failure() {
+    let server = start().await;
+    let ids = server.seed().await;
+    let json_of = |args| BoardArgs { json: true, ..args };
+
+    // Failures the command line and the board decide
+    assert_coded(
+        json_failure(server.write(json_of(show("ffffffff"))).await),
+        1,
+        "failed",
+        Value::Null,
+    );
+    assert_coded(
+        json_failure(server.write(json_of(ls(Some("Nowhere"), None, None))).await),
+        2,
+        "usage",
+        Value::Null,
+    );
+    assert_coded(
+        json_failure(
+            server
+                .write(json_of(outcome(short(&ids.client), None, Some(9), None)))
+                .await,
+        ),
+        2,
+        "no_such_outcome",
+        Value::Null,
+    );
+
+    // Failures of the transport, from nothing sent to a stalled answer
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let closed_url = format!("http://{}", closed.local_addr().expect("address"));
+    drop(closed);
+    assert_coded(
+        failure_from(&closed_url, "pomb_t", Limits::default(), json_ls()).await,
+        1,
+        "unreachable",
+        Value::Null,
+    );
+    assert_coded(
+        failure_from(&listen(false).await, "pomb_t", Limits::default(), json_ls()).await,
+        1,
+        "no_answer",
+        Value::Null,
+    );
+    let short_wait = Limits {
+        connect: std::time::Duration::from_secs(CONNECT_WAIT_SECS),
+        total: std::time::Duration::from_millis(TOTAL_WAIT_MILLIS),
+    };
+    assert_coded(
+        failure_from(&listen(true).await, "pomb_t", short_wait, json_ls()).await,
+        1,
+        "timeout",
+        Value::Null,
+    );
+    assert_coded(
+        failure_from(
+            &stall_after_headers().await,
+            "pomb_t",
+            short_wait,
+            json_ls(),
+        )
+        .await,
+        1,
+        "timeout",
+        Value::Null,
+    );
+
+    // Answers below 400 that are not the JSON expected, from a read and from a write
+    let page = serve(canned(200, &[], "not json")).await;
+    assert_coded(
+        failure_from(&page, "pomb_t", Limits::default(), json_ls()).await,
+        1,
+        "unreadable",
+        json!(200),
+    );
+    let stub = Router::new()
+        .route(
+            "/api/boards",
+            get(|| async { axum::Json(json!([{"id": "b1", "name": "Pomb"}])) }),
+        )
+        .route(
+            "/api/boards/b1",
+            get(|| async { axum::Json(json!({"columns": [{"id": "c1", "name": "Backlog"}]})) }),
+        )
+        .route(
+            "/api/boards/b1/export-data",
+            get(|| async {
+                axum::Json(
+                    json!({"tasks": [{"id": "abcdef01-0000", "name": "x", "column_id": "c1"}]}),
+                )
+            }),
+        )
+        .route(
+            "/api/tasks/abcdef01-0000/comments",
+            post(|| async { "accepted" }),
+        );
+    assert_coded(
+        failure_from(
+            &serve(stub).await,
+            "pomb_t",
+            Limits::default(),
+            json_of(note("abcdef01", "hello", "agent", None)),
+        )
+        .await,
+        1,
+        "unreadable",
+        json!(200),
+    );
+
+    // A second board makes the name of the board needed
+    let owner = server
+        .db
+        .owner()
+        .expect("read")
+        .expect("admin")
+        .account_id();
+    server.db.create_board(&owner, "Other").expect("board");
+    assert_coded(
+        json_failure(server.write(json_of(ls(None, None, None))).await),
+        2,
+        "ambiguous_board",
+        Value::Null,
+    );
+}
+
+#[test]
+fn board_help_should_say_what_json_prints_and_how_it_exits() {
+    let mut command = Args::command();
+    let help = command
+        .find_subcommand_mut("board")
+        .expect("board")
+        .render_long_help()
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for word in [
+        "--json",
+        "one JSON document on stdout",
+        "one JSON object on stdout, nothing on stderr",
+        "status, code, message and retry_after",
+        "usage",
+        "no_such_outcome",
+        "ambiguous_board",
+        "unreachable",
+        "no_answer",
+        "timeout",
+        "unreadable",
+        "failed",
+        "the exit status is 0",
+        "the exit status is 1, or 2",
+        "unreachable means the server received nothing",
+        "no_answer, timeout and unreadable may follow a write the server applied",
+    ] {
+        assert!(help.contains(word), "{word} in {help}");
+    }
 }

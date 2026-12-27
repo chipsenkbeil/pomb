@@ -1,10 +1,12 @@
 use std::fmt;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use ureq::http::header::RETRY_AFTER;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Longest JSON body the client reads, in bytes.
@@ -33,6 +35,76 @@ const URL_VAR: &str = "POMB_URL";
 
 /// Environment variable holding the API token.
 const TOKEN_VAR: &str = "POMB_API_TOKEN";
+
+/// How long a request may wait.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Longest wait to connect.
+    pub connect: Duration,
+    /// Longest one request may take in all.
+    pub total: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(CONNECT_TIMEOUT_SECS),
+            total: Duration::from_secs(TOTAL_TIMEOUT_SECS),
+        }
+    }
+}
+
+/// What went wrong with a request.
+#[derive(Debug)]
+pub enum Kind {
+    /// When the server refused with a status of 400 or more.
+    Refused {
+        /// The status of the refusal.
+        status: u16,
+        /// The error body as sent, with a string `code` (null when it sent none) and a string
+        /// `message` in it, and the token replaced.
+        body: Map<String, Value>,
+        /// The seconds `Retry-After` asked for, when it held whole seconds.
+        retry_after: Option<u64>,
+    },
+    /// When nothing was sent, as the host is unknown or the connection was refused.
+    Unreachable,
+    /// When the request or the answer failed on the way, so the server may have received it.
+    NoAnswer,
+    /// When a time limit ran out, so the server may have received the request.
+    Timeout,
+    /// When the server answered with a status below 400 and a body that is not the expected
+    /// JSON, so a write may have been applied.
+    Unreadable {
+        /// The status of the answer.
+        status: u16,
+    },
+}
+
+/// A request that did not end in the answer it asked for.
+#[derive(Debug)]
+pub struct Failure {
+    /// What went wrong.
+    kind: Kind,
+    /// The one line that says it, with the token replaced.
+    text: String,
+}
+
+impl Failure {
+    /// Returns what went wrong.
+    #[must_use]
+    pub fn kind(&self) -> &Kind {
+        &self.kind
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Failure {}
 
 /// A blocking client of a running Pomb server, signed in with an API token.
 pub struct Client {
@@ -70,11 +142,12 @@ impl Client {
         let Some(token) = token.filter(|token| !token.is_empty()) else {
             return Err(anyhow::anyhow!("{TOKEN_VAR} is not set"));
         };
-        Ok(Self::new(&url, token))
+        Ok(Self::new(&url, token, Limits::default()))
     }
 
-    /// Builds a client of the server at `url` that signs in with `token`.
-    pub fn new(url: &str, token: String) -> Self {
+    /// Builds a client of the server at `url` that signs in with `token` and waits as `limits`
+    /// say.
+    pub fn new(url: &str, token: String, limits: Limits) -> Self {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .unversioned_rustls_crypto_provider(Arc::new(rustls_graviola::default_provider()))
@@ -82,8 +155,8 @@ impl Client {
             .build();
         let agent = ureq::Agent::config_builder()
             .tls_config(tls)
-            .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
-            .timeout_global(Some(Duration::from_secs(TOTAL_TIMEOUT_SECS)))
+            .timeout_connect(Some(limits.connect))
+            .timeout_global(Some(limits.total))
             .http_status_as_error(false)
             .max_redirects(0)
             .build()
@@ -168,12 +241,22 @@ impl Client {
         outcome: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> anyhow::Result<T> {
         let mut response = outcome
-            .map_err(|err| self.fail(format!("request to {url} failed: {err}")))
+            .map_err(|err| {
+                self.failure(
+                    transport_kind(&err),
+                    format!("request to {url} failed: {err}"),
+                )
+            })
             .context("Failed to send the request")?;
         let status = response.status().as_u16();
         if status >= FIRST_ERROR_STATUS {
+            let retry_after = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(whole_seconds);
             let body = response.body_mut().read_to_string().unwrap_or_default();
-            return Err(self.fail(format!("pomb answered {status}: {}", error_message(&body))));
+            return Err(self.refusal(status, &body, retry_after).into());
         }
         response
             .body_mut()
@@ -181,23 +264,89 @@ impl Client {
             .limit(MAX_BODY_BYTES)
             .read_json()
             .map_err(|err| {
-                self.fail(format!(
-                    "pomb sent an answer to {url} that cannot be read: {err}"
-                ))
+                let text = format!("pomb sent an answer to {url} that cannot be read: {err}");
+                anyhow::Error::from(self.failure(body_kind(err, status), text))
             })
     }
 
-    /// Wraps `text` in an error with the token replaced.
-    fn fail(&self, text: String) -> anyhow::Error {
-        anyhow::anyhow!(text.replace(&self.token, REDACTED))
+    /// Wraps `text` in a failure of `kind` with the token replaced.
+    #[must_use]
+    fn failure(&self, kind: Kind, text: String) -> Failure {
+        Failure {
+            kind,
+            text: text.replace(&self.token, REDACTED),
+        }
+    }
+
+    /// The failure of a refusal with `status` and the raw `body`, with the token replaced.
+    #[must_use]
+    fn refusal(&self, status: u16, body: &str, retry_after: Option<u64>) -> Failure {
+        let body = body.replace(&self.token, REDACTED);
+        let mut fields = match serde_json::from_str::<Value>(&body) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        };
+        let message = error_message(&fields, &body);
+        fields.insert("message".to_string(), Value::String(message.clone()));
+        if !fields.get("code").is_some_and(Value::is_string) {
+            fields.insert("code".to_string(), Value::Null);
+        }
+        Failure {
+            kind: Kind::Refused {
+                status,
+                body: fields,
+                retry_after,
+            },
+            text: format!("pomb answered {status}: {message}"),
+        }
     }
 }
 
-/// The `message` of a JSON error body, else the start of the body, else `no message`.
-fn error_message(body: &str) -> String {
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("message")?.as_str().map(str::to_string));
+/// Sorts a transport failure by whether the request can have reached the server.
+#[must_use]
+fn transport_kind(err: &ureq::Error) -> Kind {
+    match err {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => Kind::Unreachable,
+        ureq::Error::Io(io) if io.kind() == ErrorKind::ConnectionRefused => Kind::Unreachable,
+        ureq::Error::Timeout(_) => Kind::Timeout,
+        _ => Kind::NoAnswer,
+    }
+}
+
+/// Sorts a failure to read the body of an answer with `status`: a limit or a dropped connection
+/// is a timeout or no answer, and only a body that is not the JSON expected is unreadable.
+#[must_use]
+fn body_kind(err: ureq::Error, status: u16) -> Kind {
+    let io = match err {
+        ureq::Error::Timeout(_) => return Kind::Timeout,
+        ureq::Error::Io(io) => io,
+        ureq::Error::Json(json) if json.is_io() => std::io::Error::from(json),
+        _ => return Kind::Unreadable { status },
+    };
+    if io.kind() == ErrorKind::TimedOut {
+        Kind::Timeout
+    } else {
+        Kind::NoAnswer
+    }
+}
+
+/// The seconds in a `Retry-After` value that holds only digits, never an HTTP date.
+#[must_use]
+fn whole_seconds(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+/// The string `message` of a JSON error body, else the start of the body, else `no message`.
+#[must_use]
+fn error_message(fields: &Map<String, Value>, body: &str) -> String {
+    let message = fields
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let text = message.unwrap_or_else(|| body.trim().chars().take(MAX_ERROR_CHARS).collect());
     if text.is_empty() {
         "no message".to_string()

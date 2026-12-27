@@ -1,5 +1,26 @@
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
+
+/// A value read from an answer, with the JSON it was read from.
+#[derive(Debug)]
+pub struct Sent<T> {
+    /// The value, as far as the command line reads it.
+    pub value: T,
+    /// The JSON the server sent for it.
+    pub raw: Value,
+}
+
+impl<'de, T> Deserialize<'de> for Sent<T>
+where
+    T: DeserializeOwned,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let value = T::deserialize(&raw).map_err(serde::de::Error::custom)?;
+        Ok(Self { value, raw })
+    }
+}
 
 /// One entry of the board list.
 #[derive(Debug, Deserialize)]
@@ -35,7 +56,7 @@ pub struct Column {
 pub struct Export {
     /// The cards, in export order.
     #[serde(default)]
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<Sent<Task>>,
     /// The palette colors.
     #[serde(default)]
     pub colors: Vec<Color>,

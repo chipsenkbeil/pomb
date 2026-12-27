@@ -11,10 +11,10 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 use wire::{
     Attachment, BoardDetail, BoardEntry, Color, Column, Comment, Created, Export, Holder, Parent,
-    ServerLimits, Subtask, Task, TaskDetail, TaskKind, TaskLabels,
+    Sent, ServerLimits, Subtask, Task, TaskDetail, TaskKind, TaskLabels,
 };
 
-use crate::client::Client;
+use crate::client::{Client, Failure, Kind};
 
 /// The help text after the options of `pomb board`.
 pub const AFTER_LONG_HELP: &str = "\
@@ -34,7 +34,31 @@ Examples:
   pomb board outcome 75ecb314 --tick 1
   pomb board link 75ecb314 blocked_by 1ad5463a
   pomb board label 75ecb314 cli --remove draft
-  pomb board attach 75ecb314 ./trace.log";
+  pomb board attach 75ecb314 ./trace.log
+  pomb board --json show 75ecb314
+
+JSON output, with --json before or after the command:
+  A result is one JSON document on stdout, and the exit status is 0. ls prints the selected
+  cards as the export sends them, an empty array when none match. show prints the answer of
+  GET /api/tasks/{id}. Every other command prints the server's answer to its write.
+  A failure is one JSON object on stdout, nothing on stderr, and the exit status is 1, or 2 when
+  the command line asks for what the board does not hold. Its fields are status, code, message
+  and retry_after. A refusal by the server is the server's error body as sent, with status added,
+  and retry_after in seconds when the server sent Retry-After as whole seconds. A body with no
+  string code prints code null, and one with no string message prints its first characters as
+  message. Every other failure has a null status, except unreadable, and a code:
+    usage            exit 2  the command line asks for what the board does not hold
+    no_such_outcome  exit 2  the card has no outcome with that number
+    ambiguous_board  exit 2  the account has several boards and none is named
+    unreachable      exit 1  nothing was sent: the host is unknown or the connection was refused
+    no_answer        exit 1  the request failed on the way
+    timeout          exit 1  a time limit ran out
+    unreadable       exit 1  the server answered below 400 with a body that is not the JSON
+                             expected, and its status is in status
+    failed           exit 1  any other failure
+  unreachable means the server received nothing. no_answer, timeout and unreadable may follow a
+  write the server applied, so never repeat the write blindly. A line the parser cannot read
+  prints its usage text on stderr, nothing on stdout, and exits 2.";
 
 /// The fewest characters of a card id that name a card.
 const MIN_PREFIX: usize = 8;
@@ -84,6 +108,10 @@ pub struct BoardArgs {
     /// Name of the board to read. Optional while the account has exactly one board.
     #[arg(long, env = "POMB_BOARD", value_name = "NAME", global = true)]
     pub board: Option<String>,
+
+    /// Print one JSON document on stdout, for a result and for a failure.
+    #[arg(long, global = true)]
+    pub json: bool,
 
     /// The subcommand to run.
     #[command(subcommand)]
@@ -359,13 +387,56 @@ pub struct ShowArgs {
     pub card: String,
 }
 
+/// The code a failure carries under `--json`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Code {
+    /// When the command line asks for what the board does not hold.
+    Usage,
+    /// When the card has no outcome with the number given.
+    NoSuchOutcome,
+    /// When the account has several boards and none is named.
+    AmbiguousBoard,
+    /// When the request never reached the server.
+    Unreachable,
+    /// When the request failed on the way and may have arrived.
+    NoAnswer,
+    /// When a time limit ran out and the request may have arrived.
+    Timeout,
+    /// When the server answered below 400 with a body that is not the JSON expected.
+    Unreadable,
+    /// When nothing above fits.
+    Failed,
+}
+
+impl Code {
+    /// The word the failure object carries.
+    #[must_use]
+    fn word(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::NoSuchOutcome => "no_such_outcome",
+            Self::AmbiguousBoard => "ambiguous_board",
+            Self::Unreachable => "unreachable",
+            Self::NoAnswer => "no_answer",
+            Self::Timeout => "timeout",
+            Self::Unreadable => "unreadable",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// What a command line asks for that the board does not hold.
 #[derive(Debug)]
-struct UsageError(String);
+struct UsageError {
+    /// The code the failure object carries.
+    code: Code,
+    /// The reason, in a line.
+    text: String,
+}
 
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -373,7 +444,13 @@ impl std::error::Error for UsageError {}
 
 /// An error that makes the process exit with status 2.
 fn usage(text: String) -> anyhow::Error {
-    anyhow::Error::new(UsageError(text))
+    usage_with(Code::Usage, text)
+}
+
+/// An error that makes the process exit with status 2 and carries `code`.
+#[must_use]
+fn usage_with(code: Code, text: String) -> anyhow::Error {
+    anyhow::Error::new(UsageError { code, text })
 }
 
 /// The exit status of the process: 2 for a usage error, 1 for the rest.
@@ -396,7 +473,11 @@ pub fn execute(args: &BoardArgs) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("{}", report(&error));
+            if args.json {
+                println!("{}", failure_object(&error));
+            } else {
+                eprintln!("{}", report(&error));
+            }
             exit_status(&error)
         }
     }
@@ -407,20 +488,62 @@ fn report(error: &anyhow::Error) -> String {
     format!("pomb: {error:#}")
 }
 
+/// The object a failure prints under `--json`.
+#[must_use]
+fn failure_object(error: &anyhow::Error) -> Value {
+    let failure = error.downcast_ref::<Failure>().map(Failure::kind);
+    if let Some(Kind::Refused {
+        status,
+        body,
+        retry_after,
+    }) = failure
+    {
+        let mut object = body.clone();
+        object.insert("status".to_string(), json!(status));
+        if let Some(seconds) = retry_after {
+            object.insert("retry_after".to_string(), json!(seconds));
+        }
+        return Value::Object(object);
+    }
+    let (code, status) = match (error.downcast_ref::<UsageError>(), failure) {
+        (Some(usage), _) => (usage.code, None),
+        (None, Some(Kind::Unreachable)) => (Code::Unreachable, None),
+        (None, Some(Kind::NoAnswer)) => (Code::NoAnswer, None),
+        (None, Some(Kind::Timeout)) => (Code::Timeout, None),
+        (None, Some(Kind::Unreadable { status })) => (Code::Unreadable, Some(*status)),
+        (None, _) => (Code::Failed, None),
+    };
+    json!({"status": status, "code": code.word(), "message": format!("{error:#}")})
+}
+
+/// What a command prints: its text, and the answer of the server that `--json` prints.
+struct Answer {
+    /// What the command prints without `--json`.
+    text: String,
+    /// What the command prints with `--json`.
+    json: Value,
+}
+
 /// Runs the subcommand against the server `client` reaches and returns what it prints. A lease
 /// counts as live when it ends after `now`.
 pub fn run(client: &Client, args: &BoardArgs, now: DateTime<Utc>) -> anyhow::Result<String> {
-    match &args.command {
-        BoardCommand::Ls(ls) => list(client, args.board.as_deref(), ls, now),
-        BoardCommand::Show(show) => show_card(client, args.board.as_deref(), show, now),
-        BoardCommand::Add(add) => add_card(client, args.board.as_deref(), add),
-        BoardCommand::Move(target) => move_card(client, args.board.as_deref(), target, now),
-        BoardCommand::Note(note) => note_card(client, args.board.as_deref(), note, now),
-        BoardCommand::Outcome(outcome) => outcome_card(client, args.board.as_deref(), outcome, now),
-        BoardCommand::Link(link) => link_cards(client, args.board.as_deref(), link, now),
-        BoardCommand::Label(label) => label_card(client, args.board.as_deref(), label, now),
-        BoardCommand::Attach(attach) => attach_file(client, args.board.as_deref(), attach, now),
-    }
+    let board = args.board.as_deref();
+    let answer = match &args.command {
+        BoardCommand::Ls(ls) => list(client, board, ls, now),
+        BoardCommand::Show(show) => show_card(client, board, show, now),
+        BoardCommand::Add(add) => add_card(client, board, add),
+        BoardCommand::Move(target) => move_card(client, board, target, now),
+        BoardCommand::Note(note) => note_card(client, board, note, now),
+        BoardCommand::Outcome(outcome) => outcome_card(client, board, outcome, now),
+        BoardCommand::Link(link) => link_cards(client, board, link, now),
+        BoardCommand::Label(label) => label_card(client, board, label, now),
+        BoardCommand::Attach(attach) => attach_file(client, board, attach, now),
+    }?;
+    Ok(if args.json {
+        answer.json.to_string()
+    } else {
+        answer.text
+    })
 }
 
 /// Lists the cards `args` selects.
@@ -429,7 +552,7 @@ fn list(
     board: Option<&str>,
     args: &LsArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let color = args
         .size
         .as_deref()
@@ -457,30 +580,38 @@ fn list(
         })
         .filter(|card| color.is_none_or(|color| card.color.as_deref().unwrap_or(WHITE) == color))
         .collect();
+    let json = Value::Array(shown.iter().map(|card| card.raw.clone()).collect());
     if shown.is_empty() {
-        return Ok("no cards".to_string());
+        return Ok(Answer {
+            text: "no cards".to_string(),
+            json,
+        });
     }
     let extras = Extras {
         ticks: shown.iter().any(|card| !card.task.subtasks.is_empty()),
         holders: shown.iter().any(|card| card.holder.is_some()),
     };
     let rows: Vec<Vec<String>> = shown.iter().map(|card| card.cells(extras)).collect();
-    Ok(table::lines(&rows).join("\n"))
+    Ok(Answer {
+        text: table::lines(&rows).join("\n"),
+        json,
+    })
 }
 
-/// Shows the card `args` names, with its family, outcomes, lists and comments.
+/// Shows the card `args` names, with its family, outcomes, lists and comments, and answers with
+/// the card as the server sends it.
 fn show_card(
     client: &Client,
     board: Option<&str>,
     args: &ShowArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let card = open_card(client, board, &args.card, now).context("Failed to open the card")?;
     let comments: Vec<Comment> = client
         .get(&format!("/api/tasks/{}/comments", card.task.id))
         .context("Failed to read the comments")?;
-    let detail: TaskDetail = client
-        .get(&format!("/api/tasks/{}", card.task.id))
+    let Sent { value: detail, raw } = client
+        .get::<Sent<TaskDetail>>(&format!("/api/tasks/{}", card.task.id))
         .context("Failed to read the card")?;
 
     let description = card.task.description.as_deref().unwrap_or_default().trim();
@@ -489,19 +620,22 @@ fn show_card(
     } else {
         description
     };
-    Ok(format!(
-        "{}\n{}\n{description}\n\n{}{}{}{}",
-        table::lines(&[card.cells(Extras::default())]).join(""),
-        kin_lines(&detail),
-        outcome_block(&card.task.subtasks),
-        list_blocks(&card.task),
-        attachment_block(&card.task.attachments),
-        comment_lines(&comments),
-    ))
+    Ok(Answer {
+        text: format!(
+            "{}\n{}\n{description}\n\n{}{}{}{}",
+            table::lines(&[card.cells(Extras::default())]).join(""),
+            kin_lines(&detail),
+            outcome_block(&card.task.subtasks),
+            list_blocks(&card.task),
+            attachment_block(&card.task.attachments),
+            comment_lines(&comments),
+        ),
+        json: raw,
+    })
 }
 
 /// Adds the card `args` describes and returns its short id and column.
-fn add_card(client: &Client, board: Option<&str>, args: &AddArgs) -> anyhow::Result<String> {
+fn add_card(client: &Client, board: Option<&str>, args: &AddArgs) -> anyhow::Result<Answer> {
     let color = args
         .size
         .as_deref()
@@ -535,10 +669,13 @@ fn add_card(client: &Client, board: Option<&str>, args: &AddArgs) -> anyhow::Res
     if let Some(description) = &args.description {
         body["description"] = json!(description);
     }
-    let created: Created = client
+    let created: Sent<Created> = client
         .post("/api/tasks", &body)
         .context("Failed to add the card")?;
-    Ok(format!("added {} to {}", short(&created.id), column.name))
+    Ok(Answer {
+        text: format!("added {} to {}", short(&created.value.id), column.name),
+        json: created.raw,
+    })
 }
 
 /// The parts of a card that take a POST.
@@ -562,12 +699,11 @@ impl CardPart {
     }
 }
 
-/// Posts `body` to the `part` of the card `id`, such as its comments, and drops the answer.
-fn post_to_card(client: &Client, id: &str, part: CardPart, body: &Value) -> anyhow::Result<()> {
-    let _: Value = client
+/// Posts `body` to the `part` of the card `id`, such as its comments, and returns the answer.
+fn post_to_card(client: &Client, id: &str, part: CardPart, body: &Value) -> anyhow::Result<Value> {
+    client
         .post(&format!("/api/tasks/{id}/{}", part.word()), body)
-        .context("Failed to update the card")?;
-    Ok(())
+        .context("Failed to update the card")
 }
 
 /// Moves the card `args` names to the top of the column it names.
@@ -576,14 +712,17 @@ fn move_card(
     board: Option<&str>,
     args: &MoveArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let (columns, cards) = open_cards(client, board, now).context("Failed to load the board")?;
     let column = named_column(&columns, &args.column).context("Failed to find the column")?;
     let card = resolve(&cards, &args.card).context("Failed to pick the card to move")?;
     let body = json!({"column_id": column.id, "position": 0});
-    post_to_card(client, &card.task.id, CardPart::Move, &body)
+    let json = post_to_card(client, &card.task.id, CardPart::Move, &body)
         .context("Failed to move the card")?;
-    Ok(format!("moved {} to {}", short(&card.task.id), column.name))
+    Ok(Answer {
+        text: format!("moved {} to {}", short(&card.task.id), column.name),
+        json,
+    })
 }
 
 /// Writes the comment `args` holds on the card it names.
@@ -592,15 +731,18 @@ fn note_card(
     board: Option<&str>,
     args: &NoteArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let card = open_card(client, board, &args.card, now).context("Failed to open the card")?;
     let mut body = json!({"body": args.text, "kind": args.kind.word()});
     if let Some(role) = &args.role {
         body["author"] = json!(role);
     }
-    post_to_card(client, &card.task.id, CardPart::Comments, &body)
+    let json = post_to_card(client, &card.task.id, CardPart::Comments, &body)
         .context("Failed to write the comment")?;
-    Ok(format!("noted {}", short(&card.task.id)))
+    Ok(Answer {
+        text: format!("noted {}", short(&card.task.id)),
+        json,
+    })
 }
 
 /// Appends, ticks or unticks the outcome `args` names on the card it names.
@@ -609,18 +751,17 @@ fn outcome_card(
     board: Option<&str>,
     args: &OutcomeArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let card = open_card(client, board, &args.card, now).context("Failed to open the card")?;
     let id = &card.task.id;
     let subtasks = &card.task.subtasks;
     if let Some(text) = &args.text {
-        post_to_card(client, id, CardPart::Subtasks, &json!({"name": text}))
+        let json = post_to_card(client, id, CardPart::Subtasks, &json!({"name": text}))
             .context("Failed to add the outcome")?;
-        return Ok(format!(
-            "added outcome {} to {}",
-            subtasks.len() + 1,
-            short(id)
-        ));
+        return Ok(Answer {
+            text: format!("added outcome {} to {}", subtasks.len() + 1, short(id)),
+            json,
+        });
     }
     let (number, done) = match (args.tick, args.untick) {
         (Some(number), _) => (number, true),
@@ -631,19 +772,25 @@ fn outcome_card(
         .checked_sub(1)
         .and_then(|index| subtasks.get(index))
         .ok_or_else(|| {
-            usage(format!(
-                "{} has no outcome {number}, it has {}",
-                short(id),
-                subtasks.len()
-            ))
+            usage_with(
+                Code::NoSuchOutcome,
+                format!(
+                    "{} has no outcome {number}, it has {}",
+                    short(id),
+                    subtasks.len()
+                ),
+            )
         })
         .context("Failed to find the outcome")?;
     let path = format!("/api/tasks/{id}/subtasks/{}", outcome.id);
-    let _: Value = client
+    let json: Value = client
         .patch(&path, &json!({"done": done}))
         .context("Failed to tick the outcome")?;
     let word = if done { "ticked" } else { "unticked" };
-    Ok(format!("{word} outcome {number} of {}", short(id)))
+    Ok(Answer {
+        text: format!("{word} outcome {number} of {}", short(id)),
+        json,
+    })
 }
 
 /// Links the card `args` names to the other card it names.
@@ -652,19 +799,22 @@ fn link_cards(
     board: Option<&str>,
     args: &LinkArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let (_, cards) = open_cards(client, board, now).context("Failed to load the board")?;
     let card = resolve(&cards, &args.card).context("Failed to pick the card to link")?;
     let other = resolve(&cards, &args.other).context("Failed to pick the card to link to")?;
     let body = json!({"kind": args.kind.word(), "target_id": other.task.id});
-    post_to_card(client, &card.task.id, CardPart::Links, &body)
+    let json = post_to_card(client, &card.task.id, CardPart::Links, &body)
         .context("Failed to link the cards")?;
-    Ok(format!(
-        "linked {} {} {}",
-        short(&card.task.id),
-        args.kind.word(),
-        short(&other.task.id)
-    ))
+    Ok(Answer {
+        text: format!(
+            "linked {} {} {}",
+            short(&card.task.id),
+            args.kind.word(),
+            short(&other.task.id)
+        ),
+        json,
+    })
 }
 
 /// Returns a label without its leading plus and surrounding space.
@@ -682,7 +832,7 @@ fn label_card(
     board: Option<&str>,
     args: &LabelArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     if args.add.is_empty() && args.remove.is_empty() {
         return Err(usage(
             "give a label to add or one to remove with --remove".to_string(),
@@ -717,22 +867,25 @@ fn label_card(
     if let Some(name) = add.iter().find(|name| remove.contains(name)) {
         return Err(usage(format!("label {name} is both added and removed")));
     }
-    let updated: TaskLabels = client
+    let updated: Sent<TaskLabels> = client
         .patch(
             &format!("/api/tasks/{}", card.task.id),
             &json!({"labels_add": add, "labels_remove": remove}),
         )
         .context("Failed to change the labels")?;
-    let labels = updated.labels;
-    Ok(format!(
-        "labels of {}: {}",
-        short(&card.task.id),
-        if labels.is_empty() {
-            BLANK.to_string()
-        } else {
-            labels.join(",")
-        }
-    ))
+    let labels = updated.value.labels;
+    Ok(Answer {
+        text: format!(
+            "labels of {}: {}",
+            short(&card.task.id),
+            if labels.is_empty() {
+                BLANK.to_string()
+            } else {
+                labels.join(",")
+            }
+        ),
+        json: updated.raw,
+    })
 }
 
 /// Uploads the file `args` names to the card it names.
@@ -741,7 +894,7 @@ fn attach_file(
     board: Option<&str>,
     args: &AttachArgs,
     now: DateTime<Utc>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Answer> {
     let name = args
         .file
         .file_name()
@@ -767,19 +920,22 @@ fn attach_file(
     if let Some(mime) = &args.mime {
         query.push(("mime", mime));
     }
-    let attachment: Attachment = client
+    let attachment: Sent<Attachment> = client
         .post_bytes(
             &format!("/api/tasks/{}/attachments", card.task.id),
             &query,
             &bytes,
         )
         .context("Failed to upload the file")?;
-    Ok(format!(
-        "attached {} ({}) to {}",
-        attachment.name,
-        short(&attachment.id),
-        short(&card.task.id)
-    ))
+    Ok(Answer {
+        text: format!(
+            "attached {} ({}) to {}",
+            attachment.value.name,
+            short(&attachment.value.id),
+            short(&card.task.id)
+        ),
+        json: attachment.raw,
+    })
 }
 
 /// The parent and children lines of a card, each ending in a newline.
@@ -1036,10 +1192,13 @@ fn open_board(client: &Client, name: Option<&str>) -> anyhow::Result<(String, Ve
             [only] => only,
             [] => return Err(anyhow::anyhow!("the account has no boards")),
             _ => {
-                return Err(usage(format!(
-                    "the account has more than one board, name one with --board: {}",
-                    listed()
-                )));
+                return Err(usage_with(
+                    Code::AmbiguousBoard,
+                    format!(
+                        "the account has more than one board, name one with --board: {}",
+                        listed()
+                    ),
+                ));
             }
         },
     };
@@ -1063,10 +1222,10 @@ fn load_cards(
     } = client
         .get(&format!("/api/boards/{board_id}/export-data"))
         .context("Failed to read the board export")?;
-    tasks.sort_by_key(|task| {
+    tasks.sort_by_key(|sent| {
         columns
             .iter()
-            .position(|column| column.id == task.column_id)
+            .position(|column| column.id == sent.value.column_id)
             .unwrap_or(usize::MAX)
     });
     let palette: HashMap<&str, &Color> = colors
@@ -1079,7 +1238,7 @@ fn load_cards(
         .collect();
     Ok(tasks
         .into_iter()
-        .map(|task| Card::new(task, columns, &palette, &usernames, now))
+        .map(|Sent { value, raw }| Card::new(value, raw, columns, &palette, &usernames, now))
         .collect())
 }
 
@@ -1128,6 +1287,8 @@ struct Extras {
 struct Card {
     /// The card as the export sent it.
     task: Task,
+    /// The JSON the export sent for the card.
+    raw: Value,
     /// Name of the column the card is in.
     column: String,
     /// Whether that column counts as done.
@@ -1159,6 +1320,7 @@ impl Card {
     /// Names the ids of `task` and decides whether its lease is live at `now`.
     fn new(
         task: Task,
+        raw: Value,
         columns: &[Column],
         palette: &HashMap<&str, &Color>,
         usernames: &HashMap<&str, &str>,
@@ -1183,6 +1345,7 @@ impl Card {
                     .to_string()
             }),
             holder: holder_of(&task, usernames, now),
+            raw,
             task,
         }
     }
