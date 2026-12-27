@@ -336,11 +336,18 @@ pass on ci.
 The commit must be exactly one commit past its merge-base with the remote's
 main and must not change the package version. A commit that adds a file under
 `.dev/standalone` needs the `standalone-ok` label on its card. Land takes the
-lock `.dev/land.lock` to allow one land at a time to apply, test and push. It
-waits for that lock and for `.dev/release.lock` to clear, polled every
-`POMB_LAND_WAIT_INTERVAL` (default 30). The bound `POMB_LAND_WAIT_BOUND`
-(default 21600) counts seconds without a change in the holder's gate for the
-land lock, and seconds of waiting for the release lock. Land refuses
+lock `.dev/land.lock` to allow one land at a time to apply, test and push.
+Waiting lands are served first come, first served: each joins once with a
+ticket file `.dev/land.lock.ticket.N.PID`, N one past the highest present, and
+takes the lock only as the oldest live ticket, so it waits behind an earlier
+land even while the lock is free. A ticket whose pid is gone is removed. Land
+drops its ticket with the lock after the push, on a refusal and on a TERM, and
+keeps it when main moved or a release took its lock during the gates. It waits
+for the lock and for `.dev/release.lock` to clear, polled every
+`POMB_LAND_WAIT_INTERVAL` (default 30), and says whom it waits for and how many
+lands are ahead of it. The bound `POMB_LAND_WAIT_BOUND` (default 21600) counts
+seconds without a change in the holder, its gate or that number for the land
+lock, and seconds of waiting for the release lock. Land refuses
 attribution trailers. It skips the ci runs when the card's latest `dev-check`
 note passed `dev --remote lint` and `dev --remote test` on the same patch.
 Otherwise it runs `dev --remote lint` and then `dev --remote test`, and a run

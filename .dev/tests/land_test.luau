@@ -1616,6 +1616,232 @@ local function land_lock_marker(): string
     return `Waiting for the land of card other (pid {os.getpid()})`
 end
 
+local RESET_HOLD_SECS = 0.8
+local RESET_BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "2" }
+
+local function ticket_path(fix: Fixture, n: number, pid: number): string
+    return `{fix.work}/.dev/land.lock.ticket.{n}.{pid}`
+end
+
+local function queue_ticket(fix: Fixture, n: number, pid: number, card: string)
+    assert(fs.write(ticket_path(fix, n, pid), ("card=%s pid=%d\n"):format(card, pid)))
+end
+
+local function tickets(fix: Fixture): { string }
+    local found: { string } = {}
+    for _, name in ipairs(fs.list(`{fix.work}/.dev`) or {}) do
+        if name:find("^land%.lock%.ticket%.") then
+            found[#found + 1] = name
+        end
+    end
+    return found
+end
+
+local function turn_marker(card: string, ahead: number): string
+    return `Waiting for the land of card {card} (pid {os.getpid()}) to take its turn before landing. Lands ahead of this one: {ahead}.`
+end
+
+test("land should wait behind an earlier waiter while the land lock is free", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    queue_ticket(fix, 1, os.getpid(), "earlier")
+    local before = remote_main(fix)
+    local during: string? = nil
+    local applied: boolean? = nil
+    local gated: boolean? = nil
+    local taken: boolean? = nil
+    local out, code, err = land_released(fix, cand, WAIT_ENV, turn_marker("earlier", 1), function()
+        os.nap(LOCK_HOLD_SECS)
+        during = remote_main(fix)
+        applied = fs.exists(`{fix.work}/.dev/worktrees/land-{fix.card}`)
+        gated = fs.exists(`{fix.dir}/calls`)
+        taken = fs.exists(land_lock_path(fix))
+        fs.remove(ticket_path(fix, 1, os.getpid()))
+    end)
+    ok(code == 0, err)
+    ok(out:find(turn_marker("earlier", 1), 1, true), out)
+    eq(during, before)
+    ok(not applied)
+    ok(not gated)
+    ok(not taken)
+    eq_list(lines(fix, "calls"), { "lint", "test" })
+    eq(#lines(fix, "pushes"), 1)
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    eq(#tickets(fix), 0)
+    done(fix)
+end)
+
+test("land should remove a queued ticket whose process is gone", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local gone = dead_pid()
+    queue_ticket(fix, 1, gone, "gone")
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(not out:find("Waiting for the land", 1, true), out)
+    ok(not fs.exists(ticket_path(fix, 1, gone)))
+    eq(#tickets(fix), 0)
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    eq(
+        lines(fix, "notes")[1],
+        `board note {fix.card} landed {remote_main(fix)} on origin/main, waited 0 s for the land lock`
+    )
+    done(fix)
+end)
+
+test("land should remove its own ticket when it lands and when a TERM ends its wait", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    queue_ticket(fix, 1, os.getpid(), "earlier")
+    local out, code, err = land_released(fix, cand, WAIT_ENV, turn_marker("earlier", 1), function()
+        queue_ticket(fix, 50, os.getpid(), "later")
+        fs.remove(ticket_path(fix, 1, os.getpid()))
+    end)
+    ok(code == 0, err)
+    ok(out:find("Landed", 1, true), out)
+    eq(#tickets(fix), 1)
+    ok(fs.exists(ticket_path(fix, 50, os.getpid())))
+    done(fix)
+
+    local stopped = fixture()
+    local waiting = candidate(stopped, { ["feature.txt"] = "feature" }, "add feature")
+    queue_ticket(stopped, 1, os.getpid(), "earlier")
+    local before = remote_main(stopped)
+    local proc = land_spawn(stopped, waiting, { POMB_LAND_WAIT_INTERVAL = "30" })
+    land_waiting(stopped, proc, turn_marker("earlier", 1))
+    eq(#tickets(stopped), 2)
+    proc:kill()
+    eq(proc:wait(TERM_WAIT_SECS), TERM_EXIT)
+    eq(remote_main(stopped), before)
+    eq(#tickets(stopped), 1)
+    ok(fs.exists(ticket_path(stopped, 1, os.getpid())))
+    done(stopped)
+end)
+
+local function land_in_gates(fix: Fixture, proc: os.Process)
+    local held = wait_until(function(): boolean
+        local text = fs.read(land_lock_path(fix)) or ""
+        return text:find(`card={fix.card}`, 1, true) ~= nil and fs.exists(`{fix.dir}/calls`)
+    end, MARKER_WAIT_SECS)
+    if not held then
+        proc:kill()
+    end
+    ok(held, land_output(fix))
+end
+
+test("land should keep its place in line when a release took the lock", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    assert(fs.write(`{fix.dir}/lock-on-lint`, tostring(os.getpid())))
+    assert(fs.write(`{fix.dir}/gate-sleep`, "1"))
+    local proc = land_spawn(fix, cand, WAIT_ENV)
+    land_in_gates(fix, proc)
+    queue_ticket(fix, 50, os.getpid(), "later")
+    land_waiting(fix, proc, "Waiting for the release of batch 9")
+    fs.remove(lock_path(fix))
+    local code = proc:wait(LAND_WAIT_SECS)
+    if code == nil then
+        proc:kill()
+    end
+    ok(code == 0, fs.read(`{fix.dir}/land-err`) or "")
+    ok(land_output(fix):find("A release took the land lock", 1, true), land_output(fix))
+    ok(not land_output(fix):find("Waiting for the land", 1, true), land_output(fix))
+    eq(#tickets(fix), 1)
+    ok(fs.exists(ticket_path(fix, 50, os.getpid())))
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
+test("land should give up when an earlier waiter outlasts the wait bound", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    queue_ticket(fix, 1, os.getpid(), "earlier")
+    local before = remote_main(fix)
+    local _, code, err = land(fix, cand, BOUND_ENV)
+    ok(code ~= 0)
+    ok(
+        err:find(
+            "The land of card earlier still stood ahead in the land queue after 0.4 seconds",
+            1,
+            true
+        ),
+        err
+    )
+    eq(#lines(fix, "calls"), 0)
+    eq(remote_main(fix), before)
+    eq(#tickets(fix), 1)
+    ok(fs.exists(ticket_path(fix, 1, os.getpid())))
+    ok(not fs.exists(land_lock_path(fix)))
+    done(fix)
+end)
+
+test("land should keep its place in line when main moved", function()
+    local fix, cand = candidate_with_refused_pushes(1)
+    assert(fs.write(`{fix.dir}/gate-sleep`, "1"))
+    local proc = land_spawn(fix, cand, WAIT_ENV)
+    land_in_gates(fix, proc)
+    queue_ticket(fix, 50, os.getpid(), "later")
+    local code = proc:wait(LAND_WAIT_SECS)
+    if code == nil then
+        proc:kill()
+    end
+    ok(code == 0, fs.read(`{fix.dir}/land-err`) or "")
+    ok(not land_output(fix):find("Waiting for the land", 1, true), land_output(fix))
+    eq(#lines(fix, "pushes"), 2)
+    eq(#tickets(fix), 1)
+    ok(fs.exists(ticket_path(fix, 50, os.getpid())))
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
+test("land should say how many lands are ahead of it while it waits", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    queue_ticket(fix, 1, os.getpid(), "first")
+    queue_ticket(fix, 2, os.getpid(), "second")
+    local proc = land_spawn(fix, cand, WAIT_ENV)
+    land_waiting(fix, proc, turn_marker("first", 2))
+    fs.remove(ticket_path(fix, 1, os.getpid()))
+    land_waiting(fix, proc, turn_marker("second", 1))
+    fs.remove(ticket_path(fix, 2, os.getpid()))
+    local code = proc:wait(LAND_WAIT_SECS)
+    if code == nil then
+        proc:kill()
+    end
+    ok(code == 0, fs.read(`{fix.dir}/land-err`) or "")
+    local out = land_output(fix)
+    local first = out:find(turn_marker("first", 2), 1, true)
+    ok(first ~= nil and not out:find(turn_marker("first", 2), first + 1, true), out)
+    eq(#tickets(fix), 0)
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
+test("land should reset the wait bound when only the count ahead changes", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    for n, card in ipairs({ "first", "second", "third" }) do
+        queue_ticket(fix, n, os.getpid(), card)
+    end
+    local proc = land_spawn(fix, cand, RESET_BOUND_ENV)
+    land_waiting(fix, proc, turn_marker("first", 3))
+    os.nap(RESET_HOLD_SECS)
+    fs.remove(ticket_path(fix, 3, os.getpid()))
+    land_waiting(fix, proc, turn_marker("first", 2))
+    os.nap(RESET_HOLD_SECS)
+    fs.remove(ticket_path(fix, 2, os.getpid()))
+    land_waiting(fix, proc, turn_marker("first", 1))
+    os.nap(RESET_HOLD_SECS)
+    fs.remove(ticket_path(fix, 1, os.getpid()))
+    local code = proc:wait(LAND_WAIT_SECS)
+    if code == nil then
+        proc:kill()
+    end
+    ok(code == 0, fs.read(`{fix.dir}/land-err`) or "")
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    done(fix)
+end)
+
 test("land should wait while a live land holds the land lock", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
@@ -1753,6 +1979,7 @@ test("land should give up when the land lock outlasts the wait bound", function(
     eq(#lines(fix, "calls"), 0)
     eq(remote_main(fix), before)
     ok((assert(fs.read(land_lock_path(fix))):find("card=other", 1, true)))
+    eq(#tickets(fix), 0)
     done(fix)
 end)
 
@@ -1786,6 +2013,7 @@ test("land should drop the land lock when the push fails", function()
     local _, code = land(fix, cand)
     ok(code ~= 0)
     ok(not fs.exists(land_lock_path(fix)))
+    eq(#tickets(fix), 0)
     done(fix)
 end)
 

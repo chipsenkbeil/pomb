@@ -122,10 +122,13 @@ end
 
 local land_lock_repo: string?
 
-local function drop_land_lock()
+local function drop_land_lock(opts: { keep_ticket: boolean? }?)
     if land_lock_repo then
         lock.land.drop(land_lock_repo)
-        land_lock_repo = nil
+        if not (opts and opts.keep_ticket) then
+            lock.land.leave(land_lock_repo)
+            land_lock_repo = nil
+        end
     end
 end
 
@@ -503,16 +506,50 @@ local function wait_for_release(repo: string)
     end
 end
 
+local function wait_target(holder: lock.LandHolder?, first: lock.Ticket?): (string?, string?)
+    if holder then
+        local now = if holder.gate then (", now in the %s gate,"):format(holder.gate) else ""
+        return ("held %s %s %s"):format(holder.card, tostring(holder.pid), holder.gate or ""),
+            ("Waiting for the land of card %s (pid %s)%s to finish before landing."):format(
+                holder.card,
+                tostring(holder.pid),
+                now
+            )
+    end
+    if first then
+        return ("queued %s %s"):format(first.card, tostring(first.pid)),
+            ("Waiting for the land of card %s (pid %s) to take its turn before landing."):format(
+                first.card,
+                tostring(first.pid)
+            )
+    end
+    return nil, nil
+end
+
 local function take_land_lock(repo: string, card: string): number
     local interval = positive_env("POMB_LAND_WAIT_INTERVAL", WAIT_INTERVAL_SECS)
     local bound = positive_env("POMB_LAND_WAIT_BOUND", WAIT_BOUND_SECS)
     local waited = 0
     local stalled = 0
-    local said_card: string?
-    local said_pid: number?
-    local said_gate: string?
+    local said: string?
     land_lock_repo = repo
-    while not lock.land.take(repo, card) do
+    while true do
+        local ahead: { lock.Ticket } = {}
+        local queued = false
+        for _, ticket in ipairs(lock.land.queue(repo)) do
+            if ticket.pid == os.getpid() then
+                queued = true
+                break
+            end
+            ahead[#ahead + 1] = ticket
+        end
+        if not queued then
+            lock.land.join(repo, card)
+            continue
+        end
+        if #ahead == 0 and lock.land.take(repo, card) then
+            return waited
+        end
         local holder = lock.land.holder(repo)
         if holder and not lock.land.alive(holder) then
             say(
@@ -521,39 +558,39 @@ local function take_land_lock(repo: string, card: string): number
                 )
             )
             lock.land.clear(repo, holder)
-        else
-            local moved = holder
-                and (holder.card ~= said_card or holder.pid ~= said_pid or holder.gate ~= said_gate)
-            if holder and moved then
-                said_card, said_pid, said_gate = holder.card, holder.pid, holder.gate
-                stalled = 0
-            end
-            if stalled >= bound then
+            continue
+        end
+        local first = ahead[1]
+        local target, line = wait_target(holder, first)
+        local key = if target then ("%s ahead %d"):format(target, #ahead) else nil
+        local moved = key ~= nil and key ~= said
+        if moved then
+            said = key
+            stalled = 0
+        end
+        if stalled >= bound then
+            if holder then
                 die(
                     ("The land of card %s still held the land lock after %s seconds, so nothing landed."):format(
-                        if holder then holder.card else "?",
+                        holder.card,
                         tostring(bound)
                     )
                 )
             end
-            if holder and moved then
-                local now = if holder.gate
-                    then (", now in the %s gate,"):format(holder.gate)
-                    else ""
-                say(
-                    ("Waiting for the land of card %s (pid %s)%s to finish before landing.\n"):format(
-                        holder.card,
-                        tostring(holder.pid),
-                        now
-                    )
+            die(
+                ("The land of card %s still stood ahead in the land queue after %s seconds, so nothing landed."):format(
+                    if first then first.card else "?",
+                    tostring(bound)
                 )
-            end
-            os.nap(interval)
-            waited += interval
-            stalled += interval
+            )
         end
+        if moved then
+            say(("%s Lands ahead of this one: %d.\n"):format(assert(line), #ahead))
+        end
+        os.nap(interval)
+        waited += interval
+        stalled += interval
     end
-    return waited
 end
 
 local function check_attribution(root: string, wt: string)
@@ -866,7 +903,7 @@ return command({
 Two calls land a card. A bare dev land, run from a card's workspace, lands that workspace's head for the card named like the workspace. dev land COMMIT --card ID lands the given commit for the given card from any checkout. Giving only one of the two takes the missing half from the workspace.
 Steps, any failure aborts before the push:
 1. Fetch the remote of record. Refuse a commit that is not exactly one commit past its merge-base with <remote>/main, or that changes the package version in Cargo.toml or the pomb entry of Cargo.lock: only dev release bumps the version. Refuse a commit that adds a file under .dev/standalone unless the card has the standalone-ok label.
-2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Wait for it while a live land holds it, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it and which gate it runs, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass without a change in the holder's gate, and take over a lock whose pid is gone. Drop it after the push, after a push refused because main moved, after a refusal and on every other exit, so a TERM or INT during a wait or later drops it and ends the land. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none: the one jj derives for the change in a jj repo, otherwise one hashed from the commit.
+2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Waiting lands are served first come, first served: a land joins the queue once with a ticket file .dev/land.lock.ticket.N.PID, N one past the highest present, and takes the lock only as the oldest live ticket, so it waits behind an earlier land even while the lock is free. A ticket whose pid is gone is removed. Wait while a live land holds the lock or stands ahead, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying whom it waits for and how many lands are ahead of it, again when the holder, its gate or that number changes, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass with none of them changing, and take over a lock whose pid is gone. Drop the lock and the ticket after the push, after a refusal and on every other exit, so a TERM or INT during a wait or later ends the land and leaves the line. A push refused because main moved, and a release that took its lock during the gates, drop only the lock and keep the ticket, so the land keeps its place. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none: the one jj derives for the change in a jj repo, otherwise one hashed from the commit.
 3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then refuse, before any gate, when dev sync --check --strict exits non-zero and reports, run in the land worktree with the commit applied, that the dev commands are behind or ahead of the lint templates, naming the found .dev/sync-rev, so nothing is pushed. A dev with no sync command or no template clone refuses nothing. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed. When board.pomb.reviewer_token is set in the user config, also refuse a commit whose newest code or style review was recorded on the credential that claimed the card, read from the comment's author column and the dev-claim note.
 4. Before any gate, check read-only with dev's carry rules that the card's check and reviews can carry onto the landed commit, and refuse with nothing run and nothing pushed when they cannot, unless main moved on, which applies the commit again. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, write the carry of the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
 5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why.
@@ -973,10 +1010,12 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
             end
             say(("The branch %s/main moved on, so the commit is applied again.\n"):format(remote))
             run_git(repo, "worktree", "remove", "--force", wt)
-            drop_land_lock()
+            drop_land_lock({ keep_ticket = true })
             attempt += 1
         end
-        os.on_exit(drop_land_lock)
+        os.on_exit(function()
+            drop_land_lock()
+        end)
         while true do
             lock_wait += take_land_lock(repo, card)
             wait_for_release(repo)
@@ -1062,7 +1101,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                     "A release took the land lock while the gates ran, so the commit is applied again once it is done.\n"
                 )
                 run_git(repo, "worktree", "remove", "--force", wt)
-                drop_land_lock()
+                drop_land_lock({ keep_ticket = true })
             else
                 local carry, carry_why = card_in(wt, card)
                 local carried: boolean?

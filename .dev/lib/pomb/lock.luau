@@ -135,6 +135,76 @@ function M.land.drop(repo: string)
     end
 end
 
+export type Ticket = {
+    ---the number the land joined the queue with
+    n: number,
+    ---process id of the queued land
+    pid: number,
+    ---the card the queued land is landing
+    card: string,
+}
+
+local TICKET_PREFIX = "land.lock.ticket."
+
+local function ticket_path(repo: string, n: number, pid: number): string
+    return ("%s/.dev/%s%d.%d"):format(repo, TICKET_PREFIX, n, pid)
+end
+
+local function ticket_before(left: Ticket, right: Ticket): boolean
+    if left.n ~= right.n then
+        return left.n < right.n
+    end
+    return left.pid < right.pid
+end
+
+---List the lands in line, oldest first, and remove the ticket of a land that is gone.
+---@param repo absolute path of the main checkout
+function M.land.queue(repo: string): { Ticket }
+    local queued: { Ticket } = {}
+    for _, name in ipairs(fs.list(repo .. "/.dev") or {}) do
+        local n, pid =
+            tonumber(name:match("^land%.lock%.ticket%.(%d+)%.%d+$")),
+            tonumber(name:match("^land%.lock%.ticket%.%d+%.(%d+)$"))
+        if n and pid then
+            local path = repo .. "/.dev/" .. name
+            if M.alive({ pid = pid }) then
+                local text = fs.read(path) or ""
+                local card = text:match("^card=(%S*)")
+                queued[#queued + 1] = { n = n, pid = pid, card = card or "?" }
+            else
+                fs.remove(path)
+            end
+        end
+    end
+    table.sort(queued, ticket_before)
+    return queued
+end
+
+---Join the queue behind the highest ticket present, through a rename.
+---@param repo absolute path of the main checkout
+---@param card the card being landed
+---@return n the number of the new ticket
+function M.land.join(repo: string, card: string): number
+    local queued = M.land.queue(repo)
+    local last = queued[#queued]
+    local n = if last then last.n + 1 else 1
+    local pid = os.getpid()
+    local staged = ("%s/.dev/%s%d.%d.staged"):format(repo, TICKET_PREFIX, n, pid)
+    assert(fs.write(staged, ("card=%s pid=%d\n"):format(card, pid)))
+    assert(os.run({ "mv", "-f", staged, ticket_path(repo, n, pid) }) == 0)
+    return n
+end
+
+---Remove every ticket of this process.
+---@param repo absolute path of the main checkout
+function M.land.leave(repo: string)
+    for _, ticket in ipairs(M.land.queue(repo)) do
+        if ticket.pid == os.getpid() then
+            fs.remove(ticket_path(repo, ticket.n, ticket.pid))
+        end
+    end
+end
+
 ---Remove the land lock when it still names the process of `stale`.
 ---@param repo absolute path of the main checkout
 ---@param stale the holder read earlier

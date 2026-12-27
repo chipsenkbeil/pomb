@@ -200,6 +200,81 @@ test("the land lock should drop only a lock this process holds", function()
     fs.remove(repo, { recursive = true })
 end)
 
+local function ticket_file(repo: string, n: number, pid: number, card: string)
+    local path = ("%s/.dev/land.lock.ticket.%d.%d"):format(repo, n, pid)
+    assert(fs.write(path, ("card=%s pid=%d\n"):format(card, pid)))
+end
+
+local function numbers(queue: { lock.Ticket }): string
+    local found: { string } = {}
+    for _, ticket in ipairs(queue) do
+        found[#found + 1] = tostring(ticket.n)
+    end
+    return table.concat(found, ",")
+end
+
+local SLEEPER_POLL_SECS = 0.05
+local SLEEPER_WAIT_SECS = 20
+
+local function sleeper(repo: string): (os.Process, number)
+    local file = repo .. "/sleeper-pid"
+    local proc = assert(
+        os.spawn({ "sh", "-c", [[echo $$ >"$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60]], "sh", file })
+    )
+    for _ = 1, math.ceil(SLEEPER_WAIT_SECS / SLEEPER_POLL_SECS) do
+        local pid = tonumber((fs.read(file) or ""):match("^(%d+)"))
+        if pid then
+            return proc, pid
+        end
+        os.nap(SLEEPER_POLL_SECS)
+    end
+    proc:kill()
+    error("the sleeper never wrote its pid")
+end
+
+test("the land queue should order tickets by number then pid", function()
+    local repo = lock_repo()
+    local other, other_pid = sleeper(repo)
+    local me = os.getpid()
+    ticket_file(repo, 10, me, "ten")
+    ticket_file(repo, 2, me, "two")
+    ticket_file(repo, 9, me, "nine-me")
+    ticket_file(repo, 9, other_pid, "nine-other")
+    ticket_file(repo, 5, exited_pid(), "gone")
+    local queue = lock.land.queue(repo)
+    other:kill()
+    eq(numbers(queue), "2,9,9,10")
+    eq(queue[2].pid < queue[3].pid, true)
+    eq(queue[1].card, "two")
+    eq(queue[4].card, "ten")
+    fs.remove(repo, { recursive = true })
+end)
+
+test("the land queue should remove a ticket whose process is gone", function()
+    local repo = lock_repo()
+    local gone = exited_pid()
+    ticket_file(repo, 1, gone, "gone")
+    ticket_file(repo, 2, os.getpid(), "live")
+    eq(numbers(lock.land.queue(repo)), "2")
+    ok(not fs.exists(("%s/.dev/land.lock.ticket.1.%d"):format(repo, gone)))
+    fs.remove(repo, { recursive = true })
+end)
+
+test("the land queue should join one past the highest ticket and leave only its own", function()
+    local repo = lock_repo()
+    local other, other_pid = sleeper(repo)
+    eq(lock.land.join(repo, "first"), 1)
+    ticket_file(repo, 7, other_pid, "other")
+    eq(lock.land.join(repo, "second"), 8)
+    eq(numbers(lock.land.queue(repo)), "1,7,8")
+    lock.land.leave(repo)
+    local left = lock.land.queue(repo)
+    other:kill()
+    eq(numbers(left), "7")
+    eq(left[1].card, "other")
+    fs.remove(repo, { recursive = true })
+end)
+
 test("gitignore should ignore the land lock and its staged files", function()
     local text = assert(fs.read(testkit.root .. "/.gitignore"))
     ok((text:find("\n.dev/land.lock\n", 1, true)))
