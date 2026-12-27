@@ -719,16 +719,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/inbound/:address", post(inbound::receive_inbound_mail))
         .route("/setup", get(setup_page));
 
-    // Static assets come from disk in debug builds so edits show without a rebuild, and are embedded in release builds
-    // Release needs no `./static` directory next to the binary
-    #[cfg(debug_assertions)]
-    let router = {
-        use tower_http::services::ServeDir;
-
-        let files = router.nest_service("/static", ServeDir::new("static"));
-        files.layer(middleware::from_fn(no_cache_static))
-    };
-    #[cfg(not(debug_assertions))]
+    // Both builds serve static assets through one handler, which reads them from disk in debug builds
+    // so edits show without a rebuild
+    // Release embeds them, so it needs no `./static` directory next to the binary
     let router = router.route("/static/*path", get(serve_embedded_static));
 
     // Outermost layer, so it covers every route registered above
@@ -2090,16 +2083,23 @@ async fn refuse_public_writes_when_full(
 }
 
 /// Static assets embedded in release builds so the installed binary is
-/// self-contained (see `router`).
-#[cfg(not(debug_assertions))]
+/// self-contained, and read from the `static` folder on each request in debug builds.
 #[derive(rust_embed::RustEmbed)]
 #[folder = "static/"]
 struct EmbeddedStatic;
 
-#[cfg(not(debug_assertions))]
+/// Serves one static asset, answering 404 before the lookup for a backslash or an empty, dot or dot-dot
+/// part, to keep the debug disk lookup from following a requested symlink out of the folder.
 async fn serve_embedded_static(Path(path): Path<String>, headers: HeaderMap) -> Response {
     use axum::http::header::IF_NONE_MATCH;
 
+    let escapes = path.contains('\\')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if escapes {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match EmbeddedStatic::get(&path) {
         Some(file) => static_response(
             &path,
@@ -2113,7 +2113,6 @@ async fn serve_embedded_static(Path(path): Path<String>, headers: HeaderMap) -> 
 
 /// Answers a static asset with an `ETag` from its hash and `no-cache`, so a browser revalidates and gets
 /// a 304 with no body while the file is unchanged.
-#[cfg(any(test, not(debug_assertions)))]
 fn static_response(
     path: &str,
     data: Vec<u8>,
@@ -2155,19 +2154,6 @@ fn static_response(
     } else {
         (headers, data).into_response()
     }
-}
-
-/// Marks every response under `/static` `no-cache`, as the release handler does.
-#[cfg(debug_assertions)]
-async fn no_cache_static(req: Request, next: Next) -> Response {
-    let is_static = req.uri().path().starts_with("/static/");
-    let mut response = next.run(req).await;
-    if is_static {
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    }
-    response
 }
 
 // ---- Errors ----
@@ -36673,6 +36659,7 @@ mod tests {
     };
     use chrono_tz::America::New_York;
     use chrono_tz::Europe::London;
+    use sha2::{Digest, Sha256};
     use tower::ServiceExt;
     use utoipa::OpenApi;
 
@@ -38077,6 +38064,130 @@ mod tests {
             &Method::POST,
             "/api/tasks/t1/attachments/link"
         ));
+    }
+
+    fn static_test_app() -> (tempfile::TempDir, axum::Router) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::connect(
+            dir.path()
+                .join("static-test.redb")
+                .to_str()
+                .expect("utf8 path"),
+        )
+        .expect("connect");
+        let app = router(with_disk(
+            AppState::new(db.clone(), None, passkey_mode()),
+            held_disk(&db),
+        ));
+        (dir, app)
+    }
+
+    async fn static_get(
+        app: &axum::Router,
+        uri: &str,
+        if_none_match: Option<&str>,
+    ) -> axum::response::Response {
+        let mut request = Request::builder().uri(uri);
+        if let Some(tag) = if_none_match {
+            request = request.header("if-none-match", tag);
+        }
+        app.clone()
+            .oneshot(request.body(axum::body::Body::empty()).expect("request"))
+            .await
+            .expect("oneshot")
+    }
+
+    fn favicon_on_disk() -> (Vec<u8>, String) {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/static/favicon.svg");
+        let bytes = std::fs::read(path).expect("favicon");
+        let etag = format!("\"{:x}\"", Sha256::digest(&bytes));
+        (bytes, etag)
+    }
+
+    #[tokio::test]
+    async fn static_route_should_send_the_file_hash_as_its_etag() {
+        let (_dir, app) = static_test_app();
+        let (bytes, etag) = favicon_on_disk();
+
+        // Request the file with no validator
+        let response = static_get(&app, "/static/favicon.svg", None).await;
+
+        // Check the status, headers and body
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+        assert_eq!(response.headers()["content-type"], "image/svg+xml");
+        assert_eq!(response.headers()["etag"], etag.as_str());
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], &bytes[..]);
+    }
+
+    #[tokio::test]
+    async fn static_route_should_answer_304_to_a_matching_if_none_match() {
+        let (_dir, app) = static_test_app();
+        let (bytes, etag) = favicon_on_disk();
+
+        // A matching tag gets a 304 with no body
+        let matched = static_get(&app, "/static/favicon.svg", Some(&etag)).await;
+        assert_eq!(matched.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(matched.headers()["etag"], etag.as_str());
+        let body = axum::body::to_bytes(matched.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        assert!(body.is_empty());
+
+        // Any other tag gets the full file
+        let other = static_get(&app, "/static/favicon.svg", Some("\"other\"")).await;
+        assert_eq!(other.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(other.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], &bytes[..]);
+    }
+
+    #[tokio::test]
+    async fn static_route_should_answer_404_for_a_missing_or_escaping_path() {
+        let (dir, app) = static_test_app();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"secret").expect("write outside file");
+        let absolute = format!("/static/{}", outside.display());
+
+        // Ask for a missing file and for each shape of path that leaves the folder
+        for uri in [
+            "/static/no-such-file.js",
+            "/static/..%2FCargo.toml",
+            "/static/./favicon.svg",
+            "/static/wasm//card_menu.js",
+            absolute.as_str(),
+        ] {
+            let response = static_get(&app, uri, None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn static_route_should_answer_404_for_a_symlink_that_points_outside_static() {
+        let (dir, app) = static_test_app();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, b"secret").expect("write target");
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let absolute = link.display().to_string();
+
+        // Reach the link by its absolute path, by backslashes and by climbing out of the folder
+        let slashes = format!("/static/{absolute}");
+        let backslashes = format!("/static/{}", absolute.replace('/', "%5C"));
+        let climbing = format!(
+            "/static/{}{}",
+            "../".repeat(64),
+            absolute.trim_start_matches('/')
+        );
+        for uri in [slashes, backslashes, climbing] {
+            let response = static_get(&app, &uri, None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 
     #[tokio::test]

@@ -420,10 +420,6 @@ const OPAQUE_ROUTER_CALLS: &[&str] = &[
 /// Calls that build a router or add a route at all.
 const ROUTER_CALLS: &[&str] = &["route", "Router::new", "merge", "nest", "nest_service"];
 
-/// The one opaque call the router may make: the debug build's static files, which no handler
-/// serves.
-const DEBUG_STATIC_FILES: &str = r#"router.nest_service("/static", ServeDir::new("static"))"#;
-
 /// Returns how many times `text` calls `name`, a call being `name(` after a non-identifier
 /// character.
 fn calls(text: &str, name: &str) -> usize {
@@ -542,10 +538,9 @@ fn routes_should_be_registered_only_where_the_coverage_parser_reads() {
                 file.display()
             );
         }
-        let inside = inside.replacen(DEBUG_STATIC_FILES, "", 1);
         for name in OPAQUE_ROUTER_CALLS {
             assert_eq!(
-                calls(&inside, name),
+                calls(inside, name),
                 0,
                 "{}: router() calls `{name}(`, which the coverage parser does not read",
                 file.display()
@@ -553,11 +548,6 @@ fn routes_should_be_registered_only_where_the_coverage_parser_reads() {
         }
     }
     let body = router_body.expect("router() in src/routes.rs");
-    assert_eq!(
-        body.matches(DEBUG_STATIC_FILES).count(),
-        1,
-        "router() serves the debug static files once"
-    );
     let fallback = body.find(".fallback(").expect("fallback");
     assert_eq!(
         calls(&body[fallback..], "route"),
