@@ -6878,12 +6878,14 @@ fn capped_expiry(requested: Option<i64>, maker: &ApiTokenRecord) -> Option<i64> 
 }
 
 /// Runs the checks a root token made by an opted-in token passes inside an open write transaction,
-/// and caps the expiry of `record`, which names its maker in `issued_by`. Returns the refusal,
-/// storing nothing, when the maker is gone, expired or not opted in, or `record` holds a permission
-/// or a board the maker lacks.
+/// and caps the expiry of `record`, which names its maker in `issued_by`. `lifetime` is the
+/// child lifetime the maker asked for: `record` takes the maker's own when it is `None`. Returns
+/// the refusal, storing nothing, when the maker is gone, expired or not opted in, `record` holds a
+/// permission or a board the maker lacks, or `lifetime` is above the maker's own.
 fn txn_check_issued_root_token(
     txn: &WriteTxn<'_>,
     record: &mut ApiTokenRecord,
+    lifetime: Option<Hours>,
     now: i64,
 ) -> DbResult<Result<(), IssuedRootRefusal>> {
     let Some(maker_id) = record.issued_by.as_deref() else {
@@ -6906,6 +6908,15 @@ fn txn_check_issued_root_token(
         || !record.boards.within(&maker.boards)
     {
         return Ok(Err(IssuedRootRefusal::ExceedsMaker));
+    }
+    match lifetime {
+        Some(hours) if hours.get() > maker.child_lifetime_hours => {
+            return Ok(Err(IssuedRootRefusal::LifetimeAboveMaker {
+                allowed_hours: Hours::new(maker.child_lifetime_hours).unwrap_or(Hours::DEFAULT),
+            }));
+        }
+        Some(hours) => record.child_lifetime_hours = hours.get(),
+        None => record.child_lifetime_hours = maker.child_lifetime_hours,
     }
     record.issues_roots = false;
     record.expires_at = capped_expiry(record.expires_at, &maker);
@@ -7623,6 +7634,11 @@ pub enum IssuedRootRefusal {
     ExceedsMaker,
     /// When the token is made as an agent role and the account holds no such role.
     UnknownRole,
+    /// When the token would let its children live longer than its maker lets its own.
+    LifetimeAboveMaker {
+        /// Most hours the token may allow its children, which is what its maker allows.
+        allowed_hours: Hours,
+    },
 }
 
 /// Why a token was not stored as a child issued as an agent role.
@@ -9983,8 +9999,9 @@ impl Db {
     /// Stores `record` as a root token made by the opted-in token it names in `issued_by`, living
     /// no longer than that token, and returns the stored record. Returns the refusal, storing
     /// nothing, when that token is gone, expired or not opted in, or `record` holds a permission or
-    /// a board it lacks. The token counts toward the account's token cap like one made in the
-    /// browser, and another token's name is refused as for any token.
+    /// a board it lacks, or `lifetime` is above the child lifetime of that token. The record takes
+    /// that token's child lifetime when `lifetime` is `None`. The token counts toward the account's
+    /// token cap like one made in the browser, and another token's name is refused as for any token.
     ///
     /// # Errors
     ///
@@ -9993,13 +10010,14 @@ impl Db {
     pub fn create_issued_root_token(
         &self,
         mut record: ApiTokenRecord,
+        lifetime: Option<Hours>,
         now: i64,
     ) -> DbResult<Result<ApiTokenRecord, IssuedRootRefusal>> {
         let txn = self
             .db
             .begin_write()
             .context("Failed to begin the issued root token write")?;
-        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)
+        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, lifetime, now)
             .context_with_cause("Failed to check the issued root token")?
         {
             return Ok(Err(refusal));

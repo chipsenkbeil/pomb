@@ -391,6 +391,7 @@ impl Db {
         &self,
         role_id: &str,
         mut record: ApiTokenRecord,
+        lifetime: Option<Hours>,
         now: i64,
     ) -> DbResult<Result<ApiTokenRecord, IssuedRootRefusal>> {
         let txn = self
@@ -402,7 +403,7 @@ impl Db {
         else {
             return Ok(Err(IssuedRootRefusal::UnknownRole));
         };
-        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, now)
+        if let Err(refusal) = txn_check_issued_root_token(&txn, &mut record, lifetime, now)
             .context("Failed to check the issued root token")?
         {
             return Ok(Err(refusal));

@@ -3963,7 +3963,8 @@ impl AccountDb {
     }
 
     /// Mints and stores a root API token that the opted-in token `maker` made, returning its record
-    /// and the raw token. The token never outlives `maker`.
+    /// and the raw token. The token never outlives `maker`. Its child lifetime is `lifetime`, or the
+    /// one `maker` holds when that is `None`, and never more than `maker` holds.
     ///
     /// # Errors
     ///
@@ -3973,11 +3974,14 @@ impl AccountDb {
     /// - [`IssuedRootRefusal::NotOptedIn`]: `maker` holds no opt-in, or is a child or a made token.
     /// - [`IssuedRootRefusal::ExceedsMaker`]: the token would hold a permission or a board `maker`
     ///   lacks.
+    /// - [`IssuedRootRefusal::LifetimeAboveMaker`]: `lifetime` is above the child lifetime of
+    ///   `maker`.
     pub fn create_issued_root_token(
         &self,
         maker: &str,
         name: &str,
         grant: TokenGrant,
+        lifetime: Option<Hours>,
         expires_at: Option<i64>,
     ) -> DbResult<Result<(ApiTokenRecord, String), IssuedRootRefusal>> {
         let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
@@ -3986,7 +3990,7 @@ impl AccountDb {
         let now = Utc::now().timestamp();
         let stored = self
             .db
-            .create_issued_root_token(record, now)
+            .create_issued_root_token(record, lifetime, now)
             .context_with_cause("Failed to store the issued root token")?;
         Ok(stored.map(|record| (record, raw)))
     }
@@ -4005,6 +4009,7 @@ impl AccountDb {
         maker: &str,
         name: &str,
         grant: TokenGrant,
+        lifetime: Option<Hours>,
         expires_at: Option<i64>,
     ) -> DbResult<Result<(ApiTokenRecord, String), IssuedRootRefusal>> {
         let (mut record, raw) = new_api_token_record(&self.account, name, grant.scope, expires_at);
@@ -4013,7 +4018,7 @@ impl AccountDb {
         let now = Utc::now().timestamp();
         let stored = self
             .db
-            .create_issued_root_token_as_role(role_id, record, now)
+            .create_issued_root_token_as_role(role_id, record, lifetime, now)
             .context_with_cause("Failed to store the issued root token")?;
         Ok(stored.map(|record| (record, raw)))
     }

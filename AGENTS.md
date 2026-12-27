@@ -102,7 +102,10 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   `/device/deny`) over Bearer. Every other token, a child and any token an opted-in token made get
   403 `session_required` there, and no Bearer request or token edit sets the opt-in. A made token
   is a root token with `issued_by` naming its maker. It never exceeds its maker's permissions or
-  boards, never carries the opt-in, never outlives its maker and counts toward the 50 tokens.
+  boards, never carries the opt-in, never outlives its maker, never allows its children more
+  `child_lifetime_hours` than its maker allows its own (a Bearer maker that sends more gets 400,
+  one that sends none gives the made token its own value, and the owner in the browser still sets
+  1 to 8) and counts toward the 50 tokens.
   Revoking the opted-in token revokes every token whose `issued_by` names it, root ones included,
   and their children. A made All token keeps `tokens.issue`, and the children it issues are
   revoked with it and with its maker. A root Admin preset or All token of the admin account lists

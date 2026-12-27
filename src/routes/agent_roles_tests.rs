@@ -4975,6 +4975,129 @@ async fn made_root_token_should_stay_within_its_maker() {
     assert_eq!(token_total(&fx), held);
 }
 
+/// Makes an all token with the opt-in in the browser that lets its children live `hours`.
+async fn opted_in_maker_with_lifetime(fx: &Fixture, hours: i64) -> String {
+    let body = json!({
+        "name": "maker",
+        "preset": "all",
+        "issues_roots": true,
+        "child_lifetime_hours": hours,
+    });
+    let made = post_token(fx, ALICE, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    made.body["raw_token"].as_str().expect("raw").to_string()
+}
+
+#[tokio::test]
+async fn made_root_token_should_be_refused_a_child_lifetime_above_its_maker() {
+    let fx = Fixture::new();
+
+    // A maker that lets its children live 1 hour
+    let maker = opted_in_maker_with_lifetime(&fx, 1).await;
+    let held = token_total(&fx);
+
+    // A made token that asks for 8 hours is refused
+    let body = json!({"name": "greedy", "preset": "all", "child_lifetime_hours": 8});
+    let refused = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+
+    // The refusal names the field and nothing is stored
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .to_string()
+            .contains("child_lifetime_hours is above")
+    );
+    assert_eq!(token_total(&fx), held);
+}
+
+#[tokio::test]
+async fn made_root_token_should_default_its_child_lifetime_to_its_maker() {
+    let fx = Fixture::new();
+
+    // A maker that lets its children live 5 hours
+    let maker = opted_in_maker_with_lifetime(&fx, 5).await;
+
+    // A made token that asks for no lifetime
+    let body = json!({"name": "plain", "preset": "all"});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+
+    // It takes the maker's lifetime, not the default of 1
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["child_lifetime_hours"], 5);
+    assert_eq!(stored_named(&fx, "plain").child_lifetime_hours, 5);
+}
+
+#[tokio::test]
+async fn made_root_token_should_accept_a_child_lifetime_at_or_below_its_maker() {
+    let fx = Fixture::new();
+
+    // A maker that lets its children live 5 hours
+    let maker = opted_in_maker_with_lifetime(&fx, 5).await;
+
+    // Made tokens that ask for 5 and for 2 hours keep the value sent
+    for (name, hours) in [("equal", 5), ("lower", 2)] {
+        let body = json!({"name": name, "preset": "all", "child_lifetime_hours": hours});
+        let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        assert_eq!(stored_named(&fx, name).child_lifetime_hours, hours);
+    }
+}
+
+#[tokio::test]
+async fn browser_made_token_should_keep_the_child_lifetime_range_one_to_eight() {
+    let fx = Fixture::new();
+
+    // The ends of the range are accepted as sent
+    for (name, hours) in [("low", 1), ("high", 8)] {
+        let body = json!({"name": name, "preset": "read", "child_lifetime_hours": hours});
+        let made = post_token(&fx, ALICE, body).await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        assert_eq!(stored_named(&fx, name).child_lifetime_hours, hours);
+    }
+
+    // A token that asks for none gets the default of 1 hour
+    let body = json!({"name": "unset", "preset": "read"});
+    let made = post_token(&fx, ALICE, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(stored_named(&fx, "unset").child_lifetime_hours, 1);
+
+    // A value outside the range is refused
+    for (name, hours) in [("zero", 0), ("nine", 9)] {
+        let body = json!({"name": name, "preset": "read", "child_lifetime_hours": hours});
+        let refused = post_token(&fx, ALICE, body).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    }
+}
+
+#[tokio::test]
+async fn made_root_token_as_a_role_should_cap_its_child_lifetime_at_its_maker() {
+    let fx = Fixture::new();
+    let role = standard_role(&fx, "implementer").await;
+
+    // A maker that lets its children live 5 hours
+    let maker = opted_in_maker_with_lifetime(&fx, 5).await;
+    let held = token_total(&fx);
+
+    // A role token that asks for 8 hours is refused and nothing is stored
+    let body = json!({"name": "high", "role_id": role["id"], "child_lifetime_hours": 8});
+    let refused = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(token_total(&fx), held);
+
+    // One that asks for 2 hours keeps them
+    let body = json!({"name": "low", "role_id": role["id"], "child_lifetime_hours": 2});
+    let low = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(low.status, StatusCode::OK, "{}", low.body);
+    assert_eq!(stored_named(&fx, "low").child_lifetime_hours, 2);
+
+    // One that asks for none takes the maker's 5
+    let body = json!({"name": "unset", "role_id": role["id"]});
+    let unset = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(unset.status, StatusCode::OK, "{}", unset.body);
+    assert_eq!(stored_named(&fx, "unset").child_lifetime_hours, 5);
+}
+
 #[tokio::test]
 async fn opted_in_token_should_make_a_root_token_as_a_role_within_itself() {
     let fx = Fixture::new();

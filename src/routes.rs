@@ -30748,8 +30748,9 @@ struct CreateTokenInput {
     /// name at issue and the next `agent-N` label, and may hold only permissions in the role's
     /// template. With none of `scopes`, `preset` and `permissions` it holds the whole template.
     role_id: Option<String>,
-    /// The most hours a child of this token may live, from 1 to 8. Defaults to 1. It is fixed at
-    /// creation (a token edit changes only the name).
+    /// The most hours a child of this token may live, from 1 to 8. Defaults to 1, or to the
+    /// maker's own when an opted-in token makes this one, which may not send more than its own (400).
+    /// It is fixed at creation (a token edit changes only the name).
     child_lifetime_hours: Option<i64>,
     /// Whether the token may create root tokens and approve device pairings over Bearer. Needs
     /// the all grant. Only the browser sets it: a Bearer request that sends true is 403
@@ -32538,8 +32539,10 @@ fn reauth_required() -> Response {
 /// The browser may send `issues_roots: true` with the all grant, which opts the token in to call
 /// this route and approve device pairings over Bearer. A token that holds the opt-in makes root
 /// tokens here: each holds no more than the maker, never the opt-in, and never outlives it, counts
-/// toward the account's 50 tokens, and names the maker in `issued_by`. Revoking the maker revokes
-/// them and the children they issued. A Bearer request that sends `issues_roots` is 403.
+/// toward the account's 50 tokens, and names the maker in `issued_by`. Its `child_lifetime_hours`
+/// is the value sent, which may not exceed the maker's own (400), and the maker's own when none is
+/// sent. Revoking the maker revokes them and the children they issued. A Bearer request that sends
+/// `issues_roots` is 403.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/tokens",
@@ -32548,7 +32551,7 @@ fn reauth_required() -> Response {
     request_body = CreateTokenInput,
     responses(
         (status = 200, description = "Created token (raw_token shown once)", body = CreateTokenResponse),
-        (status = 400, description = "Invalid name, more or less than one of `scopes`, `preset` and `permissions` without a `role_id`, an unknown preset or permission, `unknown_role`: the account has no such role, `boards` empty or naming a board the account neither owns nor joined, or `child_lifetime_hours` outside 1 to 8"),
+        (status = 400, description = "Invalid name, more or less than one of `scopes`, `preset` and `permissions` without a `role_id`, an unknown preset or permission, `unknown_role`: the account has no such role, `boards` empty or naming a board the account neither owns nor joined, or `child_lifetime_hours` outside 1 to 8 or, from an opted-in token, above its own"),
         (status = 403, description = "`exceeds_grant`: with a `role_id`, a permission outside the role's template and the required ones, which always come with a role, or a permission or board the opted-in calling token lacks, or `session_required`: needs the browser session cookie or a root token with the all grant and the opt-in, so any other API token cannot create a hand-made token, and no Bearer request sets `issues_roots`, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 409, description = "Another token of the account has the name, whatever its letter case, or `quota_exceeded`: the account holds 50 tokens already"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -32610,22 +32613,23 @@ async fn create_api_token(
         _ => None,
     };
     let boards = submitted_boards(&account, input.boards)?;
+    let lifetime = submitted_child_lifetime(input.child_lifetime_hours)?;
     let grant = TokenGrant {
         scope,
         permissions,
         boards,
-        child_lifetime_hours: submitted_child_lifetime(input.child_lifetime_hours)?.get(),
+        child_lifetime_hours: lifetime.unwrap_or(Hours::DEFAULT).get(),
         preset: grant_preset(scope, role.as_ref(), input.permissions.as_ref()),
         all,
         issues_roots,
     };
     let (record, raw) = match (&issuer, &role) {
         (RootIssuer::Token { id }, Some(role)) => account
-            .create_issued_root_token_as_role(&role.id, id, &name, grant, expires_at)
+            .create_issued_root_token_as_role(&role.id, id, &name, grant, lifetime, expires_at)
             .map_err(AppError::from)?
             .map_err(issued_root_refusal)?,
         (RootIssuer::Token { id }, None) => account
-            .create_issued_root_token(id, &name, grant, expires_at)
+            .create_issued_root_token(id, &name, grant, lifetime, expires_at)
             .map_err(AppError::from)?
             .map_err(issued_root_refusal)?,
         (RootIssuer::Browser, Some(role)) => account
@@ -32812,6 +32816,10 @@ fn issued_root_refusal(refusal: IssuedRootRefusal) -> AppError {
         )
         .with_code(ErrorCode::ExceedsGrant),
         IssuedRootRefusal::UnknownRole => unknown_role_at_issue(),
+        IssuedRootRefusal::LifetimeAboveMaker { allowed_hours } => AppError::bad_request(format!(
+            "child_lifetime_hours is above the {} hours the calling token allows its children",
+            allowed_hours.get()
+        )),
     }
 }
 
@@ -33215,12 +33223,11 @@ fn submitted_token_name(name: &str) -> Result<String, AppError> {
     Ok(name.to_string())
 }
 
-/// Reads the child lifetime a new token asks for, which is 1 hour when it asks for none.
-fn submitted_child_lifetime(hours: Option<i64>) -> Result<Hours, AppError> {
-    checked_token_hours(
-        "child_lifetime_hours",
-        hours.unwrap_or(Hours::DEFAULT.get()),
-    )
+/// Reads the child lifetime a new token asks for, or `None` when it asks for none.
+fn submitted_child_lifetime(hours: Option<i64>) -> Result<Option<Hours>, AppError> {
+    hours
+        .map(|hours| checked_token_hours("child_lifetime_hours", hours))
+        .transpose()
 }
 
 /// Reads a number of hours from 1 to 8, which `field` names in the refusal.
