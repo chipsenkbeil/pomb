@@ -78,6 +78,52 @@ local function edit(work: string)
     assert(fs.write(work .. "/.gitignore", "bin\nignored\nhidden\n"))
 end
 
+test("the jj stub lists and deletes a bookmark as real jj does", function()
+    -- Find the real jj and write the config that isolates it
+    local real_jj = os.which("jj") or error("jj is not on PATH, and this contract test needs it")
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.write(dir .. "/jj.toml", JJ_CONFIG))
+    local base = dir .. "/base"
+    git(dir, "init", "-q", "-b", "main", "base")
+    assert(fs.write(base .. "/tracked", "tracked\n"))
+    git(base, "add", "-A")
+    git(base, "commit", "-q", "-m", "base")
+
+    -- Copy the repository to a real jj side and a stub side
+    local env: { [string]: string | number } = {}
+    for name, value in pairs(gitenv.env) do
+        env[name] = value
+    end
+    env.JJ_CONFIG = dir .. "/jj.toml"
+    local real: Side = { work = dir .. "/real", jj = real_jj, env = env }
+    local stub: Side = { work = dir .. "/stub", jj = dir .. "/stub/bin/jj", env = gitenv.env }
+    for _, side in ipairs({ real, stub }) do
+        assert(os.run({ "cp", "-a", base, side.work }) == 0)
+    end
+    jj(real, "git", "init", "--colocate")
+    jjenv.install(stub.work)
+
+    -- Make the same two bookmarks on each side, delete one and list after each step
+    local template = 'name ++ "\\n"'
+    jj(real, "bookmark", "delete", "main")
+    jj(real, "bookmark", "create", "-r", "@-", "first", "second")
+    jjenv.add_bookmark(stub.work, "first")
+    jjenv.add_bookmark(stub.work, "second")
+    eq(jj(stub, "bookmark", "list", "-T", template), jj(real, "bookmark", "list", "-T", template))
+    eq(jj(real, "bookmark", "list", "-T", template), "first\nsecond\n")
+    jj(real, "bookmark", "delete", "first")
+    jj(stub, "bookmark", "delete", "first")
+    eq(jj(stub, "bookmark", "list", "-T", template), jj(real, "bookmark", "list", "-T", template))
+    eq(jj(real, "bookmark", "list", "-T", template), "second\n")
+    eq(jjenv.bookmarks(stub.work), { "second" })
+
+    -- Both accept deleting a bookmark they do not list
+    for _, side in ipairs({ real, stub }) do
+        jj(side, "bookmark", "delete", "nosuch")
+    end
+    eq(jj(stub, "bookmark", "list", "-T", template), jj(real, "bookmark", "list", "-T", template))
+end)
+
 test("the jj stub lists and snapshots the working copy as real jj does", function()
     -- Find the real jj and write the config that isolates it
     local real_jj = os.which("jj") or error("jj is not on PATH, and this contract test needs it")

@@ -226,13 +226,19 @@ end
 local function cleanup_worktree(worktree: string, opts: CleanupOpts)
     local repo = opts.repo
     worktree = worktree:gsub("/+$", "")
-    local ws_name, ws_path = vcs.named_workspace(repo, worktree)
-    if ws_name and ws_path then
-        cleanup_workspace(ws_name, ws_path, opts)
+    local workspace, listed = vcs.named_workspace(repo, worktree)
+    if workspace then
+        cleanup_workspace(workspace.name, workspace.path, opts)
         return
     end
     local under = worktree:sub(1, #WORKTREES) == WORKTREES
         or worktree:sub(1, #repo + 1 + #WORKTREES) == `{repo}/{WORKTREES}`
+    if not under and not listed then
+        command.say(
+            `Skipped {worktree}, which is not under .dev/worktrees, and dev ws ls failed, so it may be a dev ws workspace.`
+        )
+        return
+    end
     if not under then
         command.say(
             ("Skipped %s, which is not under .dev/worktrees or a dev ws workspace."):format(
@@ -288,7 +294,7 @@ return command({
     },
     long = [[
 Read-only checks against the live service over ssh, each printed as PASS or FAIL: build_sha equals the release sha, prod app.js equals the release tree's, a cross-site POST gets 403, the journal shows the schema and listening lines, the AI start check holds (with a non-blank POMB_AI_URL in the pomb.service Environment the journal since the last start must hold the line pomb: AI calls go to HOST with model MODEL, which is printed, and with none it must hold no such line), the leak check holds (no journal line since the last start holds a prompt tag or a reply key, and a failure prints how many lines matched, never a line), public /login answers as an install should, OpenAPI servers[0].url is the public URL, and a bad Bearer token gets code token_invalid. --backup takes a file name or a path under /var/lib/pomb-backups/, and also checks that the named database copy exists on the host. Any FAIL exits non-zero and nothing else happens.
-The --cleanup flag removes the named .dev/worktrees/* worktrees and the named dev ws workspaces (a name or a path that dev ws ls lists, removed with dev ws rm, which keeps one holding unsaved changes and says why), and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. Words after the sha that follow --cleanup name more worktrees or workspaces.
+The --cleanup flag removes the named .dev/worktrees/* worktrees and the named dev ws workspaces (a name or a path that dev ws ls lists, removed with dev ws rm, which keeps one holding unsaved changes and says why), and deletes their branches when fully merged into main on the remote of record, and --delete-branch forces named branches too. A word that is not under .dev/worktrees is skipped with a sentence saying dev ws ls failed when that command fails, since it cannot tell whether the word is a dev ws workspace. Words after the sha that follow --cleanup name more worktrees or workspaces.
 ]],
     run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         -- Collect the arguments and the cleanup lists

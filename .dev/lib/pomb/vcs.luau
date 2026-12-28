@@ -262,49 +262,61 @@ function M.last_tag(root: string, rev: string, glob: string): string?
     return code == 0 and out:match("^[^\n]+") or nil
 end
 
----Find a workspace that `dev ws ls` lists for the repository at `root`.
+export type Workspace = {
+    ---the workspace folder's name
+    name: string,
+    ---absolute path of the workspace
+    path: string,
+}
+
+---List the workspaces that `dev ws ls` prints for the repository at `root` and `matches` accepts.
 ---@param root absolute path of the repository
----@param matches tells whether a workspace name and path are the one wanted
----@return name the workspace folder's name, nil when none matches
----@return path absolute path of the workspace
-local function listed_workspace(
+---@param matches tells whether a workspace name and path are one wanted
+---@return found the matching workspaces in listed order, nil when dev ws ls failed
+local function listed_workspaces(
     root: string,
     matches: (name: string, path: string) -> boolean
-): (string?, string?)
+): { Workspace }?
     local out, code = os.capture({ "dev", "ws", "ls" }, quiet(root))
     if code ~= 0 then
-        return nil, nil
+        return nil
     end
+    local found: { Workspace } = {}
     for line in out:gmatch("[^\n]+") do
         local name, path = line:match("^([^\t]+)\t(.+)$")
         if name and path and matches(name, path) then
-            return name, path
+            table.insert(found, { name = name, path = path })
         end
     end
-    return nil, nil
+    return found
 end
 
----Find the `dev ws` workspace named for a card.
+---Find the `dev ws` workspaces named for a card, never one named by less than a card prefix.
 ---@param root absolute path of the repository
 ---@param card the card id, in full or as a prefix
----@return name the workspace folder's name, nil when the card has none
----@return path absolute path of the workspace
-function M.card_workspace(root: string, card: string): (string?, string?)
-    return listed_workspace(root, function(name: string): boolean
-        return name:sub(1, #card) == card or card:sub(1, #name) == name
+---@return found the workspaces whose name starts with the card or is a prefix of it, nil when dev ws ls failed
+function M.card_workspaces(root: string, card: string): { Workspace }?
+    local CARD_PREFIX_CHARS = 8
+    return listed_workspaces(root, function(name: string): boolean
+        return name:sub(1, #card) == card
+            or (#name >= CARD_PREFIX_CHARS and card:sub(1, #name) == name)
     end)
 end
 
 ---Find the `dev ws` workspace that a name or a path points at.
 ---@param root absolute path of the repository
 ---@param word a workspace folder's name or its path
----@return name the workspace folder's name, nil when none matches
----@return path absolute path of the workspace
-function M.named_workspace(root: string, word: string): (string?, string?)
+---@return found the workspace, nil when none matches
+---@return listed false when dev ws ls failed
+function M.named_workspace(root: string, word: string): (Workspace?, boolean)
     word = word:gsub("/+$", "")
-    return listed_workspace(root, function(name: string, path: string): boolean
+    local found = listed_workspaces(root, function(name: string, path: string): boolean
         return name == word or path == word
     end)
+    if not found then
+        return nil, false
+    end
+    return found[1], true
 end
 
 ---Remove a `dev ws` workspace with `dev ws rm`, which keeps a folder holding unsaved changes.

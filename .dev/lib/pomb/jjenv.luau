@@ -60,6 +60,16 @@ tag)
     found=$('@git@' describe --tags --match "$g" --abbrev=0 "$x") || exit 1
     exec '@git@' tag --points-at "$found^{commit}"
     ;;
+bookmark)
+    case "$2" in
+    list) cat '@bin@/bookmarks' 2>/dev/null ;;
+    delete)
+        grep -vxF -- "$3" '@bin@/bookmarks' >'@bin@/bookmarks.new'
+        mv '@bin@/bookmarks.new' '@bin@/bookmarks'
+        ;;
+    esac
+    exit 0
+    ;;
 log) ;;
 *) exit 0 ;;
 esac
@@ -118,6 +128,26 @@ function M.install(work: string)
     local subs: { [string]: string } = { bin = bin, git = git, work = work }
     script(bin .. "/jj", JJ_STUB, subs)
     script(bin .. "/git", GIT_LOGGER, subs)
+end
+
+---Read the bookmarks the fixture's `jj` lists, in the order they were added.
+---@param work the path given to `install`
+function M.bookmarks(work: string): { string }
+    local names: { string } = {}
+    for line in (fs.read(`{work}/bin/bookmarks`) or ""):gmatch("[^\n]+") do
+        table.insert(names, line)
+    end
+    return names
+end
+
+---Give the fixture's `jj` one more bookmark to list, which `jj bookmark delete` removes again.
+---@param work the path given to `install`
+---@param name the bookmark name
+function M.add_bookmark(work: string, name: string)
+    local names = M.bookmarks(work)
+    table.insert(names, name)
+    table.insert(names, "")
+    assert(fs.write(`{work}/bin/bookmarks`, table.concat(names, "\n")))
 end
 
 ---Read the calls the fixture's `jj` or `git` logged, in order, none when it never ran.

@@ -107,7 +107,8 @@ local function verify_on_release_fixture(
     kind: jjenv.Kind,
     args: { string }?,
     ssh_for: ((sha: string) -> string)?,
-    setup: ((work: string) -> ())?
+    setup: ((work: string) -> ())?,
+    inspect: ((work: string) -> ())?
 ): (number, string, string?, string)
     local dir, work = release_fixture(kind)
     if setup then
@@ -117,7 +118,7 @@ local function verify_on_release_fixture(
     local bin = write_stubs(dir, ssh_for and ssh_for(assert(head:match("%x+"))))
     local argv = { "dev", "verify" }
     for _, word in ipairs(args or { "HEAD" }) do
-        argv[#argv + 1] = word
+        argv[#argv + 1] = (word:gsub("@dir@", dir))
     end
     local both = `{dir}/both.txt`
     local path = `{bin}:{os.getenv("PATH") or ""}`
@@ -133,6 +134,9 @@ local function verify_on_release_fixture(
     local text = assert(fs.read(both))
     local curl = fs.read(`{dir}/curl.log`)
     local jj = if kind == Kind.JJ then table.concat(jjenv.calls(work, "jj"), "\n") else ""
+    if inspect then
+        inspect(work)
+    end
     fs.remove(dir, { recursive = true })
     return code, text, curl, jj
 end
@@ -285,19 +289,60 @@ case(
     end
 )
 
-local function ws_setup(refuse: boolean): (work: string) -> ()
+type WsOptions = {
+    ---dev ws rm refuses every removal
+    refuse: boolean?,
+    ---dev ws ls exits 1
+    ls_fails: boolean?,
+    ---the branch of the workspace holds a commit that is not on main
+    unmerged: boolean?,
+}
+
+type WsState = {
+    ---the workspace folder exists
+    folder: boolean,
+    ---the git branch of the same name exists
+    branch: boolean,
+    ---the jj bookmark of the same name is listed
+    bookmark: boolean,
+}
+
+local WS_REFUSAL = "The folder holds changes that are in no commit."
+
+local function ws_setup(options: WsOptions): (work: string) -> ()
     return function(work: string)
         local dir = fs.dirname(work)
-        local ws = `{dir}/ws/card1234`
-        assert(fs.mkdir(ws, { parents = true }))
         assert(fs.mkdir(`{dir}/bin`, { parents = true }))
-        git(work, "branch", "card1234", "HEAD")
-        local refusal = "echo 'The folder holds changes that are in no commit.'; exit 1"
+        local rows: { string } = {}
+        for _, name in ipairs({ "card1234", "other" }) do
+            local ws = `{dir}/ws/{name}`
+            assert(fs.mkdir(ws, { parents = true }))
+            git(work, "branch", name, "HEAD")
+            if fs.exists(`{work}/.jj`) then
+                jjenv.add_bookmark(work, name)
+            end
+            table.insert(rows, `{name}\t{ws}`)
+        end
+        table.insert(rows, "")
+        assert(fs.write(`{dir}/ws-list`, table.concat(rows, "\n")))
+        if options.unmerged then
+            git(work, "checkout", "-q", "card1234")
+            git(work, "commit", "-q", "--allow-empty", "-m", "unmerged")
+            git(work, "checkout", "-q", "main")
+        end
+        local marks = { refuse = options.refuse, ["ls-fails"] = options.ls_fails }
+        for mark, wanted in pairs(marks) do
+            if wanted then
+                assert(fs.write(`{dir}/{mark}`, ""))
+            end
+        end
         local stub = table.concat({
             "#!/bin/sh",
             ('[ "$1" = ws ] || exec \'%s\' "$@"'):format(runtime.exe),
-            ("if [ \"$2\" = ls ]; then printf 'card1234\\t%s\\n'; exit 0; fi"):format(ws),
-            if refuse then refusal else ("rm -rf '%s'; exit 0"):format(ws),
+            `echo "$*" >>'{dir}/wscalls'`,
+            `if [ "$2" = ls ]; then [ ! -e '{dir}/ls-fails' ] || exit 1; cat '{dir}/ws-list'; exit 0; fi`,
+            `if [ -e '{dir}/refuse' ]; then echo '{WS_REFUSAL}'; exit 1; fi`,
+            ([[rm -rf "$(awk -F'\t' -v n="$3" '$1 == n { print $2 }' '%s/ws-list')"]]):format(dir),
             "",
         }, "\n")
         assert(fs.write(`{dir}/bin/dev`, stub))
@@ -305,40 +350,155 @@ local function ws_setup(refuse: boolean): (work: string) -> ()
     end
 end
 
+local function ws_state(kind: jjenv.Kind, work: string, name: string): WsState
+    local _, code =
+        os.capture({ "git", "-C", work, "show-ref", "--verify", "-q", `refs/heads/{name}` })
+    local bookmark = false
+    for _, listed in ipairs(if kind == Kind.JJ then jjenv.bookmarks(work) else {}) do
+        bookmark = bookmark or listed == name
+    end
+    return {
+        folder = fs.exists(`{fs.dirname(work)}/ws/{name}`),
+        branch = code == 0,
+        bookmark = bookmark,
+    }
+end
+
+local function ws_calls(work: string): { string }
+    local calls: { string } = {}
+    for line in (fs.read(`{fs.dirname(work)}/wscalls`) or ""):gmatch("[^\n]+") do
+        table.insert(calls, line)
+    end
+    return calls
+end
+
+local function has_call(calls: { string }, wanted: string): boolean
+    return table.find(calls, wanted) ~= nil
+end
+
+---The state of a workspace that was removed with its branch and bookmark.
+local REMOVED: WsState = { folder = false, branch = false, bookmark = false }
+
+local function kept_state(kind: jjenv.Kind): WsState
+    return { folder = true, branch = true, bookmark = kind == Kind.JJ }
+end
+
+local function verify_ws(
+    kind: jjenv.Kind,
+    words: { string },
+    options: WsOptions,
+    inspect: (work: string) -> ()
+): (number, string)
+    local args = { "HEAD", "--cleanup" }
+    for _, word in ipairs(words) do
+        table.insert(args, word)
+    end
+    local code, text =
+        verify_on_release_fixture(kind, args, passing_ssh_body, ws_setup(options), inspect)
+    eq(code, 0, text)
+    assert_every_line_is_a_sentence(text)
+    return code, text
+end
+
+local function bookmark_deletes(kind: jjenv.Kind, work: string): { string }
+    local found: { string } = {}
+    for _, call in ipairs(if kind == Kind.JJ then jjenv.calls(work, "jj") else {}) do
+        if call:find("bookmark delete", 1, true) then
+            table.insert(found, call)
+        end
+    end
+    return found
+end
+
 case(
-    "verify cleans up a dev ws workspace by name and deletes its merged branch",
+    "verify removes a dev ws workspace by name with its folder, merged branch and bookmark",
     function(kind: jjenv.Kind)
-        local code, text = verify_on_release_fixture(
-            kind,
-            { "HEAD", "--cleanup", "card1234" },
-            passing_ssh_body,
-            ws_setup(false)
-        )
-        eq(code, 0, text)
+        local _, text = verify_ws(kind, { "card1234" }, {}, function(work: string)
+            eq(ws_state(kind, work, "card1234"), REMOVED)
+            eq(ws_state(kind, work, "other"), kept_state(kind))
+            local calls = ws_calls(work)
+            ok(has_call(calls, "ws rm card1234"), table.concat(calls, "\n"))
+            ok(not has_call(calls, "ws rm other"), table.concat(calls, "\n"))
+            local deletes = bookmark_deletes(kind, work)
+            eq(deletes, if kind == Kind.JJ then { "--no-pager bookmark delete card1234" } else {})
+        end)
         ok(text:find("/ws/card1234.", 1, true) ~= nil, text)
-        ok(text:find("Removed ", 1, true) ~= nil, text)
         ok(text:find("Deleted branch card1234, which was merged.", 1, true) ~= nil, text)
-        assert_every_line_is_a_sentence(text)
     end
 )
 
 case(
-    "verify keeps a dev ws workspace that dev ws rm refuses and says why",
+    "verify keeps the folder, branch and bookmark of a dev ws workspace that dev ws rm refuses",
     function(kind: jjenv.Kind)
-        local code, text = verify_on_release_fixture(
-            kind,
-            { "HEAD", "--cleanup", "card1234" },
-            passing_ssh_body,
-            ws_setup(true)
-        )
-        eq(code, 0, text)
-        local why =
-            "which could not be removed, and dev ws rm said: The folder holds changes that are in no commit."
+        local _, text = verify_ws(kind, { "card1234" }, { refuse = true }, function(work: string)
+            eq(ws_state(kind, work, "card1234"), kept_state(kind))
+            eq(ws_state(kind, work, "other"), kept_state(kind))
+            local calls = ws_calls(work)
+            ok(has_call(calls, "ws rm card1234"), table.concat(calls, "\n"))
+            ok(not has_call(calls, "ws rm other"), table.concat(calls, "\n"))
+            eq(bookmark_deletes(kind, work), {})
+        end)
+        local why = `which could not be removed, and dev ws rm said: {WS_REFUSAL}`
         ok(text:find(why, 1, true) ~= nil, text)
         ok(text:find("Deleted branch", 1, true) == nil, text)
-        assert_every_line_is_a_sentence(text)
     end
 )
+
+case("verify removes a dev ws workspace named by its path", function(kind: jjenv.Kind)
+    local _, text = verify_ws(kind, { "@dir@/ws/card1234" }, {}, function(work: string)
+        eq(ws_state(kind, work, "card1234"), REMOVED)
+        eq(ws_state(kind, work, "other"), kept_state(kind))
+        local calls = ws_calls(work)
+        ok(has_call(calls, "ws rm card1234"), table.concat(calls, "\n"))
+        ok(not has_call(calls, "ws rm other"), table.concat(calls, "\n"))
+    end)
+    ok(text:find("Deleted branch card1234, which was merged.", 1, true) ~= nil, text)
+end)
+
+case(
+    "verify keeps the unmerged branch and bookmark of a removed dev ws workspace",
+    function(kind: jjenv.Kind)
+        local _, text = verify_ws(kind, { "card1234" }, { unmerged = true }, function(work: string)
+            eq(
+                ws_state(kind, work, "card1234"),
+                { folder = false, branch = true, bookmark = kind == Kind.JJ }
+            )
+            eq(ws_state(kind, work, "other"), kept_state(kind))
+            eq(bookmark_deletes(kind, work), {})
+        end)
+        local advice =
+            "Kept branch card1234, which is not merged, so pass --delete-branch card1234 to delete it."
+        ok(text:find(advice, 1, true) ~= nil, text)
+    end
+)
+
+case(
+    "verify deletes the unmerged branch and bookmark of a dev ws workspace that --delete-branch names",
+    function(kind: jjenv.Kind)
+        local words = { "card1234", "--delete-branch", "card1234" }
+        local _, text = verify_ws(kind, words, { unmerged = true }, function(work: string)
+            eq(ws_state(kind, work, "card1234"), REMOVED)
+            eq(ws_state(kind, work, "other"), kept_state(kind))
+            local deletes = bookmark_deletes(kind, work)
+            eq(deletes, if kind == Kind.JJ then { "--no-pager bookmark delete card1234" } else {})
+        end)
+        ok(text:find("Deleted branch card1234 by force.", 1, true) ~= nil, text)
+    end
+)
+
+case("verify skips a word that dev ws ls cannot list and says so", function(kind: jjenv.Kind)
+    local _, text = verify_ws(kind, { "card1234" }, { ls_fails = true }, function(work: string)
+        eq(ws_state(kind, work, "card1234"), kept_state(kind))
+        eq(ws_state(kind, work, "other"), kept_state(kind))
+        local calls = ws_calls(work)
+        ok(has_call(calls, "ws ls"), table.concat(calls, "\n"))
+        ok(not has_call(calls, "ws rm card1234"), table.concat(calls, "\n"))
+        eq(bookmark_deletes(kind, work), {})
+    end)
+    local why =
+        "Skipped card1234, which is not under .dev/worktrees, and dev ws ls failed, so it may be a dev ws workspace."
+    ok(text:find(why, 1, true) ~= nil, text)
+end)
 
 case("verify messages are full sentences when the backup is refused", function(kind: jjenv.Kind)
     local code, text = verify_on_release_fixture(kind, { "HEAD", "--backup", "/etc/passwd" })

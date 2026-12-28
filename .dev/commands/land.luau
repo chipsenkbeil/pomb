@@ -306,22 +306,45 @@ local function retire_landed_worktrees(repo: string, cand: string)
 end
 
 local function retire_card_workspace(repo: string, card: string)
-    local name, path = vcs.card_workspace(repo, card)
-    if not name or not path then
+    local found = vcs.card_workspaces(repo, card)
+    if not found then
+        say("Kept the dev ws workspace of the card, because dev ws ls failed.\n")
         return
     end
+    if #found == 0 then
+        return
+    end
+    if #found > 1 then
+        local paths: { string } = {}
+        for _, workspace in ipairs(found) do
+            table.insert(paths, workspace.path)
+        end
+        say(
+            `Kept the dev ws workspaces {table.concat(paths, ", ")}, because several of them match the card.\n`
+        )
+        return
+    end
+    local name, path = found[1].name, found[1].path
     local removed, why = vcs.remove_workspace(repo, name)
     if not removed then
         say(`Kept {path} because dev ws rm refused it: {assert(why)}.\n`)
         return
     end
-    if fs.is_dir(repo .. "/.jj") then
+    local is_jj = fs.is_dir(repo .. "/.jj")
+    if is_jj then
         delete_jj_bookmark(repo, name)
     end
+    local branch_deleted = false
     if run_git(repo, "show-ref", "--verify", "-q", "refs/heads/" .. name) == 0 then
-        run_git(repo, "branch", "-q", "-D", name)
+        branch_deleted = run_git(repo, "branch", "-q", "-D", name) == 0
     end
-    say(`Removed {path} and deleted its bookmark.\n`)
+    if is_jj then
+        say(`Removed {path} and deleted its bookmark.\n`)
+    elseif branch_deleted then
+        say(`Removed {path} and deleted its branch {name}.\n`)
+    else
+        say(`Removed {path}.\n`)
+    end
 end
 
 local function card_in(dir: string, card: string): (board.CardHandle?, string?)
@@ -829,7 +852,7 @@ Steps, any failure aborts before the push:
 2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Waiting lands are served first come, first served: a land joins the queue once with a ticket file .dev/land.lock.ticket.N.PID, N one past the highest present, and takes the lock only as the oldest live ticket, so it waits behind an earlier land even while the lock is free. A ticket whose pid is gone is removed. Wait while a live land holds the lock or stands ahead, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying whom it waits for and how many lands are ahead of it, again when the holder, its gate or that number changes, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass with none of them changing, and take over a lock whose pid is gone. Drop the lock and the ticket after the push, after a refusal and on every other exit, so a TERM or INT during a wait or later ends the land and leaves the line. A push refused because main moved, and a release that took its lock during the gates, drop only the lock and keep the ticket, so the land keeps its place. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none: the one jj derives for the change in a jj repo, otherwise one hashed from the commit.
 3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then refuse, before any gate, when dev sync --check --strict exits non-zero and reports, run in the land worktree with the commit applied, that the dev commands are behind or ahead of the lint templates, naming the found .dev/sync-rev, so nothing is pushed. A dev with no sync command or no template clone refuses nothing. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed. When board.pomb.reviewer_token is set in the user config, also refuse a commit whose newest code or style review was recorded on the credential that claimed the card, read from the comment's author column and the dev-claim note.
 4. Before any gate, check read-only with dev's carry rules that the card's check and reviews can carry onto the landed commit, and refuse with nothing run and nothing pushed when they cannot, unless main moved on, which applies the commit again. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, write the carry of the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
-5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why.
+5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name, and in a git-only repo it deletes the branch of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why. A failing dev ws ls keeps the workspace, and so does a list that names more than one workspace starting with the card id, and the command says which.
 6. A push refused because main moved on (exit 3), or a carry refused because main moved on while the gates ran, removes the worktree, drops the land lock, fetches, and repeats steps 2 to 5 on the new main, 3 attempts in all. It never forces the push.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. A failed land leaves its worktree behind; the next land removes it when it is clean, and a worktree with uncommitted changes is removed by hand. A push refused a third time exits 1 with the worktree left behind, and so does any other push failure, which is not retried.
 ]],

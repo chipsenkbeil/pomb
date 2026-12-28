@@ -121,7 +121,7 @@ local STUB_DEV = table.concat({
 
 local STUB_WS = table.concat({
     "echo \"$*\" >>'@dir@/wscalls'",
-    "if [ \"$2\" = ls ]; then cat '@dir@/ws-list' 2>/dev/null; exit 0; fi",
+    "if [ \"$2\" = ls ]; then [ ! -e '@dir@/ws-ls-fail' ] || exit 1; cat '@dir@/ws-list' 2>/dev/null; exit 0; fi",
     "if [ -e '@dir@/ws-refuse' ]; then",
     "echo 'The folder holds changes that are in no commit.'",
     "exit 1",
@@ -1401,6 +1401,109 @@ test("land keeps a dev ws workspace that dev ws rm refuses and says why", functi
     ok(not table.concat(lines(fix, "jjcalls"), "\n"):find("bookmark delete", 1, true))
     done(fix)
 end)
+
+test("land removes the dev ws workspace and branch of the card in a git-only repo", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local name = fix.card:sub(1, 8)
+    local path = ws_workspace(fix, name)
+    git(fix.work, "branch", name, "main")
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(not fs.exists(path))
+    ok(not git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{name}`))
+    ok(contains(lines(fix, "wscalls"), `ws rm {name}`))
+    eq(#lines(fix, "jjcalls"), 0)
+    ok(out:find(`Removed {path} and deleted its branch {name}.`, 1, true), out)
+    ok(not out:find("bookmark", 1, true), out)
+    done(fix)
+end)
+
+test("land keeps the dev ws workspace of the card and says so when dev ws ls fails", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local name = fix.card:sub(1, 8)
+    local path = ws_workspace(fix, name)
+    git(fix.work, "branch", name, "main")
+    mark(fix, "ws-ls-fail")
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(fs.exists(path))
+    ok(git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{name}`))
+    local ws = lines(fix, "wscalls")
+    ok(contains(ws, "ws ls"), table.concat(ws, "\n"))
+    ok(not contains(ws, `ws rm {name}`), table.concat(ws, "\n"))
+    ok(out:find("Kept the dev ws workspace of the card, because dev ws ls failed.", 1, true), out)
+    done(fix)
+end)
+
+test("land removes a dev ws workspace whose name starts with the card id", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local name = `{fix.card:sub(1, 8)}-retry`
+    local path = ws_workspace(fix, name)
+    git(fix.work, "branch", name, "main")
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(not fs.exists(path))
+    ok(not git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{name}`))
+    ok(contains(lines(fix, "wscalls"), `ws rm {name}`))
+    ok(out:find(`Removed {path}`, 1, true), out)
+    done(fix)
+end)
+
+test("land keeps a dev ws workspace named by a short prefix of the card listed first", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local short = fix.card:sub(1, 4)
+    local short_path = ws_workspace(fix, short)
+    local name = fix.card:sub(1, 8)
+    local path = ws_workspace(fix, name)
+    git(fix.work, "branch", short, "main")
+    git(fix.work, "branch", name, "main")
+    local _, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(fs.exists(short_path))
+    ok(git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{short}`))
+    ok(not fs.exists(path))
+    ok(not git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{name}`))
+    local ws = lines(fix, "wscalls")
+    ok(contains(ws, `ws rm {name}`), table.concat(ws, "\n"))
+    ok(not contains(ws, `ws rm {short}`), table.concat(ws, "\n"))
+    done(fix)
+end)
+
+for _, first in ipairs({ "card", "retry" }) do
+    test(
+        `land keeps both dev ws workspaces that start with the card id, {first} listed first`,
+        function()
+            local fix = fixture()
+            local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+            local names = { fix.card:sub(1, 8), `{fix.card:sub(1, 8)}-retry` }
+            if first == "retry" then
+                names = { names[2], names[1] }
+            end
+            local paths: { string } = {}
+            for _, name in ipairs(names) do
+                table.insert(paths, ws_workspace(fix, name))
+                git(fix.work, "branch", name, "main")
+            end
+            local out, code, err = land(fix, cand)
+            ok(code == 0, err)
+            for i, name in ipairs(names) do
+                ok(fs.exists(paths[i]))
+                ok(git_ok(fix.work, "rev-parse", "--verify", "-q", `refs/heads/{name}`))
+                ok(out:find(paths[i], 1, true), out)
+            end
+            local ws = lines(fix, "wscalls")
+            for _, call in ipairs(ws) do
+                ok(not call:find("ws rm", 1, true), table.concat(ws, "\n"))
+            end
+            ok(out:find("because several of them match the card", 1, true), out)
+            done(fix)
+        end
+    )
+end
 
 test("land leaves other dev ws workspaces alone when the card has none", function()
     local fix = fixture()
