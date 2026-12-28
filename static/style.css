@@ -1549,6 +1549,7 @@ body.dark .columnHeader--grouped:not(.columnHeader--groupedOver) { box-shadow: i
   height: 28px;
 }
 .board-table tbody tr.swimlane-row--folded .lane-cellHead { border-bottom: none; }
+.board-table tbody tr.swimlane-row--folded .lane-cellAdd { display: none; }
 .board-table tbody tr.swimlane-row--folded .swimlane-label { padding: 0 0 0 0; height: 28px; }
 
 /* The wrap stretches the table to the board height, and a table taller than
@@ -1658,6 +1659,7 @@ body.dark .swimlane-filler-cell::after { background: #262626; }
 
 .board-cell--collapsed { background: var(--surface-white); padding: 0; cursor: pointer; }
 .board-cell--collapsed .task-list { display: none; }
+.board-cell--collapsed .columnOverdue { display: none; }
 
 /* An overflowing column shows KanbanFlow's 7px scrollbar. */
 .task-list::-webkit-scrollbar { width: 7px; }

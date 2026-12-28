@@ -122,4 +122,12 @@ check('counts follow the cards in each column', headers.map(function (h) { retur
 check('a chip with no cards hides', headers.map(function (h) { return h.buttons[0].hidden; }), [true, false]);
 check('a header with no chips hides its row', headers.map(function (h) { return h.marks.hidden; }), [true, false]);
 
+const swappedIn = header('c1', ['needs:human']);
+let listeners = 0;
+const addListener = swappedIn.marks.addEventListener;
+swappedIn.marks.addEventListener = (type, fn) => { listeners++; addListener(type, fn); };
+chrome.bindColumnMarks(swappedIn.marks);
+chrome.bindColumnMarks(swappedIn.marks);
+check('marks swapped into a header bind one click listener however often they are bound', listeners, 1);
+
 finish();

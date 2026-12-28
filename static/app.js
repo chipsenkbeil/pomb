@@ -887,6 +887,87 @@
     });
   }
 
+  // swap a column header or a lane label for its other-state markup, which
+  // the page ships in a template child, and park the old markup there.
+  function swapFoldContent(el) {
+    const alt = Array.from(el.children).find((child) => child.tagName === 'TEMPLATE');
+    if (!alt) return;
+    const parked = document.createDocumentFragment();
+    Array.from(el.childNodes).forEach((node) => {
+      if (node !== alt) parked.appendChild(node);
+    });
+    el.insertBefore(alt.content, alt);
+    alt.content.appendChild(parked);
+  }
+
+  // fold at once, save in the background, and put the fold back with a
+  // toast when the save fails.
+  function foldAndSave(apply, collapsed, request, failure) {
+    apply(collapsed);
+    request.then(drained).then((res) => {
+      if (res.ok) return null;
+      apply(!collapsed);
+      return toastRefusal(res, failure);
+    }, () => {
+      apply(!collapsed);
+      toast(failure);
+    });
+  }
+
+  function foldCellStrip(td, collapsed, name) {
+    td.classList.toggle('board-cell--collapsed', collapsed);
+    const old = td.querySelector('.collapsedColumn-nameBox');
+    if (!collapsed) {
+      td.removeAttribute('title');
+      if (old) old.remove();
+      return;
+    }
+    td.title = name + ' / Click to expand';
+    if (old) return;
+    const text = document.createElement('span');
+    text.className = 'collapsedColumn-name';
+    text.textContent = name;
+    const box = document.createElement('span');
+    box.className = 'collapsedColumn-nameBox';
+    box.appendChild(text);
+    td.insertBefore(box, td.firstChild);
+  }
+
+  function syncColumnCounts() {
+    const table = document.querySelector('.board-table');
+    if (!table) return;
+    const heads = Array.from(document.querySelectorAll('#column-headers-row .columnHeader'));
+    const collapsed = heads.filter((th) => th.dataset.collapsed === '1').length;
+    table.style.setProperty('--expanded-columns', String(heads.length - collapsed));
+    table.style.setProperty('--collapsed-columns', String(collapsed));
+  }
+
+  // show a column as its strip or as its full header, the way the server
+  // renders either, without a reload.
+  function setColumnFold(id, collapsed) {
+    const th = document.querySelector('.columnHeader[data-column-id="' + cssEscape(id) + '"]');
+    if (!th || (th.dataset.collapsed === '1') === collapsed) return;
+    swapFoldContent(th);
+    th.dataset.collapsed = collapsed ? '1' : '0';
+    th.classList.toggle('columnHeader--collapsed', collapsed);
+    if (collapsed) {
+      th.setAttribute('tabindex', '0');
+      th.setAttribute('role', 'button');
+      th.setAttribute('aria-expanded', 'false');
+    } else {
+      ['tabindex', 'role', 'aria-expanded', 'title'].forEach((name) => th.removeAttribute(name));
+    }
+    document.querySelectorAll('td.board-cell[data-column-id="' + cssEscape(id) + '"]').forEach((td) => {
+      foldCellStrip(td, collapsed, th.dataset.columnName || '');
+    });
+    syncColumnCounts();
+    const chrome = window.BoardChrome;
+    if (!chrome) return;
+    th.querySelectorAll('.columnHeader-marks').forEach((marks) => chrome.bindColumnMarks(marks));
+    chrome.refreshMarks();
+    chrome.refreshFilteredCounts();
+  }
+
   // clamp a fixed-position popup so it always opens fully in view.
   function placePopup(popup, x, y) {
     popup.style.left = '0px';
@@ -1564,12 +1645,14 @@
       patchColumn(id, { watched: watch });
     }
 
-    // flip a column's collapsed state (persisted per board via the
-    // column PATCH endpoint), then reload so the strip renders.
+    // flip a column's collapsed state at once and persist it per board
+    // via the column PATCH endpoint.
     function toggleColumnCollapsed(id) {
-      var th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
-      var collapse = !(th && th.dataset.collapsed === '1');
-      patchColumn(id, { collapsed: collapse });
+      const th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
+      const collapse = !(th && th.dataset.collapsed === '1');
+      foldAndSave((state) => setColumnFold(id, state), collapse,
+        api('/api/columns/' + encodeURIComponent(id), 'PATCH', { collapsed: collapse }),
+        'Could not update the column.');
     }
 
     // "Show details" — popover centred under the column header,
@@ -2505,10 +2588,41 @@
       'Could not add swimlane.');
   }
 
+  // fold or unfold a lane the way the server renders it. A board that hides
+  // the lane headers has no folded row, so only the saved state changes.
+  function setLaneFold(id, collapsed) {
+    const order = document.querySelector('#lane-order [data-lane-id="' + cssEscape(id) + '"]');
+    if (order) order.dataset.laneCollapsed = collapsed ? '1' : '0';
+    const cells = Array.from(document.querySelectorAll('td.board-cell[data-swimlane-id="' + cssEscape(id) + '"]'));
+    if (!cells.length || !cells[0].querySelector('.lane-cellHead')) return;
+    const row = cells[0].closest('tr');
+    if (row.classList.contains('swimlane-row--folded') === collapsed) return;
+    row.classList.toggle('swimlane-row--folded', collapsed);
+    const label = row.querySelector('.swimlane-label');
+    if (label) {
+      swapFoldContent(label);
+      label.dataset.collapsed = collapsed ? '1' : '0';
+      label.classList.toggle('swimlane-label--folded', collapsed);
+    }
+    const name = order ? order.dataset.laneName || '' : '';
+    const verb = collapsed ? 'Expand' : 'Collapse';
+    cells.forEach((td) => {
+      const list = td.querySelector('.task-list');
+      if (list) list.hidden = collapsed;
+      const chevron = td.querySelector('.lane-chevron--cell');
+      if (!chevron) return;
+      chevron.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      chevron.title = verb + ' ' + name;
+      chevron.setAttribute('aria-label', verb + ' swimlane ' + name);
+    });
+  }
+
   function toggleLaneFold(id) {
-    var lane = laneById(id);
+    const lane = laneById(id);
     if (!lane) return;
-    patchLane(id, { collapsed: !lane.collapsed }, 'Could not update the swimlane.');
+    foldAndSave((state) => setLaneFold(id, state), !lane.collapsed,
+      api('/api/swimlanes/' + encodeURIComponent(id), 'PATCH', { collapsed: !lane.collapsed }),
+      'Could not update the swimlane.');
   }
 
   function moveSwimlane(id, dir) {
@@ -20384,23 +20498,24 @@
     },
     columnLabels: {},
     initColumnLabels: function () {
-      var self = this;
-      document.querySelectorAll('.columnHeader-marks').forEach(function (marks) {
-        var th = marks.closest('.columnHeader');
-        var colId = th.dataset.columnId;
-        function show(label) {
-          if (label) self.columnLabels[colId] = label; else delete self.columnLabels[colId];
-          marks.querySelectorAll('.columnHeader-mark').forEach(function (btn) {
-            btn.classList.toggle('is-active', btn.dataset.markLabel === label);
-            btn.setAttribute('aria-pressed', btn.dataset.markLabel === label ? 'true' : 'false');
-          });
-          self.applyFilter();
-          self.refreshMarks();
-        }
-        marks.addEventListener('click', function (e) {
-          var btn = e.target.closest('.columnHeader-mark');
-          if (btn) show(self.columnLabels[colId] === btn.dataset.markLabel ? null : btn.dataset.markLabel);
+      document.querySelectorAll('.columnHeader-marks').forEach((marks) => this.bindColumnMarks(marks));
+    },
+    bindColumnMarks: function (marks) {
+      if (marks.boundMarks) return;
+      marks.boundMarks = true;
+      const colId = marks.closest('.columnHeader').dataset.columnId;
+      const show = (label) => {
+        if (label) this.columnLabels[colId] = label; else delete this.columnLabels[colId];
+        marks.querySelectorAll('.columnHeader-mark').forEach((btn) => {
+          btn.classList.toggle('is-active', btn.dataset.markLabel === label);
+          btn.setAttribute('aria-pressed', btn.dataset.markLabel === label ? 'true' : 'false');
         });
+        this.applyFilter();
+        this.refreshMarks();
+      };
+      marks.addEventListener('click', (e) => {
+        const btn = e.target.closest('.columnHeader-mark');
+        if (btn) show(this.columnLabels[colId] === btn.dataset.markLabel ? null : btn.dataset.markLabel);
       });
     },
     refreshMarks: function () {

@@ -17,7 +17,8 @@ const menu = {
 };
 const document = { getElementById: () => menu };
 const laneOrder = () => lanes;
-const patchLane = (id, body, failure) => { patches.push([id, body, failure]); };
+const api = (url, method, body) => ({ url, method, body });
+const foldAndSave = (apply, collapsed, request, failure) => { patches.push([request.url, request.body, failure]); };
 const placeMenu = () => {};
 const hideFloatingMenus = () => {};
 const openEditLaneDialog = () => {};
@@ -39,22 +40,22 @@ const menuClick = (act) => {
 };
 
 chevronClick('lane1');
-check('chevron on an open lane PATCHes collapsed true', sent(), [['lane1', { collapsed: true }]]);
+check('chevron on an open lane PATCHes collapsed true', sent(), [['/api/swimlanes/lane1', { collapsed: true }]]);
 patches.length = 0;
 chevronClick('lane2');
-check('chevron on a folded lane PATCHes collapsed false', sent(), [['lane2', { collapsed: false }]]);
+check('chevron on a folded lane PATCHes collapsed false', sent(), [['/api/swimlanes/lane2', { collapsed: false }]]);
 
 patches.length = 0;
 openLaneMenu('lane1', 'board', 0, 0);
 check('menu on an open lane reads Collapse', foldItem.textContent, 'Collapse');
 check('menu shows the fold item in the board', foldItem.hidden, false);
 menuClick('fold');
-check('menu Collapse folds the open lane', sent(), [['lane1', { collapsed: true }]]);
+check('menu Collapse folds the open lane', sent(), [['/api/swimlanes/lane1', { collapsed: true }]]);
 
 patches.length = 0;
 openLaneMenu('lane2', 'board', 0, 0);
 check('menu on a folded lane reads Expand', foldItem.textContent, 'Expand');
 menuClick('fold');
-check('menu Expand unfolds the folded lane', sent(), [['lane2', { collapsed: false }]]);
+check('menu Expand unfolds the folded lane', sent(), [['/api/swimlanes/lane2', { collapsed: false }]]);
 
 finish();

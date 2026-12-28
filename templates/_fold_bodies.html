@@ -1,0 +1,45 @@
+{% import "flag.html" as f %}
+{%- macro column_header(col, role, strip) -%}
+          {% if strip %}
+          <!-- Collapsed strip header (KanbanFlow parity): only the
+               count (darkred over the WIP limit), plus the #ff8080 line at
+               the header bottom when the column is over its WIP limit or has
+               overdue tasks. The name runs down the strip's body cells. -->
+          <span class="columnHeader-titleRow"><span class="columnHeader-countBadge{% if col.over_limit %} columnHeader-countBadge--over{% endif %}">{{ col.count }}</span>{% if col.watched %}<svg class="columnHeader-watch" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Watched"><title>Watched</title><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>{% endif %}</span>
+          {% if col.over_limit || col.overdue_count > 0 %}<div class="columnHeader-warningLine" aria-hidden="true"></div>{% endif %}
+          {% else %}
+          <span class="columnHeader-titleRow">
+            <span class="columnHeader-name">{{ col.name }}</span>{% if col.watched %}<svg class="columnHeader-watch" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Watched"><title>Watched</title><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>{% endif %}
+            {% if let Some(lim) = col.wip_limit %}
+            <span class="columnHeader-count"{% if col.over_limit %} title="*LIMIT EXCEEDED*"{% endif %}>{{ col.limit_label }}</span>
+            {% endif %}
+            <!-- An expanded header shows no count cell for Column
+                 sum None; only a WIP column carries the inline "n / m".
+                 Task count or Estimated hours ends the row, just
+                 left of the "+", so a long name ellipsizes before it. -->
+            {% if col.wip_limit.is_none() %}{% if let Some(sum) = col.sum_label %}
+            <span class="columnHeader-countBadge" data-column-sum="{{ col.sum_kind }}">{{ sum }}</span>
+            {% endif %}{% endif %}
+          </span>
+          {% if !col.marks.is_empty() %}
+          <div class="columnHeader-marks"{% if !col.holds_marks() %} hidden{% endif %}>
+            {% for mark in col.marks %}<button type="button" class="columnHeader-mark"{% if mark.count == 0 %} hidden{% endif %} data-mark-label="{{ mark.label }}" style="--mark-color: {{ mark.color }}" title="Show only the cards in this column labelled {{ mark.label }}">{% call f::flag(10, "currentColor", "", "") %} <span class="columnHeader-markCount">{{ mark.count }}</span> {{ mark.label }}</button>{% endfor %}
+          </div>
+          {% endif %}
+{% if role.writes() %}          <button type="button" class="columnHeader-add" data-add-task-for="{{ col.id }}" title="Add task" aria-label="Add task to {{ col.name }}"><svg width="22" height="22" viewBox="0 0 22 22" fill="currentColor" aria-hidden="true" focusable="false"><rect x="9" width="4" height="22" rx="1"/><rect y="9" width="22" height="4" rx="1"/></svg></button>{% endif %}
+          <!-- The column menu opens on right-click only; there is no kebab button. -->
+          <!-- Overdue tasks draw the line too; their count sits in
+               the strip at the top of the column body. -->
+          {% if col.over_limit || col.overdue_count > 0 %}<div class="columnHeader-warningLine" aria-hidden="true"></div>{% endif %}
+          {% endif %}
+{%- endmacro -%}
+
+{%- macro lane_label(band, role, folded) -%}
+          {% if folded && role.is_owner() %}
+          <button type="button" class="swimlane-expand lane-chevron" data-lane-fold-toggle="{{ band.id }}" aria-expanded="false" title="Expand {{ band.name }}" aria-label="Expand swimlane {{ band.name }}"><svg width="14" height="14" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 8l6 7 6-7"/></svg></button>
+          {% else %}
+          {% if role.is_owner() %}<button type="button" class="lane-chevron" data-lane-fold-toggle="{{ band.id }}" aria-expanded="true" title="Collapse {{ band.name }}" aria-label="Collapse swimlane {{ band.name }}"><svg width="14" height="14" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 8l6 7 6-7"/></svg></button>{% endif %}
+          <span class="swimlane-name"{% if role.is_owner() %} data-lane-fold-toggle="{{ band.id }}" title="Click to collapse"{% endif %}>{{ band.name }}</span>{% if !band.description.is_empty() %}<span class="swimlane-info" title="{{ band.description }}" aria-label="{{ band.description }}">i</span>{% endif %}
+          {% if role.is_owner() %}<span class="swimlane-grip" data-lane-resize="{{ band.id }}" title="Drag to resize" aria-hidden="true"></span>{% endif %}
+          {% endif %}
+{%- endmacro -%}

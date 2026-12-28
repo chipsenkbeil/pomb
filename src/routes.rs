@@ -40590,10 +40590,28 @@ mod tests {
         assert!(html.contains("swimlane-row swimlane-row--folded"));
         assert_eq!(
             html.matches("class=\"lane-cellAdd\"").count(),
-            5,
-            "only the open lane has pluses"
+            10,
+            "both lanes keep their pluses so an unfold needs no reload"
+        );
+        assert!(
+            include_str!("../static/style.css")
+                .contains("tr.swimlane-row--folded .lane-cellAdd { display: none; }"),
+            "the style sheet hides the pluses of a folded lane"
         );
         assert!(html.contains("data-lane-fold-toggle"), "an expand control");
+    }
+
+    /// A folded lane keeps its saved height on the row so an unfold needs no reload.
+    #[test]
+    fn board_should_keep_the_height_of_a_folded_lane_on_its_row() {
+        let (_, _, html) = board_grid_with(&[("Default", 2), ("Lane Two", 1)], |bands| {
+            bands[1].collapsed = true;
+            bands[1].height = Some(410);
+        });
+        assert!(
+            html.contains("swimlane-row swimlane-row--folded\" style=\"--lane-height: 410px\""),
+            "the folded row carries its height"
+        );
     }
 
     /// Every lane header carries a chevron whose aria-expanded matches the fold, with a lane label
@@ -40604,11 +40622,16 @@ mod tests {
         let (_, _, html) = board_grid_with(&[("Default", 2), ("Lane Two", 1)], |bands| {
             bands[1].collapsed = true;
         });
-        assert_eq!(html.matches("class=\"lane-chevron\"").count(), 1);
+        assert_eq!(
+            html.matches("class=\"lane-chevron\"").count(),
+            2,
+            "the open label and the folded lane's parked label"
+        );
         assert_eq!(
             html.matches("class=\"swimlane-expand lane-chevron\"")
                 .count(),
-            1
+            2,
+            "the folded label and the open lane's parked label"
         );
         assert!(html.contains("aria-expanded=\"true\" title=\"Collapse Default\""));
         assert!(html.contains("aria-label=\"Collapse swimlane Default\""));
@@ -40625,9 +40648,9 @@ mod tests {
         assert_eq!(folded.matches(cell_chevron).count(), 5);
         assert!(folded.contains("aria-expanded=\"false\""));
 
-        // A collapsed column shows no cell head, so it carries no chevron
+        // A collapsed column hides its cell head with the style sheet, so an expand needs no reload
         let (_, _, strip) = board_grid_collapsed(&[("Solo", 1)], &[0]);
-        assert_eq!(strip.matches(cell_chevron).count(), 4);
+        assert_eq!(strip.matches(cell_chevron).count(), 5);
     }
 
     /// Several lanes end in one filler row per column that takes the leftover board height.
@@ -42985,9 +43008,11 @@ mod tests {
             !header.contains("columnHeader-overdue"),
             "no overdue text: {header}"
         );
+        let (live, parked) = header.split_once("<template").expect("parked header");
+        assert!(!live.contains("columnHeader-name"), "name left the header");
         assert!(
-            !header.contains("columnHeader-name"),
-            "name left the header"
+            parked.contains("columnHeader-name"),
+            "the full header waits in the template"
         );
         assert!(html.contains(&format!(
             "board-cell board-cell--collapsed\" data-column-id=\"{col}\""
@@ -42996,6 +43021,11 @@ mod tests {
             "<span class=\"collapsedColumn-nameBox\"><span class=\"collapsedColumn-name\">Queue</span></span>"
         ));
         assert!(!html.contains("<span class=\"collapsedColumn-name\">Open</span>"));
+        assert!(
+            include_str!("../static/style.css")
+                .contains(".board-cell--collapsed .columnOverdue { display: none; }"),
+            "the style sheet hides the overdue strip of a collapsed cell"
+        );
     }
 
     /// Due_at needs a four-digit unsigned year and exactly one space or `T` between date and time,

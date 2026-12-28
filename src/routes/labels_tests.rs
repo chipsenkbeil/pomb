@@ -370,7 +370,12 @@ async fn a_collapsed_column_should_render_no_count_chips() {
         .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let html = fx.board_html().await;
-    assert!(!html.contains("columnHeader-marks"), "{html}");
+    let header = &html[html
+        .find("columnHeader columnHeader--collapsed")
+        .expect("collapsed header")..];
+    let (live, parked) = header.split_once("<template").expect("parked header");
+    assert!(!live.contains("columnHeader-marks"), "{live}");
+    assert!(parked.contains("columnHeader-marks"), "{parked}");
 }
 
 #[tokio::test]
