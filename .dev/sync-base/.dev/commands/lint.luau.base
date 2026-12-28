@@ -167,8 +167,17 @@ end
 
 local function typed_description(description: string): boolean
     ---Builtin type words a description must not open with
-    local TYPE_WORDS =
-        { "string", "number", "boolean", "table", "function", "thread", "buffer", "userdata" }
+    local TYPE_WORDS = {
+        "string",
+        "number",
+        "integer",
+        "boolean",
+        "table",
+        "function",
+        "thread",
+        "buffer",
+        "userdata",
+    }
     ---Type words that are a violation only when they are the whole description
     local LONE_WORDS = { "nil", "any", "never", "unknown" }
 
@@ -189,6 +198,10 @@ local function typed_description(description: string): boolean
     -- Flag a typed form
     return description:find("^[%w_.]+%?") ~= nil
         or description:find("^[%w_.]+|[%w_.]+") ~= nil
+        or description:find("^[%w_.]+%[%]") ~= nil
+        or description:find("^[%w_.]+<") ~= nil
+        or description:find("^fun%(") ~= nil
+        or description:find("^[%w_.]*%.%u") ~= nil
         or description:find("^{") ~= nil
         or description:find("^%([^)]*%)%s*%->") ~= nil
 end
@@ -259,9 +272,14 @@ local function split_params(inner: string): { string }
     local start = 1
     for index = 1, #inner do
         local char = inner:sub(index, index)
-        if char == "(" or char == "{" or char == "[" then
+        if char == "(" or char == "{" or char == "[" or char == "<" then
             depth += 1
-        elseif char == ")" or char == "}" or char == "]" then
+        elseif
+            char == ")"
+            or char == "}"
+            or char == "]"
+            or (char == ">" and inner:sub(index - 1, index - 1) ~= "-")
+        then
             depth -= 1
         elseif char == "," and depth == 0 then
             params[#params + 1] = inner:sub(start, index - 1)
@@ -304,6 +322,99 @@ local function opts_name_problems(lines: { string }): { string }
     return problems
 end
 
+local function long_bracket_finish(text: string, index: number): number?
+    local level = text:match("^%[(=*)%[", index)
+    if not level then
+        return nil
+    end
+    local _, close = text:find(`]{level}]`, index, true)
+    return close or #text
+end
+
+local function quoted_finish(text: string, index: number): number
+    local quote = text:sub(index, index)
+    local cursor = index + 1
+    while cursor <= #text do
+        local char = text:sub(cursor, cursor)
+        if char == "\\" then
+            cursor += 2
+        elseif char == quote then
+            return cursor
+        elseif char == "\n" and quote ~= "`" then
+            return cursor - 1
+        else
+            cursor += 1
+        end
+    end
+    return #text
+end
+
+local function blank_text(text: string): string
+    local parts: { string } = {}
+    local index = 1
+    while index <= #text do
+        local char = text:sub(index, index)
+        local finish: number? = nil
+        if text:find("^%-%-", index) then
+            finish = long_bracket_finish(text, index + 2)
+                or (text:find("\n", index, true) or #text + 1) - 1
+        elseif char == "[" then
+            finish = long_bracket_finish(text, index)
+        elseif char == '"' or char == "'" or char == "`" then
+            finish = quoted_finish(text, index)
+        end
+        if finish then
+            parts[#parts + 1] = (text:sub(index, finish):gsub("[^\n]", " "))
+            index = finish + 1
+        else
+            parts[#parts + 1] = char
+            index += 1
+        end
+    end
+    return table.concat(parts)
+end
+
+local function callback_type_problems(text: string): { string }
+    local problems: { string } = {}
+    local blanked = blank_text(text)
+    local line = 1
+    local counted = 1
+    local init = 1
+    while true do
+        local start, finish = blanked:find("%f[%w_]function%f[^%w_]", init)
+        if not start or not finish then
+            break
+        end
+        init = finish + 1
+        local _, breaks = blanked:sub(counted, start - 1):gsub("\n", "")
+        line += breaks
+        counted = start
+        local signature = blanked:match("^%s*(%b())", init)
+            or blanked:match("^%s*%b<>%s*(%b())", init)
+        if signature then
+            local names: { string } = {}
+            for _, param in ipairs(split_params(signature:sub(2, -2))) do
+                local trimmed = param:match("^%s*(.-)%s*$") or ""
+                if
+                    trimmed ~= ""
+                    and not trimmed:find("^[%a_][%w_]*%s*:")
+                    and not trimmed:find("^%.%.%.%s*:")
+                then
+                    names[#names + 1] = trimmed:match("^[%a_][%w_]*") or "..."
+                end
+            end
+            if #names > 0 then
+                problems[#problems + 1] =
+                    `{line}: an anonymous function has untyped parameters: {table.concat(
+                        names,
+                        ", "
+                    )} (C-L19)`
+            end
+        end
+    end
+    return problems
+end
+
 local function summary_period_problems(lines: { string }): { string }
     local problems: { string } = {}
     local is_spec = false
@@ -332,9 +443,11 @@ local function check_luau_docs(state: State, files: { string })
     lint:step("luau param docs")
     lint:step("luau field docs")
     lint:step("luau opts")
+    lint:step("luau callback types")
     lint:step("luau summary")
     for _, file in ipairs(files) do
-        local lines = split_lines(read(state, file))
+        local text = read(state, file)
+        local lines = split_lines(text)
         for _, problem in ipairs(param_doc_problems(lines)) do
             lint:fail("luau param docs", `{file}:{problem}`)
         end
@@ -343,6 +456,9 @@ local function check_luau_docs(state: State, files: { string })
         end
         for _, problem in ipairs(opts_name_problems(lines)) do
             lint:fail("luau opts", `{file}:{problem}`)
+        end
+        for _, problem in ipairs(callback_type_problems(text)) do
+            lint:fail("luau callback types", `{file}:{problem}`)
         end
         for _, problem in ipairs(summary_period_problems(lines)) do
             lint:fail("luau summary", `{file}:{problem}`)
