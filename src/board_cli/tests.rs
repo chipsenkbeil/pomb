@@ -28,7 +28,7 @@ use crate::db::support::with_disk;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
 use crate::models::{
-    AccountId, Actor, ActorKind, AuthScope, BoardRole, DiskLimits, Owner, OwnerHolder,
+    AccountId, Actor, ActorKind, AuthScope, BoardRole, DiskLimits, Owner, OwnerHolder, WriterKind,
 };
 use crate::routes::test_support::{TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
@@ -900,6 +900,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             author: "api-token",
             body: "Started on the client\r\nSecond line\n\nFourth line\n\n",
             actor_kind: ActorKind::ApiToken,
+            credential_kind: WriterKind::Agent,
             token_name: Some("builder"),
             token_id: None,
             account_id: None,
@@ -913,6 +914,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             author: "Chip",
             body: "Looks good",
             actor_kind: ActorKind::User,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: None,
             account_id: None,
@@ -926,6 +928,7 @@ async fn board_show_should_print_the_card_its_family_its_outcomes_and_its_commen
             author: "pomb",
             body: "moved",
             actor_kind: ActorKind::System,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: None,
             account_id: None,

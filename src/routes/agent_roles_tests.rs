@@ -1589,6 +1589,7 @@ async fn renaming_a_parent_token_should_leave_its_children_unchanged() {
 
     let edit = TokenEdit {
         name: Some("renamed lead".to_string()),
+        owner_integration: None,
     };
     let renamed = fx
         .db

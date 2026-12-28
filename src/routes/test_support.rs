@@ -31,7 +31,7 @@ use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BIN_PERMANENT_DELETE_KEY, CommentQuestion, DiskLimits,
     ExportTemplate, FieldDefRow, FieldKind, FieldOwner, InstanceMode, InstanceSettings, LimitMode,
     LinkKind, PruneSettings, QuestionChoice, Quotas, RateLimits, ReportBookmark, Seat, SeatSlot,
-    SubtaskTemplate, TaskKind, WebhookEvent, WidgetData,
+    SubtaskTemplate, TaskKind, WebhookEvent, WidgetData, WriterKind,
 };
 use crate::permissions::{Permission, STANDARD_ROLES, StandardRole};
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -1236,6 +1236,7 @@ fn seed_comment(owned: &AccountDb, task: &str, author: &str) -> String {
         author,
         body: "secret comment",
         actor_kind: ActorKind::User,
+        credential_kind: WriterKind::Agent,
         token_name: None,
         token_id: None,
         account_id: None,
@@ -1258,6 +1259,7 @@ pub(crate) fn seed_question(owned: &AccountDb, task: &str, text: &str) {
         author: "agent",
         body: text,
         actor_kind: ActorKind::User,
+        credential_kind: WriterKind::Agent,
         token_name: None,
         token_id: None,
         account_id: None,

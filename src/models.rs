@@ -3384,6 +3384,30 @@ pub enum ActorKind {
     System,
 }
 
+/// Whose credential wrote a comment or a question answer, which only Pomb decides from the
+/// credential of the request and never from the request body.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WriterKind {
+    /// The owner's browser session, or a root token the owner marked in the browser as an
+    /// integration that answers as him.
+    Owner,
+    /// Any other credential, and every comment and answer stored before Pomb recorded the kind.
+    #[default]
+    Agent,
+}
+
+impl WriterKind {
+    /// Returns the kind as the API names it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// The agent role a token was issued as, recorded with what the token wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RoleStamp {
@@ -3409,6 +3433,11 @@ pub struct TaskComment {
     /// Filled in by the server.
     #[serde(default)]
     pub actor_kind: ActorKind,
+    /// Whose credential wrote the body: `owner` for the owner's browser session or a token the
+    /// owner marked to answer as him, `agent` for every other credential and for a comment stored
+    /// before Pomb recorded it. Only Pomb sets it, and an edit sets it to the editor's.
+    #[serde(default)]
+    pub credential_kind: WriterKind,
     /// Name of the API token that wrote it, or null.
     #[serde(default)]
     pub token_name: Option<String>,
@@ -3806,6 +3835,11 @@ pub struct QuestionAnswer {
     pub other: Option<String>,
     /// The username of the account that answered.
     pub answered_by: String,
+    /// Whose credential answered: `owner` for the owner's browser session or a token the owner
+    /// marked to answer as him, `agent` for every other credential and for an answer stored before
+    /// Pomb recorded it. The request never sets it.
+    #[serde(default)]
+    pub credential_kind: WriterKind,
     /// Name of the API token that answered, or null when an account answered in the browser.
     pub token_name: Option<String>,
     /// The owner's own words a token relayed, or null for a browser answer and for a role
@@ -6659,6 +6693,11 @@ pub struct ApiTokenRecord {
     /// owner sets it, in the browser, and only on a token that holds the all grant.
     #[serde(default)]
     pub issues_roots: bool,
+    /// Whether the owner marked the token in the browser as an integration he approves to answer
+    /// as him, so what it writes reads back as `owner`. Only the admin in the browser sets or
+    /// clears it, and a child or made token never holds it.
+    #[serde(default)]
+    pub owner_integration: bool,
     /// The id of the opted-in token that made this one, absent for a token made in the browser or
     /// by a person's approval. Unlike `parent_id` it leaves the token a root token.
     #[serde(default)]
@@ -6900,6 +6939,20 @@ impl AuthScope {
 }
 
 impl ApiTokenRecord {
+    /// Returns whether the owner may mark the token: it is neither a child nor a token another
+    /// token made, so only a token the owner or a person's approval made takes the mark.
+    #[must_use]
+    pub fn markable(&self) -> bool {
+        self.parent_id.is_none() && self.issued_by.is_none()
+    }
+
+    /// Returns whether what the token writes reads as the owner's: the owner marked it and it
+    /// takes the mark, so no child or made token speaks as the owner through a mark it was given.
+    #[must_use]
+    pub fn answers_as_owner(&self) -> bool {
+        self.owner_integration && self.markable()
+    }
+
     /// Returns whether the token may create root tokens and approve device pairings: it holds the
     /// opt-in and the all grant, and was made in the browser or by a person's approval, so no child
     /// and no made token passes.

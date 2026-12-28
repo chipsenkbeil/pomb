@@ -13,7 +13,7 @@ use crate::db::Db;
 use crate::db::support::{with_disk, with_limits};
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BIN_RETENTION_DAYS, BoardAccess, HistoryKind,
-    RoleStamp, SECONDS_PER_DAY, TaskComment, TaskEvent,
+    RoleStamp, SECONDS_PER_DAY, TaskComment, TaskEvent, WriterKind,
 };
 use crate::{AppState, BODY_LIMIT_BYTES};
 
@@ -383,6 +383,7 @@ async fn history_should_hold_comments_and_deleted_tasks() {
                 body: "Looks fine".to_string(),
                 created_at: "2026-10-27T10:00:00Z".to_string(),
                 actor_kind: ActorKind::default(),
+                credential_kind: WriterKind::Agent,
                 token_name: None,
                 token_id: None,
                 account_id: None,
@@ -656,6 +657,7 @@ fn add_comment(fx: &Fixture, id: &str, comment_id: &str, body: &str, at: &str) {
                 body: body.to_string(),
                 created_at: at.to_string(),
                 actor_kind: ActorKind::default(),
+                credential_kind: WriterKind::Agent,
                 token_name: None,
                 token_id: None,
                 account_id: None,

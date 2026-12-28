@@ -33,7 +33,7 @@ use crate::limit::{
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, AccountRole, AccountStatus, Actor, ActorKind, ApiTokenRecord,
     AuthScope, BoardAccess, BoardRole, Hours, InstanceMode, ParentToken, RecoveryCodeRow,
-    RoleStamp, UserRow,
+    RoleStamp, UserRow, WriterKind,
 };
 use crate::passkey::RelyingParty;
 use crate::permissions::{ALL_PRESET, Permission, Preset};
@@ -288,6 +288,9 @@ pub struct AuthUser {
     /// Whether the credential holds the opt-in to create root tokens and approve device pairings,
     /// which only an API token that holds the all grant can.
     pub issues_roots: bool,
+    /// Whether the credential is a root token the owner marked in the browser as an integration
+    /// that answers as him.
+    owner_integration: bool,
     /// The boards the credential may reach: all for a browser session and the bootstrap token,
     /// and what the record names for an API token.
     boards: BoardAccess,
@@ -318,6 +321,24 @@ impl AuthUser {
     #[must_use]
     pub fn permissions(&self) -> &BTreeSet<Permission> {
         &self.permissions
+    }
+
+    /// Returns whose credential the request holds, which a comment or an answer it writes records.
+    /// Only the admin's browser session and a marked token of the admin are the owner's. A child
+    /// token and the bootstrap token never are.
+    #[must_use]
+    pub fn writer_kind(&self) -> WriterKind {
+        let owner = self.role == AccountRole::Admin
+            && match self.kind {
+                CredentialKind::Session => true,
+                CredentialKind::Token => self.owner_integration,
+                CredentialKind::Bootstrap => false,
+            };
+        if owner {
+            WriterKind::Owner
+        } else {
+            WriterKind::Agent
+        }
     }
 
     /// Returns the actor to record on history events for this request.
@@ -647,6 +668,7 @@ pub fn new_api_token_record(
         preset: None,
         all: false,
         issues_roots: false,
+        owner_integration: false,
         issued_by: None,
     };
     (record, raw)
@@ -2004,6 +2026,7 @@ fn browser_user(account: UserRow) -> AuthUser {
         permissions,
         all: false,
         issues_roots: false,
+        owner_integration: false,
         boards: BoardAccess::All,
         expires_at: None,
     }
@@ -2165,6 +2188,9 @@ pub async fn auth_middleware(
                 let issues_roots = maybe_record
                     .as_ref()
                     .is_some_and(ApiTokenRecord::may_issue_roots);
+                let owner_integration = maybe_record
+                    .as_ref()
+                    .is_some_and(ApiTokenRecord::answers_as_owner);
                 let boards = match &maybe_record {
                     Some(record) => record.boards.clone(),
                     None => BoardAccess::All,
@@ -2210,6 +2236,7 @@ pub async fn auth_middleware(
                     permissions,
                     all,
                     issues_roots,
+                    owner_integration,
                     boards,
                     expires_at,
                 });
@@ -2419,6 +2446,7 @@ mod tests {
             permissions: AuthScope::Read.permissions(),
             all: false,
             issues_roots: false,
+            owner_integration: false,
             boards: BoardAccess::All,
             expires_at: None,
         };
@@ -2428,6 +2456,82 @@ mod tests {
         assert_eq!(actor.stamp, Some(&stamp));
         assert_eq!(actor.role_stamp(), stamp);
         assert_eq!(Actor::SYSTEM.role_stamp(), RoleStamp::default());
+    }
+
+    #[test]
+    fn writer_kind_should_read_owner_only_for_the_admin_session_or_a_marked_admin_token() {
+        let user = |role, kind, marked| AuthUser {
+            account_id: AccountId::ownerless(),
+            handle: "owner".to_string(),
+            role,
+            status: AccountStatus::Active,
+            username: "owner".to_string(),
+            kind,
+            token_name: None,
+            token_id: None,
+            parent_token: None,
+            stamp: RoleStamp::default(),
+            preset: None,
+            scope: AuthScope::Admin,
+            permissions: AuthScope::Admin.permissions(),
+            all: false,
+            issues_roots: false,
+            owner_integration: marked,
+            boards: BoardAccess::All,
+            expires_at: None,
+        };
+        let cases = [
+            (
+                AccountRole::Admin,
+                CredentialKind::Session,
+                false,
+                WriterKind::Owner,
+            ),
+            (
+                AccountRole::Member,
+                CredentialKind::Session,
+                false,
+                WriterKind::Agent,
+            ),
+            (
+                AccountRole::Admin,
+                CredentialKind::Token,
+                true,
+                WriterKind::Owner,
+            ),
+            (
+                AccountRole::Admin,
+                CredentialKind::Token,
+                false,
+                WriterKind::Agent,
+            ),
+            (
+                AccountRole::Member,
+                CredentialKind::Token,
+                true,
+                WriterKind::Agent,
+            ),
+            (
+                AccountRole::Admin,
+                CredentialKind::Bootstrap,
+                true,
+                WriterKind::Agent,
+            ),
+            (
+                AccountRole::Admin,
+                CredentialKind::Bootstrap,
+                false,
+                WriterKind::Agent,
+            ),
+        ];
+
+        for (role, kind, marked, expected) in cases {
+            assert_eq!(
+                user(role, kind, marked).writer_kind(),
+                expected,
+                "{role:?} {kind:?} marked {marked}"
+            );
+        }
     }
 
     #[test]
@@ -2480,6 +2584,7 @@ mod tests {
             preset: None,
             all: false,
             issues_roots: false,
+            owner_integration: false,
             issued_by: None,
         };
         assert!(!raw.starts_with(API_TOKEN_PREFIX));
@@ -3129,6 +3234,7 @@ mod tests {
             preset: None,
             all: false,
             issues_roots: false,
+            owner_integration: false,
             issued_by: None,
         };
         assert!(!record.is_expired(now));

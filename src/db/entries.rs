@@ -240,7 +240,8 @@ mod tests {
         EntryEdit, MAX_TASK_ROW_BYTES, META, NewComment, NewTimeEntry, SCHEMA_VERSION_KEY, in_chain,
     };
     use crate::models::{
-        Actor, ActorKind, EntryKind, HistoryKind, InstanceMode, ParentToken, Quotas, format_minutes,
+        Actor, ActorKind, EntryKind, HistoryKind, InstanceMode, ParentToken, Quotas, WriterKind,
+        format_minutes,
     };
 
     fn edit(started_at: &str) -> EntryEdit<'_> {
@@ -606,6 +607,7 @@ mod tests {
             author: "bob",
             body,
             actor_kind: ActorKind::User,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: None,
             account_id: None,

@@ -27,6 +27,7 @@ use crate::models::{
     AI_AUTHOR, AI_COMMENT_KINDS, AI_FAILED_KIND, AccountId, Actor, ActorKind, AuthScope,
     BoardAccess, CoverChange, DiskLimits, INTERRUPTED_REFUSAL, InstanceMode, LinkKind,
     PROPOSAL_KIND, ProposalResolution, ProposalStatus, ProposedAction, ReviewProposal, Subtask,
+    WriterKind,
 };
 
 /// What the router answered.
@@ -230,6 +231,7 @@ impl Fixture {
             author,
             body: "Ready for review.",
             actor_kind,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: None,
             account_id: None,

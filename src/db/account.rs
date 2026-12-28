@@ -18,22 +18,22 @@ use super::{
     BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkDeleted,
     BulkMove, BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
     ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
-    ColumnPatch, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext, DbResult,
-    DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd, ExportTemplatePatch,
-    FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest, GroupWrite,
-    INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal, LINKS_BY_TARGET,
-    LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit, LinkRefusal, LinkRetype,
-    LinkRetypeOutcome, LinkedChange, MemberSet, MoveGuards, MoveOutcome, NewComment, NewInbound,
-    NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget, NotificationPage, OpenQuestion,
-    OwnerChange, OwnerOutcome, PasskeyAddOutcome, PasskeyDeleteOutcome, ProposalClaim,
-    PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader, QuestionWrite, Reads,
-    RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate, SessionEndOutcome,
-    SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome, SwimlaneMergeOutcome,
-    SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS, TASKS_BY_COLUMN, TIME_ENTRIES,
-    TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit, UmbrellaChange, WEBHOOKS,
-    WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck, first_board, index_in,
-    link_event_target, links_blocked_in, no_signed_in_account, read_in, redacted_history, role_in,
-    task_role_in,
+    ColumnPatch, CommentEditor, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext,
+    DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
+    ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
+    GroupWrite, INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal,
+    LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
+    LinkRefusal, LinkRetype, LinkRetypeOutcome, LinkedChange, MemberSet, MoveGuards, MoveOutcome,
+    NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
+    NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
+    PasskeyDeleteOutcome, ProposalClaim, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
+    QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate,
+    SessionEndOutcome, SessionListing, SessionToken, StandardRoles, SwimlaneDeleteOutcome,
+    SwimlaneMergeOutcome, SwimlanePatch, SwimlaneUpdateOutcome, TASK_COLORS, TASKS,
+    TASKS_BY_COLUMN, TIME_ENTRIES, TaskContext, TaskCreated, TemplateDeleteOutcome, TokenEdit,
+    UmbrellaChange, WEBHOOKS, WebhookPatch, WidgetAdded, WidgetEdit, WidgetsReordered, WipCheck,
+    first_board, index_in, link_event_target, links_blocked_in, no_signed_in_account, read_in,
+    redacted_history, role_in, task_role_in,
 };
 use crate::auth::{
     AuthUser, TokenGrant, account_pending, new_api_token_record, required_permission, required_role,
@@ -46,7 +46,7 @@ use crate::models::{
     Numbering, OWNER_ADDRESSEE, OwnerHolder, ParentToken, PasskeyRow, ProposalResolution,
     PruneNotice, QuestionAnswer, RecoveryCodeRow, ReportBookmark, SeatSlot, Settings, SwimlaneRow,
     TaskAttachment, TaskBrief, TaskCard, TaskComment, TaskEvent, TaskHead, TaskLink, TaskRow,
-    TimeEntryRow, UserRow, WebhookRow,
+    TimeEntryRow, UserRow, WebhookRow, WriterKind,
 };
 use crate::permissions::Permission;
 
@@ -2870,7 +2870,8 @@ impl AccountDb {
     }
 
     /// Replaces the body of a comment, logging the edit in the same write. A comment another
-    /// account posted, or that a token edited, loses the account it records. With an `owner`, only a comment that API
+    /// account posted, or that a token edited, loses the account it records, and every edit
+    /// records the editor's `credential_kind`. With an `owner`, only a comment that API
     /// token wrote may change.
     pub fn edit_comment(
         &self,
@@ -2878,16 +2879,15 @@ impl AccountDb {
         comment_id: &str,
         body: &str,
         owner: Option<&str>,
+        credential_kind: WriterKind,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
-        self.db.edit_comment(
-            &task.row().id,
-            comment_id,
-            body,
-            owner,
-            self.account.as_str(),
-            actor,
-        )
+        let editor = CommentEditor {
+            account: self.account.as_str(),
+            credential_kind,
+        };
+        self.db
+            .edit_comment(&task.row().id, comment_id, body, owner, editor, actor)
     }
 
     /// Toggles the `handle` account's `emoji` reaction to a comment.

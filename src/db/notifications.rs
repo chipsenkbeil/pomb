@@ -490,7 +490,7 @@ impl Db {
 mod tests {
     use super::*;
     use crate::db::{MoveGuards, NewComment};
-    use crate::models::{API_TOKEN_ACTOR, InstanceMode};
+    use crate::models::{API_TOKEN_ACTOR, InstanceMode, WriterKind};
 
     const TOKEN: Actor<'static> = Actor {
         name: API_TOKEN_ACTOR,
@@ -555,6 +555,7 @@ mod tests {
                 author: actor.name,
                 body: "hello",
                 actor_kind: actor.kind,
+                credential_kind: WriterKind::Agent,
                 token_name: actor.token_name,
                 token_id: None,
                 account_id: None,

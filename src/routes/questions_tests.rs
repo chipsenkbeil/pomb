@@ -18,7 +18,7 @@ use crate::db::{
 };
 use crate::models::{
     AccountId, Actor, ActorKind, AuthScope, BoardRole, CommentQuestion, EscalationTier,
-    HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, OwnerHolder, TaskRow,
+    HistoryKind, LimitMode, NEEDS_HUMAN_LABEL, OwnerHolder, TaskRow, WriterKind,
 };
 
 const REVIEW_COLUMN: &str = "Review";
@@ -2434,6 +2434,7 @@ async fn a_question_holding_another_fence_should_leave_the_owner_and_labels() {
         author: "agent",
         body: "Ship it?",
         actor_kind: ActorKind::ApiToken,
+        credential_kind: WriterKind::Agent,
         token_name: Some("agent-7"),
         token_id: None,
         account_id: None,

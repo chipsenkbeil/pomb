@@ -21,7 +21,7 @@ use crate::db::{
 };
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, ColumnStage, CommentQuestion,
-    DECISION_KIND, HistoryKind, NEEDS_HUMAN_LABEL, QuestionChoice,
+    DECISION_KIND, HistoryKind, NEEDS_HUMAN_LABEL, QuestionChoice, WriterKind,
 };
 use crate::permissions::{Permission, STANDARD_ROLES};
 
@@ -1755,6 +1755,7 @@ mod locked {
             author: "agent",
             body: "Ship it?",
             actor_kind: ActorKind::ApiToken,
+            credential_kind: WriterKind::Agent,
             token_name: Some("agent"),
             token_id: Some("token-1"),
             account_id: None,
@@ -1822,6 +1823,7 @@ mod locked {
             author: "someone",
             body: "Partial answer",
             actor_kind: ActorKind::User,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: None,
             account_id: account,

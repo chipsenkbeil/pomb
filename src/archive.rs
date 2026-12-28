@@ -1524,6 +1524,7 @@ mod tests {
     };
     use crate::models::{
         API_TOKEN_ACTOR, AccountId, Actor, EntryKind, EventChange, Owner, RepeatKind, RoleStamp,
+        WriterKind,
     };
 
     fn untar(gzipped: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -1605,6 +1606,7 @@ mod tests {
             author: "chip",
             body: "looks good",
             actor_kind: ActorKind::User,
+            credential_kind: WriterKind::Agent,
             token_name: None,
             token_id: Some("tok-secret-id"),
             account_id: Some("acct-secret-id"),
@@ -2183,6 +2185,7 @@ mod tests {
             author: "worker",
             body: "stamped note",
             actor_kind: ActorKind::ApiToken,
+            credential_kind: WriterKind::Agent,
             token_name: Some("worker"),
             token_id: None,
             account_id: None,

@@ -509,10 +509,10 @@ mod tests {
     use super::*;
     use crate::db::usage::{OverQuota, txn_store_task};
     use crate::db::{
-        ColumnDeleteOutcome, FencedWrite, MoveGuards, NewComment, NewTaskPlacement, NewWebhook,
-        TASKS, WipCheck, push_event,
+        ColumnDeleteOutcome, CommentEditor, FencedWrite, MoveGuards, NewComment, NewTaskPlacement,
+        NewWebhook, TASKS, WipCheck, push_event,
     };
-    use crate::models::{AccountId, HistoryKind, InstanceMode, Subtask};
+    use crate::models::{AccountId, HistoryKind, InstanceMode, Subtask, WriterKind};
 
     const USER: Actor<'static> = Actor {
         name: "owner",
@@ -644,6 +644,7 @@ mod tests {
                 author: "owner",
                 body,
                 actor_kind: ActorKind::User,
+                credential_kind: WriterKind::Agent,
                 token_name: None,
                 token_id: None,
                 account_id: None,
@@ -894,7 +895,17 @@ mod tests {
         let task = fx.task("Talk");
         let comment = fx.comment(&task, "hello");
         fx.db
-            .edit_comment(&task, &comment, "hello again", None, "", USER)
+            .edit_comment(
+                &task,
+                &comment,
+                "hello again",
+                None,
+                CommentEditor {
+                    account: "",
+                    credential_kind: WriterKind::Agent,
+                },
+                USER,
+            )
             .expect("edit");
         assert_eq!(
             fx.events(&hook),
@@ -1110,7 +1121,17 @@ mod tests {
         fx.rename(&task, "Renamed");
         let comment = fx.comment(&task, "hello");
         fx.db
-            .edit_comment(&task, &comment, "edited", None, "", USER)
+            .edit_comment(
+                &task,
+                &comment,
+                "edited",
+                None,
+                CommentEditor {
+                    account: "",
+                    credential_kind: WriterKind::Agent,
+                },
+                USER,
+            )
             .expect("edit");
         fx.db.delete_task(&task, USER).expect("delete");
         let rows = fx.db.webhook_outbox(&hook.id).expect("outbox");

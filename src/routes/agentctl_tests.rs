@@ -27,7 +27,7 @@ use crate::models::{
     AccountId, ActiveTimer, Actor, ActorKind, AgentRoleRow, AuthScope, BoardAccess, BoardRole,
     DeviceAuthRow, DeviceAuthStatus, DeviceGrantRow, FieldDefRow, FieldKind, FieldOwner,
     HistoryKind, Hours, Issuance, LinkKind, MAIN_SWIMLANE_KEY, SECONDS_PER_DAY, SECONDS_PER_HOUR,
-    TaskComment, TaskRow, TimeEntryRow, TimerMode,
+    TaskComment, TaskRow, TimeEntryRow, TimerMode, WriterKind,
 };
 use crate::permissions::{Permission, Preset};
 use crate::{AppState, BODY_LIMIT_BYTES, markdown};
@@ -10132,6 +10132,7 @@ async fn a_token_should_get_403_on_a_comment_written_before_comments_recorded_to
                 author: "agent",
                 body: "old",
                 actor_kind: ActorKind::ApiToken,
+                credential_kind: WriterKind::Agent,
                 token_name: Some("agent"),
                 token_id: None,
                 account_id: None,

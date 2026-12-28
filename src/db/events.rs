@@ -411,11 +411,12 @@ mod tests {
     use super::*;
     use crate::db::support::stored_schema_version;
     use crate::db::{
-        BOARD_EVENTS, BulkDeleted, BulkWrite, Commit, EVENT_WAKEUPS, META, MoveGuards, NewComment,
-        NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck, push_event,
+        BOARD_EVENTS, BulkDeleted, BulkWrite, CommentEditor, Commit, EVENT_WAKEUPS, META,
+        MoveGuards, NewComment, NewTaskPlacement, SCHEMA_VERSION, SCHEMA_VERSION_KEY, WipCheck,
+        push_event,
     };
     use crate::models::{
-        API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule,
+        API_TOKEN_ACTOR, AccountId, ActorKind, HistoryKind, ParentToken, RepeatSchedule, WriterKind,
     };
 
     /// A board with a Todo and a Done column.
@@ -465,6 +466,7 @@ mod tests {
                 author: "agent",
                 body: "hello",
                 actor_kind: ActorKind::ApiToken,
+                credential_kind: WriterKind::Agent,
                 token_name: Some("ci"),
                 token_id: None,
                 account_id: None,
@@ -816,6 +818,7 @@ mod tests {
             author: "agent",
             body: "hello",
             actor_kind: ActorKind::ApiToken,
+            credential_kind: WriterKind::Agent,
             token_name: Some("ci"),
             token_id: None,
             account_id: None,
@@ -865,7 +868,17 @@ mod tests {
 
         // A person edits the comment a token wrote
         fx.db
-            .edit_comment(&task, &comment, "hello again", None, "", USER)
+            .edit_comment(
+                &task,
+                &comment,
+                "hello again",
+                None,
+                CommentEditor {
+                    account: "",
+                    credential_kind: WriterKind::Agent,
+                },
+                USER,
+            )
             .expect("edit");
 
         let events = fx.events_after(2, &EventKind::ALL);
@@ -943,6 +956,7 @@ mod tests {
             author: "agent",
             body: "hello",
             actor_kind: ActorKind::ApiToken,
+            credential_kind: WriterKind::Agent,
             token_name: Some("ci"),
             token_id: None,
             account_id: None,

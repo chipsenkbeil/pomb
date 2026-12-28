@@ -30,7 +30,7 @@ use crate::db::{
 use crate::models::{
     AI_AUTHOR, AI_CHAT_KIND, AI_FAILED_KIND, AI_NOTE_KIND, AccountRole, Actor, ActorKind,
     CHAT_KIND, HistoryKind, PROPOSAL_KIND, ProposalResolution, ProposalStatus, ProposedAction,
-    ReviewProposal, Subtask, TaskComment, TextCap, is_ai_comment_kind, proposal_text,
+    ReviewProposal, Subtask, TaskComment, TextCap, WriterKind, is_ai_comment_kind, proposal_text,
 };
 
 /// The version of the prompt layout and wording, which the prompt carries.
@@ -995,6 +995,7 @@ fn post(
         author: AI_AUTHOR,
         body,
         actor_kind: ActorKind::System,
+        credential_kind: WriterKind::Agent,
         token_name: None,
         token_id: None,
         account_id: None,

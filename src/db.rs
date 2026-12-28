@@ -152,9 +152,9 @@ use crate::models::{
     Responsible, ReviewProposal, RoleStamp, SECONDS_PER_HOUR, STANDARD_COLORS, Seat, SeatSlot,
     SessionRow, Settings, Subtask, SwimlaneRow, TaskAttachment, TaskClaim, TaskComment, TaskEvent,
     TaskHead, TaskKind, TaskLink, TaskRow, TextCap, TimeEntryRow, UnnamedFiles, UserRow,
-    WebhookRow, column_work_tasks, custom_color_hexes, custom_color_value, format_minutes,
-    is_custom_color, lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy, standard_color,
-    text_contrast,
+    WebhookRow, WriterKind, column_work_tasks, custom_color_hexes, custom_color_value,
+    format_minutes, is_custom_color, lighter_hex, normalize_hex, parse_due_time, repeat_or_legacy,
+    standard_color, text_contrast,
 };
 use crate::permissions::{Permission, Preset, STANDARD_ROLES, StandardKey};
 use crate::rules;
@@ -759,12 +759,23 @@ impl NewTimeEntry<'_> {
     }
 }
 
+/// Who edits a comment, see [`Db::edit_comment`].
+#[derive(Copy, Clone, Debug)]
+pub struct CommentEditor<'a> {
+    /// The id of the account the edit acts for.
+    pub account: &'a str,
+    /// Whose credential makes the edit.
+    pub credential_kind: WriterKind,
+}
+
 /// The caller-supplied parts of a new comment; see [`Db::add_comment`].
 #[derive(Copy, Clone, Debug)]
 pub struct NewComment<'a> {
     pub author: &'a str,
     pub body: &'a str,
     pub actor_kind: ActorKind,
+    /// Whose credential writes the comment.
+    pub credential_kind: WriterKind,
     pub token_name: Option<&'a str>,
     /// Id of the API token writing the comment, or none.
     pub token_id: Option<&'a str>,
@@ -1407,7 +1418,7 @@ const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// Schema version this binary reads and writes. Bump it whenever a stored
 /// struct or table gains a field or table, so older binaries refuse the
 /// newer file instead of dropping the new data on their next save.
-pub const SCHEMA_VERSION: u64 = 145;
+pub const SCHEMA_VERSION: u64 = 146;
 
 /// Stored-schema fingerprint per version, oldest first; append one with each
 /// bump and never edit a released entry. The schema fingerprint test fails until
@@ -1559,6 +1570,7 @@ const SCHEMA_FINGERPRINTS: [&str; SCHEMA_VERSION as usize] = [
     "0488cec8c8249b0193897f4a086af54ed110ce2d2ad6c194e4be3163afbd96f8",
     "9b5ede6a1353e0fc21687f44470b161be6828b8a47eb8d7dcce8d87d90816d72",
     "325a6d2f0768417f514aacca84945a7031c202a311389e74780abf04fc262b0b",
+    "be5b502c5c1a98f38b9daf41e7470ffe567155fe1e7ba7a86a4e4988a39c2aa6",
 ];
 
 /// Refusal to open a file stamped by a newer binary.
@@ -7031,6 +7043,7 @@ fn txn_check_issued_root_token(
         None => record.child_lifetime_hours = maker.child_lifetime_hours,
     }
     record.issues_roots = false;
+    record.owner_integration = false;
     record.expires_at = capped_expiry(record.expires_at, &maker);
     Ok(Ok(()))
 }
@@ -7710,11 +7723,13 @@ impl fmt::Display for TokenNameTaken {
 
 impl Error for TokenNameTaken {}
 
-/// The field of a token an edit may change. A name left as [`None`] stays as it is.
+/// The fields of a token an edit may change. A field left as [`None`] stays as it is.
 #[derive(Debug)]
 pub struct TokenEdit {
     /// The new name.
     pub name: Option<String>,
+    /// The new mark as an integration that answers as the owner.
+    pub owner_integration: Option<bool>,
 }
 
 /// Why a child token was not stored.
@@ -10439,6 +10454,9 @@ impl Db {
                 .context("Failed to drop the old token name from the index")?;
             record.name = name;
             txn_index_token_name(&txn, &record).context("Failed to index the new token name")?;
+        }
+        if let Some(marked) = edit.owner_integration {
+            record.owner_integration = marked && record.markable();
         }
         write_one(&txn, API_TOKENS, id, &record).context("Failed to store the edited token")?;
         txn.commit().context("Failed to commit the token edit")?;
@@ -13869,6 +13887,7 @@ impl Db {
             body: new.body.to_string(),
             created_at: Utc::now().to_rfc3339(),
             actor_kind: new.actor_kind,
+            credential_kind: new.credential_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
             account_id: new.account_id.map(str::to_string),
@@ -13939,6 +13958,7 @@ impl Db {
             body: new.body.to_string(),
             created_at: Utc::now().to_rfc3339(),
             actor_kind: new.actor_kind,
+            credential_kind: new.credential_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
             account_id: new.account_id.map(str::to_string),
@@ -14032,6 +14052,7 @@ impl Db {
             body: new.body.to_string(),
             created_at: Utc::now().to_rfc3339(),
             actor_kind: new.actor_kind,
+            credential_kind: new.credential_kind,
             token_name: new.token_name.map(str::to_string),
             token_id: new.token_id.filter(|id| !id.is_empty()).map(str::to_string),
             account_id: new.account_id.map(str::to_string),
@@ -14314,14 +14335,16 @@ impl Db {
     /// Replaces the body of a comment and stamps `edited_at`, logging the edit in
     /// the same write. Every other field of the comment stays as written, except that the
     /// account the comment records is dropped when `editor` is another account or the edit comes
-    /// from an API token, whose words the comment now holds. With an `owner`, only a comment that API token wrote may change.
+    /// from an API token, whose words the comment now holds. The comment records the editor's
+    /// `credential_kind` too, since its body is now the editor's. With an `owner`, only a comment
+    /// that API token wrote may change.
     pub fn edit_comment(
         &self,
         task_id: &str,
         comment_id: &str,
         body: &str,
         owner: Option<&str>,
-        editor: &str,
+        editor: CommentEditor<'_>,
         actor: Actor<'_>,
     ) -> DbResult<CommentWrite<TaskComment>> {
         let outcome = self
@@ -14333,9 +14356,15 @@ impl Db {
                     return (CommentWrite::NotOwner, false);
                 }
                 comment.body = body.to_string();
+                comment.credential_kind = editor.credential_kind;
                 comment.edited_at = Some(Utc::now().to_rfc3339());
                 let by_token = actor.kind == ActorKind::ApiToken;
-                if by_token || comment.account_id.as_deref().is_some_and(|id| id != editor) {
+                if by_token
+                    || comment
+                        .account_id
+                        .as_deref()
+                        .is_some_and(|id| id != editor.account)
+                {
                     comment.account_id = None;
                 }
                 let edited = comment.clone();
@@ -20358,6 +20387,7 @@ mod schema_version_tests {
                     author: "Pomb AI",
                     body: "Ready for review.",
                     actor_kind: ActorKind::System,
+                    credential_kind: WriterKind::Agent,
                     token_name: None,
                     token_id: None,
                     account_id: None,
@@ -23122,6 +23152,7 @@ mod schema_version_tests {
                 author: "audit",
                 body: "hi",
                 actor_kind: ActorKind::User,
+                credential_kind: WriterKind::Agent,
                 token_name: None,
                 token_id: None,
                 account_id: None,
@@ -24542,7 +24573,8 @@ mod schema_fingerprint_tests {
         ApiTokenRecord {
             id, name, prefix, last4, token_hash, salt, scope, permissions, boards, created_at,
             last_used_at, last_used_network, last_used_agent, expires_at, account_id, parent_id,
-            parent_name, child_lifetime_hours, preset, all, issues_roots, issued_by,
+            parent_name, child_lifetime_hours, preset, all, issues_roots, owner_integration,
+            issued_by,
         }
         BoardEventRow {
             kind, task_id, column_id, from_column_id, comment_id, name, size, labels_added,
@@ -24553,8 +24585,8 @@ mod schema_fingerprint_tests {
             edited_at, versions,
         }
         TaskComment {
-            id, author, body, created_at, actor_kind, token_name, token_id, account_id, kind,
-            edited_at, parent_token, reactions, question, proposal,
+            id, author, body, created_at, actor_kind, credential_kind, token_name, token_id,
+            account_id, kind, edited_at, parent_token, reactions, question, proposal,
         }
         TaskEvent {
             id, kind, detail, actor, created_at, column_id, token_name, from, to, parent_token,
@@ -24699,6 +24731,7 @@ mod schema_fingerprint_tests {
             shape::<UserRow>("UserRow"),
             shape::<WebhookEvent>("WebhookEvent"),
             shape::<WebhookRow>("WebhookRow"),
+            shape::<WriterKind>("WriterKind"),
             shape::<WidgetData>("WidgetData"),
             shape::<WidgetDisplay>("WidgetDisplay"),
             shape::<WidgetFilter>("WidgetFilter"),
@@ -26704,6 +26737,7 @@ mod token_index_tests {
         // A rename moves the entry
         let edit = TokenEdit {
             name: Some("Renamed".to_string()),
+            owner_integration: None,
         };
         db.edit_api_token(&admin, &record.id, edit)
             .expect("edit")
@@ -26728,6 +26762,7 @@ mod token_index_tests {
         // Another letter case of a held name is refused and changes nothing
         let edit = TokenEdit {
             name: Some("FIRST".to_string()),
+            owner_integration: None,
         };
         let refused = db
             .edit_api_token(&admin, &second.id, edit)
@@ -26738,6 +26773,7 @@ mod token_index_tests {
         // A token may change the letter case of its own name
         let edit = TokenEdit {
             name: Some("First".to_string()),
+            owner_integration: None,
         };
         let same = db.edit_api_token(&admin, &first.id, edit).expect("edit");
         assert_eq!(same.map(|token| token.name), Some("First".to_string()));

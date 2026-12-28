@@ -2222,6 +2222,23 @@
       fresh.focus();
     };
     function bindTokenRevokeButtons(root) {
+      root.querySelectorAll('.token-owner-mark').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const marking = btn.dataset.marked !== 'true';
+          if (marking && !window.confirm('Let this token answer and comment as you? Mark only an integration you approve, such as Muse.')) return;
+          window.pombPasskey.fetch(`/api/v1/auth/tokens/${encodeURIComponent(btn.dataset.id)}`, {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ owner_integration: marking }),
+          })
+            .then((r) => {
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              location.reload();
+            })
+            .catch((ex) => showError('Could not change the mark: ' + ex.message));
+        });
+      });
       root.querySelectorAll('.token-revoke').forEach((btn) => {
         btn.addEventListener('click', () => {
           confirmTokenRevoke(

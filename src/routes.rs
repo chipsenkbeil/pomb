@@ -3389,6 +3389,8 @@ struct CommentView {
     via_token: Option<String>,
     /// The full token name, label and issuer of a role token's comment, shown on hover.
     via_title: Option<String>,
+    /// Whose credential wrote the comment, `owner` or `agent`.
+    credential_kind: &'static str,
     /// The reaction pills under the comment.
     reactions: Vec<ReactionPill>,
     /// The question the comment poses, or `None` for a plain comment.
@@ -3490,6 +3492,8 @@ struct QuestionAnswerView {
     other: bool,
     /// The account that answered.
     answered_by: String,
+    /// Whose credential answered, `owner` or `agent`.
+    credential_kind: &'static str,
 }
 
 /// One attachment shaped for the modal's Attachments section.
@@ -4636,6 +4640,7 @@ impl TaskView {
                     .map(|(name, _)| {
                         token_title(name, c.stamp.label.as_deref(), c.parent_token.as_ref())
                     }),
+                credential_kind: c.credential_kind.as_str(),
                 reactions: reaction_pills(&c.reactions, handle),
                 question: None,
                 proposal: None,
@@ -16589,6 +16594,7 @@ async fn create_comment(
         } else {
             ActorKind::ApiToken
         },
+        credential_kind: user.writer_kind(),
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
         account_id: Some(user.account_id().as_str()),
@@ -16696,9 +16702,9 @@ struct EditCommentInput {
 
 /// Replaces the body of a comment and returns it. A token without `comments.edit_any` may edit
 /// only a comment that same token wrote, and gets 403 `permission_denied` on any other. The edit
-/// stamps `edited_at` and never changes `author`, `actor_kind`, `token_name`, `token_id`, `kind`
-/// or `created_at`. A comment of kind `proposal`, `ai_chat`, `ai_failed` or `ai_note` refuses
-/// every edit with a 400.
+/// stamps `edited_at` and sets `credential_kind` to the editor's, and never changes `author`,
+/// `actor_kind`, `token_name`, `token_id`, `kind` or `created_at`. A comment of kind `proposal`,
+/// `ai_chat`, `ai_failed` or `ai_note` refuses every edit with a 400.
 #[utoipa::path(
     patch,
     path = "/api/tasks/{id}/comments/{comment_id}",
@@ -16743,6 +16749,7 @@ async fn edit_comment(
             &comment_id,
             text,
             token_owner(&user, Permission::CommentsEditAny),
+            user.writer_kind(),
             user.actor(),
         )
         .map_err(AppError::from)?
@@ -16868,7 +16875,10 @@ struct AnswerInput {
 /// A question whose addressee names no role holding the board and no member who can write, such
 /// as a free-text name stored earlier, takes the owner's rules. A question takes one answer.
 /// The `needs:human` label the question added does not lock the card against the answer, though
-/// any other locking label does.
+/// any other locking label does. The answer records `credential_kind`, which Pomb decides from
+/// the credential and no body field changes: `owner` for the admin's browser session and for a
+/// root token the owner marked in the browser to answer as him, `agent` for every other token.
+/// Any token that reads the card reads it back.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/comments/{comment_id}/answer",
@@ -16985,6 +16995,7 @@ async fn answer_comment_question(
         choice: input.choice,
         other: other.map(str::to_string),
         answered_by: user.handle.clone(),
+        credential_kind: user.writer_kind(),
         token_name: relayed.then(|| {
             user.token_name
                 .clone()
@@ -17100,6 +17111,7 @@ fn fill_questions(
             }),
             other: answer.other.is_some(),
             answered_by: answer.answered_by.clone(),
+            credential_kind: answer.credential_kind.as_str(),
         });
 
         // Draw live buttons only for the viewer the open question is for
@@ -17297,6 +17309,7 @@ async fn escalate_task(
         } else {
             ActorKind::ApiToken
         },
+        credential_kind: user.writer_kind(),
         token_name: user.token_name.as_deref(),
         token_id: user.token_id.as_deref(),
         account_id: Some(user.account_id().as_str()),
@@ -28705,6 +28718,7 @@ fn board_settings_context(
     let tokens = if tab == "api" && require_cookie_auth(user).is_ok() {
         Some(token_list_items(
             &db.list_api_tokens().map_err(AppError::from)?,
+            user.role == AccountRole::Admin,
         ))
     } else {
         None
@@ -29275,6 +29289,10 @@ struct SettingsTemplate {
 }
 
 /// Token row for the settings page, with human-readable dates.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one state the token row shows"
+)]
 struct ApiTokenListItem {
     id: String,
     name: String,
@@ -29301,20 +29319,29 @@ struct ApiTokenListItem {
     children: usize,
     /// Whether the token holds the opt-in to create root tokens and approve device pairings.
     issues_roots: bool,
+    /// Whether the owner marked the token as an integration that answers as him.
+    owner_integration: bool,
+    /// Whether the viewer may mark the token, which only the admin does and only on a token that
+    /// is neither a child nor made by another token.
+    markable: bool,
     /// The name of the opted-in token that made this one, empty for any other token.
     maker: String,
 }
 
 /// Returns the settings rows of `records`, each token followed by the children it issued and the
-/// root tokens it made, which are followed by theirs.
+/// root tokens it made, which are followed by theirs. Only a viewer who `may_mark` sees the mark
+/// control.
 #[must_use]
-fn token_list_items(records: &[ApiTokenRecord]) -> Vec<ApiTokenListItem> {
+fn token_list_items(records: &[ApiTokenRecord], may_mark: bool) -> Vec<ApiTokenListItem> {
     let mut rows = Vec::new();
     for root in records
         .iter()
         .filter(|record| record.parent_id.is_none() && record.issued_by.is_none())
     {
         push_token_rows(records, root, &mut rows);
+    }
+    for row in &mut rows {
+        row.markable &= may_mark;
     }
     rows
 }
@@ -29360,6 +29387,8 @@ impl From<&ApiTokenRecord> for ApiTokenListItem {
                 .unwrap_or_default(),
             children: 0,
             issues_roots: token.issues_roots,
+            owner_integration: token.owner_integration,
+            markable: token.markable(),
             maker: String::new(),
             id: token.id.clone(),
             name: token.name.clone(),
@@ -29785,7 +29814,7 @@ async fn settings_page(
         .cloned()
         .collect();
     let expired_tokens = records.len() - live.len();
-    let tokens = token_list_items(&live);
+    let tokens = token_list_items(&live, user.role == AccountRole::Admin);
     let passkeys = account
         .passkeys()
         .map_err(AppError::from)?
@@ -30630,6 +30659,9 @@ struct ApiTokenView {
     /// Whether the owner opted the token in to create root tokens and approve device pairings over
     /// Bearer. Only a root token that holds the all grant can hold it.
     issues_roots: bool,
+    /// Whether the owner marked the token as an integration he approves to answer as him, so what
+    /// it writes reads back with `credential_kind` `owner`. Only the admin's browser sets it.
+    owner_integration: bool,
     /// The id of the opted-in token that made this root token, null for a token made in the
     /// browser or by a person's approval. Revoking that token revokes this one.
     issued_by: Option<String>,
@@ -30676,6 +30708,7 @@ impl From<&ApiTokenRecord> for ApiTokenView {
             child_lifetime_hours: record.child_lifetime_hours,
             all: record.all,
             issues_roots: record.issues_roots,
+            owner_integration: record.owner_integration,
             issued_by: record.issued_by.clone(),
         }
     }
@@ -33323,13 +33356,17 @@ fn checked_token_hours(field: &str, hours: i64) -> Result<Hours, AppError> {
     })
 }
 
-/// The body of a token edit: an optional new name. A field of any other kind, such as permissions,
-/// boards, scope, expiry or the child lifetime, is refused.
+/// The body of a token edit: an optional new name and an optional mark. A field of any other kind,
+/// such as permissions, boards, scope, expiry or the child lifetime, is refused.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct EditTokenInput {
     /// The new name, 1-80 characters. Absent keeps the name.
     name: Option<String>,
+    /// The new mark as an integration the owner approves to answer as him, or none to keep it.
+    /// Only the admin's browser sets it, and only on a root token that no other token made. What a
+    /// marked token writes reads back with `credential_kind` `owner`.
+    owner_integration: Option<bool>,
     /// Always refused with 403. The opt-in is set only when a token is created and never changes.
     #[schema(ignore)]
     issues_roots: Option<bool>,
@@ -33378,10 +33415,12 @@ async fn get_api_token(
     token_reply(&account, record)
 }
 
-/// Renames an API token, keeping its secret, permissions, boards, expiry and child lifetime. The
-/// name is the only edit: a permission, board or lifetime change is a revoke and a new token, so
-/// the body takes no field for one. The reply never holds the secret, which was shown once at
-/// creation.
+/// Renames an API token or marks it as an integration that answers as the owner, keeping its
+/// secret, permissions, boards, expiry and child lifetime. The name and `owner_integration` are the
+/// only edits: a permission, board or lifetime change is a revoke and a new token, so the body
+/// takes no field for one. Only the admin's browser sets or clears `owner_integration`, and only
+/// on a root token that no other token made, never on a child. The reply never holds the secret,
+/// which was shown once at creation.
 #[utoipa::path(
     patch,
     path = "/api/v1/auth/tokens/{id}",
@@ -33391,8 +33430,8 @@ async fn get_api_token(
     request_body = EditTokenInput,
     responses(
         (status = 200, description = "The token, without its secret", body = InspectTokenResponse),
-        (status = 400, description = "Invalid name, or a field other than `name` (permissions, boards, scope, expiry and `child_lifetime_hours` cannot change)"),
-        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot change tokens, and the same code answers a body that sends `issues_roots`, since the opt-in never changes after creation, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
+        (status = 400, description = "Invalid name, a field other than `name` and `owner_integration` (permissions, boards, scope, expiry and `child_lifetime_hours` cannot change), or `owner_integration` on a child token or a token another token made"),
+        (status = 403, description = "`session_required`: needs the browser session cookie, so API tokens cannot change tokens, and the same code answers a body that sends `issues_roots`, since the opt-in never changes after creation, `forbidden`: `owner_integration` from an account that is not the admin, or `reauth_required`: the session proved no passkey in the last 5 minutes, so prove one at `POST /api/v1/auth/reauth/options` and retry"),
         (status = 404, description = "No such token on this account"),
         (status = 409, description = "Another token of the account has that name, whatever its letter case"),
         (status = 401, description = "Missing or invalid credentials"),
@@ -33401,11 +33440,29 @@ async fn get_api_token(
 async fn update_api_token(
     account: AccountDb,
     _: FreshSession,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<InspectTokenResponse>, AppError> {
     let input: EditTokenInput = parse_body(&headers, body).await?;
+    if input.owner_integration.is_some() {
+        if user.role != AccountRole::Admin {
+            return Err(AppError::forbidden(
+                "only the admin marks a token as an integration that answers as the owner",
+            ));
+        }
+        let tokens = account.list_api_tokens().map_err(AppError::from)?;
+        if tokens
+            .iter()
+            .find(|token| token.id == id)
+            .is_some_and(|token| !token.markable())
+        {
+            return Err(AppError::bad_request(
+                "a child token or a token another token made never answers as the owner",
+            ));
+        }
+    }
     if input.issues_roots.is_some() {
         return Err(AppError::forbidden(
             "the opt-in to issue root tokens is set when a token is created and never changes",
@@ -33417,7 +33474,10 @@ async fn update_api_token(
         .as_deref()
         .map(submitted_token_name)
         .transpose()?;
-    let edit = TokenEdit { name };
+    let edit = TokenEdit {
+        name,
+        owner_integration: input.owner_integration,
+    };
     let record = found(account.edit_api_token(&id, edit), "no such token")?;
     token_reply(&account, &record)
 }
@@ -36575,6 +36635,9 @@ mod epics_tests;
 mod questions_tests;
 
 #[cfg(test)]
+mod credential_kind_tests;
+
+#[cfg(test)]
 mod proposal_tests;
 
 #[cfg(test)]
@@ -36824,6 +36887,7 @@ mod tests {
                 "scopes": ["admin"],
                 "all": false,
                 "issues_roots": false,
+                "owner_integration": false,
                 "issued_by": null,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,
@@ -36856,6 +36920,7 @@ mod tests {
                 "scopes": ["admin"],
                 "all": false,
                 "issues_roots": false,
+                "owner_integration": false,
                 "issued_by": null,
                 "created_at": 1_700_000_000,
                 "last_used_at": null,

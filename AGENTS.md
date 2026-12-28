@@ -130,7 +130,15 @@ Release embeds `static/` via rust-embed; debug serves it from disk.
   boards it holds, and with `roles.grant` it revokes a role's tokens that reach a board it holds.
   A token acts as a role when it is issued from the Settings form or by device
   approval, or as the child of a token holding `tokens.issue` made with `role_id`. A token edit
-  changes only the name, so a permission, board or lifetime change is a revoke and a new token. Browser writes (every non-Bearer write, with or without a cookie) must be
+  changes only the name and the owner mark, so a permission, board or lifetime change is a revoke
+  and a new token. Every answer and comment stores a `credential_kind` that Pomb decides from the
+  credential and never from the request: `owner` for the admin's browser session and for a root
+  token the owner marked (`owner_integration`), `agent` for everything else, a member session, a
+  child token, a token another token made, the bootstrap token and every row stored before the
+  field. Only the admin in the browser sets or clears the mark, with `PATCH /api/v1/auth/tokens/:id`
+  on a token that is neither a child nor made by another token, and no Bearer request, device
+  approval or token creation sets or inherits it. An edit of a comment records the editor's kind.
+  Browser writes (every non-Bearer write, with or without a cookie) must be
   same-origin (`src/csrf.rs`, the router's outermost layer), and Bearer requests skip that
   check.
 - API prose lives in the utoipa annotations, `skill.md` covers workflow only,

@@ -24,7 +24,7 @@ use crate::ai::{
 use crate::db::NewComment;
 use crate::models::{
     AI_AUTHOR, AI_CHAT_KIND, AI_FAILED_KIND, Actor, ActorKind, BoardRole, CHAT_KIND, InstanceMode,
-    PROPOSAL_KIND, ProposedAction, RoleStamp, TaskComment, is_ai_comment_kind,
+    PROPOSAL_KIND, ProposedAction, RoleStamp, TaskComment, WriterKind, is_ai_comment_kind,
 };
 
 const GOLDEN: &str = include_str!("../../tests/golden/ai_review/prompt.txt");
@@ -83,6 +83,7 @@ fn comment(id: &str, body: &str, actor_kind: ActorKind) -> TaskComment {
         body: body.to_string(),
         created_at: "2026-12-14T09:00:00Z".to_string(),
         actor_kind,
+        credential_kind: WriterKind::Agent,
         token_name: None,
         token_id: None,
         account_id: None,
@@ -946,6 +947,7 @@ fn store_text(fx: &Fixture, task: &str, kind: &str, actor_kind: ActorKind, body:
         author: "author",
         body,
         actor_kind,
+        credential_kind: WriterKind::Agent,
         token_name: None,
         token_id: None,
         account_id: None,
@@ -1596,6 +1598,7 @@ async fn review_job_should_revalidate_on_a_fresh_read() {
                 author: "ci-bot",
                 body: "The tests are red.",
                 actor_kind: ActorKind::ApiToken,
+                credential_kind: WriterKind::Agent,
                 token_name: Some("ci-bot"),
                 token_id: Some("tok-1"),
                 account_id: None,
@@ -1811,6 +1814,7 @@ async fn chat_reply_with_actions_should_post_a_separate_proposal_comment() {
                 author: "ci-bot",
                 body: "The tests are red.",
                 actor_kind: ActorKind::ApiToken,
+                credential_kind: WriterKind::Agent,
                 token_name: Some("ci-bot"),
                 token_id: Some("tok-1"),
                 account_id: None,
