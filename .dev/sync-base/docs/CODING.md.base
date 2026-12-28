@@ -1194,7 +1194,7 @@ and in `src/db`, which takes the `DbContext` extension instead and never
 already reads well. Library code outside the db module keeps its own error
 type and is exempt.
 
-Review
+Lint: ast-grep `db-context` (src/db), Review (main.rs and the CLI paths)
 
 ```rust
 // Good
