@@ -14390,7 +14390,7 @@ async fn change_task_link(
 
 /// Header that carries the fence of an owner grab: optional on move, update and comment
 /// requests, required on renew and release.
-const IF_OWNER_FENCE: &str = "if-owner-fence";
+pub(crate) const IF_OWNER_FENCE: &str = "if-owner-fence";
 
 /// Parses the optional integer header `name`, which `label` names in the refusal.
 fn fence_header(headers: &HeaderMap, name: &str, label: &str) -> Result<Option<u64>, AppError> {

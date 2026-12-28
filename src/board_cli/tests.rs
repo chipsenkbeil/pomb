@@ -3,10 +3,12 @@ use std::fs;
 use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 
 use axum::Router;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{get, post};
 use chrono::{DateTime, Duration, Utc};
@@ -15,9 +17,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{
-    AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, LabelArgs, LinkArgs, LinkKind,
-    LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status, failure_object, report,
-    resolve, run, usage,
+    AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, FenceArgs, LabelArgs,
+    LinkArgs, LinkKind, LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status,
+    failure_object, report, resolve, run, usage,
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
 use crate::client::{Client, Limits};
@@ -211,6 +213,22 @@ impl Server {
             .await;
     }
 
+    async fn live_fence(&self, task: &str) -> u64 {
+        let card = self.api("GET", &format!("/api/tasks/{task}"), None).await;
+        assert_eq!(card["owner"]["live"], true, "{card}");
+        card["owner"]["fence"].as_u64().expect("fence")
+    }
+
+    async fn snapshot(&self, task: &str) -> Value {
+        json!([
+            self.api("GET", &format!("/api/tasks/{task}"), None).await,
+            self.api("GET", &format!("/api/tasks/{task}/comments"), None)
+                .await,
+            self.api("GET", &format!("/api/tasks/{task}/links"), None)
+                .await,
+        ])
+    }
+
     fn comment(&self, task: &str, new: NewComment<'_>) {
         let written = self
             .db
@@ -356,8 +374,22 @@ fn move_to(card: &str, column: &str) -> BoardArgs {
         command: BoardCommand::Move(MoveArgs {
             card: card.to_string(),
             column: column.to_string(),
+            guard: FenceArgs::default(),
         }),
     }
+}
+
+fn fenced(mut args: BoardArgs, fence: u64) -> BoardArgs {
+    let guard = match &mut args.command {
+        BoardCommand::Move(args) => &mut args.guard,
+        BoardCommand::Note(args) => &mut args.guard,
+        BoardCommand::Outcome(args) => &mut args.guard,
+        BoardCommand::Link(args) => &mut args.guard,
+        BoardCommand::Label(args) => &mut args.guard,
+        other => panic!("{other:?} takes no fence"),
+    };
+    guard.fence = Some(fence);
+    args
 }
 
 fn kind_of(word: &str) -> CommentKind {
@@ -373,6 +405,7 @@ fn note(card: &str, text: &str, kind: &str, role: Option<&str>) -> BoardArgs {
             text: text.to_string(),
             kind: kind_of(kind),
             role: role.map(str::to_string),
+            guard: FenceArgs::default(),
         }),
     }
 }
@@ -391,6 +424,7 @@ fn outcome(
             text: text.map(str::to_string),
             tick,
             untick,
+            guard: FenceArgs::default(),
         }),
     }
 }
@@ -403,6 +437,7 @@ fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
             card: card.to_string(),
             kind,
             other: other.to_string(),
+            guard: FenceArgs::default(),
         }),
     }
 }
@@ -415,6 +450,7 @@ fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
             card: card.to_string(),
             add: add.iter().map(ToString::to_string).collect(),
             remove: remove.iter().map(ToString::to_string).collect(),
+            guard: FenceArgs::default(),
         }),
     }
 }
@@ -2131,4 +2167,258 @@ fn board_help_should_say_what_json_prints_and_how_it_exits() {
     ] {
         assert!(help.contains(word), "{word} in {help}");
     }
+}
+
+fn fence_writes(card: &str, other: &str) -> Vec<BoardArgs> {
+    vec![
+        move_to(card, DOING),
+        note(card, "Fenced", "status", None),
+        outcome(card, Some("The fence holds"), None, None),
+        outcome(card, None, Some(1), None),
+        outcome(card, None, None, Some(1)),
+        link(card, LinkKind::BlockedBy, other),
+        label(card, &["guarded"], &[]),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_writes_should_write_the_card_under_its_live_fence() {
+    let server = start().await;
+    let ids = server.seed().await;
+    let fence = server.live_fence(&ids.client).await;
+    let card = short(&ids.client);
+    let writes = vec![
+        (move_to(card, BACKLOG), format!("moved {card} to {BACKLOG}")),
+        (
+            note(card, "Fenced", "status", None),
+            format!("noted {card}"),
+        ),
+        (
+            outcome(card, Some("The fence holds"), None, None),
+            format!("added outcome 3 to {card}"),
+        ),
+        (
+            outcome(card, None, Some(2), None),
+            format!("ticked outcome 2 of {card}"),
+        ),
+        (
+            outcome(card, None, None, Some(1)),
+            format!("unticked outcome 1 of {card}"),
+        ),
+        (
+            link(card, LinkKind::BlockedBy, short(&ids.review)),
+            format!("linked {card} blocked_by {}", short(&ids.review)),
+        ),
+        (
+            label(card, &["guarded"], &[]),
+            format!("labels of {card}: cli,rust,guarded"),
+        ),
+    ];
+
+    // Each write goes up under the live fence and answers
+    for (args, said) in writes {
+        let verb = format!("{args:?}");
+        let got = server.write(fenced(args, fence)).await;
+        assert_eq!(got.as_deref().ok(), Some(said.as_str()), "{verb}: {got:?}");
+    }
+
+    // The card holds every change
+    let shown = server.output(show(card)).await;
+    assert!(
+        shown.contains("- [ ] Client reads the env\n- [x] ls works\n- [ ] The fence holds"),
+        "{shown}"
+    );
+    assert!(shown.contains("Fenced"), "{shown}");
+    assert!(shown.contains(BACKLOG), "{shown}");
+    let links = server
+        .api("GET", &format!("/api/tasks/{}/links", ids.client), None)
+        .await;
+    assert_eq!(links.as_array().expect("links").len(), 1, "{links}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_writes_should_refuse_a_stale_fence_and_leave_the_card_unchanged() {
+    let server = start().await;
+    let ids = server.seed().await;
+    let stale = server.live_fence(&ids.client).await + 1;
+    let card = short(&ids.client);
+    let before = server.snapshot(&ids.client).await;
+
+    // Each write under another fence is refused and changes nothing
+    let writes = vec![
+        move_to(card, BACKLOG),
+        note(card, "Fenced", "status", None),
+        outcome(card, Some("The fence holds"), None, None),
+        outcome(card, None, Some(2), None),
+        outcome(card, None, None, Some(1)),
+        link(card, LinkKind::BlockedBy, short(&ids.review)),
+        label(card, &["guarded"], &["rust"]),
+    ];
+    for args in writes {
+        let verb = format!("{args:?}");
+        let error = server
+            .write(fenced(args, stale))
+            .await
+            .expect_err("refused");
+        let line = report(&error);
+        assert_eq!(exit_status(&error), 1, "{verb}: {line}");
+        assert!(
+            line.contains("pomb answered 409") && line.contains("stale owner fence"),
+            "{verb}: {line}"
+        );
+        assert!(!line.contains('\n'), "{verb}: {line}");
+        assert_eq!(server.snapshot(&ids.client).await, before, "{verb}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_writes_should_send_if_owner_fence_only_when_given_the_flag() {
+    let server = start().await;
+    let ids = server.seed().await;
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let url = serve(
+        server
+            .app
+            .clone()
+            .layer(from_fn_with_state(Arc::clone(&seen), record_fence)),
+    )
+    .await;
+    let token = server.admin.clone();
+    let run_all = |writes: Vec<BoardArgs>| {
+        let (url, token) = (url.clone(), token.clone());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let client = Client::new(&url, token, Limits::default());
+                for args in writes {
+                    run(&client, &args, Utc::now()).expect("write");
+                }
+            })
+            .await
+            .expect("join");
+        }
+    };
+
+    // A write with no flag sends no header
+    run_all(fence_writes(short(&ids.docs), short(&ids.ship))).await;
+    let without = std::mem::take(&mut *seen.lock().expect("seen"));
+    assert_eq!(without, vec![None; 7], "no flag, no header");
+
+    // The same writes with the flag send its number
+    let with = fence_writes(short(&ids.triage), short(&ids.ship))
+        .into_iter()
+        .map(|args| fenced(args, 3))
+        .collect();
+    run_all(with).await;
+    let with = std::mem::take(&mut *seen.lock().expect("seen"));
+    assert_eq!(with, vec![Some("3".to_string()); 7], "the flag, its header");
+}
+
+async fn record_fence(
+    State(seen): State<Arc<Mutex<Vec<Option<String>>>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() != Method::GET {
+        let fence = request
+            .headers()
+            .get(routes::IF_OWNER_FENCE)
+            .map(|value| value.to_str().expect("ascii").to_string());
+        seen.lock().expect("seen").push(fence);
+    }
+    next.run(request).await
+}
+
+#[test]
+fn board_fence_should_fail_at_parse_with_status_two_unless_a_write_takes_a_number() {
+    let card = "abcdef12";
+
+    // A bad number, and a command that takes no fence, fail at parse
+    for line in [
+        vec!["move", card, DOING, "--fence", "-1"],
+        vec!["move", card, DOING, "--fence", "x"],
+        vec!["move", card, DOING, "--fence", "1.5"],
+        vec!["move", card, DOING, "--fence"],
+        vec!["note", card, "Text", "--fence", "-1"],
+        vec!["outcome", card, "--tick", "1", "--fence", "x"],
+        vec!["link", card, "related", card, "--fence", "-3"],
+        vec!["label", card, "ui", "--fence", ""],
+        vec!["ls", "--fence", "1"],
+        vec!["show", card, "--fence", "1"],
+        vec!["add", "Name", "--fence", "1"],
+        vec!["attach", card, "file.log", "--fence", "1"],
+    ] {
+        let mut full = vec!["pomb", "board"];
+        full.extend(&line);
+        let Err(error) = Args::try_parse_from(full) else {
+            panic!("{line:?} parsed");
+        };
+        assert_eq!(error.exit_code(), 2, "{line:?}");
+    }
+
+    // The largest u64 is a fence
+    let args = Args::try_parse_from([
+        "pomb",
+        "board",
+        "move",
+        card,
+        DOING,
+        "--fence",
+        "18446744073709551615",
+    ])
+    .expect("parse");
+    let Some(Command::Board(board)) = args.command else {
+        panic!("not a board command");
+    };
+    let BoardCommand::Move(target) = board.command else {
+        panic!("not move");
+    };
+    assert_eq!(target.guard.fence, Some(u64::MAX));
+}
+
+fn leaf_commands<'a>(
+    command: &'a clap::Command,
+    path: &str,
+    found: &mut Vec<(String, &'a clap::Command)>,
+) {
+    for sub in command.get_subcommands() {
+        let name = format!("{path} {}", sub.get_name()).trim().to_string();
+        if sub.has_subcommands() {
+            leaf_commands(sub, &name, found);
+        } else {
+            found.push((name, sub));
+        }
+    }
+}
+
+#[test]
+fn board_commands_should_take_a_fence_unless_they_are_listed_as_unfenced() {
+    const UNFENCED: [&str; 4] = ["ls", "show", "add", "attach"];
+
+    // Collect every leaf command, groups included, and check the list names real ones
+    let root = Args::command();
+    let board = root.find_subcommand("board").expect("board");
+    let mut leaves = Vec::new();
+    leaf_commands(board, "", &mut leaves);
+    for name in UNFENCED {
+        assert!(leaves.iter().any(|(leaf, _)| leaf == name), "{name}");
+    }
+
+    // Every leaf outside the list takes --fence, and every one on it refuses it
+    let mut fenced = Vec::new();
+    for (name, leaf) in &leaves {
+        let has_fence = leaf
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("fence"));
+        match (UNFENCED.contains(&name.as_str()), has_fence) {
+            (true, true) => panic!("{name} is listed as unfenced and takes --fence"),
+            (false, false) => panic!("{name} writes with no --fence and is not listed as unfenced"),
+            (false, true) => fenced.push(name.as_str()),
+            (true, false) => {}
+        }
+    }
+    assert_eq!(
+        fenced,
+        ["move", "note", "outcome", "link", "label"],
+        "the fenced commands"
+    );
 }

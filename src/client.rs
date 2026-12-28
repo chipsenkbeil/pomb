@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 use ureq::http::header::RETRY_AFTER;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::routes::IF_OWNER_FENCE;
+
 /// Longest JSON body the client reads, in bytes.
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -179,26 +181,38 @@ impl Client {
         self.read(&url, request.call())
     }
 
-    /// Requests `path` with POST and `body` as JSON and reads the JSON answer as a `T`.
+    /// Requests `path` with POST and `body` as JSON and reads the JSON answer as a `T`. A
+    /// `fence` goes up as `If-Owner-Fence`, and none sends no such header.
     ///
     /// # Errors
     ///
     /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
-    pub fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> anyhow::Result<T> {
+    pub fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Value,
+        fence: Option<u64>,
+    ) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.post(url));
-        self.read(&url, request.send_json(body))
+        self.read(&url, with_fence(request, fence).send_json(body))
     }
 
-    /// Requests `path` with PATCH and `body` as JSON and reads the JSON answer as a `T`.
+    /// Requests `path` with PATCH and `body` as JSON and reads the JSON answer as a `T`. A
+    /// `fence` goes up as `If-Owner-Fence`, and none sends no such header.
     ///
     /// # Errors
     ///
     /// Returns an error if the server cannot be reached, answers with a status of 400 or
     /// more, or sends a body that is not a `T`.
-    pub fn patch<T: DeserializeOwned>(&self, path: &str, body: &Value) -> anyhow::Result<T> {
+    pub fn patch<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Value,
+        fence: Option<u64>,
+    ) -> anyhow::Result<T> {
         let (url, request) = self.signed(path, |agent, url| agent.patch(url));
-        self.read(&url, request.send_json(body))
+        self.read(&url, with_fence(request, fence).send_json(body))
     }
 
     /// Requests `path` with POST, the query `query` and `bytes` as an `application/octet-stream`
@@ -299,6 +313,14 @@ impl Client {
             },
             text: format!("pomb answered {status}: {message}"),
         }
+    }
+}
+
+/// Returns `request` with `fence` as its `If-Owner-Fence` header, or untouched when there is none.
+fn with_fence<B>(request: ureq::RequestBuilder<B>, fence: Option<u64>) -> ureq::RequestBuilder<B> {
+    match fence {
+        Some(fence) => request.header(IF_OWNER_FENCE, fence.to_string()),
+        None => request,
     }
 }
 

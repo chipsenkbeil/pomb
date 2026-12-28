@@ -29,6 +29,7 @@ Examples:
   pomb board show 75ecb314
   pomb board add 'Fix the login page' --column Backlog --size 2 --label ui
   pomb board move 75ecb314 Doing
+  pomb board move 75ecb314 Doing --fence 3
   pomb board note 75ecb314 'Started on the parser' --kind status
   pomb board outcome 75ecb314 'The parser reads a file'
   pomb board outcome 75ecb314 --tick 1
@@ -202,6 +203,15 @@ pub struct AddArgs {
     pub description: Option<String>,
 }
 
+/// The fence of the owner lease that a write to a card holds.
+#[derive(Debug, Default, clap::Args)]
+pub struct FenceArgs {
+    /// Fence of the card's owner lease, sent as `If-Owner-Fence`. The server refuses the write
+    /// while a live lease holds another fence. No header is sent when left out.
+    #[arg(long, value_name = "N")]
+    pub fence: Option<u64>,
+}
+
 /// What `pomb board move` moves where.
 #[derive(Debug, clap::Args)]
 pub struct MoveArgs {
@@ -212,6 +222,10 @@ pub struct MoveArgs {
     /// Name of the column to move the card to.
     #[arg(value_name = "COLUMN")]
     pub column: String,
+
+    /// The owner lease the move holds.
+    #[command(flatten)]
+    pub guard: FenceArgs,
 }
 
 /// What `pomb board note` writes.
@@ -232,6 +246,10 @@ pub struct NoteArgs {
     /// Label the comment is written under, such as "reviewer".
     #[arg(long = "as", value_name = "ROLE")]
     pub role: Option<String>,
+
+    /// The owner lease the comment holds.
+    #[command(flatten)]
+    pub guard: FenceArgs,
 }
 
 /// The kinds of comment a card holds.
@@ -284,6 +302,10 @@ pub struct OutcomeArgs {
     /// Number of the outcome to mark not done, counted from 1.
     #[arg(long, value_name = "N", conflicts_with = "text")]
     pub untick: Option<usize>,
+
+    /// The owner lease the change holds.
+    #[command(flatten)]
+    pub guard: FenceArgs,
 }
 
 /// The kinds of link between two cards.
@@ -329,6 +351,10 @@ pub struct LinkArgs {
     /// Id of the other card, or the first 8 or more characters of it.
     #[arg(value_name = "OTHER")]
     pub other: String,
+
+    /// The owner lease of the first card that the link holds.
+    #[command(flatten)]
+    pub guard: FenceArgs,
 }
 
 /// What `pomb board label` changes.
@@ -345,6 +371,10 @@ pub struct LabelArgs {
     /// Label to remove. May be given more than once.
     #[arg(long, value_name = "LABEL")]
     pub remove: Vec<String>,
+
+    /// The owner lease the change holds.
+    #[command(flatten)]
+    pub guard: FenceArgs,
 }
 
 /// What `pomb board attach` uploads.
@@ -670,7 +700,7 @@ fn add_card(client: &Client, board: Option<&str>, args: &AddArgs) -> anyhow::Res
         body["description"] = json!(description);
     }
     let created: Sent<Created> = client
-        .post("/api/tasks", &body)
+        .post("/api/tasks", &body, None)
         .context("Failed to add the card")?;
     Ok(Answer {
         text: format!("added {} to {}", short(&created.value.id), column.name),
@@ -699,10 +729,17 @@ impl CardPart {
     }
 }
 
-/// Posts `body` to the `part` of the card `id`, such as its comments, and returns the answer.
-fn post_to_card(client: &Client, id: &str, part: CardPart, body: &Value) -> anyhow::Result<Value> {
+/// Posts `body` to the `part` of the card `id`, such as its comments, under `fence`, and returns
+/// the answer.
+fn post_to_card(
+    client: &Client,
+    id: &str,
+    part: CardPart,
+    body: &Value,
+    fence: Option<u64>,
+) -> anyhow::Result<Value> {
     client
-        .post(&format!("/api/tasks/{id}/{}", part.word()), body)
+        .post(&format!("/api/tasks/{id}/{}", part.word()), body, fence)
         .context("Failed to update the card")
 }
 
@@ -717,8 +754,14 @@ fn move_card(
     let column = named_column(&columns, &args.column).context("Failed to find the column")?;
     let card = resolve(&cards, &args.card).context("Failed to pick the card to move")?;
     let body = json!({"column_id": column.id, "position": 0});
-    let json = post_to_card(client, &card.task.id, CardPart::Move, &body)
-        .context("Failed to move the card")?;
+    let json = post_to_card(
+        client,
+        &card.task.id,
+        CardPart::Move,
+        &body,
+        args.guard.fence,
+    )
+    .context("Failed to move the card")?;
     Ok(Answer {
         text: format!("moved {} to {}", short(&card.task.id), column.name),
         json,
@@ -737,8 +780,14 @@ fn note_card(
     if let Some(role) = &args.role {
         body["author"] = json!(role);
     }
-    let json = post_to_card(client, &card.task.id, CardPart::Comments, &body)
-        .context("Failed to write the comment")?;
+    let json = post_to_card(
+        client,
+        &card.task.id,
+        CardPart::Comments,
+        &body,
+        args.guard.fence,
+    )
+    .context("Failed to write the comment")?;
     Ok(Answer {
         text: format!("noted {}", short(&card.task.id)),
         json,
@@ -756,7 +805,8 @@ fn outcome_card(
     let id = &card.task.id;
     let subtasks = &card.task.subtasks;
     if let Some(text) = &args.text {
-        let json = post_to_card(client, id, CardPart::Subtasks, &json!({"name": text}))
+        let body = json!({"name": text});
+        let json = post_to_card(client, id, CardPart::Subtasks, &body, args.guard.fence)
             .context("Failed to add the outcome")?;
         return Ok(Answer {
             text: format!("added outcome {} to {}", subtasks.len() + 1, short(id)),
@@ -784,7 +834,7 @@ fn outcome_card(
         .context("Failed to find the outcome")?;
     let path = format!("/api/tasks/{id}/subtasks/{}", outcome.id);
     let json: Value = client
-        .patch(&path, &json!({"done": done}))
+        .patch(&path, &json!({"done": done}), args.guard.fence)
         .context("Failed to tick the outcome")?;
     let word = if done { "ticked" } else { "unticked" };
     Ok(Answer {
@@ -804,8 +854,14 @@ fn link_cards(
     let card = resolve(&cards, &args.card).context("Failed to pick the card to link")?;
     let other = resolve(&cards, &args.other).context("Failed to pick the card to link to")?;
     let body = json!({"kind": args.kind.word(), "target_id": other.task.id});
-    let json = post_to_card(client, &card.task.id, CardPart::Links, &body)
-        .context("Failed to link the cards")?;
+    let json = post_to_card(
+        client,
+        &card.task.id,
+        CardPart::Links,
+        &body,
+        args.guard.fence,
+    )
+    .context("Failed to link the cards")?;
     Ok(Answer {
         text: format!(
             "linked {} {} {}",
@@ -871,6 +927,7 @@ fn label_card(
         .patch(
             &format!("/api/tasks/{}", card.task.id),
             &json!({"labels_add": add, "labels_remove": remove}),
+            args.guard.fence,
         )
         .context("Failed to change the labels")?;
     let labels = updated.value.labels;
