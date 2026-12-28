@@ -36654,8 +36654,8 @@ mod tests {
     use axum::http::{HeaderMap, Method, Request, StatusCode};
     use base64::Engine as _;
     use chrono::{
-        DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, Offset as _,
-        SecondsFormat, TimeZone as _, Timelike, Utc,
+        DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime,
+        Offset as _, SecondsFormat, TimeZone as _, Timelike, Utc,
     };
     use chrono_tz::America::New_York;
     use chrono_tz::Europe::London;
@@ -42059,11 +42059,16 @@ mod tests {
 
         // A future grouping date gets its own group after Today, and today's
         // tasks keep the one Today header.
-        let future_day = Local::now().date_naive() + Duration::days(4);
+        let today = Local::now().date_naive();
+        let future_day = today + Duration::days(4);
         let future_date = future_day.format("%Y-%m-%d").to_string();
         done_task_with_date(&fx, "Future", Some(future_date.as_str())).await;
         done_task_with_date(&fx, "Current", None).await;
-        let future = future_day.format("%A, %-d %B").to_string();
+        let future = if future_day.year() == today.year() {
+            future_day.format("%A, %-d %B").to_string()
+        } else {
+            future_day.format("%A, %-d %B %Y").to_string()
+        };
         let (_, page) = send(&fx, "GET", &board, None).await;
         assert_eq!(groups(&page), ["Today", future.as_str(), "Yesterday"]);
     }
