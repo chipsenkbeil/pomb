@@ -47,6 +47,8 @@ const controlChecks = async () => {
   const filter = (await start(data, report('count', [1, 2, 3]))).filter();
   check('the panel offers every option in order', controlIds(filter.innerHTML),
     ['valueType', 'target', 'period', 'from', 'to', 'days', 'user', 'color', 'labels', 'labelMode', 'group']);
+  check('the days control reads Days back and stops at 1095',
+    [filter.input('days').label, filter.input('days').max], ['Days back', '1095']);
   check('target defaults to the done column', filter.select('target').value, 'done');
   check('period options', filter.select('period').values,
     ['12w', '24w', 'this-year', 'last-year', 'absolute', 'relative']);

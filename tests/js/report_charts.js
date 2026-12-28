@@ -208,6 +208,8 @@ const hideChecks = (name, chart, points) => {
   const filter = cyc.world.filter();
   check('the cycle controls run From, To, the lines, the window, the period and the task filters', controlIds(filter.innerHTML),
     ['spanFrom', 'spanTo', 'lines', 'window', 'period', 'from', 'to', 'days', 'color', 'labels', 'labelMode']);
+  check('the cycle days control reads Days back and stops at 1095',
+    [filter.input('days').label, filter.input('days').max], ['Days back', '1095']);
   check('From offers created, the first move and each column', filter.select('spanFrom').options,
     [{ value: 'created', text: 'Created' }, { value: 'first-move', text: 'First column move' },
       { value: 'todo', text: 'To do' }, { value: 'shipped', text: 'Shipped' }]);

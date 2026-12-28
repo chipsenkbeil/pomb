@@ -161,8 +161,11 @@ const filterHost = () => {
     };
   };
   host.input = (id) => {
-    const found = new RegExp('<input type="(date|number)" id="rf-' + id + '" data-control="' + id + '"[^>]* value="([^"]*)">').exec(html);
-    return found ? { type: found[1], value: found[2] } : null;
+    const found = new RegExp('>([^<>]*)<input type="(date|number)" id="rf-' + id + '" data-control="' + id +
+      '"([^>]*) value="([^"]*)">').exec(html);
+    if (!found) return null;
+    const max = /max="([^"]*)"/.exec(found[3]);
+    return { label: found[1], type: found[2], max: max ? max[1] : null, value: found[4] };
   };
   host.boxes = (id) => boxes.filter((b) => b.getAttribute('data-control') === id).map((b) => b.value);
   host.checked = (id) => boxes.filter((b) => b.getAttribute('data-control') === id && b.checked).map((b) => b.value);

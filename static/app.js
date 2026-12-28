@@ -14106,8 +14106,10 @@
         current.starts.map(function (start, i) { return [isoDate(start), roundTenth(current.values[i])]; }));
     }
 
-    function periodControls(now) {
+    function periodControls(now, days) {
       var today = ReportChart.dayStart(now);
+      const daysLabel = days ? days.label : 'Days back';
+      const daysMax = days ? days.max : ReportRange.MAX_DAYS;
       return [{
         id: 'period', label: 'Period', value: PERIOD.WEEKS_12,
         options: [
@@ -14125,7 +14127,7 @@
         id: 'to', label: 'To', type: 'date', value: isoDate(today),
         when: { id: 'period', value: PERIOD.ABSOLUTE },
       }, {
-        id: 'days', label: 'Days back', type: 'number', max: ReportRange.MAX_DAYS, value: String(DEFAULT_DAYS_BACK),
+        id: 'days', label: daysLabel, type: 'number', max: daysMax, value: String(DEFAULT_DAYS_BACK),
         when: { id: 'period', value: PERIOD.RELATIVE },
       }];
     }
@@ -15653,6 +15655,7 @@
     const DEFAULT_VALUE_TYPE = 'on_time';
     const ANY_DONE = '';
     const DEFAULT_GROUP = 'week';
+    const MAX_DAYS_BACK_AND_AHEAD = 548;
 
     const controls = (data, now) => {
       return [{
@@ -15662,7 +15665,7 @@
         id: 'target', label: 'Target column', value: ANY_DONE,
         options: [{ value: ANY_DONE, text: 'Any done column' }]
           .concat((data.columns || []).map((c) => ({ value: c.id, text: c.name }))),
-      }].concat(ThroughputPage.periodControls(now))
+      }].concat(ThroughputPage.periodControls(now, { label: 'Days back and ahead', max: MAX_DAYS_BACK_AND_AHEAD }))
         .concat(ReportFilter.taskControls(data))
         .concat([{
           id: 'group', label: 'Group by', value: DEFAULT_GROUP,

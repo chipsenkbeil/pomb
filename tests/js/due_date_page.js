@@ -46,6 +46,8 @@ const controlChecks = async () => {
   const filter = (await start(data, {})).filter();
   check('the controls run in the panel order', controlIds(filter.innerHTML),
     ['valueType', 'target', 'period', 'from', 'to', 'days', 'color', 'labels', 'labelMode', 'group']);
+  check('the days control reads Days back and ahead and stops at 548',
+    [filter.input('days').label, filter.input('days').max], ['Days back and ahead', '548']);
   const valueType = filter.select('valueType');
   check('the value type offers both percentages', [valueType.texts, valueType.value], [['On time %', 'Overdue %'], 'on_time']);
   const target = filter.select('target');
