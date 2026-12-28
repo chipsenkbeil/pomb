@@ -216,8 +216,9 @@ enum Command {
 
     /// Reads a board from a running server.
     ///
-    /// The server is `POMB_URL` and the token is `POMB_API_TOKEN`. Neither is a flag, so the
-    /// token never shows in a process list or in this help.
+    /// The server is `POMB_URL` and the token is `POMB_API_TOKEN`, or with --token-stdin the first
+    /// line of stdin. Neither holds the token as a flag value, so it never shows in a process list
+    /// or in this help.
     #[command(after_long_help = board_cli::AFTER_LONG_HELP)]
     Board(BoardArgs),
 

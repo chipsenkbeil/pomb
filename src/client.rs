@@ -127,17 +127,25 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// Builds a client from `POMB_URL` and `POMB_API_TOKEN`.
+    /// Reads `POMB_URL`, `None` when it is unset.
+    #[must_use]
+    pub fn url_from_env() -> Option<String> {
+        std::env::var(URL_VAR).ok()
+    }
+
+    /// Reads `POMB_API_TOKEN`, `None` when it is unset.
+    #[must_use]
+    pub fn token_from_env() -> Option<String> {
+        std::env::var(TOKEN_VAR).ok()
+    }
+
+    /// Builds a client from the values of `POMB_URL` and of the token, which is `POMB_API_TOKEN`
+    /// or, under `--token-stdin`, the first line of stdin. `None` stands for an unset value.
     ///
     /// # Errors
     ///
     /// Returns an error naming the variable that is unset or empty.
-    pub fn from_env() -> anyhow::Result<Self> {
-        Self::from_vars(std::env::var(URL_VAR).ok(), std::env::var(TOKEN_VAR).ok())
-    }
-
-    /// Builds a client from the values of the two variables, `None` when unset.
-    fn from_vars(url: Option<String>, token: Option<String>) -> anyhow::Result<Self> {
+    pub fn from_vars(url: Option<String>, token: Option<String>) -> anyhow::Result<Self> {
         let Some(url) = url.filter(|url| !url.is_empty()) else {
             return Err(anyhow::anyhow!("{URL_VAR} is not set"));
         };

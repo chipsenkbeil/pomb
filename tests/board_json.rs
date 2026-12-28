@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
@@ -77,6 +77,24 @@ impl Server {
             .output()
             .expect("run pomb board")
     }
+
+    fn board_with_stdin(&self, env_token: &str, stdin: &[u8], args: &[&str]) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pomb"))
+            .arg("board")
+            .args(args)
+            .env("POMB_URL", &self.url)
+            .env("POMB_API_TOKEN", env_token)
+            .env_remove("POMB_BOARD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn pomb board");
+        let mut pipe = child.stdin.take().expect("child stdin");
+        pipe.write_all(stdin).expect("write stdin");
+        drop(pipe);
+        child.wait_with_output().expect("run pomb board")
+    }
 }
 
 impl Drop for Server {
@@ -99,6 +117,30 @@ fn pomb_board_json_should_print_a_result_as_one_document_and_exit_0() {
     assert_eq!(output.stderr, b"", "{output:?}");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(document(&output).is_array(), "{output:?}");
+}
+
+#[test]
+fn pomb_board_token_stdin_should_sign_in_with_stdin_and_refuse_an_empty_stdin() {
+    let server = Server::start();
+
+    // The token on stdin signs in while the variable holds a wrong one
+    let line = format!("{}\n", server.token);
+    let output = server.board_with_stdin(
+        "pomb_not-a-real-token",
+        line.as_bytes(),
+        &["--token-stdin", "ls", "--json"],
+    );
+    assert_eq!(output.stderr, b"", "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(document(&output).is_array(), "{output:?}");
+
+    // An empty stdin is refused without falling back to the valid variable
+    let output = server.board_with_stdin(&server.token, b"", &["ls", "--token-stdin"]);
+    assert_eq!(output.stdout, b"", "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("stdin is empty"), "{stderr}");
+    assert!(!stderr.contains(&server.token), "{stderr}");
 }
 
 #[test]

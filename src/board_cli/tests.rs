@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::IntoFuture;
+use std::io::{BufRead, Cursor};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
@@ -18,8 +19,8 @@ use tower::ServiceExt;
 
 use super::{
     AddArgs, AttachArgs, BoardArgs, BoardCommand, Card, CommentKind, FenceArgs, LabelArgs,
-    LinkArgs, LinkKind, LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, exit_status,
-    failure_object, report, resolve, run, usage,
+    LinkArgs, LinkKind, LsArgs, MoveArgs, NoteArgs, OutcomeArgs, ShowArgs, TokenSource, connect,
+    exit_status, failure_object, report, resolve, run, token_from_stdin, usage,
 };
 use crate::auth::{AuthChoice, SignIn, new_api_token_record};
 use crate::client::{Client, Limits};
@@ -337,6 +338,7 @@ fn ls(column: Option<&str>, label: Option<&str>, size: Option<&str>) -> BoardArg
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Ls(LsArgs {
             column: column.map(str::to_string),
             label: label.map(str::to_string),
@@ -349,6 +351,7 @@ fn show(card: &str) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Show(ShowArgs {
             card: card.to_string(),
         }),
@@ -359,6 +362,7 @@ fn add(name: &str, column: Option<&str>, size: Option<&str>, labels: &[&str]) ->
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Add(AddArgs {
             name: name.to_string(),
             column: column.map(str::to_string),
@@ -373,6 +377,7 @@ fn move_to(card: &str, column: &str) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Move(MoveArgs {
             card: card.to_string(),
             column: column.to_string(),
@@ -402,6 +407,7 @@ fn note(card: &str, text: &str, kind: &str, role: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Note(NoteArgs {
             card: card.to_string(),
             text: text.to_string(),
@@ -421,6 +427,7 @@ fn outcome(
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Outcome(OutcomeArgs {
             card: card.to_string(),
             text: text.map(str::to_string),
@@ -435,6 +442,7 @@ fn link(card: &str, kind: LinkKind, other: &str) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Link(LinkArgs {
             card: card.to_string(),
             kind,
@@ -448,6 +456,7 @@ fn label(card: &str, add: &[&str], remove: &[&str]) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Label(LabelArgs {
             card: card.to_string(),
             add: add.iter().map(ToString::to_string).collect(),
@@ -461,6 +470,7 @@ fn attach(card: &str, file: &Path, mime: Option<&str>) -> BoardArgs {
     BoardArgs {
         board: None,
         json: false,
+        token_stdin: false,
         command: BoardCommand::Attach(AttachArgs {
             card: card.to_string(),
             file: file.to_path_buf(),
@@ -1177,6 +1187,207 @@ fn board_cli_should_parse_its_flags_and_name_the_environment_in_its_help() {
         .render_long_help()
         .to_string();
     assert!(archive.contains("--database-path"), "{archive}");
+}
+
+#[test]
+fn board_cli_should_take_token_stdin_on_either_side_of_the_verb_and_name_it_in_its_help() {
+    let parsed = |words: &[&str]| {
+        let mut all = vec!["pomb", "board"];
+        all.extend_from_slice(words);
+        Args::try_parse_from(all).map(|args| match args.command {
+            Some(Command::Board(board)) => board.token_stdin,
+            _ => panic!("not a board command"),
+        })
+    };
+    assert!(parsed(&["--token-stdin", "ls"]).expect("before the verb"));
+    assert!(parsed(&["ls", "--token-stdin"]).expect("after the verb"));
+    assert!(!parsed(&["ls"]).expect("without the flag"));
+    assert!(parsed(&["--token-stdin=pomb_secret", "ls"]).is_err());
+    assert!(parsed(&["ls", "--token-stdin=pomb_secret"]).is_err());
+
+    let help = Args::command()
+        .find_subcommand_mut("board")
+        .expect("board")
+        .render_long_help()
+        .to_string();
+    assert!(help.contains("--token-stdin"), "{help}");
+    assert!(
+        help.contains("unless --token-stdin reads it from stdin"),
+        "{help}"
+    );
+}
+
+async fn connect_and_list(
+    server: &Server,
+    source: TokenSource,
+    env_token: &str,
+    stdin: &[u8],
+) -> (anyhow::Result<String>, u64) {
+    let url = server.url.clone();
+    let env_token = env_token.to_string();
+    let mut reader = Cursor::new(stdin.to_vec());
+    tokio::task::spawn_blocking(move || {
+        let result = connect(source, Some(url), Some(env_token), &mut reader, false)
+            .and_then(|client| run(&client, &ls(None, None, None), Utc::now()));
+        (result, reader.position())
+    })
+    .await
+    .expect("join")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_cli_should_sign_in_with_the_stdin_token_and_never_read_pomb_api_token() {
+    let server = start().await;
+    server.seed().await;
+    let wrong = "pomb_not-a-real-token";
+    let valid_line = format!("{}\n", server.token);
+    let wrong_line = format!("{wrong}\n");
+
+    let expected = server.output(ls(None, None, None)).await;
+
+    // A valid stdin token lists the board while the variable holds a wrong one
+    let (listed, _) =
+        connect_and_list(&server, TokenSource::Stdin, wrong, valid_line.as_bytes()).await;
+    assert_eq!(listed.expect("valid stdin token"), expected);
+
+    // A wrong stdin token is refused while the variable holds the valid one
+    let (refused, _) = connect_and_list(
+        &server,
+        TokenSource::Stdin,
+        &server.token,
+        wrong_line.as_bytes(),
+    )
+    .await;
+    let text = refused
+        .expect_err("wrong stdin token")
+        .root_cause()
+        .to_string();
+    assert!(text.starts_with("pomb answered 401: "), "{text}");
+
+    // Without the flag the variable signs in and stdin stays unread
+    let (listed, position) = connect_and_list(
+        &server,
+        TokenSource::Variable,
+        &server.token,
+        wrong_line.as_bytes(),
+    )
+    .await;
+    assert_eq!(listed.expect("environment token"), expected);
+    assert_eq!(position, 0, "stdin stays unread without the flag");
+}
+
+#[test]
+fn board_cli_should_take_the_trimmed_first_line_of_stdin_as_the_token() {
+    for (input, rest) in [
+        ("TOKEN\n", ""),
+        ("TOKEN\nsecond\nthird\n", "second\n"),
+        ("TOKEN\r\nsecond\n", "second\n"),
+        ("TOKEN", ""),
+        (" \t TOKEN \t \nsecond", "second"),
+    ] {
+        let mut reader = Cursor::new(input.as_bytes().to_vec());
+        let token = token_from_stdin(&mut reader, false).expect("token");
+        assert_eq!(token, "TOKEN", "{input:?}");
+        let mut left = String::new();
+        reader.read_line(&mut left).expect("rest");
+        assert_eq!(left, rest, "{input:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_cli_should_refuse_an_empty_unreadable_or_terminal_stdin_without_a_fallback() {
+    let server = start().await;
+    let valid = server.token.clone();
+    let cases: [(&str, Vec<u8>, bool, u64); 5] = [
+        ("terminal", format!("{valid}\n").into_bytes(), true, 0),
+        ("empty", Vec::new(), false, 0),
+        ("blank", b"  \t\r\nlater\n".to_vec(), false, 5),
+        ("newline only", b"\n".to_vec(), false, 1),
+        ("not UTF-8", b"\xff\xfe\nlater\n".to_vec(), false, 3),
+    ];
+    for (name, input, is_terminal, consumed) in cases {
+        let mut reader = Cursor::new(input);
+        let error = connect(
+            TokenSource::Stdin,
+            Some(server.url.clone()),
+            Some(valid.clone()),
+            &mut reader,
+            is_terminal,
+        )
+        .expect_err(name);
+        let text = error.to_string();
+        assert!(text.contains("stdin"), "{name}: {text}");
+        assert_eq!(exit_status(&error), 1, "{name}");
+        assert_eq!(reader.position(), consumed, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_cli_should_never_print_what_it_reads_from_stdin() {
+    let server = start().await;
+    server.seed().await;
+    let wrong = "pomb_stdin-secret-token";
+
+    // A 401 to a wrong stdin token prints without it
+    let (refused, _) = connect_and_list(
+        &server,
+        TokenSource::Stdin,
+        &server.token,
+        format!("{wrong}\n").as_bytes(),
+    )
+    .await;
+    let error = refused.expect_err("401");
+    assert!(
+        error
+            .root_cause()
+            .to_string()
+            .starts_with("pomb answered 401: ")
+    );
+    assert_without(
+        wrong,
+        &[
+            &format!("{error:#}"),
+            &format!("{error:?}"),
+            &report(&error),
+        ],
+    );
+
+    // A first line that is not UTF-8 after a token-like prefix is refused without the prefix
+    let prefixed = b"pomb_prefix-secret\xff\n";
+    let mut reader = Cursor::new(prefixed.to_vec());
+    let error = connect(
+        TokenSource::Stdin,
+        Some(server.url.clone()),
+        None,
+        &mut reader,
+        false,
+    )
+    .expect_err("not UTF-8");
+    assert_without(
+        "pomb_prefix-secret",
+        &[
+            &format!("{error:#}"),
+            &format!("{error:?}"),
+            &report(&error),
+        ],
+    );
+
+    // The parsed arguments and the client built from stdin print without the token
+    let Some(Command::Board(args)) = Args::try_parse_from(["pomb", "board", "--token-stdin", "ls"])
+        .expect("parse")
+        .command
+    else {
+        panic!("not a board command");
+    };
+    let client = connect(
+        TokenSource::Stdin,
+        Some(server.url.clone()),
+        None,
+        &mut Cursor::new(format!("{wrong}\n").into_bytes()),
+        false,
+    )
+    .expect("client");
+    assert_without(wrong, &[&format!("{args:?}"), &format!("{client:?}")]);
 }
 
 #[test]

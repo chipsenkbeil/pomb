@@ -2,6 +2,7 @@ mod table;
 mod wire;
 
 use std::collections::HashMap;
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::{fmt, fs};
 
@@ -20,7 +21,7 @@ use crate::client::{Client, Failure, Kind};
 pub const AFTER_LONG_HELP: &str = "\
 Environment:
   POMB_URL        Base URL of the running server, such as http://127.0.0.1:3000
-  POMB_API_TOKEN  API token the requests sign in with
+  POMB_API_TOKEN  API token the requests sign in with, unless --token-stdin reads it from stdin
   POMB_BOARD      Board to read, the same as --board
 
 Examples:
@@ -113,6 +114,11 @@ pub struct BoardArgs {
     /// Print one JSON document on stdout, for a result and for a failure.
     #[arg(long, global = true)]
     pub json: bool,
+
+    /// Whether to read the API token from the first line of stdin, trimmed, in place of
+    /// `POMB_API_TOKEN`, which is then never read. A stdin that is a terminal, empty, blank or not UTF-8 is refused.
+    #[arg(long, global = true)]
+    pub token_stdin: bool,
 
     /// The subcommand to run.
     #[command(subcommand)]
@@ -494,9 +500,22 @@ fn exit_status(error: &anyhow::Error) -> i32 {
 
 /// Runs the board command, prints its output or its error, and returns the exit status.
 pub fn execute(args: &BoardArgs) -> i32 {
-    let outcome = Client::from_env()
-        .context("Failed to read the server settings from the environment")
-        .and_then(|client| run(&client, args, Utc::now()));
+    let stdin = io::stdin();
+    let is_terminal = stdin.is_terminal();
+    let (source, env_token) = if args.token_stdin {
+        (TokenSource::Stdin, None)
+    } else {
+        (TokenSource::Variable, Client::token_from_env())
+    };
+    let outcome = connect(
+        source,
+        Client::url_from_env(),
+        env_token,
+        &mut stdin.lock(),
+        is_terminal,
+    )
+    .context("Failed to read the server settings")
+    .and_then(|client| run(&client, args, Utc::now()));
     match outcome {
         Ok(output) => {
             println!("{output}");
@@ -511,6 +530,57 @@ pub fn execute(args: &BoardArgs) -> i32 {
             exit_status(&error)
         }
     }
+}
+
+/// Where the API token comes from.
+#[derive(Copy, Clone, Debug)]
+enum TokenSource {
+    /// `POMB_API_TOKEN`.
+    Variable,
+    /// The first line of stdin, under `--token-stdin`.
+    Stdin,
+}
+
+/// Builds the client from the values of `POMB_URL` and `POMB_API_TOKEN`, or under
+/// [`TokenSource::Stdin`] from `POMB_URL` and the first line of `stdin`, never looking at `token`.
+fn connect(
+    source: TokenSource,
+    url: Option<String>,
+    token: Option<String>,
+    stdin: &mut impl BufRead,
+    is_terminal: bool,
+) -> anyhow::Result<Client> {
+    match source {
+        TokenSource::Stdin => {
+            let token = token_from_stdin(stdin, is_terminal)
+                .context("Failed to take the token from stdin")?;
+            Client::from_vars(url, Some(token))
+        }
+        TokenSource::Variable => Client::from_vars(url, token),
+    }
+}
+
+/// Reads the token from the first line of `stdin`, trimmed, and leaves the rest of it unread.
+/// No error text holds a byte of what was read.
+fn token_from_stdin(stdin: &mut impl BufRead, is_terminal: bool) -> anyhow::Result<String> {
+    if is_terminal {
+        anyhow::bail!("stdin is a terminal, so pipe the token into stdin");
+    }
+    let mut line = Vec::new();
+    let read = stdin
+        .read_until(b'\n', &mut line)
+        .context("Failed to read stdin")?;
+    if read == 0 {
+        anyhow::bail!("stdin is empty, so it holds no token");
+    }
+    let Ok(line) = String::from_utf8(line) else {
+        anyhow::bail!("the first line of stdin is not UTF-8");
+    };
+    let token = line.trim();
+    if token.is_empty() {
+        anyhow::bail!("the first line of stdin is blank");
+    }
+    Ok(token.to_string())
 }
 
 /// The one line that carries an error's context and its cause.
