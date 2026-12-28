@@ -29,15 +29,16 @@ type State = {
 }
 
 local LONG = [[
-Cargo fmt, clippy, ast-grep, cargo-sort and cargo-deny run first, then the manifest and source
-checks. Every failed check is named at the end, and the exit code is non-zero when any failed.
+Cargo fmt, stylua, luau-analyze, clippy, ast-grep, cargo-sort and cargo-deny run first, then the
+manifest and source checks. Every failed check is named at the end, and the exit code is non-zero
+when any failed.
 
-Each `--skip` word leaves one tool check out of this run, and a skipped check needs no tool. `clippy`
-covers the debug and the release pass, `ast-grep` the scan and the rule tests, and `deny` the data
-fetch and the check.
+Each `--skip` word leaves one tool check out of this run, and a skipped check needs no tool.
+`clippy` covers the debug and the release pass, `ast-grep` the scan and the rule tests, and `deny`
+the data fetch and the check.
 
-A project lists more words under `[lint]` `skip` in `.dev/config.toml`, and the project lint hook reads
-the words given in `ctx.skip`.]]
+A project lists more words under `[lint]` `skip` in `.dev/config.toml`, and the project lint hook
+reads the words given in `ctx.skip`.]]
 
 ---The tool words that --skip accepts.
 local SKIP_WORDS = { "fmt", "stylua", "luau-analyze", "clippy", "ast-grep", "sort", "deny" }
@@ -594,6 +595,46 @@ local function check_require_names(state: State, files: { string })
     end
 end
 
+type RuleId = {
+    ---the repo-relative path of the YAML file
+    file: string,
+    ---the rule id the file names
+    id: string,
+}
+
+local function rule_ids(state: State, dir: string): { RuleId }
+    local found: { RuleId } = {}
+    local names: { string } = fs.list(fs.join(state.root, dir)) or {}
+    table.sort(names)
+    for _, name in ipairs(names) do
+        local text = if name:find("%.yml$") then fs.read(fs.join(state.root, dir, name)) else nil
+        local id = if text then ("\n" .. text):match("\nid:[ \t]*([%w_%-]+)") else nil
+        if id then
+            table.insert(found, { file = `{dir}/{name}`, id = id })
+        end
+    end
+    return found
+end
+
+local function check_rule_test_ids(state: State)
+    local RULES_DIR = ".dev/ast-grep/rules"
+    local RULE_TEST_DIR = ".dev/ast-grep/rule-test"
+    local lint = state.lint
+    lint:step("ast-grep rule ids")
+    local defined: { [string]: boolean } = {}
+    for _, rule in ipairs(rule_ids(state, RULES_DIR)) do
+        defined[rule.id] = true
+    end
+    for _, test in ipairs(rule_ids(state, RULE_TEST_DIR)) do
+        if not defined[test.id] then
+            lint:fail(
+                "ast-grep rule ids",
+                `{test.file}: rule test names id {test.id}, which no file under rules/ defines`
+            )
+        end
+    end
+end
+
 local function pattern(state: State, name: string, regex: string, message: string)
     if #state.rs_files == 0 then
         return
@@ -977,6 +1018,7 @@ local function check_rust_tools(state: State)
             lint:check("ast-grep scan", lintset.with_files(scan, state.rs_files))
         end
         lint:check("ast-grep test", { "ast-grep", "test", "--config", "sgconfig.yml" })
+        check_rule_test_ids(state)
     end
 
     -- Check that the manifests are sorted
@@ -1095,14 +1137,28 @@ return command({
         local lint = lintset.new(ctx)
         local skip: { [string]: boolean } = {}
         local skipped: { string } = {}
+        local project_words: { string } = {}
+        local tool_words: { [string]: boolean } = {}
+        for _, word in ipairs(SKIP_WORDS) do
+            tool_words[word] = true
+        end
         for _, word in ipairs(opts.skip or {}) do
             if not skip[word] then
                 skip[word] = true
-                skipped[#skipped + 1] = word
+                if tool_words[word] then
+                    skipped[#skipped + 1] = word
+                else
+                    project_words[#project_words + 1] = word
+                end
             end
         end
         if #skipped > 0 then
             command.note(`Lint skips these checks on request: {table.concat(skipped, ", ")}.`)
+        end
+        if #project_words > 0 then
+            command.note(
+                `Project skip words given: {table.concat(project_words, ", ")}. The project lint hook decides what they skip.`
+            )
         end
         local state: State = {
             lint = lint,
