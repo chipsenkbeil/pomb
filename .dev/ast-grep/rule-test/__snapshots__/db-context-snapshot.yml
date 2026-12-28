@@ -1,0 +1,106 @@
+id: db-context
+snapshots:
+  "fn read_all(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<usize> {\n    let count = ids\n        .iter()\n        .try_fold(0, |count, id| -> DbResult<usize> {\n            let row = read_task(txn, id)?;\n            Ok(count + row.size)\n        })\n        .context(\"Failed to sum the tasks\")?;\n    Ok(count)\n}\n":
+    labels:
+    - source: read_task(txn, id)?
+      style: primary
+      start: 181
+      end: 200
+    - source: DbResult<usize>
+      style: secondary
+      start: 141
+      end: 156
+    - source: |-
+        |count, id| -> DbResult<usize> {
+                    let row = read_task(txn, id)?;
+                    Ok(count + row.size)
+                }
+      style: secondary
+      start: 126
+      end: 244
+  "fn read_all(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<usize> {\n    let count = ids.iter().try_fold(0, |count, id| -> DbResult<usize> {\n        let row = read_task(txn, id)?;\n        Ok(count + row.size)\n    })?;\n    Ok(count)\n}\n":
+    labels:
+    - source: |-
+        ids.iter().try_fold(0, |count, id| -> DbResult<usize> {
+                let row = read_task(txn, id)?;
+                Ok(count + row.size)
+            })?
+      style: primary
+      start: 85
+      end: 216
+    - source: DbResult<usize>
+      style: secondary
+      start: 51
+      end: 66
+    - source: |-
+        fn read_all(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<usize> {
+            let count = ids.iter().try_fold(0, |count, id| -> DbResult<usize> {
+                let row = read_task(txn, id)?;
+                Ok(count + row.size)
+            })?;
+            Ok(count)
+        }
+      style: secondary
+      start: 0
+      end: 233
+  "fn read_one(txn: &WriteTxn<'_>, id: &str) -> DbResult<TaskRow> {\n    let row = read_task(txn, id)?;\n    Ok(row)\n}\n":
+    labels:
+    - source: read_task(txn, id)?
+      style: primary
+      start: 79
+      end: 98
+    - source: DbResult<TaskRow>
+      style: secondary
+      start: 45
+      end: 62
+    - source: |-
+        fn read_one(txn: &WriteTxn<'_>, id: &str) -> DbResult<TaskRow> {
+            let row = read_task(txn, id)?;
+            Ok(row)
+        }
+      style: secondary
+      start: 0
+      end: 113
+  "fn refuse(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {\n    let board = read_board(txn, id)\n        .context(\"Failed to read the board\")?\n        .ok_or_else(|| Stranded::BoardGone(id.to_string()))?;\n    Ok(())\n}\n":
+    labels:
+    - source: |-
+        read_board(txn, id)
+                .context("Failed to read the board")?
+                .ok_or_else(|| Stranded::BoardGone(id.to_string()))?
+      style: primary
+      start: 74
+      end: 200
+    - source: DbResult<()>
+      style: secondary
+      start: 43
+      end: 55
+    - source: |-
+        fn refuse(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
+            let board = read_board(txn, id)
+                .context("Failed to read the board")?
+                .ok_or_else(|| Stranded::BoardGone(id.to_string()))?;
+            Ok(())
+        }
+      style: secondary
+      start: 0
+      end: 214
+  "fn visit_all(tasks: Vec<TaskRow>, visit: &mut dyn FnMut(TaskRow) -> DbResult<()>) -> DbResult<()> {\n    for task in tasks {\n        visit(task)?;\n    }\n    Ok(())\n}\n":
+    labels:
+    - source: visit(task)?
+      style: primary
+      start: 132
+      end: 144
+    - source: DbResult<()>
+      style: secondary
+      start: 85
+      end: 97
+    - source: |-
+        fn visit_all(tasks: Vec<TaskRow>, visit: &mut dyn FnMut(TaskRow) -> DbResult<()>) -> DbResult<()> {
+            for task in tasks {
+                visit(task)?;
+            }
+            Ok(())
+        }
+      style: secondary
+      start: 0
+      end: 164

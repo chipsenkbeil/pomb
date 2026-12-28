@@ -1,0 +1,53 @@
+id: db-context
+language: rust
+severity: error
+message: Add .context("Failed to ...") naming the operation before this question mark, so the DbError says where it failed.
+note: "docs/CODING.md, P9. A question mark on an Option or in a helper with its own error type is right bare, and only the return type of the enclosing fn or closure tells them apart."
+files:
+  - src/db.rs
+  - src/db/**/*.rs
+ignores:
+  - src/db/support.rs
+rule:
+  kind: try_expression
+  inside:
+    stopBy:
+      any:
+        - kind: function_item
+        - kind: closure_expression
+    any:
+      - kind: function_item
+      - kind: closure_expression
+    has:
+      field: return_type
+      regex: ^DbResult\b
+  not:
+    any:
+      - has:
+          kind: call_expression
+          any:
+            - has:
+                field: function
+                kind: field_expression
+                has:
+                  field: field
+                  regex: ^(context|context_with_cause)$
+            - has:
+                field: function
+                kind: identifier
+                regex: ^timed$
+      - inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: function_item
+            - kind: impl_item
+          follows:
+            kind: attribute_item
+            regex: cfg\(test\)
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

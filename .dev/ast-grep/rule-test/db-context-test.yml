@@ -1,0 +1,101 @@
+id: db-context
+valid:
+  - |
+    fn first_title(task: &TaskRow) -> Option<String> {
+        let first = task.titles.first()?;
+        Some(first.clone())
+    }
+  - |
+    fn read(path: &Path) -> io::Result<String> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(text)
+    }
+  - |
+    fn render(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}", self.name)?;
+        Ok(())
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn read_one() -> DbResult<TaskRow> {
+            let row = read_task(&txn, id)?;
+            Ok(row)
+        }
+    }
+  - |
+    fn read_one(txn: &WriteTxn<'_>, id: &str) -> DbResult<TaskRow> {
+        let row = read_task(txn, id).context("Failed to read the task")?;
+        Ok(row)
+    }
+  - |
+    fn start(path: &str) -> DbResult<Db> {
+        let db = timed(&mut phases, StartPhase::Open, || open(path))?;
+        Ok(db)
+    }
+  - |
+    fn read_one(txn: &WriteTxn<'_>, id: &str) -> DbResult<TaskRow> {
+        let row = read_task(txn, id).context_with_cause("Failed to read the task")?;
+        Ok(row)
+    }
+  - |
+    #[cfg(test)]
+    fn read_one() -> DbResult<TaskRow> {
+        let row = read_task(&txn, id)?;
+        Ok(row)
+    }
+  - |
+    #[cfg(test)]
+    impl Fixture {
+        fn read_one(&self) -> DbResult<TaskRow> {
+            let row = read_task(&self.txn, self.id)?;
+            Ok(row)
+        }
+    }
+  - |
+    fn read_one(path: &Path) -> DbResult<String> {
+        let text = std::fs::read_dir(path).and_then(|entries| {
+            let first = entries.last().transpose()?;
+            Ok(first)
+        });
+        text.context("Failed to read the directory")
+    }
+invalid:
+  - |
+    fn read_one(txn: &WriteTxn<'_>, id: &str) -> DbResult<TaskRow> {
+        let row = read_task(txn, id)?;
+        Ok(row)
+    }
+  - |
+    fn read_all(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<usize> {
+        let count = ids.iter().try_fold(0, |count, id| -> DbResult<usize> {
+            let row = read_task(txn, id)?;
+            Ok(count + row.size)
+        })?;
+        Ok(count)
+    }
+  - |
+    fn refuse(txn: &WriteTxn<'_>, id: &str) -> DbResult<()> {
+        let board = read_board(txn, id)
+            .context("Failed to read the board")?
+            .ok_or_else(|| Stranded::BoardGone(id.to_string()))?;
+        Ok(())
+    }
+  - |
+    fn visit_all(tasks: Vec<TaskRow>, visit: &mut dyn FnMut(TaskRow) -> DbResult<()>) -> DbResult<()> {
+        for task in tasks {
+            visit(task)?;
+        }
+        Ok(())
+    }
+  - |
+    fn read_all(txn: &WriteTxn<'_>, ids: &[String]) -> DbResult<usize> {
+        let count = ids
+            .iter()
+            .try_fold(0, |count, id| -> DbResult<usize> {
+                let row = read_task(txn, id)?;
+                Ok(count + row.size)
+            })
+            .context("Failed to sum the tasks")?;
+        Ok(count)
+    }

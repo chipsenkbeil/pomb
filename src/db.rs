@@ -4914,9 +4914,11 @@ fn dead_seat_tokens_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<HashSet<S
         .iter()
         .filter_map(|seat| seat.holder.as_ref()?.token_id());
     for id in ids {
-        let mut record = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, id)?;
+        let mut record = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, id)
+            .context("Failed to read the seat holder token")?;
         if record.is_none() {
-            record = txn_read_one::<ApiTokenRecord>(txn, SUSPENDED_TOKENS, id)?;
+            record = txn_read_one::<ApiTokenRecord>(txn, SUSPENDED_TOKENS, id)
+                .context("Failed to read the suspended seat holder token")?;
         }
         if record.is_none_or(|record| record.is_expired(now)) {
             dead.insert(id.to_string());
@@ -8119,9 +8121,11 @@ fn txn_board_task_count(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<usize> {
 /// Refuses, with [`Stranded`], a write into board `board_id` when the board is gone or its owner
 /// may not write, inside that write's transaction.
 fn txn_refuse_stranded_board(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<()> {
-    let board: BoardRow = txn_read_one(txn, BOARDS, board_id)
-        .context("Failed to read the board")?
-        .ok_or_else(|| Stranded::BoardGone(board_id.to_string()))?;
+    let Some(board) =
+        txn_read_one::<BoardRow>(txn, BOARDS, board_id).context("Failed to read the board")?
+    else {
+        return Err(Stranded::BoardGone(board_id.to_string()).into());
+    };
     txn_refuse_stranded(txn, &AccountId::new(board.owner_id))
 }
 
@@ -9107,9 +9111,9 @@ impl Db {
         if !Path::new(path).is_file() {
             return Err(name_database(path, "does not exist".into()));
         }
-        let (db, change) = Self::start(path, &|_, _| {}).map_err(|err| name_database(path, err))?;
-        drop(db);
-        Ok(change.check_line(path))
+        Self::start(path, &|_, _| {})
+            .map(|(_, change)| change.check_line(path))
+            .map_err(|err| name_database(path, err))
     }
 
     /// Opens the file at `path`, creating it when missing, and tells whether redb repaired it.
@@ -9149,7 +9153,9 @@ impl Db {
     fn start(path: &str, log: StartLog<'_>) -> DbResult<(Self, SchemaChange)> {
         let clock = Instant::now();
         let mut phases = Vec::with_capacity(START_PHASE_COUNT);
-        let (mut db, repaired) = timed(&mut phases, StartPhase::Open, || Self::open_store(path))?;
+        let (mut db, repaired) = timed(&mut phases, StartPhase::Open, || {
+            Self::open_store(path).context("Failed to open the database file")
+        })?;
         if repaired {
             log(
                 StartStream::Stdout,
@@ -14976,7 +14982,10 @@ impl Db {
                 .promote(&txn)
                 .context("Failed to promote the deferred tasks")?;
         }
-        write.commit.finish(txn)?;
+        write
+            .commit
+            .finish(txn)
+            .context("Failed to commit the link change")?;
         Ok(ChangeOutcome::Changed)
     }
 
@@ -16598,7 +16607,10 @@ impl Db {
             txn_store_task(&txn, &mut tbl, &task, OverQuota::Refuse, actor)
                 .context_with_cause("Failed to store the changed task")?;
         }
-        write.commit.finish(txn)?;
+        write
+            .commit
+            .finish(txn)
+            .context("Failed to commit the task change")?;
         Ok(ChangeOutcome::Changed)
     }
 
@@ -17305,7 +17317,10 @@ impl Db {
                 over.push((id.clone(), limit));
             }
         }
-        run.write.commit.finish(txn)?;
+        run.write
+            .commit
+            .finish(txn)
+            .context("Failed to commit the task moves")?;
         Ok(BulkMoved {
             outcome: MoveOutcome::Moved,
             over,
@@ -17774,7 +17789,7 @@ impl Db {
                 if let Some(task) = read_one::<T>(&self.db, TASKS, &task_id)
                     .context("Failed to read a board task")?
                 {
-                    visit(task)?;
+                    visit(task).context("Failed to visit the task")?;
                 }
             }
         }
@@ -17939,7 +17954,9 @@ impl Db {
                         .is_some_and(|refusal| refusal.bound == Bound::TaskRowBytes) => {}
             Err(error) => return Err(error),
         }
-        commit.finish(txn)?;
+        commit
+            .finish(txn)
+            .context("Failed to commit the time log")?;
         Ok(Some(entry.id))
     }
 
@@ -24033,7 +24050,9 @@ mod schema_version_tests {
         // The error says it is held open and the file is untouched
         assert_eq!(
             err.to_string(),
-            format!("database {path}: is held open by a running pomb")
+            format!(
+                "database {path}: Failed to open the database file: is held open by a running pomb"
+            )
         );
         assert_eq!(file_hash(&path), before, "a held file must be left alone");
         drop(held);
