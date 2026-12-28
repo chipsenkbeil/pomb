@@ -4600,12 +4600,14 @@ fn board_fields_in(txn: &WriteTxn<'_>, board_id: &str) -> DbResult<Vec<FieldDefR
 }
 
 /// What a task change reads besides the row, from the same write
-/// transaction: the task's board, its field definitions and colors, and the
-/// configured pomodoro length.
+/// transaction: the task's board, its field definitions, colors and columns,
+/// and the configured pomodoro length.
 #[derive(Clone, Debug, Default)]
 pub struct TaskContext {
     pub board_id: Option<String>,
     pub fields: Vec<FieldDefRow>,
+    /// The board's columns as stored when the change runs.
+    pub columns: Vec<ColumnRow>,
     /// The board's colors as stored when the change runs.
     pub colors: Vec<ColorRow>,
     pub pomodoro_minutes: u32,
@@ -4786,6 +4788,11 @@ fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> 
         }
         None => Vec::new(),
     };
+    let columns = match &board_id {
+        Some(board_id) => txn_indexed_rows::<ColumnRow>(txn, COLUMNS_BY_BOARD, board_id, COLUMNS)
+            .context("Failed to read the board columns")?,
+        None => Vec::new(),
+    };
     let colors = match &board_id {
         Some(board_id) => txn_indexed_rows::<ColorRow>(txn, COLORS_BY_BOARD, board_id, TASK_COLORS)
             .context("Failed to read the board colors")?
@@ -4808,6 +4815,7 @@ fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> 
     Ok(TaskContext {
         board_id,
         fields,
+        columns,
         colors,
         pomodoro_minutes: settings.unwrap_or_default().pomodoro_minutes,
         child_ids: Vec::new(),

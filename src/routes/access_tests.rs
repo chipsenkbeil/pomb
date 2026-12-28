@@ -858,6 +858,16 @@ fn body_id_cases(b: &Ids) -> Vec<(Method, String, BodyOf)> {
             ),
         ),
         (
+            Method::PATCH,
+            b_task_uri(""),
+            Box::new(|ids: &Ids| {
+                json!({
+                    "due_at": "2030-01-01",
+                    "due_repeat": {"kind": "weekly", "start_column_id": ids.column},
+                })
+            }),
+        ),
+        (
             Method::POST,
             format!("/api/boards/{}/colors/copy-from", b.board),
             Box::new(|ids: &Ids| json!({"source_board_id": ids.board})),

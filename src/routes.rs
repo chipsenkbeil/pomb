@@ -11150,38 +11150,21 @@ async fn update_task(
         Some(None) => Some(None),
         None => None,
     };
-    let repeat_start = match requested_repeat
+    let repeat_start = requested_repeat
         .as_ref()
         .and_then(Option::as_ref)
-        .and_then(|repeat| repeat.start_column_id.as_deref())
-    {
-        Some(start) => Some(
-            db.column(start)
-                .map_err(AppError::from)?
-                .ok_or_else(|| AppError::bad_request("unknown start column"))?,
-        ),
-        None => None,
-    };
+        .and_then(|repeat| repeat.start_column_id.as_deref());
 
-    // The target column row is looked up here, and that it is on the task's board is checked inside
-    // the write transaction
+    // That the columns exist on the task's board is checked inside the write transaction
     let due_target = match input
         .due_target_column_id
         .as_ref()
         .map(|inner| inner.as_deref())
     {
-        Some(Some(target)) if !target.trim().is_empty() => Some(Some(
-            db.column(target.trim())
-                .map_err(AppError::from)?
-                .ok_or_else(|| AppError::bad_request("unknown target column"))?,
-        )),
+        Some(Some(target)) if !target.trim().is_empty() => Some(Some(target.trim())),
         Some(_) => Some(None),
         None => None,
     };
-    let target_name = due_target
-        .as_ref()
-        .and_then(|target| target.as_ref())
-        .map(|column| column.row().name.clone());
 
     // Validate the grouping date before any write, like due_at
     let grouping_date = match input.grouping_date.as_ref().map(|inner| inner.as_deref()) {
@@ -11378,8 +11361,8 @@ async fn update_task(
                         Some(repeat) => repeat.clone(),
                         None => before.due_repeat.clone(),
                     };
-                    if let Some(start) = &repeat_start
-                        && context.board_id.as_deref() != Some(start.row().board_id.as_str())
+                    if let Some(start) = repeat_start
+                        && !context.columns.iter().any(|column| column.id == start)
                     {
                         return Err(AppError::bad_request("unknown start column"));
                     }
@@ -11400,17 +11383,21 @@ async fn update_task(
 
                 // The target column must be on the task's board. A target without a due date is a
                 // 400.
-                match &due_target {
-                    Some(Some(column)) => {
-                        if context.board_id.as_deref() != Some(column.row().board_id.as_str()) {
-                            return Err(AppError::bad_request("unknown target column"));
-                        }
+                let mut target_name = None;
+                match due_target {
+                    Some(Some(target)) => {
+                        let column = context
+                            .columns
+                            .iter()
+                            .find(|column| column.id == target)
+                            .ok_or_else(|| AppError::bad_request("unknown target column"))?;
                         if task.due_at.is_none() {
                             return Err(AppError::bad_request(
                                 "due_target_column_id needs a due date",
                             ));
                         }
-                        task.due_target_column_id = Some(column.row().id.clone());
+                        task.due_target_column_id = Some(column.id.clone());
+                        target_name = Some(column.name.as_str());
                     }
                     Some(None) => task.due_target_column_id = None,
                     None => {}
@@ -11426,13 +11413,8 @@ async fn update_task(
                 }
 
                 // History: one event per changed field
-                let events = update_history(
-                    &before,
-                    task,
-                    &context.colors,
-                    target_name.as_deref(),
-                    size_from_color,
-                );
+                let events =
+                    update_history(&before, task, &context.colors, target_name, size_from_color);
                 for (kind, detail, change) in events {
                     push_change_event(task, kind, detail, actor, change);
                 }
@@ -11445,7 +11427,13 @@ async fn update_task(
         })
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("task not found"))?;
-    applied?;
+    if let Err(error) = applied {
+        // A column outside the token's set answers its 403 before the patch's own refusal
+        for column in repeat_start.into_iter().chain(due_target.flatten()) {
+            db.column(column).map_err(AppError::from)?;
+        }
+        return Err(error);
+    }
     if becomes_epic && let Some(timer) = timer_running_on(db, &id)? {
         log_timer_session(db, &timer, epic_stop)?;
     }
@@ -41929,6 +41917,97 @@ mod tests {
         }
         let tasks = fx.db.board_tasks(&fx.board_id).expect("tasks");
         assert!(tasks.iter().all(|task| task.name != "Never made"));
+    }
+
+    /// A repeat that names a start column deleted before the patch is a 400 that leaves the stored
+    /// repeat as it was.
+    #[tokio::test]
+    async fn repeat_patch_should_refuse_a_deleted_start_column() {
+        // A task with a stored repeat
+        let (_dir, fx) = kf221_fixture();
+        let keep = serde_json::json!({"kind": "daily", "interval": 4});
+        let (_, task) = create_task_json(
+            &fx,
+            serde_json::json!({"due_at": "2026-10-20T08:00:00Z", "due_repeat": keep}),
+        )
+        .await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+
+        // A column made and deleted again
+        let (_, extra) = send(
+            &fx,
+            "POST",
+            "/api/columns",
+            Some(serde_json::json!({"board_id": fx.board_id, "name": "Extra"})),
+        )
+        .await;
+        let extra: serde_json::Value = serde_json::from_str(&extra).expect("json");
+        let extra = extra["id"].as_str().expect("column id").to_string();
+        let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{extra}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The patch naming it is refused and the repeat stays
+        let schedule = serde_json::json!({"kind": "weekly", "start_column_id": extra});
+        let patch = serde_json::json!({"due_repeat": schedule});
+        let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("unknown start column"), "{text}");
+        let held = get_json(&fx, &uri).await["due_repeat"].clone();
+        assert_eq!(held["kind"], "daily");
+        assert_eq!(held["interval"], 4);
+    }
+
+    /// A due target that is a deleted column, a column of another board or an id that names no
+    /// column is a 400 that leaves the stored target as it was.
+    #[tokio::test]
+    async fn due_target_patch_should_refuse_a_column_off_the_task_board() {
+        // A task with a due date and a stored target
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) =
+            create_task_json(&fx, serde_json::json!({"due_at": "2099-01-01T09:00:00Z"})).await;
+        let uri = format!("/api/tasks/{}", task["id"].as_str().expect("id"));
+        let patch = serde_json::json!({"due_target_column_id": fx.col_done});
+        let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        // A deleted column and a column of another board
+        let (_, extra) = send(
+            &fx,
+            "POST",
+            "/api/columns",
+            Some(serde_json::json!({"board_id": fx.board_id, "name": "Extra"})),
+        )
+        .await;
+        let extra: serde_json::Value = serde_json::from_str(&extra).expect("json");
+        let deleted = extra["id"].as_str().expect("column id").to_string();
+        let (status, _) = send(&fx, "DELETE", &format!("/api/columns/{deleted}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, other) = send(
+            &fx,
+            "POST",
+            "/api/boards",
+            Some(serde_json::json!({"name": "Other"})),
+        )
+        .await;
+        let other: serde_json::Value = serde_json::from_str(&other).expect("json");
+        let foreign = get_json(
+            &fx,
+            &format!("/api/boards/{}/columns", other["id"].as_str().expect("id")),
+        )
+        .await[0]["id"]
+            .as_str()
+            .expect("column id")
+            .to_string();
+
+        // Each is refused and the stored target stays
+        for target in [deleted.as_str(), foreign.as_str(), "no-such-column"] {
+            let patch = serde_json::json!({"due_target_column_id": target});
+            let (status, text) = send(&fx, "PATCH", &uri, Some(patch)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{target}: {text}");
+            assert!(text.contains("unknown target column"), "{target}: {text}");
+            let held = get_json(&fx, &uri).await["due_target_column_id"].clone();
+            assert_eq!(held, fx.col_done, "{target} changed the target");
+        }
     }
 
     /// Re-saving the same due instant in another format keeps `due_done` and the stored string, and
