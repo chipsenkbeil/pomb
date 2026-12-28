@@ -51,6 +51,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use std::{cmp, fmt};
 
 use axum::http::StatusCode;
@@ -1704,6 +1705,80 @@ fn print_start_line(stream: StartStream, line: String) {
         StartStream::Stdout => println!("{line}"),
         StartStream::Stderr => eprintln!("{line}"),
     }
+}
+
+/// A step of [`Db::start`] whose seconds the opened line reports, in the order the steps run.
+#[derive(Copy, Clone)]
+enum StartPhase {
+    Open,
+    Upgrade,
+    Tables,
+    Compact,
+    AttachmentDir,
+    LegendDefault,
+    PomodoriLabels,
+    BoardColors,
+    MainSwimlanes,
+    GroupingDates,
+    OrphanRepeats,
+    ApplyingProposals,
+    Seed,
+    LegacyAttachments,
+    AttachmentFiles,
+}
+
+/// How many [`StartPhase`] values a start records.
+const START_PHASE_COUNT: usize = 15;
+
+impl StartPhase {
+    /// Returns the name the opened line prints for the phase, which leaves out the words schema and
+    /// listening to keep `dev verify` from matching journal lines on them.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Upgrade => "upgrade",
+            Self::Tables => "tables",
+            Self::Compact => "compact",
+            Self::AttachmentDir => "attachment_dir",
+            Self::LegendDefault => "legend_default",
+            Self::PomodoriLabels => "pomodori_labels",
+            Self::BoardColors => "board_colors",
+            Self::MainSwimlanes => "main_swimlanes",
+            Self::GroupingDates => "grouping_dates",
+            Self::OrphanRepeats => "orphan_repeats",
+            Self::ApplyingProposals => "applying_proposals",
+            Self::Seed => "seed",
+            Self::LegacyAttachments => "legacy_attachments",
+            Self::AttachmentFiles => "attachment_files",
+        }
+    }
+}
+
+/// Runs `run` and records how long it took under `phase`.
+fn timed<T>(
+    phases: &mut Vec<(StartPhase, Duration)>,
+    phase: StartPhase,
+    run: impl FnOnce() -> T,
+) -> T {
+    let began = Instant::now();
+    let result = run();
+    phases.push((phase, began.elapsed()));
+    result
+}
+
+/// Returns the one line a start prints once it has opened the file at `path`: the seconds the
+/// whole start took, then the seconds of each phase in the order it ran. The total may exceed the
+/// sum of the phases (the work between them belongs to no phase).
+fn opened_line(path: &str, total: Duration, phases: &[(StartPhase, Duration)]) -> String {
+    let phases = phases
+        .iter()
+        .map(|(phase, took)| format!("{} {:.1}s", phase.label(), took.as_secs_f64()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "pomb: opened database {path} in {:.1}s: {phases}",
+        total.as_secs_f64()
+    )
 }
 
 /// Brings a file stamped `from` (`None`: unstamped) up to [`SCHEMA_VERSION`].
@@ -9072,16 +9147,20 @@ impl Db {
     /// attachment check, handing each line a step reports to `log` as it happens. Returns the
     /// database with what the schema step did to the file.
     fn start(path: &str, log: StartLog<'_>) -> DbResult<(Self, SchemaChange)> {
-        let (mut db, repaired) = Self::open_store(path)?;
+        let clock = Instant::now();
+        let mut phases = Vec::with_capacity(START_PHASE_COUNT);
+        let (mut db, repaired) = timed(&mut phases, StartPhase::Open, || Self::open_store(path))?;
         if repaired {
             log(
                 StartStream::Stdout,
                 format!("The database {path} was not closed cleanly. Pomb repaired it on open."),
             );
         }
-        let change = ensure_schema_version(&db, path, repaired)
-            .context("Failed to check the schema version")?;
+        let change = timed(&mut phases, StartPhase::Upgrade, || {
+            ensure_schema_version(&db, path, repaired).context("Failed to check the schema version")
+        })?;
         log(StartStream::Stdout, change.log_line(path));
+        let tables = Instant::now();
         let txn = db
             .begin_write()
             .context("Failed to begin the schema transaction")?;
@@ -9233,13 +9312,18 @@ impl Db {
         }
         txn.commit()
             .context("Failed to commit the schema transaction")?;
-        compact(&mut db, path, log);
+        phases.push((StartPhase::Tables, tables.elapsed()));
+        timed(&mut phases, StartPhase::Compact, || {
+            compact(&mut db, path, log);
+        });
 
+        let files = timed(&mut phases, StartPhase::AttachmentDir, || {
+            AttachmentFiles::open(Path::new(path)).context("Failed to open the attachment files")
+        })?;
         let this = Self {
             db: Arc::new(db),
             path: Arc::from(Path::new(path)),
-            files: AttachmentFiles::open(Path::new(path))
-                .context("Failed to open the attachment files")?,
+            files,
             session_seq: Arc::new(AtomicU64::new(session_seed())),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             timer_gates: Arc::new(Mutex::new(HashMap::new())),
@@ -9249,25 +9333,49 @@ impl Db {
 
         // Backfill before seed() so existing boards keep their current rendering (legend ON) while
         // a fresh install's starter board defaults to OFF (KanbanFlow parity).
-        this.migrate_legend_default()
-            .context("Failed to backfill the color legend setting")?;
-        this.restore_pomodori_labels()
-            .context("Failed to restore the Pomodori color labels")?;
-        this.backfill_board_colors()
-            .context("Failed to backfill the board colors")?;
-        this.assign_main_swimlanes(log)
-            .context("Failed to assign the main swimlanes")?;
-        this.normalize_grouping_dates(log)
-            .context("Failed to normalize the grouping dates")?;
-        this.clear_orphan_repeats(log)
-            .context("Failed to clear the orphaned repeats")?;
-        this.interrupt_applying_proposals(log)
-            .context("Failed to interrupt the applying proposals")?;
-        this.seed().context("Failed to seed the starter board")?;
-        this.move_legacy_attachments(log)
-            .context("Failed to move the legacy attachments into files")?;
-        this.check_attachment_files(log)
-            .context("Failed to check the attachment files")?;
+        timed(&mut phases, StartPhase::LegendDefault, || {
+            this.migrate_legend_default()
+                .context("Failed to backfill the color legend setting")
+        })?;
+        timed(&mut phases, StartPhase::PomodoriLabels, || {
+            this.restore_pomodori_labels()
+                .context("Failed to restore the Pomodori color labels")
+        })?;
+        timed(&mut phases, StartPhase::BoardColors, || {
+            this.backfill_board_colors()
+                .context("Failed to backfill the board colors")
+        })?;
+        timed(&mut phases, StartPhase::MainSwimlanes, || {
+            this.assign_main_swimlanes(log)
+                .context("Failed to assign the main swimlanes")
+        })?;
+        timed(&mut phases, StartPhase::GroupingDates, || {
+            this.normalize_grouping_dates(log)
+                .context("Failed to normalize the grouping dates")
+        })?;
+        timed(&mut phases, StartPhase::OrphanRepeats, || {
+            this.clear_orphan_repeats(log)
+                .context("Failed to clear the orphaned repeats")
+        })?;
+        timed(&mut phases, StartPhase::ApplyingProposals, || {
+            this.interrupt_applying_proposals(log)
+                .context("Failed to interrupt the applying proposals")
+        })?;
+        timed(&mut phases, StartPhase::Seed, || {
+            this.seed().context("Failed to seed the starter board")
+        })?;
+        timed(&mut phases, StartPhase::LegacyAttachments, || {
+            this.move_legacy_attachments(log)
+                .context("Failed to move the legacy attachments into files")
+        })?;
+        timed(&mut phases, StartPhase::AttachmentFiles, || {
+            this.check_attachment_files(log)
+                .context("Failed to check the attachment files")
+        })?;
+        log(
+            StartStream::Stdout,
+            opened_line(path, clock.elapsed(), &phases),
+        );
         Ok((this, change))
     }
 
@@ -20089,6 +20197,41 @@ mod schema_version_tests {
         AgentRoleRow, FieldKind, FieldOwner, INTERRUPTED_REFUSAL, ProposedAction, RepeatKind,
     };
     use crate::permissions::Preset;
+
+    #[test]
+    fn opened_line_should_list_every_phase_with_its_seconds() {
+        // Fix the seconds of each phase, one of them zero
+        let phases = [
+            (StartPhase::Open, Duration::from_millis(1200)),
+            (StartPhase::Upgrade, Duration::ZERO),
+            (StartPhase::Tables, Duration::from_millis(3400)),
+            (StartPhase::Compact, Duration::from_millis(5600)),
+            (StartPhase::AttachmentDir, Duration::from_millis(100)),
+            (StartPhase::LegendDefault, Duration::from_millis(200)),
+            (StartPhase::PomodoriLabels, Duration::from_millis(300)),
+            (StartPhase::BoardColors, Duration::from_millis(400)),
+            (StartPhase::MainSwimlanes, Duration::from_millis(500)),
+            (StartPhase::GroupingDates, Duration::from_millis(600)),
+            (StartPhase::OrphanRepeats, Duration::from_millis(700)),
+            (StartPhase::ApplyingProposals, Duration::from_millis(800)),
+            (StartPhase::Seed, Duration::from_millis(900)),
+            (StartPhase::LegacyAttachments, Duration::from_millis(1000)),
+            (StartPhase::AttachmentFiles, Duration::from_millis(1100)),
+        ];
+
+        // Build the line with a total above the sum of the phases
+        let line = opened_line("/data/pomb.redb", Duration::from_millis(17_500), &phases);
+
+        // Pin the whole line
+        assert_eq!(
+            line,
+            "pomb: opened database /data/pomb.redb in 17.5s: open 1.2s, upgrade 0.0s, \
+             tables 3.4s, compact 5.6s, attachment_dir 0.1s, legend_default 0.2s, \
+             pomodori_labels 0.3s, board_colors 0.4s, main_swimlanes 0.5s, grouping_dates 0.6s, \
+             orphan_repeats 0.7s, applying_proposals 0.8s, seed 0.9s, legacy_attachments 1.0s, \
+             attachment_files 1.1s"
+        );
+    }
 
     fn lead_role_permissions() -> BTreeSet<Permission> {
         STANDARD_ROLES

@@ -50,6 +50,11 @@ impl Server {
     /// Start on `db_path` with `--port 0` and read the bound port from the
     /// startup line.
     fn start(db_path: &str) -> Self {
+        Self::start_with_lines(db_path).0
+    }
+
+    /// Like `start`, and also returns every line read up to the listening line.
+    fn start_with_lines(db_path: &str) -> (Self, Vec<String>) {
         let mut child = spawn_server(db_path);
         let stdout = startup_lines(&mut child);
         let mut server = Server {
@@ -66,7 +71,7 @@ impl Server {
             .expect("port")
             .parse()
             .expect("numeric port");
-        server
+        (server, seen)
     }
 
     /// Reads stdout lines until one starts with `prefix`. Returns every line
@@ -145,6 +150,80 @@ fn sigkill_should_leave_a_database_needing_repair() {
         redb::ReadOnlyDatabase::open(path),
         Err(redb::DatabaseError::RepairAborted)
     ));
+}
+
+/// The phase names the opened line lists, in the order they run.
+const PHASES: [&str; 15] = [
+    "open",
+    "upgrade",
+    "tables",
+    "compact",
+    "attachment_dir",
+    "legend_default",
+    "pomodori_labels",
+    "board_colors",
+    "main_swimlanes",
+    "grouping_dates",
+    "orphan_repeats",
+    "applying_proposals",
+    "seed",
+    "legacy_attachments",
+    "attachment_files",
+];
+
+/// Checks that `lines` hold exactly one opened line, between the opening line and the listening
+/// line, and returns its position.
+fn opened_position(lines: &[String]) -> usize {
+    // Find the one opened line
+    let opened: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with("pomb: opened database "))
+        .collect();
+    assert_eq!(opened.len(), 1, "one opened line in {lines:?}");
+    let at = opened[0];
+
+    // Check it sits between the opening line and the listening line
+    let opening = lines
+        .iter()
+        .position(|line| line.starts_with("pomb: opening database"))
+        .expect("opening line");
+    assert!(opening < at, "opened after opening in {lines:?}");
+    assert!(at + 1 < lines.len(), "opened before listening in {lines:?}");
+
+    // Check it names every phase in order and avoids the words dev verify matches
+    let line = &lines[at];
+    assert!(
+        !line.contains("schema") && !line.contains("listening"),
+        "{line}"
+    );
+    let (_, phases) = line.split_once("s: ").expect("phases after the total");
+    let names: Vec<&str> = phases
+        .split(", ")
+        .map(|phase| phase.split_whitespace().next().expect("phase name"))
+        .collect();
+    assert_eq!(names, PHASES, "{line}");
+    at
+}
+
+#[test]
+fn start_should_print_the_seconds_of_each_database_phase() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pomb.redb");
+    let path = path.to_str().expect("utf8 path");
+
+    // Start on a fresh file and kill it
+    let (mut first, lines) = Server::start_with_lines(path);
+    opened_position(&lines);
+    first.signal_and_wait("-KILL", Duration::from_secs(30));
+
+    // Start again on the repaired file
+    let (mut second, lines) = Server::start_with_lines(path);
+    let at = opened_position(&lines);
+    let repaired = lines
+        .iter()
+        .position(|line| line.contains("was not closed cleanly"))
+        .expect("repair line");
+    assert!(repaired < at, "opened follows the repair line in {lines:?}");
+    second.signal_and_wait("-TERM", Duration::from_secs(30));
 }
 
 /// Connect and send `bytes`, leaving the connection open.
