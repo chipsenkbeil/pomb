@@ -122,6 +122,21 @@ run quoted.
   removes the behavior. Copy `tests/js`, `static` and `templates` into
   `$SCRATCH/tree` to let a test that reads a sibling file find it, then edit
   the copy: `sd PATTERN REPL < static/app.js > $SCRATCH/tree/static/app.js`.
+- Start every mutant from a fresh copy of the tree, so a mutant left in an
+  earlier run never decides a later outcome.
+- Copy every other repo file or directory a node test loads to the same path
+  under `$SCRATCH/tree`: `.dev/parity` for `parity_wait.js` and
+  `regress_selection.js`, and `src/search.rs` for `finder_tokens.js`.
+- Run each node test once unmutated on that copy and quote its ok line before
+  the mutant, and count a mutant failure only after that run passed. A missing
+  file then never passes for a kill.
+- Write the mutant into the copy of the file that holds the behaviour the
+  outcome claims: `.dev/parity/lib.mjs` for the parity tests, `static/app.js`
+  for `finder_tokens.js`. A copied file a test only compares against, such as
+  `src/search.rs`, is never the mutant target.
+- When the unmutated run still fails after the copy, quote that failure, leave
+  the outcome open and name the mutant for the runner with its file, old text
+  and new text.
 - Never run `sd PATTERN REPL FILE` with a workspace file as `FILE`, which
   edits it in-place even when a redirect is present. Never change a workspace
   file in-place by any other means either.
