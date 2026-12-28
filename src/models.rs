@@ -1317,6 +1317,16 @@ impl OwnerHolder {
         }
     }
 
+    /// Returns the id of the token an agent holder acts through, or [`None`] for a member and for
+    /// an agent whose token is not known.
+    #[must_use]
+    pub fn token_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent { token_id, .. } => token_id.as_deref(),
+            Self::Human { .. } => None,
+        }
+    }
+
     /// Returns whether `other` is the same holder. An agent with no token id matches an agent of
     /// the same name.
     #[must_use]

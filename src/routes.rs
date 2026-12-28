@@ -26104,14 +26104,21 @@ async fn seat_change<I: DeserializeOwned + SeatRequest, P>(
     headers: &HeaderMap,
     body: Bytes,
     check: impl FnOnce(&I, &AuthUser) -> Result<P, AppError>,
-    change: impl FnOnce(P, OwnerHolder, &mut TaskRow) -> (Result<Vec<Seat>, AppError>, bool),
+    change: impl FnOnce(
+        P,
+        OwnerHolder,
+        &mut TaskRow,
+        &TaskContext,
+    ) -> (Result<Vec<Seat>, AppError>, bool),
 ) -> Result<Json<Vec<Seat>>, AppError> {
     let task = writable_task(account, user, id, "task not found")?;
     let input: I = parse_body(headers, body).await?;
     let checked = check(&input, user)?;
     let holder = owner_holder(user, input.agent_name())?;
     let outcome = account
-        .apply_task_change(&task, user.actor(), |row| change(checked, holder, row))
+        .apply_task_change_in_board(&task, ChildLinks::Keep, user.actor(), |row, context| {
+            change(checked, holder, row, context)
+        })
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("task not found"))?;
     Ok(Json(outcome?))
@@ -26121,10 +26128,12 @@ async fn seat_change<I: DeserializeOwned + SeatRequest, P>(
 ///
 /// A seat nobody holds, or whose
 /// holder's lease lapsed while at work, goes to the first taker, and the holder that lapsed keeps
-/// no claim on it. A holder that takes its own seat again starts a new review and loses its
-/// verdict. Taking a seat sets no owner and moves no card. Needs `seats.take`, which the work,
-/// lead and admin presets and the reviewer, verifier and lead roles hold. The task's live owner
-/// cannot take a seat on it.
+/// no claim on it. A seat whose holder is a token that was revoked or has expired goes to the
+/// first taker too, even after a verdict, and the new holder starts with no verdict or revision. A
+/// member holder is never freed this way. A holder that takes its own seat again starts a new
+/// review and loses its verdict. Taking a seat sets no owner and moves no card. Needs
+/// `seats.take`, which the work, lead and admin presets and the reviewer, verifier and lead roles
+/// hold. The task's live owner cannot take a seat on it.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/seats/take",
@@ -26137,7 +26146,7 @@ async fn seat_change<I: DeserializeOwned + SeatRequest, P>(
         (status = 400, description = "No `seat`, a missing name for a token, or `ttl_seconds` outside 1..86400"),
         (status = 403, description = "`take_over` sent with a token. `card_locked`: the task carries a locking label"),
         (status = 404, description = "Task not found, or it has no seat of that name"),
-        (status = 409, description = "`seat_held`: another holder works the seat with a live lease, or holds its verdict, and the request does not take over. `owner_seat`: the caller is the task's live owner, the same token or the same member"),
+        (status = 409, description = "`seat_held`: another holder works the seat with a live lease, or holds its verdict, and the request does not take over. A holder token that was revoked or has expired does not hold the seat. `owner_seat`: the caller is the task's live owner, the same token or the same member"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -26161,7 +26170,7 @@ async fn take_task_seat(
             let name = seat_name(input.seat.as_deref())?.to_string();
             Ok((name, input.take_over, input.ttl_seconds))
         },
-        |(name, take_over, ttl), holder, row| {
+        |(name, take_over, ttl), holder, row, context| {
             let ttl_seconds = match claim_ttl(ttl) {
                 Ok(ttl_seconds) => ttl_seconds,
                 Err(error) => return (Err(error), false),
@@ -26179,7 +26188,12 @@ async fn take_task_seat(
                 return (Err(AppError::not_found("the task has no such seat")), false);
             };
             let own = seat.holder.as_ref() == Some(&holder);
-            if !own && !take_over && !seat.is_takeable(now) {
+            let holder_dead = seat
+                .holder
+                .as_ref()
+                .and_then(OwnerHolder::token_id)
+                .is_some_and(|token| context.dead_seat_tokens.contains(token));
+            if !own && !take_over && !holder_dead && !seat.is_takeable(now) {
                 let held = seat.holder.as_ref().map(OwnerHolder::label);
                 let refusal = format!(
                     "seat \"{}\" is held by {}",
@@ -26243,7 +26257,7 @@ async fn set_task_seat_verdict(
             }
             Ok((name, verdict, input.revision.clone()))
         },
-        |(name, verdict, revision), holder, row| {
+        |(name, verdict, revision), holder, row, _| {
             let Some(seat) = find_seat(&mut row.seats, &name) else {
                 return (Err(AppError::not_found("the task has no such seat")), false);
             };
@@ -26296,7 +26310,7 @@ async fn ask_task_seats_again(
         &headers,
         body,
         |_: &AskAgainInput, _| Ok::<(), AppError>(()),
-        |(), holder, row| {
+        |(), holder, row, _| {
             let owns = row
                 .live_owner(Utc::now())
                 .is_some_and(|owner| owner.holder == holder);

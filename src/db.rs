@@ -4616,6 +4616,9 @@ pub struct TaskContext {
     pub child_ids: Vec<String>,
     /// How many of `child_ids` sit in a column that is not a Done column.
     pub open_children: usize,
+    /// The ids of the API tokens that hold a seat of the task and are dead: revoked, so no longer
+    /// stored, or expired. A suspended token is dead only once it has expired.
+    pub dead_seat_tokens: HashSet<String>,
 }
 
 /// Whether a task change also removes the parent link of each child of the task.
@@ -4812,6 +4815,8 @@ fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> 
             .context("Failed to read the account settings")?,
         None => None,
     };
+    let dead_seat_tokens =
+        dead_seat_tokens_in(txn, task).context("Failed to read the seat tokens")?;
     Ok(TaskContext {
         board_id,
         fields,
@@ -4820,7 +4825,29 @@ fn task_context_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<TaskContext> 
         pomodoro_minutes: settings.unwrap_or_default().pomodoro_minutes,
         child_ids: Vec::new(),
         open_children: 0,
+        dead_seat_tokens,
     })
+}
+
+/// Returns the ids of the tokens that hold a seat of `task` and are dead: no longer stored in
+/// either token table, or past their expiry.
+fn dead_seat_tokens_in(txn: &WriteTxn<'_>, task: &TaskRow) -> DbResult<HashSet<String>> {
+    let now = Utc::now().timestamp();
+    let mut dead = HashSet::new();
+    let ids = task
+        .seats
+        .iter()
+        .filter_map(|seat| seat.holder.as_ref()?.token_id());
+    for id in ids {
+        let mut record = txn_read_one::<ApiTokenRecord>(txn, API_TOKENS, id)?;
+        if record.is_none() {
+            record = txn_read_one::<ApiTokenRecord>(txn, SUSPENDED_TOKENS, id)?;
+        }
+        if record.is_none_or(|record| record.is_expired(now)) {
+            dead.insert(id.to_string());
+        }
+    }
+    Ok(dead)
 }
 
 /// How a task change ends.

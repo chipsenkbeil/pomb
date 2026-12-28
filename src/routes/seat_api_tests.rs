@@ -10,9 +10,9 @@ use super::test_support::{
 use super::{ApiDoc, router};
 use crate::AppState;
 use crate::auth::new_api_token_record;
-use crate::db::Db;
 use crate::db::support::{with_disk, with_limits};
-use crate::models::{AccountId, Actor, AuthScope, Seat, SeatSlot, SeatVerdict};
+use crate::db::{AccountAction, Db};
+use crate::models::{AccountId, Actor, AuthScope, OwnerHolder, Seat, SeatSlot, SeatVerdict};
 use crate::permissions::Permission;
 
 struct Fixture {
@@ -207,6 +207,45 @@ impl Fixture {
             .expect("task");
     }
 
+    fn token_id(&self, who: usize) -> String {
+        self.db
+            .account(&self.account)
+            .find_own_token(&self.tokens[who])
+            .expect("read")
+            .expect("token")
+            .id
+    }
+
+    fn suspended_holder(&self, user: &str, expires_at: Option<i64>) -> OwnerHolder {
+        let member = self.db.create_user(user).expect("member");
+        let name = unique_token_name(&self.db, &member, "agent");
+        let (record, _) = new_api_token_record(&member, &name, AuthScope::Work, expires_at);
+        self.db.create_api_token(&record).expect("token");
+        self.db
+            .apply_account_action(member.as_str(), AccountAction::Suspend)
+            .expect("suspend");
+        OwnerHolder::Agent {
+            token_id: Some(record.id),
+            name: "reviewer".to_string(),
+        }
+    }
+
+    fn seat_answered(&self, task: &str, name: &str, holder: OwnerHolder) {
+        self.db
+            .apply_task_change(task, Actor::SYSTEM, |row| {
+                let seat = row
+                    .seats
+                    .iter_mut()
+                    .find(|seat| seat.name == name)
+                    .expect("seat");
+                seat.sit(holder, None);
+                seat.answer(SeatVerdict::Approved, Some("abc123".to_string()));
+                ((), true)
+            })
+            .expect("change")
+            .expect("task");
+    }
+
     fn lapse_owner(&self, task: &str) {
         self.db
             .apply_task_change(task, Actor::SYSTEM, |row| {
@@ -385,6 +424,160 @@ async fn seat_busy_until_verdict() {
     assert_eq!(done.holder.expect("holder").label(), "reviewer");
     let rival = fx.take(OWNER, &task, "code", "builder").await;
     assert_refused(&rival, StatusCode::CONFLICT, "seat_held");
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_token_was_revoked_should_go_to_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let answered = fx
+        .answer(REVIEWER, &task, "code", "approved", Some("abc123"))
+        .await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let holder = fx.token_id(REVIEWER);
+    let live = fx.take(OWNER, &task, "code", "builder").await;
+    assert_refused(&live, StatusCode::CONFLICT, "seat_held");
+
+    let account = fx.db.account(&fx.account);
+    assert!(account.delete_api_token(&holder).expect("revoke"));
+    let next = fx.take(OWNER, &task, "code", "builder").await;
+
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    let seat = fx.seat(&task, "code");
+    assert_eq!(seat.holder.expect("holder").label(), "builder");
+    assert_eq!(seat.verdict, None);
+    assert_eq!(seat.revision, None);
+    assert!(!seat.idle);
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_token_expired_should_go_to_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let name = unique_token_name(&fx.db, &fx.account, "lapsed");
+    let (record, _) = new_api_token_record(&fx.account, &name, AuthScope::Work, Some(1));
+    fx.db.create_api_token(&record).expect("token");
+    let holder = OwnerHolder::Agent {
+        token_id: Some(record.id.clone()),
+        name: "reviewer".to_string(),
+    };
+    fx.seat_answered(&task, "code", holder);
+
+    let next = fx.take(REVIEWER, &task, "code", "second").await;
+
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    let seat = fx.seat(&task, "code");
+    assert_eq!(seat.holder.expect("holder").label(), "second");
+    assert_eq!(seat.verdict, None);
+    assert_eq!(seat.revision, None);
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_token_is_live_should_still_refuse_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let answered = fx
+        .answer(REVIEWER, &task, "code", "approved", Some("abc123"))
+        .await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let owned = fx.grab(OWNER, &task, "builder").await;
+    assert_eq!(owned.status, StatusCode::OK, "{}", owned.body);
+
+    let rival = fx.take(NO_MANAGE, &task, "code", "rival").await;
+    assert_refused(&rival, StatusCode::CONFLICT, "seat_held");
+    let by_owner = fx.take(OWNER, &task, "code", "builder").await;
+
+    assert_refused(&by_owner, StatusCode::CONFLICT, "owner_seat");
+    let seat = fx.seat(&task, "code");
+    assert_eq!(seat.holder.expect("holder").label(), "reviewer");
+    assert_eq!(seat.verdict, Some(SeatVerdict::Approved));
+}
+
+#[tokio::test]
+async fn the_task_owner_should_still_be_refused_a_seat_whose_holder_token_was_revoked() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let owned = fx.grab(OWNER, &task, "builder").await;
+    assert_eq!(owned.status, StatusCode::OK, "{}", owned.body);
+    let account = fx.db.account(&fx.account);
+    assert!(
+        account
+            .delete_api_token(&fx.token_id(REVIEWER))
+            .expect("revoke")
+    );
+
+    let by_owner = fx.take(OWNER, &task, "code", "builder").await;
+
+    assert_refused(&by_owner, StatusCode::CONFLICT, "owner_seat");
+    assert_eq!(
+        fx.seat(&task, "code").holder.expect("holder").label(),
+        "reviewer"
+    );
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_token_is_suspended_should_still_refuse_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let member = fx.suspended_holder("lasting", None);
+    fx.seat_answered(&task, "code", member);
+
+    let rival = fx.take(REVIEWER, &task, "code", "rival").await;
+
+    assert_refused(&rival, StatusCode::CONFLICT, "seat_held");
+    let seat = fx.seat(&task, "code");
+    assert_eq!(seat.holder.expect("holder").label(), "reviewer");
+    assert_eq!(seat.verdict, Some(SeatVerdict::Approved));
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_token_expired_while_suspended_should_go_to_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let member = fx.suspended_holder("lapsing", Some(1));
+    fx.seat_answered(&task, "code", member);
+
+    let next = fx.take(REVIEWER, &task, "code", "second").await;
+
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    let seat = fx.seat(&task, "code");
+    assert_eq!(seat.holder.expect("holder").label(), "second");
+    assert_eq!(seat.verdict, None);
+}
+
+#[tokio::test]
+async fn a_seat_whose_holder_is_a_member_should_never_go_to_a_new_taker() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let taken = fx
+        .browse(
+            "POST",
+            &seat_uri(&task, "take"),
+            json!({"seat": "code", "take_over": true}),
+        )
+        .await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let answered = fx
+        .browse(
+            "POST",
+            &seat_uri(&task, "verdict"),
+            json!({"seat": "code", "verdict": "approved"}),
+        )
+        .await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+
+    let rival = fx.take(REVIEWER, &task, "code", "reviewer").await;
+
+    assert_refused(&rival, StatusCode::CONFLICT, "seat_held");
+    let seat = fx.seat(&task, "code");
+    assert!(matches!(seat.holder, Some(OwnerHolder::Human { .. })));
+    assert_eq!(seat.verdict, Some(SeatVerdict::Approved));
 }
 
 #[tokio::test]
