@@ -8,15 +8,6 @@ local project = require("@dev/project")
 
 type Lint = lintset.Lint
 
-type HookCtx = {
-    ---the project root, an absolute path
-    root: string,
-    ---0 to 4, after the `-v` flags
-    verbose: number,
-    ---mapping of every --skip word given, tool words included -> true
-    skip: { [string]: boolean },
-}
-
 type State = {
     ---the dev lint module that reports findings
     lint: Lint,
@@ -43,8 +34,8 @@ reads the words given in `ctx.skip`.]]
 ---The tool words that --skip accepts.
 local SKIP_WORDS = { "fmt", "stylua", "luau-analyze", "clippy", "ast-grep", "sort", "deny" }
 
-local PROJECT_SKIP_MESSAGE =
-    "The lint.skip setting in .dev/config.toml must be a list of words of lowercase letters, digits and hyphens, none of them a tool word."
+local PROJECT_SKIP_MESSAGE = "The lint.skip setting in .dev/config.toml must be a list of "
+    .. "words of lowercase letters, digits and hyphens, none of them a tool word."
 
 local function project_skip_words(root: string): { string }
     -- Accept a missing key as no project words
@@ -70,6 +61,8 @@ local function project_skip_words(root: string): { string }
             typeof(key) ~= "number"
             or typeof(word) ~= "string"
             or not string.match(word, "^[%l%d][%l%d%-]*$")
+            or string.find(word, "--", 1, true) ~= nil
+            or string.sub(word, -1) == "-"
             or tool_words[word]
         then
             error(PROJECT_SKIP_MESSAGE, 0)
@@ -1130,10 +1123,12 @@ return command({
             kind = "string",
             repeatable = true,
             choices = ALL_SKIP_WORDS,
-            help = "leave one check out of this run (repeat the flag for more, and a project adds words under [lint] skip)",
+            help = "leave one check out of this run (repeat the flag for more, "
+                .. "and a project adds words under [lint] skip)",
         },
     },
     run = function(opts: { skip: { string }? }, _: unknown, ctx: lintset.LintCtx): number
+        -- Sort the skip words given into tool words and project words
         local lint = lintset.new(ctx)
         local skip: { [string]: boolean } = {}
         local skipped: { string } = {}
@@ -1157,9 +1152,12 @@ return command({
         end
         if #project_words > 0 then
             command.note(
-                `Project skip words given: {table.concat(project_words, ", ")}. The project lint hook decides what they skip.`
+                `Project skip words given: {table.concat(project_words, ", ")}. `
+                    .. "The project lint hook decides what they skip."
             )
         end
+
+        -- Gather the Rust files and check the tools, the manifests and the sources
         local state: State = {
             lint = lint,
             root = ctx.root,
@@ -1171,6 +1169,7 @@ return command({
         check_manifests(state)
         check_sources(state)
 
+        -- Check the stanza headers of the Lua files
         lint:step("stanza headers")
         lint.skip_hidden = true
         for _, file in ipairs(lint:all_lua()) do
@@ -1178,6 +1177,7 @@ return command({
         end
         lint.skip_hidden = false
 
+        -- Check the strict directive of the dev Lua files
         check_strict_directive(state, lint:dev_lua())
 
         -- Check the descriptions, the type fields and the parameter names of the Luau files
@@ -1189,6 +1189,7 @@ return command({
         -- Check the names of the require locals and the testing picks of the Luau files
         check_require_names(state, luau_files)
 
+        -- Refuse a ---@ type line in a Luau file
         if lint:have("rg", "Install rg and put it on PATH.", "luau annotations") then
             lint:step("luau annotations")
             for _, hit in ipairs(lint:grep(ANNOTATION, luau_files)) do
@@ -1199,12 +1200,18 @@ return command({
             end
         end
 
+        -- Check the standalone files
         lint:standalone()
 
+        -- Run the project lint module and report a raise as one failure
         local ok, err = pcall(function()
             local run_project: lintset.LintProject? = lintset.project_module(ctx.root, "lint")
             if run_project then
-                local hook_ctx: HookCtx = { root = ctx.root, verbose = ctx.verbose, skip = skip }
+                local hook_ctx: lintset.LintProjectCtx = {
+                    root = ctx.root,
+                    verbose = ctx.verbose,
+                    skip = skip,
+                }
                 run_project(lint, hook_ctx)
             end
         end)

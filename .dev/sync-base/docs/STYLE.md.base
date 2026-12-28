@@ -377,10 +377,11 @@ pub fn set_extension(&mut self, extension: &str) -> bool {
 ### S-R9. Pick the doc register by crate type
 
 A library documents every public item, gives nearly every `pub fn` an
-`# Examples` section, and doctests its README. An application gives every item,
-every field included, a one-line `///` summary and has no doctests. A fallible
-public function the crate ships keeps that summary and adds an `# Errors`
-section after it, the same way std does.
+`# Examples` section, a fallible function an `# Errors` section and every
+`pub unsafe fn` a `# Safety` section, and doctests its README. An application
+gives every item, every field included, a one-line `///` summary and has no
+doctests. A fallible public function the crate ships keeps that summary and
+adds an `# Errors` section after it, the same way std does.
 
 Test-support code (`tests/common/*`, helpers inside an integration-test crate,
 `#[cfg(test)]` modules) needs no `///` summary. Where one helps, `//` and `///`
@@ -412,8 +413,9 @@ pub fn join_checked(&self, path: impl AsRef<Path>) -> Result<PathBuf, CheckedPat
 Use `# Examples`, `# Errors`, `# Panics` and `# Safety`, never a smaller
 heading.
 
-Lint: `clippy::missing_errors_doc`, `missing_panics_doc`, `missing_safety_doc`
-for presence, and `lint.luau` doc headings for the level.
+Lint: `clippy::missing_errors_doc` and `missing_panics_doc` for presence, which
+run only in a library-register crate, `missing_safety_doc` for presence, and
+`lint.luau` doc headings for the level.
 
 ```rust
 // Good

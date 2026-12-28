@@ -20,9 +20,10 @@ a doctest ran. The filter works on nextest test names. To narrow a run to one fi
 name a test (`dev test -- lintset::`) or give a suite path (`dev test -- tests/lua/vcs_test.luau`).
 A filter word with a slash, or one that ends in `.bats`, `.sh` or `.luau`, is a suite path. The run
 refuses a suite path that names no file or folder under the project root with `There is no suite at
-WORD.` and exit code 2 before nextest builds anything. A run with no filter word still fails when
-nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`, so a failed run prints the path and
-text of each pending `.snap.new` file.]]
+WORD.` and exit code 2 before nextest builds anything. A run whose filter words all name suite files
+skips nextest when the project has a `.dev/project/test.luau`, so no nextest error line shows. A run
+with no filter word still fails when nextest finds no tests. Nextest runs with `INSTA_UPDATE=new`,
+so a failed run prints the path and text of each pending `.snap.new` file.]]
 
 local NO_TESTS_RUN = 4
 
@@ -58,6 +59,15 @@ local function missing_suite(root: string, filters: { string }): string?
         end
     end
     return nil
+end
+
+local function all_suite_paths(filters: { string }): boolean
+    for _, word in ipairs(filters) do
+        if not is_suite_path(word) then
+            return false
+        end
+    end
+    return #filters > 0
 end
 
 local function clear_pending_snapshots(root: string)
@@ -103,18 +113,24 @@ return command({
             end
         end
 
+        -- Skip nextest when the project module owns every filter word
+        local suite_only = run_project ~= nil and all_suite_paths(lintset.test_filters(words))
+
         -- Run nextest and stop on its failure
-        clear_pending_snapshots(root)
-        local env: { [string]: string | number } = { INSTA_UPDATE = "new" }
-        local code = os.run(argv, { cwd = root, env = env }) or 1
-        local nextest_empty = false
-        if
-            code == NO_TESTS_RUN
-            and #lintset.test_filters(words) > 0
-            and (run_project or #doc_filters > 0)
-        then
-            nextest_empty = true
-            code = 0
+        local code = 0
+        local nextest_empty = suite_only
+        if not suite_only then
+            clear_pending_snapshots(root)
+            local env: { [string]: string | number } = { INSTA_UPDATE = "new" }
+            code = os.run(argv, { cwd = root, env = env }) or 1
+            if
+                code == NO_TESTS_RUN
+                and #lintset.test_filters(words) > 0
+                and (run_project or #doc_filters > 0)
+            then
+                nextest_empty = true
+                code = 0
+            end
         end
         if code ~= 0 then
             print_pending_snapshots(root)

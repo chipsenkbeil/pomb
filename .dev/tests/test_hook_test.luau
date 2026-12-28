@@ -77,8 +77,8 @@ test("a filtered run whose nextest finds no test still runs the matching luau su
     })
 end)
 
-test("a filtered run that names suites by path runs them and skips the doc tests", function()
-    local root = project({ cargo = { 4 } })
+test("a filtered run that names suites by path runs them and skips nextest", function()
+    local root = project()
     local out, code, err = testenv.command(
         root,
         { "test", "--", ".dev/tests/gamma_test.luau", "tests/js/beta.js" },
@@ -88,9 +88,7 @@ test("a filtered run that names suites by path runs them and skips the doc tests
     ok(out:find("ok - gamma case", 1, true), out)
     ok(not out:find("delta case", 1, true), out)
     eq(testenv.calls(root, "node"), { "tests/js/beta.js static/app.js" })
-    eq(testenv.calls(root, "cargo"), {
-        "nextest run --all-features .dev/tests/gamma_test.luau tests/js/beta.js",
-    })
+    eq(testenv.calls(root, "cargo"), {})
 end)
 
 test("a filtered run passes only the words that name no path to the doc tests", function()
