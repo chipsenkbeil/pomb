@@ -1,5 +1,6 @@
 --!strict
 local fs = require("@dev/fs")
+local runtime = require("@dev/runtime")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
 
@@ -33,6 +34,27 @@ local function names(set: { [string]: boolean }, wanted: boolean): { string }
     return list
 end
 
+local function test_job_script(words: { string }): string
+    -- Record the script the job would run instead of sending it to ci
+    local scripts: { [string]: string } = {}
+    local env = {
+        ci = {
+            args = words,
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, opts: { title: string })
+                scripts[opts.title] = script
+            end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs.test.run()
+    return assert(scripts["Run tests"], "the job ran no Run tests script")
+end
+
 local FOUND = reuse_by_job(JOBS)
 
 test("only the lint, test and nix check jobs set reuse", function()
@@ -45,6 +67,21 @@ end)
 
 test("no job names the undated nightly toolchain", function()
     ok(not JOBS:find("%+nightly%s"), "a job names the undated nightly")
+end)
+
+test("the test job puts a double dash before its quoted words", function()
+    local script = test_job_script({ "--no-fail-fast", "it's" })
+    local tail = "dev test -- '--no-fail-fast' 'it'\\''s'"
+    ok(script:sub(-#tail) == tail, `the Run tests script does not end with the words: {script}`)
+end)
+
+test("the test job runs plain dev test when ci.args is empty", function()
+    local script = test_job_script({})
+    local tail = "; dev test"
+    ok(
+        script:sub(-#tail) == tail,
+        `the Run tests script does not end with plain dev test: {script}`
+    )
 end)
 
 test("a job block with reuse is told from one without in sample text", function()

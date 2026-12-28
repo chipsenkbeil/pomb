@@ -129,11 +129,15 @@ return {
             matrix = { LARGE_RUNNER },
             run = function()
                 check_rust()
+                local command = "dev test"
                 local args = {}
                 for _, word in ipairs(ci.args) do
                     args[#args + 1] = shell_quote(word)
                 end
-                run("Run tests", "dev test " .. table.concat(args, " "))
+                if #args > 0 then
+                    command = command .. " -- " .. table.concat(args, " ")
+                end
+                run("Run tests", command)
             end,
         },
         nixcheck = {
