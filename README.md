@@ -170,11 +170,12 @@ same file to a token that holds `settings.read`.
 your account, and `POST /api/account/import` takes the JSON as the request
 body for a token that holds `settings.write`. The settings in the file replace
 yours, except your favorite boards and avatar, and each saved report drops its
-board and color filters. Templates and time entries are added as new ones, so
-importing a file twice adds them twice, and a template loses the members of its
-tasks. The file never changes who you are or what you can reach: its handle
-and role are ignored, and one that pins favorite boards is refused. A file that
-breaks a cap or a quota is refused whole and writes nothing.
+board, color and lane filters. Templates and time entries are added as new
+ones, so importing a file twice adds them twice, and a template loses the
+members of its tasks. The file never changes who you are or what you can
+reach: its handle and role are ignored, and one that pins favorite boards is
+refused. A file that breaks a cap or a quota is refused whole and writes
+nothing.
 
 **Boards > Import board** creates a new board from such a file, and
 `POST /api/boards/import` takes the `.tar.gz` as the request body. Every id is
@@ -198,13 +199,13 @@ This writes `archives/<account handle>/<board name>-<board id>.tar.gz`, and
 beside them an `account.json` for each account, also one with no boards. The
 file holds the account's handle and role, its settings, its saved templates
 with their snapshots and the time entries it logged on no task. It leaves out
-the favorite boards and, from each saved time spent report, the `spent-board`
-and `spent-color` filters, which name boards and colors that mean nothing in
-another instance. It holds no token, passkey, session or recovery code, and no
-hash of one. The command opens the file read-only, so it refuses a file that a
-running Pomb holds, one that was not closed cleanly, and one from a newer or
-older schema than this binary reads. Start Pomb on an older file once to
-upgrade it, then stop Pomb and archive.
+the favorite boards and, from each saved time spent report, the `spent-board`,
+`spent-color` and `spent-swimlane` filters, which name boards, colors and lanes
+that mean nothing in another instance. It holds no token, passkey, session or
+recovery code, and no hash of one. The command opens the file read-only, so it
+refuses a file that a running Pomb holds, one that was not closed cleanly, and
+one from a newer or older schema than this binary reads. Start Pomb on an older
+file once to upgrade it, then stop Pomb and archive.
 
 ## Using it
 

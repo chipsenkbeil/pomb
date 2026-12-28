@@ -12361,7 +12361,10 @@
       select.parentNode.hidden = !options.length;
     }
 
-    function syncSpentLanes() {
+    let spentLaneCalls = 0;
+
+    function syncSpentLanes(lane) {
+      const call = ++spentLaneCalls;
       const board = qs('spent-board').value;
       showSpentLanes([]);
       if (!board) {
@@ -12372,8 +12375,9 @@
         .then((detail) => ReportLanes.options({ swimlanes: detail.swimlanes }))
         .catch(() => [])
         .then((options) => {
-          if (qs('spent-board').value !== board) return;
+          if (call !== spentLaneCalls) return;
           showSpentLanes(options);
+          qs('spent-swimlane').value = options.some((item) => item.value === lane) ? lane : '';
           loadSpent();
         });
     }
@@ -12585,7 +12589,7 @@
     const MAX_SPENT_BOOKMARK_TEXT = 200;
     var SpentBookmarks = {
       key: 'pomb-spent-bookmarks',
-      fields: ['spent-board', 'spent-period', 'spent-entry-type', 'spent-color', 'spent-group'],
+      fields: ['spent-board', 'spent-swimlane', 'spent-period', 'spent-entry-type', 'spent-color', 'spent-group'],
       list: [],
       ready: false,
       localList() {
@@ -12701,7 +12705,7 @@
         this.fields.forEach(function (id) {
           if (bookmark.filters && id in bookmark.filters) qs(id).value = bookmark.filters[id];
         });
-        syncSpentLanes();
+        syncSpentLanes(bookmark.filters && bookmark.filters['spent-swimlane']);
       },
       init: function () {
         var self = this;
@@ -12723,7 +12727,7 @@
       SpentBookmarks.init();
       qs('spent-reload').addEventListener('click', loadSpent);
       qs('spent-period').addEventListener('change', loadSpent);
-      qs('spent-board').addEventListener('change', syncSpentLanes);
+      qs('spent-board').addEventListener('change', () => syncSpentLanes());
       qs('spent-swimlane').addEventListener('change', loadSpent);
       qs('spent-entry-type').addEventListener('change', loadSpent);
       qs('spent-color').addEventListener('change', loadSpent);

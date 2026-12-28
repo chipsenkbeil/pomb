@@ -29999,9 +29999,10 @@ async fn account_archive(
 ///
 /// The settings in the file replace yours, and the favorite boards, the remembered board filters
 /// and the avatar stay as they are. A file that pins favorite boards or holds remembered board
-/// filters is refused. Each saved time spent report loses its
-/// `spent-board` and `spent-color` filters. Each template is saved as a new one, so importing a
-/// file twice saves its templates twice, and the members of a template's tasks are left out. Each time entry is logged on no task, as new, by your handle.
+/// filters is refused. Each saved time spent report loses its `spent-board`, `spent-color` and
+/// `spent-swimlane` filters. Each template is saved as a new one, so importing a file twice saves
+/// its templates twice, and the members of a template's tasks are left out. Each time entry is
+/// logged on no task, as new, by your handle.
 /// The handle, the role and the time the file names are not applied, and the file never creates
 /// an account or a token.
 ///

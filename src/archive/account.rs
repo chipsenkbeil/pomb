@@ -11,7 +11,7 @@ pub(crate) const ACCOUNT_FORMAT: &str = "pomb-account-archive";
 
 /// Filter ids of a saved time spent report that name a row of a board, which mean nothing in
 /// another instance.
-pub(crate) const BOARD_FILTERS: [&str; 2] = ["spent-board", "spent-color"];
+pub(crate) const BOARD_FILTERS: [&str; 3] = ["spent-board", "spent-color", "spent-swimlane"];
 
 /// The parts `account.json` is made from.
 #[derive(Clone, Debug)]
@@ -42,9 +42,9 @@ pub(crate) struct TemplateInfo {
 /// time entries it logged on no task.
 ///
 /// The settings leave out `favorite_boards` and `remembered_filters`, and each saved time spent
-/// report drops its `spent-board` and `spent-color` filters, which name board ids and colors that
-/// mean nothing after an import. Every other settings key stays as stored. The file holds no
-/// token, passkey, session or recovery code, and no hash of one.
+/// report drops its `spent-board`, `spent-color` and `spent-swimlane` filters, which name board
+/// ids, colors and lanes that mean nothing after an import. Every other settings key stays as
+/// stored. The file holds no token, passkey, session or recovery code, and no hash of one.
 #[derive(Serialize)]
 pub struct AccountDocument {
     /// Always [`ACCOUNT_FORMAT`].
@@ -66,7 +66,7 @@ pub struct AccountDocument {
 }
 
 /// Returns `settings` as JSON without the favorite boards and without the filters of each saved
-/// report that name a board or a color.
+/// report that name a board, a color or a lane.
 fn portable_settings(mut settings: Settings) -> Result<Value, ArchiveError> {
     for bookmark in &mut settings.spent_bookmarks {
         bookmark
@@ -185,6 +185,7 @@ mod tests {
         let filters = [
             ("spent-board", &board[..]),
             ("spent-color", "color-1"),
+            ("spent-swimlane", "lane-1"),
             ("spent-period", "week"),
         ]
         .into_iter()

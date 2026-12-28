@@ -305,8 +305,9 @@ pub struct AccountImportCounts {
 /// restores, every id fresh, and counts what it holds and what it dropped.
 ///
 /// The file never gives an access, a name or a secret: the favorite boards must be absent or
-/// empty, the saved reports lose their board and color filters, a template loses the members and
-/// the responsible actors of its tasks, and an entry is logged by `handle` with no agent role id.
+/// empty, the saved reports lose their board, color and lane filters, a template loses the members
+/// and the responsible actors of its tasks, and an entry is logged by `handle` with no agent role
+/// id.
 ///
 /// # Errors
 ///
@@ -398,8 +399,8 @@ pub fn read_account(
 }
 
 /// Returns the settings the keys of `map` give, refusing a key no setting has and a value out of
-/// the range the settings page keeps it in, and dropping the board and color filters of each
-/// saved report.
+/// the range the settings page keeps it in, and dropping the board, color and lane filters of
+/// each saved report.
 fn read_settings(map: Map<String, Value>) -> Result<Settings, ImportError> {
     let known = serde_json::to_value(Settings::default())
         .map_err(|error| ImportError::invalid(format!("settings: {error}")))?;
@@ -523,7 +524,7 @@ fn read_settings(map: Map<String, Value>) -> Result<Settings, ImportError> {
         }
     }
 
-    // The saved reports cannot filter on boards or colors of another instance
+    // The saved reports cannot filter on boards, colors or lanes of another instance
     for bookmark in &mut settings.spent_bookmarks {
         bookmark
             .filters

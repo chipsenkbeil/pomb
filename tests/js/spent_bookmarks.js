@@ -184,7 +184,7 @@ test('spent_bookmark_migrate_should_render_the_refetched_list_when_nothing_is_sa
 test('spent_bookmark_save_should_post_the_bookmark', () => {
   const page = load(store(), [entry('Sprint', 'b1')], 0);
   page.state.server = [entry('Sprint', 'b1'), entry('Other', 'b8')];
-  const ids = { 'spent-board': 'b2', 'spent-period': '', 'spent-entry-type': '', 'spent-color': '', 'spent-group': '' };
+  const ids = { 'spent-board': 'b2', 'spent-swimlane': 'lane2', 'spent-period': '', 'spent-entry-type': '', 'spent-color': '', 'spent-group': '' };
   const input = { value: 'Week', focus: () => {} };
   global.qs = (id) => (id === 'spent-bookmark-name' ? input : { value: ids[id] });
   page.spent.save();

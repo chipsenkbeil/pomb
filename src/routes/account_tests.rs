@@ -1450,7 +1450,7 @@ async fn account_import_should_restore_settings_templates_and_time() {
     // Make the file name boards, members and a responsible actor of another account
     let admin_id = fx.admin.as_str();
     file["settings"]["spent_bookmarks"] = json!([
-        {"name": "Weekly", "filters": {"spent-board": "x", "spent-color": "c", "spent-period": "week"}}
+        {"name": "Weekly", "filters": {"spent-board": "x", "spent-color": "c", "spent-swimlane": "l", "spent-period": "week"}}
     ]);
     file["templates"][0]["snapshot"] = json!({
         "columns": [{"name": TEST_TODO_COLUMN, "position": 0}],
