@@ -4,10 +4,11 @@ local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
 local test, eq, ok = testing.test, testing.eq, testing.ok
 
-local WRAPPERS = { "cardmenu", "finder", "overflow", "regress", "run", "suggest" }
+local WRAPPERS = { "cardmenu", "chartexport", "finder", "overflow", "regress", "run", "suggest" }
 
 local WORDS: { [string]: { string } } = {
     cardmenu = { "--candidate", "alpha" },
+    chartexport = { "--candidate", "alpha" },
     finder = { "--candidate", "alpha" },
     overflow = { "alpha", "beta" },
     regress = { "--candidate", "alpha", "--baseline", "beta", "--out", "gamma" },

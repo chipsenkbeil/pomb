@@ -94,6 +94,7 @@ dev parity regress --candidate "$out/cand/state.json" \
 dev parity overflow "$out/cand/state.json" 390 || rc=$?
 dev parity finder --candidate "$out/cand/state.json" || rc=$?
 dev parity cardmenu --candidate "$out/cand/state.json" || rc=$?
+dev parity chartexport --candidate "$out/cand/state.json" || rc=$?
 echo "$rc" >"$out/rc"
 seeders=$out/seeders
 for pair in cand:candidate base:baseline; do

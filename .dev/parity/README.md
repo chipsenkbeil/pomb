@@ -111,6 +111,10 @@ exceeds the viewport, naming the elements that stick out.
 
 `dev parity cardmenu --candidate STATE.json` runs every action and case of the card right-click menu on a candidate server, with `PW_NODE_MODULES` set as above.
 
+`dev parity chartexport --candidate STATE.json` exports the Throughput report of the gm board as a PDF on a candidate server, with `PW_NODE_MODULES` set as above. It takes the file from the download event and asserts the name, the `%PDF-1.4` header, the title and one `/DCTDecode` image with its JPEG markers.
+
+It decodes that JPEG in a page, holds its size to the PDF `/Width` and `/Height` and twice the chart viewBox, and bounds its share of dark pixels around a measured share. Three control exports, each on its own fresh page, must fall outside the bounds: the chart svg emptied, `drawImage` a no-op and `drawImage` at the image natural size.
+
 ## Determinism
 
 Fixed viewport per entry, device scale factor 1, reduced motion, transitions

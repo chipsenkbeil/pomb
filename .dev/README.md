@@ -479,6 +479,9 @@ drive Playwright through node, so run them where it is installed (set
   server against its state file
 - `dev parity cardmenu --candidate FILE`: check every action and case of the
   card right-click menu of a candidate server against its state file
+- `dev parity chartexport --candidate FILE`: export the Throughput report of a
+  candidate server as a PDF and check the file, its decoded JPEG and three
+  control exports against its state file
 - `dev parity overflow STATE_FILE WIDTH`: check that the candidate pages do
   not scroll sideways at a phone width
 - `dev parity seedepic BASE_URL COOKIE_JAR`: seed the "Pomb Epic Test" board
