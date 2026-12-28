@@ -4586,6 +4586,62 @@ async fn standard_roles_should_hold_all() {
 }
 
 #[tokio::test]
+async fn role_tokens_should_carry_no_preset_and_the_next_label_on_every_issue_path() {
+    let fx = Fixture::new();
+    let role = fx
+        .db
+        .create_agent_role(
+            fx.alice.as_str(),
+            "everything",
+            Permission::all_grant(),
+            true,
+        )
+        .expect("all role");
+    assert!(
+        fx.db
+            .grant_agent_role(fx.alice.as_str(), &role.id, &fx.boards[ALICE])
+            .expect("grant")
+    );
+    let mut raws = Vec::new();
+
+    // The browser issues the first
+    let body = json!({"name": "by-browser", "role_id": role.id});
+    raws.push(browser_token(&fx, body).await);
+
+    // An all parent token issues the second as a child
+    let parent = browser_token(&fx, json!({"name": "parent", "preset": "all"})).await;
+    let body = json!({"name": "by-parent", "role_id": role.id});
+    let child = issue_child(&fx, &format!("Bearer {parent}"), body).await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    raws.push(child.body["raw_token"].as_str().expect("raw").to_string());
+
+    // An opted-in token issues the third
+    let (_, maker) = opted_in_maker(&fx, "maker").await;
+    let body = json!({"name": "by-maker", "role_id": role.id});
+    let made = act(&maker, &fx, "POST", TOKENS_URI, body).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    raws.push(made.body["raw_token"].as_str().expect("raw").to_string());
+
+    // An approved all device request with the role picked issues the fourth when it is polled
+    let (code, device) = start_pairing(&fx, "by-device", "all").await;
+    let form = format!("user_code={code}&role_id={}", role.id);
+    let approved = browser_form(&fx, "/device/approve", &form).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let polled = poll_pairing(&fx, &device).await;
+    assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+    raws.push(polled.body["token"].as_str().expect("token").to_string());
+
+    for (index, raw) in raws.iter().enumerate() {
+        let who = whoami(&fx, raw).await;
+        let label = format!("agent-{}", index + 1);
+        assert_eq!(who["preset"], Value::Null, "{label}");
+        assert_eq!(who["all"], true, "{label}");
+        assert_eq!(who["role_name"], "everything", "{label}");
+        assert_eq!(who["label"], label.as_str());
+    }
+}
+
+#[tokio::test]
 async fn all_preset_should_be_refused_a_child_of_a_token_that_is_not_all() {
     let fx = Fixture::new();
     let (_, lead) = issuer_token(&fx, None, BoardAccess::All, None);

@@ -8,11 +8,12 @@ use uuid::Uuid;
 use super::{
     AGENT_ROLE_GRANTS, AGENT_ROLES, AGENT_ROLES_BY_ACCOUNT, BOARDS, Bound, Db, DbContext, DbResult,
     GRANTS_BY_BOARD, GRANTS_BY_ROLE, IssuedRootRefusal, MAX_AGENT_ROLES_PER_ACCOUNT, OwnedBoard,
-    QuotaExceeded, RoleTokenRefusal, WriteTxn, mmap_get, mmap_insert, mmap_remove, read_one,
-    txn_account_tokens, txn_check_child_token, txn_check_issued_root_token, txn_create_token,
-    txn_mmap_get, txn_read_one, txn_remove_token_from, txn_role_token_ids, write_one,
+    QuotaExceeded, RoleTokenRefusal, WriteTxn, issue_as_role, mmap_get, mmap_insert, mmap_remove,
+    read_one, txn_account_tokens, txn_check_child_token, txn_check_issued_root_token,
+    txn_create_token, txn_mmap_get, txn_read_one, txn_remove_token_from, txn_role_token_ids,
+    write_one,
 };
-use crate::models::{AgentRoleGrantRow, AgentRoleRow, ApiTokenRecord, BoardRow, Hours, RoleStamp};
+use crate::models::{AgentRoleGrantRow, AgentRoleRow, ApiTokenRecord, BoardRow, Hours};
 use crate::permissions::{Permission, STANDARD_ROLES, StandardKey, StandardRole};
 
 /// Refusal of an agent role whose name another role of the account already holds.
@@ -334,12 +335,7 @@ impl Db {
         {
             return Ok(Err(RoleTokenRefusal::Child(refusal)));
         }
-        role.issued += 1;
-        record.stamp = RoleStamp {
-            role_id: Some(role.id.clone()),
-            role_name: Some(role.name.clone()),
-            label: Some(format!("agent-{}", role.issued)),
-        };
+        issue_as_role(&mut record, &mut role);
         write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
         txn_create_token(&txn, &record).context_with_cause("Failed to create the token")?;
         txn.commit().context("Failed to commit the transaction")?;
@@ -364,12 +360,7 @@ impl Db {
         else {
             return Ok(None);
         };
-        role.issued += 1;
-        record.stamp = RoleStamp {
-            role_id: Some(role.id.clone()),
-            role_name: Some(role.name.clone()),
-            label: Some(format!("agent-{}", role.issued)),
-        };
+        issue_as_role(&mut record, &mut role);
         write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
         txn_create_token(&txn, &record).context_with_cause("Failed to create the token")?;
         txn.commit().context("Failed to commit the transaction")?;
@@ -408,12 +399,7 @@ impl Db {
         {
             return Ok(Err(refusal));
         }
-        role.issued += 1;
-        record.stamp = RoleStamp {
-            role_id: Some(role.id.clone()),
-            role_name: Some(role.name.clone()),
-            label: Some(format!("agent-{}", role.issued)),
-        };
+        issue_as_role(&mut record, &mut role);
         write_one(&txn, AGENT_ROLES, role_id, &role).context("Failed to store the agent role")?;
         txn_create_token(&txn, &record).context_with_cause("Failed to store the token")?;
         txn.commit().context("Failed to commit the transaction")?;

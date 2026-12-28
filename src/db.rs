@@ -6699,7 +6699,7 @@ fn txn_role_token_ids(
 }
 
 /// Stamps `record` as issued as agent `role`, with the role's name and the next `agent-N` label,
-/// and counts the issue on `role`.
+/// counts the issue on `role` and clears the preset, which a token issued as a role never names.
 fn issue_as_role(record: &mut ApiTokenRecord, role: &mut AgentRoleRow) {
     role.issued += 1;
     record.stamp = RoleStamp {

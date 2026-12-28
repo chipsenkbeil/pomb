@@ -591,7 +591,8 @@ pub struct TokenGrant {
     pub child_lifetime_hours: i64,
     /// The preset the permissions were named by, absent for a custom set or a role.
     pub preset: Option<Preset>,
-    /// Whether the token holds the all grant, which also names its preset `all`.
+    /// Whether the token holds the all grant, a token made from the all preset or an all role
+    /// token, whose preset is absent.
     pub all: bool,
     /// Whether the token holds the opt-in to create root tokens and approve device pairings.
     pub issues_roots: bool,
