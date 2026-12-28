@@ -304,11 +304,35 @@ local function opts_name_problems(lines: { string }): { string }
     return problems
 end
 
+local function summary_period_problems(lines: { string }): { string }
+    local problems: { string } = {}
+    local is_spec = false
+    for _, line in ipairs(lines) do
+        if line:find("^return.*command%(%{%s*$") then
+            is_spec = true
+            break
+        end
+    end
+    if not is_spec then
+        return problems
+    end
+    for number, line in ipairs(lines) do
+        local text = line:match('^    summary = "(.*)",?%s*$')
+            or line:match("^    summary = '(.*)',?%s*$")
+        if text and text:find("%.$") then
+            problems[#problems + 1] =
+                `{number}: a command spec summary must not end in a period (S-L5)`
+        end
+    end
+    return problems
+end
+
 local function check_luau_docs(state: State, files: { string })
     local lint = state.lint
     lint:step("luau param docs")
     lint:step("luau field docs")
     lint:step("luau opts")
+    lint:step("luau summary")
     for _, file in ipairs(files) do
         local lines = split_lines(read(state, file))
         for _, problem in ipairs(param_doc_problems(lines)) do
@@ -319,6 +343,9 @@ local function check_luau_docs(state: State, files: { string })
         end
         for _, problem in ipairs(opts_name_problems(lines)) do
             lint:fail("luau opts", `{file}:{problem}`)
+        end
+        for _, problem in ipairs(summary_period_problems(lines)) do
+            lint:fail("luau summary", `{file}:{problem}`)
         end
     end
 end

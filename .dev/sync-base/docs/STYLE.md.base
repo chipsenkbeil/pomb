@@ -120,6 +120,10 @@ A sentinel such as `NO_TARGET_FRAME` measures nothing, so its name needs no
 unit and its doc says what it marks. A constant that measures something, an
 initial value included, keeps its unit.
 
+A constant whose type carries the unit, such as a `Duration`, takes no unit
+suffix. A suffix on it names the wrong unit once its constructor moves from
+`from_secs` to `from_millis`.
+
 Review
 
 ```rust
@@ -374,7 +378,9 @@ pub fn set_extension(&mut self, extension: &str) -> bool {
 
 A library documents every public item, gives nearly every `pub fn` an
 `# Examples` section, and doctests its README. An application gives every item,
-every field included, a one-line `///` summary and has no doctests.
+every field included, a one-line `///` summary and has no doctests. A fallible
+public function the crate ships keeps that summary and adds an `# Errors`
+section after it, the same way std does.
 
 Test-support code (`tests/common/*`, helpers inside an integration-test crate,
 `#[cfg(test)]` modules) needs no `///` summary. Where one helps, `//` and `///`

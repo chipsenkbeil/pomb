@@ -128,7 +128,10 @@ test(
         assert(fs.remove(`{root}/.dev/project`))
         local _, code = testenv.command(root, { "test", "--", "gamma" }, LOCAL)
         eq(code, 4)
-        eq(testenv.calls(root, "cargo"), { "nextest run --all-features gamma" })
+        eq(testenv.calls(root, "cargo"), {
+            "nextest run --all-features gamma",
+            "test --doc --all-features -- gamma",
+        })
     end
 )
 
