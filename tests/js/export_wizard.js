@@ -7,6 +7,7 @@ let saved = [];
 let lastBlob = null;
 let dataset = null;
 let exportStatus = 200;
+let dataLoads = 0;
 let fieldDefs = [];
 const window = { location: { origin: 'https://pomb.test' } };
 
@@ -34,7 +35,10 @@ const makeElement = (id) => {
 const document = {
   getElementById: (id) => {
     if (!/^ex(-|port-status)/.test(id) || /^ex-(swimlane|group)$/.test(id)) return null;
-    if (!elements[id]) elements[id] = makeElement(id);
+    if (!elements[id]) {
+      elements[id] = makeElement(id);
+      if (/^ex-(color|label)$/.test(id)) elements[id].children.push({ value: '', textContent: 'Any' });
+    }
     return elements[id];
   },
   createElement: () => {
@@ -82,6 +86,7 @@ const templateReply = (path, method, data) => {
 const apiJson = (path, method, data) => {
   if (/export-templates/.test(path)) return templateReply(path, method, data);
   const isData = /export-data/.test(path);
+  if (isData) dataLoads += 1;
   const status = isData ? exportStatus : 200;
   return Promise.resolve({
     ok: status === 200, status, json: () => Promise.resolve(isData ? dataset : fieldDefs),
@@ -213,7 +218,7 @@ const title = () => el('ex-title').textContent;
   dataset = Object.assign({}, dataset, { tasks: baseTasks().concat([epic]) });
   await session('json');
   check('export_page_should_keep_epic_labels: the Export page lists a label only an epic holds',
-    el('ex-label').children.map((option) => option.value), ['api', 'only-epic', 'ui']);
+    el('ex-label').children.map((option) => option.value), ['', 'api', 'only-epic', 'ui']);
   dataset = Object.assign({}, dataset, { tasks: baseTasks() });
 
   check('the file keeps everything for the defaults', await numbersOf(ALL), ['A-1', 'A-2', 'A-3', 'A-4', 'A-5']);
@@ -744,5 +749,116 @@ const title = () => el('ex-title').textContent;
   check('rename and delete encode the template id in the path',
     templateCalls.slice(-2).map((c) => [c.method, c.path]),
     [['PATCH', '/api/boards/b1/export-templates/x%20y%2Fz'], ['DELETE', '/api/boards/b1/export-templates/x%20y%2Fz']]);
+  templates = [];
+
+  const reopen = async () => {
+    await press('ex-cancel');
+    formatButtons[0].handlers.click();
+    await settle();
+  };
+  const board = dataset;
+
+  await session('json');
+  tick(ALL);
+  await press('ex-next');
+  el('ex-period').value = 'custom';
+  const attempt = async (from, to) => {
+    el('ex-from').value = from;
+    el('ex-to').value = to;
+    await press('ex-next');
+    const result = [title(), el('ex-error').textContent];
+    if (el('ex-step-fields').hidden === false) await press('ex-back');
+    return result;
+  };
+  check('a custom range with From after To shows To date is before From date and stays on the filters step',
+    [await attempt('2026-06-10', '2026-06-01'), saved.length], [['Export tasks (filters)', 'To date is before From date.'], 0]);
+  check('equal dates and one empty date still pass the filters step',
+    [await attempt('2026-06-10', '2026-06-10'), await attempt('2026-06-10', ''), await attempt('', '2026-06-01')],
+    [['Export tasks (fields)', ''], ['Export tasks (fields)', ''], ['Export tasks (fields)', '']]);
+  el('ex-period').value = '7';
+  check('a reversed date pair does not block a period that is not custom',
+    await attempt('2026-06-10', '2026-06-01'), ['Export tasks (fields)', '']);
+
+  await session('csv');
+  tick(ALL);
+  await press('ex-next');
+  await press('ex-next');
+  await press('ex-next');
+  exportStatus = 500;
+  await press('ex-download');
+  check('export_wizard_should_show_a_failed_download_in_the_dialog: the dialog and the status carry the same text and the wizard stays open',
+    [el('ex-error').textContent, el('ex-error').hidden, el('export-status').textContent, el('ex-wizard').hidden, saved.length],
+    ['Export failed: HTTP 500', false, 'Export failed: HTTP 500', false, 0]);
+  exportStatus = 200;
+
+  await session('json');
+  tick(['doing']);
+  dataset = Object.assign({}, board, { columns: [{ id: 'todo', name: 'To do' }, { id: 'done', name: 'Done' }, { id: 'review', name: 'Review' }] });
+  await reopen();
+  check('export_wizard_should_list_the_board_columns_on_each_open: a new column is ticked, a deleted one is gone and the others keep their ticks',
+    [boxes().map((b) => b.value), boxes().map((b) => b.checked)], [['todo', 'done', 'review'], [false, false, true]]);
+  dataset = board;
+
+  fieldDefs = [];
+  await session('json');
+  tick(ALL);
+  await press('ex-next');
+  await press('ex-next');
+  tickFields(['name', 'spent']);
+  fieldDefs = [{ kind: 'table', key: 'k', label: 'Specs' }];
+  dataset = Object.assign({}, board, { tasks: baseTasks().map((t) => Object.assign({ fields: { k: [{ a: '1' }] } }, t)) });
+  await reopen();
+  await press('ex-next');
+  await press('ex-next');
+  const groupIds = OTHER_IDS.concat(['fields'], OPTIONAL_IDS);
+  check('export_wizard_should_offer_a_table_field_added_after_the_first_open: Custom fields is ticked and the other groups keep their ticks',
+    [fieldBoxes().map((b) => b.value), fieldBoxes().map((b) => b.checked)],
+    [groupIds, groupIds.map((id) => ['name', 'spent', 'fields'].indexOf(id) !== -1)]);
+  await press('ex-next');
+  await press('ex-download');
+  check('export_wizard_should_offer_a_table_field_added_after_the_first_open: the next download carries that field',
+    JSON.parse(saved[0].blob.text).tasks[0].fields, { k: [{ a: '1' }] });
+  fieldDefs = [];
+  dataset = board;
+
+  await session('json');
+  dataset = Object.assign({}, board, { tasks: baseTasks().concat([{ id: 't6', number: 'A-6', name: 'Late', column_id: 'todo', labels: ['new'] }]) });
+  await reopen();
+  const loadsBefore = dataLoads;
+  await reopen();
+  check('one export-data load serves each open', dataLoads - loadsBefore, 1);
+  check('export_wizard_should_offer_a_label_added_after_the_first_open: the label shows once and both selects keep their Any option',
+    [el('ex-label').children.map((o) => o.value), el('ex-color').children.map((o) => o.value)],
+    [['', 'api', 'new', 'ui'], ['', 'none', 'red']]);
+  dataset = board;
+
+  await session('json');
+  tick(ALL);
+  await press('ex-next');
+  el('ex-color').value = 'red';
+  el('ex-label').value = 'ui';
+  await reopen();
+  check('export_wizard_should_restore_a_chosen_filter_only_while_the_board_offers_it: a chosen color and label the board still offers stay chosen',
+    [el('ex-color').value, el('ex-label').value], ['red', 'ui']);
+  dataset = Object.assign({}, board, { colors: [], tasks: [{ id: 't1', number: 'A-1', name: 'Plan', column_id: 'todo' }] });
+  await reopen();
+  check('export_wizard_should_restore_a_chosen_filter_only_while_the_board_offers_it: a color and label the board lost show Any',
+    [el('ex-color').value, el('ex-label').value], ['', '']);
+  await press('ex-next');
+  await press('ex-next');
+  await press('ex-next');
+  await press('ex-download');
+  check('export_wizard_should_restore_a_chosen_filter_only_while_the_board_offers_it: the next download is not filtered by the lost values',
+    JSON.parse(saved[0].blob.text).tasks.map((t) => t.number), ['A-1']);
+  dataset = board;
+
+  await session('json');
+  await press('ex-cancel');
+  exportStatus = 500;
+  formatButtons[0].handlers.click();
+  await settle();
+  check('a load that fails on a reopen keeps the wizard closed with the status message',
+    [el('export-status').textContent, el('ex-wizard').hidden], ['Export failed: HTTP 500', true]);
+  exportStatus = 200;
   finish();
 })();

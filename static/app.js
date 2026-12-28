@@ -13143,8 +13143,6 @@
       return shown.filter((group) => !group.optional).concat(shown.filter((group) => group.optional));
     };
 
-    const defaultFields = (groups) => groups.filter((group) => !group.optional).map((group) => group.id);
-
     const keysOf = (ids) => {
       const keys = [];
       FIELD_GROUPS.forEach((group) => {
@@ -13344,14 +13342,14 @@
     const PERIOD_CUSTOM = 'custom';
     const FILTER_KEYS = Object.freeze(['period', 'from', 'to', 'color', 'label']);
 
-    const createWizard = (defaults) => {
+    const createWizard = (defaults, columnIds) => {
       const wizard = {
         step: WIZARD_STEP.COLUMNS,
         open: false,
-        columnIds: (defaults.columns || []).slice(),
+        columnIds: columnIds.slice(),
         choices: Object.assign({}, defaults, {
           columns: (defaults.columns || []).slice(),
-          fields: (defaults.fields || defaultFields(FIELD_GROUPS)).slice(),
+          fields: defaults.fields.slice(),
         }),
         show: () => {
           wizard.step = WIZARD_STEP.COLUMNS;
@@ -13360,6 +13358,10 @@
         next: () => {
           if (wizard.step === WIZARD_STEP.COLUMNS && !wizard.choices.columns.length) {
             return 'Pick at least one column.';
+          }
+          const c = wizard.choices;
+          if (wizard.step === WIZARD_STEP.FILTERS && c.period === PERIOD_CUSTOM && c.from && c.to && c.to < c.from) {
+            return 'To date is before From date.';
           }
           const at = WIZARD_ORDER.indexOf(wizard.step);
           if (at < WIZARD_ORDER.length - 1) wizard.step = WIZARD_ORDER[at + 1];
@@ -13493,11 +13495,15 @@
     function init(boardId) {
       if (initialized) return;
       initialized = true;
-      let loading = null;
       let wizard = null;
       let format = '';
       let templates = [];
-      const failure = (err) => setStatus('Export failed: ' + (err && err.message ? err.message : err));
+      let shownGroups = [];
+      const failure = (err) => {
+        const message = 'Export failed: ' + (err && err.message ? err.message : err);
+        setStatus(message);
+        return message;
+      };
 
       const showError = (msg) => {
         qs('ex-error').textContent = msg;
@@ -13560,17 +13566,34 @@
 
       const buildWizard = (loaded) => {
         const data = loaded.data;
-        const list = qs('ex-columns');
+        const before = wizard ? wizard.choices : null;
+        const seenColumns = wizard ? wizard.columnIds : [];
         const columns = data.columns || [];
-        columns.forEach((col) => addCheckbox(list, col.id, col.name));
+        const columnIds = columns.map((c) => c.id);
         const groups = groupsFor(loaded.tableFields);
+        qs('ex-columns').replaceChildren();
+        qs('ex-fields').replaceChildren();
+        columns.forEach((col) => addCheckbox(qs('ex-columns'), col.id, col.name));
         groups.forEach((group) => addCheckbox(qs('ex-fields'), group.id, group.label));
-        ReportBreakdown.fillFilters(data, 'ex-', data.tasks || []);
-        wizard = createWizard({
-          columns: columns.map((c) => c.id),
-          fields: defaultFields(groups),
-          period: '', from: '', to: '', color: '', label: '',
+        ['ex-color', 'ex-label'].forEach((id) => {
+          const select = qs(id);
+          select.replaceChildren(select.children[0]);
         });
+        ReportBreakdown.fillFilters(data, 'ex-', data.tasks || []);
+        const offered = (id, value) => (Array.from(qs(id).children).some((o) => o.value === value) ? value : '');
+        const prior = before || { columns: [], fields: [], period: '', from: '', to: '', color: '', label: '' };
+        wizard = createWizard({
+          columns: columnIds.filter((id) => seenColumns.indexOf(id) === -1 || prior.columns.indexOf(id) !== -1),
+          fields: groups
+            .filter((g) => (shownGroups.indexOf(g.id) === -1 ? !g.optional : prior.fields.indexOf(g.id) !== -1))
+            .map((g) => g.id),
+          period: prior.period,
+          from: prior.from,
+          to: prior.to,
+          color: offered('ex-color', prior.color),
+          label: offered('ex-label', prior.label),
+        }, columnIds);
+        shownGroups = groups.map((g) => g.id);
         return loaded;
       };
 
@@ -13614,8 +13637,7 @@
       const openWizard = (fmt) => {
         format = fmt;
         setStatus('');
-        if (!loading) loading = loadExportData(boardId).then(buildWizard);
-        loading.then(() => {
+        loadExportData(boardId).then(buildWizard).then(() => {
           showError('');
           qs('ex-template-note').textContent = '';
           wizard.show();
@@ -13625,10 +13647,7 @@
             templates = list;
             showTemplates(qs('ex-template').value);
           }).catch(templateFailure);
-        }).catch((err) => {
-          loading = null;
-          failure(err);
-        });
+        }).catch(failure);
       };
 
       const saveAsTemplate = () => {
@@ -13684,7 +13703,7 @@
           wizard.cancel();
           render();
           setStatus('Exported ' + records.length + ' task' + (records.length === 1 ? '' : 's') + '.');
-        }).catch(failure);
+        }).catch((err) => showError(failure(err)));
       };
 
       document.querySelectorAll('[data-export-format]').forEach((btn) => {
