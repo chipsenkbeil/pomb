@@ -16,8 +16,8 @@ diff, a different worker verifies blind, `dev land` merges it into main and
 moves the card to Release, then `dev release`, the homelab switch,
 `dev verify`, and the Release cards move to Done. Contracts: `.dev/BUILD_CONTRACT.md`
 (L0-L4 gates) and `.dev/VERIFIER_SPEC.md` (adversarial evidence protocol,
-with the scratchpad mutant runs in its section 8). The fixture is
-`.dev/golden-master-board.json`.
+with the scratchpad mutant runs and the ci mutant runs for Rust tests in its
+section 8). The fixture is `.dev/golden-master-board.json`.
 
 ## Build & check
 

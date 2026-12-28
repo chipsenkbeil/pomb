@@ -116,7 +116,8 @@ and the finish note just before the terminal signal.
 
 This section is the project's ask for a mutant. Write one for each outcome
 decided by a `tests/js` node test, and tick the outcome only with its failing
-run quoted.
+run quoted. A Rust test outcome on a security-sensitive card gets a mutant too,
+which runs on ci (the Rust bullets below).
 
 - A mutant is only a copy under the session scratchpad (`$SCRATCH`) that
   removes the behavior. Copy `tests/js`, `static` and `templates` into
@@ -146,6 +147,30 @@ run quoted.
   no path argument runs as `node tests/js/NAME.js`. Quote the failing line
   and the exit code. A mutant that the test passes means the test does not
   decide the outcome, so leave it open.
-- A Rust outcome needs no local run. Read the test and say why it fails on a
-  wrong result, and name any Rust mutant for the runner (running it needs ci).
+- Rust scope: an outcome decided by a Rust test, whether or not its check row
+  names the test, on a card whose change touches auth, tokens, permissions,
+  roles, board access or `AccountDb`, such as `src/auth.rs` or `ROUTE_ACCESS`,
+  needs a ci mutant. When unsure, the card counts. Other Rust cards keep
+  read-and-name: read the test, say why it fails on a wrong result and name a
+  mutant for the runner.
+- Rust verifier: for each such outcome, post the mutant in a status note: the
+  test (TEST), the file, an old text found once in it at the commit under
+  verification (COMMIT), and the new text, each on one line with no apostrophe
+  or backtick. A mutant never touches a file under `tests/`, a file a
+  `#[cfg(test)]` mod line loads (even `src/db/support.rs`,
+  `src/routes/server.rs` and `src/routes/openapi.rs`) or a `#[cfg(test)]` item.
+- Rust runner: per mutant, make WS with `dev ws new mutant-CARD-N` (N the
+  outcome number), run `jj -R WS restore --from COMMIT`, apply the mutant as
+  written with one Edit call and run `dev -C WS --remote test -- TEST`. The
+  in-place ban above covers every other workspace file, and WS is the one
+  place where this Edit call is allowed. The runner never edits the mutant
+  text or picks a mutant, and hands back one that does not apply. It dispatches
+  the verifier again with each run id and WS, and once
+  the verifier is done runs `jj -R WS restore` and `dev ws rm`.
+- Rust evidence: a mutant counts only when the verifier quotes the PASS line of
+  the test from the check run at COMMIT, sees with `jj -R WS diff --from
+  COMMIT` that the mutant is the only change, and quotes from its own `ci logs
+  RUN` the FAIL line and a panic at an assertion of that test. A build error,
+  TIMEOUT, no matching test or setup panic proves nothing. A mutant the test
+  passes leaves the outcome open.
 - A suite outcome quotes the summary line of `ci logs RUN` for the check run.
