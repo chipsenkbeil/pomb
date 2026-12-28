@@ -101,6 +101,40 @@ check('a click off a card picks nothing', [TimerUI.selecting, calls], [true, []]
 click(event);
 check('the click on a card picks it and stops the event', [calls, event.prevented, event.stopped], [['select:task-9'], true, true]);
 
+const pickKey = listener('keydown', true);
+const cardTarget = { classList: { contains: (c) => c === 'task-card' }, dataset: { taskId: 'task-7' } };
+const cancelTarget = { classList: { contains: () => false }, dataset: {} };
+const keyEvent = (key, target) => ({
+  key,
+  target,
+  stopped: false,
+  prevented: false,
+  preventDefault() { this.prevented = true; },
+  stopPropagation() { this.stopped = true; },
+});
+
+calls.length = 0;
+const enter = keyEvent('Enter', cardTarget);
+pickKey(enter);
+check('Enter on a focused card should pick it in select mode', [calls, enter.prevented, enter.stopped], [['select:task-7'], true, true]);
+
+calls.length = 0;
+const untouched = [
+  keyEvent('Enter', cardTarget),
+  keyEvent(' ', cardTarget),
+  keyEvent('Enter', cancelTarget),
+  keyEvent('Enter', { dataset: {} }),
+];
+TimerUI.selecting = false;
+pickKey(untouched[0]);
+TimerUI.selecting = true;
+untouched.slice(1).forEach(pickKey);
+check(
+  'Other keys and targets should leave select mode alone',
+  [calls, untouched.map((e) => [e.prevented, e.stopped]), TimerUI.selecting],
+  [[], [[false, false], [false, false], [false, false], [false, false]], true],
+);
+
 const select = { value: '', events: [], dispatchEvent(e) { this.events.push(e.type); } };
 els['f-user'] = select;
 select.value = 'u1';

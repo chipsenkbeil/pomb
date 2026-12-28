@@ -4048,6 +4048,13 @@
       e.stopPropagation();
       pickRelationCard(card.dataset.taskId);
     }, true);
+    document.addEventListener('keydown', (e) => {
+      if (!relationPick.active || e.key !== 'Enter') return;
+      if (!e.target.classList || !e.target.classList.contains('task-card')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pickRelationCard(e.target.dataset.taskId);
+    }, true);
   }
 
   function initRelationDialog() {
@@ -7756,6 +7763,13 @@
         e.preventDefault();
         e.stopPropagation();
         self.selectTask(card.dataset.taskId);
+      }, true);
+      document.addEventListener('keydown', (e) => {
+        if (!self.selecting || e.key !== 'Enter') return;
+        if (!e.target.classList || !e.target.classList.contains('task-card')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        self.selectTask(e.target.dataset.taskId);
       }, true);
       // the panel stays open beside a task modal (it closes only from
       // its collapse button or the pill), and its task-row link follows the
@@ -22243,7 +22257,7 @@
 
     // Enter on a focused card opens it (cards are tabindex=0).
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target.classList &&
+      if (e.key === 'Enter' && !e.repeat && e.target.classList &&
           e.target.classList.contains('task-card')) {
         openModal(e.target.dataset.taskId);
       }

@@ -1,4 +1,4 @@
-const { block: fn } = require('./support/slice.js');
+const { block: fn, slice } = require('./support/slice.js');
 
 let log = [];
 let modalTask = 'T1';
@@ -101,9 +101,32 @@ const click = (card) => {
     preventDefault() { this.prevented = true; },
     stopPropagation() { this.stopped = true; },
   };
-  clicks[0].handler(event);
+  listenersOf('click', true)[0](event);
   return event;
 };
+const listenersOf = (type, capture) => clicks
+  .filter((c) => c.type === type && !!c.capture === capture)
+  .map((c) => c.handler);
+const keyEvent = (key, target, repeat) => ({
+  key,
+  target,
+  repeat: !!repeat,
+  prevented: false,
+  stopped: false,
+  preventDefault() { this.prevented = true; },
+  stopPropagation() { this.stopped = true; },
+});
+const pressCapture = (event) => {
+  listenersOf('keydown', true).forEach((h) => h(event));
+  return event;
+};
+const press = (event) => {
+  pressCapture(event);
+  if (!event.stopped) listenersOf('keydown', false).forEach((h) => h(event));
+  return event;
+};
+const cardTarget = (id) => ({ classList: { contains: (c) => c === 'task-card' }, dataset: { taskId: id } });
+const buttonTarget = { classList: { contains: () => false }, dataset: {} };
 const opened = () => log.filter((e) => Array.isArray(e) && e[0] === 'openModal');
 const toasts = () => log.filter((e) => Array.isArray(e) && e[0] === 'toast').map((e) => e[1]);
 const restored = [
@@ -114,7 +137,8 @@ const restored = [
 initRelationPick();
 
 (async () => {
-  check('the_click_handler_runs_in_the_capture_phase', clicks.map((c) => [c.type, c.capture]), [['click', true]]);
+  check('the_pick_handlers_run_in_the_capture_phase', clicks.map((c) => [c.type, c.capture]), [['click', true], ['keydown', true]]);
+  eval(slice('    // Enter on a focused card opens it', '    // Task-URL deep links'));
 
   reset();
   check('the_banner_follows_the_mode: before', banner.hidden, true);
@@ -240,6 +264,64 @@ initRelationPick();
     ['openModal', 'T1', false],
     ...restored,
   ]);
+
+  reset();
+  selectButton.handlers.click();
+  log = [];
+  const enter = press(keyEvent('Enter', cardTarget('C9')));
+  await settle();
+  check('Enter on a focused card should add the relation and reopen the task', {
+    prevented: enter.prevented,
+    stopped: enter.stopped,
+    log,
+    active: relationPick.active,
+    bannerHidden: banner.hidden,
+  }, {
+    prevented: true,
+    stopped: true,
+    log: [
+      ['addTaskLink', 'T1', 'blocks', 'C9'],
+      ['toast', 'Relation added.'],
+      ['openModal', 'T1', true],
+      ...restored,
+    ],
+    active: false,
+    bannerHidden: true,
+  });
+
+  reset();
+  const idle = pressCapture(keyEvent('Enter', cardTarget('C9')));
+  selectButton.handlers.click();
+  log = [];
+  const others = [
+    keyEvent(' ', cardTarget('C9')),
+    keyEvent('Enter', buttonTarget),
+    keyEvent('Enter', { dataset: {} }),
+  ].map(pressCapture);
+  check('Other keys and targets should leave the relation mode alone', {
+    idle: [idle.prevented, idle.stopped],
+    others: others.map((e) => [e.prevented, e.stopped]),
+    log,
+    active: relationPick.active,
+  }, {
+    idle: [false, false],
+    others: [[false, false], [false, false], [false, false]],
+    log: [],
+    active: true,
+  });
+
+  reset();
+  press(keyEvent('Enter', cardTarget('C5')));
+  press(keyEvent('Enter', cardTarget('C5'), true));
+  check('A held Enter should act once on a focused card: mode off', opened(), [['openModal', 'C5', undefined]]);
+
+  reset();
+  selectButton.handlers.click();
+  log = [];
+  press(keyEvent('Enter', cardTarget('C9')));
+  press(keyEvent('Enter', cardTarget('C9'), true));
+  await settle();
+  check('A held Enter should act once on a focused card: mode on', opened(), [['openModal', 'T1', true]]);
 
   reset();
   selectButton.handlers.click();
