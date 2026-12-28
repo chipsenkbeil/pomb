@@ -153,6 +153,11 @@ with a local `#[expect(lint, reason = "...")]`, never a bare `#[allow]`. An
 A temporary `expect(dead_code)` is banned, and the caller lands in the same
 change as the code it calls.
 
+Cargo builds each file under `tests/` as its own crate, so a crate that uses a
+subset of a helper module it shares with other crates may carry one permanent
+`#[expect(dead_code, reason = "...")]` on the line that declares that module.
+The reason names that cause.
+
 Lint: `clippy::allow_attributes`, `allow_attributes_without_reason`
 
 ```rust

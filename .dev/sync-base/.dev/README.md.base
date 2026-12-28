@@ -398,7 +398,9 @@ Build the tree with the real derivation recipe in `.dev/nix/pomb.nix`, which
 uses the nixpkgs rev that homelab's `flake.lock` pins, and run its check phase.
 It refuses a host with no `nix`, builds with the Nix sandbox on, and returns
 the exit code of `nix build`. Its ci pipeline, `.ci/nixbuild.lua`, has no
-trigger, so it runs only when you name it with `dev --remote nixbuild`.
+trigger, so it runs only when you name it with `dev --remote nixbuild`. Nothing
+keeps the rev in step between releases, so `dev release` refuses when the rev
+differs from homelab's pin.
 
 Example:
 
@@ -525,9 +527,14 @@ request.
 - `--hash-only SHA`: print the request block for an already pushed full
   40-character sha
 
-Release refuses unless main has a commit since its last `v*` tag. It bumps
-the version in `.dev/worktrees/release-N` and commits `Release batch-N:
-SUMMARY` with only `Cargo.toml` and `Cargo.lock`. It takes the lock
+Release refuses unless main has a commit since its last `v*` tag. It then
+reads the nixpkgs rev in `.dev/nix/pomb.nix` at main and the rev that the root
+nixpkgs input of homelab's `flake.lock` locks on Gerrit, and refuses when they
+differ or when either cannot be read, naming both revs and the file to bump.
+That check comes before the release worktree is made, so a refusal leaves
+nothing behind, and `--dry-run` runs it too. It bumps the version in
+`.dev/worktrees/release-N` and commits `Release batch-N: SUMMARY` with only
+`Cargo.toml` and `Cargo.lock`. It takes the lock
 `.dev/release.lock` (which `dev land` waits on) and runs `dev --remote lint`,
 `dev --remote test`, `dev --remote nixcheck` and `dev --remote build` at the
 same time on ci, and pushes main only when all four pass and main has not

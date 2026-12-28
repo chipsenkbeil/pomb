@@ -196,8 +196,8 @@ end
 local function param_doc_problems(lines: { string }): { string }
     local problems: { string } = {}
     for number, line in ipairs(lines) do
-        local description = line:match("^%s*%-%-%-@param%s+%S+%s+(%S.*)$")
-            or line:match("^%s*%-%-%-@return%s+(%S.*)$")
+        local description = line:match("^%s*%-%-%-%s*@param%s+%S+%s+(%S.*)$")
+            or line:match("^%s*%-%-%-%s*@return%s+(%S.*)$")
         if description and description:find("^%u[%l%s]") then
             problems[#problems + 1] =
                 `{number}: a ---@param or ---@return description must start in lowercase`
@@ -319,6 +319,134 @@ local function check_luau_docs(state: State, files: { string })
         end
         for _, problem in ipairs(opts_name_problems(lines)) do
             lint:fail("luau opts", `{file}:{problem}`)
+        end
+    end
+end
+
+---The built-in os functions whose bare call makes the name os taken.
+local BUILTIN_OS_CALLS = { "time", "date", "clock", "difftime" }
+
+---The testing functions a test file picks out on one line.
+local TESTING_CALLS = { "test", "eq", "ok", "raises" }
+
+type Binding = {
+    ---the line of the require
+    line: number,
+    ---the local the module is bound to
+    name: string,
+    ---the module path with its alias, such as @dev/os
+    module: string,
+}
+
+local function require_bindings(lines: { string }): { Binding }
+    local found: { Binding } = {}
+    for number, line in ipairs(lines) do
+        local name, module, alias =
+            line:match('^%s*local ([%w_]+) = require%("(@(%a+)/[%w_/]+)"%)%s*$')
+        if name and module and (alias == "dev" or alias == "lib") then
+            found[#found + 1] = { line = number, name = name, module = module }
+        end
+    end
+    return found
+end
+
+local function name_candidates(module: string): { string }
+    local segments: { string } = {}
+    for segment in module:sub(2):gmatch("[^/]+") do
+        segments[#segments + 1] = segment
+    end
+    local found: { string } = {}
+    for start = #segments, 1, -1 do
+        found[#found + 1] = table.concat(segments, "_", start)
+    end
+    return found
+end
+
+local function calls_builtin_os(lines: { string }): boolean
+    for _, line in ipairs(lines) do
+        for _, call in ipairs(BUILTIN_OS_CALLS) do
+            if (" " .. line):find(`[^%w_."'@/]os%.{call}%(`) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function expected_name(binding: Binding, all: { Binding }, builtin_os: boolean): string
+    local options = name_candidates(binding.module)
+    for _, option in ipairs(options) do
+        local taken = option == "os" and builtin_os
+        for _, other in ipairs(all) do
+            if other.module ~= binding.module and other.name == option then
+                taken = true
+            end
+        end
+        if not taken then
+            return option
+        end
+    end
+    return options[#options]
+end
+
+local function require_name_problems(lines: { string }): { string }
+    -- Read the requires, and the names a local must not take
+    local all = require_bindings(lines)
+    local builtin_os = calls_builtin_os(lines)
+    local by_line: { [number]: Binding } = {}
+    local bound: { [string]: boolean } = {}
+    for _, binding in ipairs(all) do
+        by_line[binding.line] = binding
+        if not binding.name:find("^%u") then
+            bound[binding.name] = true
+        end
+    end
+
+    -- Report a require whose local is not the first free name, and a local that hides one
+    local problems: { string } = {}
+    for number, line in ipairs(lines) do
+        local binding = by_line[number]
+        if binding then
+            local expected = expected_name(binding, all, builtin_os)
+            if bound[binding.name] and expected ~= binding.name then
+                problems[#problems + 1] =
+                    `{number}: {binding.name} binds {binding.module}, bind {expected}`
+            end
+        else
+            local name = line:match("^local function ([%w_]+)")
+                or line:match("^local ([%w_]+)[ ,=:]")
+            if name and bound[name] then
+                problems[#problems + 1] = `{number}: {name} hides the require bound to it`
+            end
+        end
+    end
+    return problems
+end
+
+local function testing_line_problems(lines: { string }): { string }
+    local problems: { string } = {}
+    for number, line in ipairs(lines) do
+        for _, call in ipairs(TESTING_CALLS) do
+            if line:find(`^%s*testing%.{call}%f[%W]`) then
+                problems[#problems + 1] = `{number}: pick {call} from testing on one line`
+            end
+        end
+    end
+    return problems
+end
+
+local function check_require_names(state: State, files: { string })
+    local lint = state.lint
+    lint:step("require names")
+    for _, file in ipairs(files) do
+        local lines = split_lines(read(state, file))
+        for _, problem in ipairs(require_name_problems(lines)) do
+            lint:fail("require names", `{file}:{problem}`)
+        end
+        if file:find("_test%.luau$") and not ("/" .. file):find("/fixtures/", 1, true) then
+            for _, problem in ipairs(testing_line_problems(lines)) do
+                lint:fail("require names", `{file}:{problem}`)
+            end
         end
     end
 end
@@ -858,6 +986,9 @@ return command({
         local _, luau_files = lintset.split_lua(lint:all_lua())
         lint.skip_hidden = false
         check_luau_docs(state, luau_files)
+
+        -- Check the names of the require locals and the testing picks of the Luau files
+        check_require_names(state, luau_files)
 
         if lint:have("rg", "Install rg and put it on PATH.", "luau annotations") then
             lint:step("luau annotations")

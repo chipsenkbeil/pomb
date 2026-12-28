@@ -262,15 +262,11 @@ fn circle_should_round_trip_through_lua() {
 
 ### T-R6. Declare a test crate root's `mod common` before its use groups
 
-A test crate root declares `#[cfg(test)] mod common` first, then its `use`
-groups. The attribute excludes nothing from a `tests/` build, but clippy at the
-pinned toolchain exempts unwraps only in a `#[test]` fn and an item under
-`#[cfg(test)]`, so the attribute puts the module in that exemption (C-R4).
+A test crate root declares `mod common` first, then its `use` groups.
 
 Review
 
 ```rust
-#[cfg(test)]
 mod common;
 
 use common::Fixture;
