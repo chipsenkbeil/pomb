@@ -13,6 +13,9 @@ const board = state.boards.gm;
 const OPEN_TRIES = 40;
 const OPEN_POLL_MS = 250;
 const RELOAD_WAIT_MS = 15000;
+const LINK_HOLD_MS = 1500;
+const TAG_AFTER_LINK_MS = 2000;
+const LINK_ANSWER_WAIT_MS = 10000;
 const POLL_MS = 150;
 const POLL_TRIES = 40;
 const failures = [];
@@ -100,8 +103,18 @@ await page.route('**/api/tasks', (route) => {
   return route.continue();
 });
 let linkRequests = 0;
+let linkAnsweredAt = null;
+let linkHoldMs = 0;
+const isLinkUrl = (url) => /\/(links|umbrella)$/.test(new URL(url).pathname);
 page.on('request', (r) => {
-  if (/\/(links|umbrella)$/.test(new URL(r.url()).pathname)) linkRequests += 1;
+  if (isLinkUrl(r.url())) linkRequests += 1;
+});
+page.on('response', (r) => {
+  if (isLinkUrl(r.url())) linkAnsweredAt = Date.now();
+});
+await page.route(/\/api\/tasks\/[^/]+\/(links|umbrella)$/, async (route) => {
+  if (linkHoldMs) await page.waitForTimeout(linkHoldMs);
+  await route.continue().catch(() => {});
 });
 
 const cardSel = (id) => `.task-card[data-task-id="${id}"]`;
@@ -247,17 +260,22 @@ try {
   const marked = await epicRows();
   check(marked.filter((r) => r[1]).length === 1 && marked.some((r) => r[0] === cards.epic.name && r[1] && r[2] === 'true'), 'the epic submenu disables and checks only the epic the card is in');
   const freshName = 'Cardmenu probe new epic';
-  const linksBeforeNew = linkRequests;
+  linkAnsweredAt = null;
+  linkHoldMs = LINK_HOLD_MS;
   await newEpic(freshName);
   const fresh = await until(() => epicByName(freshName));
   if (fresh) created.push(fresh.id);
-  const linked = await until(() => (linkRequests > linksBeforeNew ? true : null));
   const menuClosed = !(await shown('#card-ctx-menu'));
-  const moved = await until(async () => {
-    await load().catch(() => page.waitForSelector('.task-card'));
-    return fresh && linked && (await tagOf(cards.member.id)) === fresh.id ? true : null;
-  });
-  check(Boolean(moved) && menuClosed, 'a new epic named in the submenu is created and the card moves under it');
+  const answerDeadline = Date.now() + LINK_ANSWER_WAIT_MS;
+  while (linkAnsweredAt === null && Date.now() < answerDeadline) await page.waitForTimeout(POLL_MS);
+  linkHoldMs = 0;
+  const tagDeadline = (linkAnsweredAt ?? Date.now()) + TAG_AFTER_LINK_MS;
+  let moved = false;
+  while (!moved && Date.now() < tagDeadline) {
+    moved = Boolean(fresh) && (await tagOf(cards.member.id)) === fresh.id;
+    if (!moved) await page.waitForTimeout(POLL_MS);
+  }
+  check(moved && linkAnsweredAt !== null && menuClosed, 'a new epic named in the submenu is created and the card moves under it within 2 seconds of its link answer, with no reload from the script');
 
   await load();
   await openMenu(cards.late.id);

@@ -5603,9 +5603,10 @@
   }
 
   function addToEpic(taskId, epicId, hasParent, refresh) {
+    const release = BoardLive.hold();
     epicLinkCall(taskId, epicId, hasParent).then(refresh, function (err) {
       toast(linkFailure(err, 'Could not add the card to the epic.'));
-    });
+    }).finally(release);
   }
 
   function postEpic(name) {
@@ -5625,11 +5626,12 @@
   }
 
   function createEpicThen(name, link) {
+    const release = BoardLive.hold();
     return postEpic(name).then((task) => {
       if (!task) return;
       BoardChrome.loadEpics();
       link(task.id);
-    });
+    }).finally(release);
   }
 
   function newEpicRow(onNew) {
@@ -23928,6 +23930,7 @@
   const BOARD_LIVE_RETRY_MS = 1000;
   const BOARD_LIVE_MAX_RETRY_MS = 60000;
   const BOARD_LIVE_IDLE_POLL_MS = 1000;
+  const BOARD_LIVE_HOLD_LIMIT_MS = 15000;
 
   const BoardLive = {
     started: false,
@@ -23935,6 +23938,8 @@
     delay: BOARD_LIVE_RETRY_MS,
     abort: null,
     reloadHeld: false,
+    reloadTimer: null,
+    holds: 0,
 
     init() {
       if (this.started || !boardId() || typeof fetch !== 'function') return;
@@ -24014,8 +24019,22 @@
       if (open && events.some((event) => String(event.task_id) === String(open))) refreshOpenModal(open);
     },
 
+    hold() {
+      this.holds += 1;
+      let open = true;
+      const release = () => {
+        if (!open) return;
+        open = false;
+        window.clearTimeout(limit);
+        this.holds -= 1;
+        if (this.reloadHeld) this.reloadIfIdle();
+      };
+      const limit = window.setTimeout(release, BOARD_LIVE_HOLD_LIMIT_MS);
+      return release;
+    },
+
     busy() {
-      return dragging || !!document.querySelector('#modal-root .task-modal, .dlg-overlay:not([hidden]), .addTask-overlay:not([hidden]), .menu-floating:not([hidden]), #finder:not([hidden])');
+      return this.holds > 0 || dragging || !!document.querySelector('#modal-root .task-modal, .dlg-overlay:not([hidden]), .addTask-overlay:not([hidden]), .menu-floating:not([hidden]), #finder:not([hidden])');
     },
 
     reloadWhenIdle() {
@@ -24025,11 +24044,13 @@
         return;
       }
       this.reloadHeld = true;
-      const timer = window.setInterval(() => {
-        if (this.busy()) return;
-        window.clearInterval(timer);
-        window.location.reload();
-      }, BOARD_LIVE_IDLE_POLL_MS);
+      this.reloadTimer = window.setInterval(() => this.reloadIfIdle(), BOARD_LIVE_IDLE_POLL_MS);
+    },
+
+    reloadIfIdle() {
+      if (this.busy()) return;
+      window.clearInterval(this.reloadTimer);
+      window.location.reload();
     },
   };
 

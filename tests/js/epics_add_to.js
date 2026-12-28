@@ -58,6 +58,7 @@ let pageBoard, taskModal;
 var window = {};
 var BoardChrome;
 const refreshBoardCard = (id) => { refreshed.push(id); };
+const BoardLive = { hold: () => () => {} };
 
 function reset() {
   calls = [];
