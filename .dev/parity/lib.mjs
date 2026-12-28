@@ -183,6 +183,9 @@ async function resolveTasks(page, state, text) {
   return text;
 }
 
+const isEventWait = (req) =>
+  req.method() === 'GET' && /^\/api\/boards\/[^/]+\/events\/wait$/.test(new URL(req.url()).pathname);
+
 // Requests in flight per page. Tracking starts at the first runSteps call, so
 // a request an earlier step started is still seen.
 const inFlight = new WeakMap();
@@ -190,7 +193,9 @@ const trackRequests = (page) => {
   if (!inFlight.has(page)) {
     const pending = new Set();
     const done = (req) => pending.delete(req);
-    page.on('request', (req) => pending.add(req));
+    page.on('request', (req) => {
+      if (!isEventWait(req)) pending.add(req);
+    });
     page.on('requestfinished', done);
     page.on('requestfailed', done);
     inFlight.set(page, pending);

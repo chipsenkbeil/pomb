@@ -21,9 +21,9 @@ const stubPage = () => {
   return { page, handlers };
 };
 
-const runAdvance = async (runSteps, finishRequest) => {
+const runAdvance = async (runSteps, finishRequest, method = 'GET', route = '/api/slow') => {
   const { page, handlers } = stubPage();
-  const req = { url: () => 'http://127.0.0.1:1/api/slow' };
+  const req = { url: () => 'http://127.0.0.1:1' + route, method: () => method };
   const warnings = [];
   const realWarn = console.warn;
   console.warn = (line) => warnings.push(String(line));
@@ -49,6 +49,19 @@ const main = async () => {
 
   const quick = await runAdvance(runSteps, true);
   check(suite + 'a finished request gives no warning', quick.length, 0);
+
+  const poll = '/api/boards/7/events/wait?timeout=30&after=3';
+  const eventWait = await runAdvance(runSteps, false, 'GET', poll);
+  check(suite + 'an unfinished board event wait gives no warning', eventWait.length, 0);
+
+  const postWait = await runAdvance(runSteps, false, 'POST', poll);
+  check(suite + 'an unfinished POST to the event wait path gives a warning', postWait.length, 1);
+
+  const deeper = await runAdvance(runSteps, false, 'GET', '/api/boards/7/events/wait/extra');
+  check(suite + 'an unfinished GET below the event wait path gives a warning', deeper.length, 1);
+
+  const sibling = await runAdvance(runSteps, false, 'GET', '/api/boards/7/events');
+  check(suite + 'an unfinished GET on a neighbouring path gives a warning', sibling.length, 1);
 
   fs.rmSync(dir, { recursive: true, force: true });
   finish();
