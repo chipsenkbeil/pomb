@@ -16204,7 +16204,7 @@ struct QuestionInput {
     /// Why you cannot decide alone.
     why: Option<String>,
     /// Who the question asks: the name of an agent role that holds the board, or the username of
-    /// a board member who may write, at most 100 bytes. A role wins over a member of the same
+    /// a board member who may write, at most 100 characters. A role wins over a member of the same
     /// name. Leave it out, or send `owner` or the owner's username, to ask the owner. Any other
     /// name is a 400.
     addressee: Option<String>,
@@ -16228,9 +16228,6 @@ const MAX_QUESTION_CHOICES: usize = 10;
 
 /// Longest choice label, in characters.
 const MAX_QUESTION_LABEL_CHARS: usize = 200;
-
-/// Longest question addressee, in bytes.
-const MAX_QUESTION_ADDRESSEE_BYTES: usize = 100;
 
 /// Returns the question `input` describes, or the 400 that names its first missing or invalid
 /// part. A column a choice names is on `board`, and so is an addressee other than the owner.
@@ -16302,9 +16299,9 @@ fn question_from_input(
         .as_deref()
         .map(str::trim)
         .filter(|addressee| !addressee.is_empty());
-    if addressee.is_some_and(|addressee| addressee.len() > MAX_QUESTION_ADDRESSEE_BYTES) {
+    if addressee.is_some_and(|addressee| addressee.chars().count() > MAX_USERNAME_LEN) {
         return Err(AppError::bad_request(format!(
-            "question.addressee is too long (max {MAX_QUESTION_ADDRESSEE_BYTES} bytes)"
+            "question.addressee is too long (max {MAX_USERNAME_LEN} characters)"
         )));
     }
     let addressee = match addressee {

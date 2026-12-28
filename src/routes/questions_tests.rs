@@ -1529,7 +1529,7 @@ async fn a_question_should_return_its_trimmed_addressee_or_null_for_the_owner() 
 }
 
 #[tokio::test]
-async fn an_addressee_over_100_bytes_should_be_refused_as_too_long() {
+async fn an_addressee_over_100_characters_should_be_refused_as_too_long() {
     let fx = fixture();
     mark_blocked(&fx).await;
     let task = card(&fx, json!({})).await;
@@ -1539,17 +1539,22 @@ async fn an_addressee_over_100_bytes_should_be_refused_as_too_long() {
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(
-        refused["message"], "question.addressee is too long (max 100 bytes)",
+        refused["message"], "question.addressee is too long (max 100 characters)",
         "{refused}"
     );
     assert_untouched(&fx, &task, &fx.todo).await;
 
-    // Count bytes rather than characters
-    let wide = "é".repeat(51);
+    // Count characters rather than bytes
+    let wide = "é".repeat(101);
     let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&wide))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"], "question.addressee is too long (max 100 characters)",
+        "{refused}"
+    );
+    assert_untouched(&fx, &task, &fx.todo).await;
 
-    // Measure the limit after trimming, so 100 bytes pass it and fail as an unknown name
+    // Measure the limit after trimming, so 100 characters pass it and fail as an unknown name
     let padded = format!("   {}   ", "a".repeat(100));
     let (status, refused) = ask(&fx, &task, question_to(&fx, Some(&padded))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
@@ -1561,6 +1566,34 @@ async fn an_addressee_over_100_bytes_should_be_refused_as_too_long() {
         "{refused}"
     );
     assert_untouched(&fx, &task, &fx.todo).await;
+}
+
+#[tokio::test]
+async fn a_member_whose_username_is_100_non_ascii_characters_should_be_addressable() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let username = "字".repeat(100);
+    fx.db.create_user(&username).expect("member");
+    fx.db
+        .set_board_member(&fx.board_id, &username, BoardRole::Member)
+        .expect("member role");
+
+    // Ask the member by name
+    let (status, asked) = ask(&fx, &task, question_to(&fx, Some(&username))).await;
+
+    // Read back the answer, the stored question and the card
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["question"]["addressee"], json!(username), "{asked}");
+    let stored = row(&fx, &task)
+        .comments
+        .remove(0)
+        .question
+        .expect("question");
+    assert_eq!(stored.addressee.as_deref(), Some(username.as_str()));
+    let after = detail(&fx, &task).await;
+    assert_eq!(after["column_id"], json!(fx.todo), "{after}");
+    assert_eq!(after["labels"], json!([]), "{after}");
 }
 
 #[tokio::test]
