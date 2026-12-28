@@ -26,7 +26,9 @@ use crate::client::{Client, Limits};
 use crate::db::support::with_disk;
 use crate::db::{AccountDb, Db, FencedWrite, NewComment};
 use crate::disk::DiskGuard;
-use crate::models::{AccountId, Actor, ActorKind, AuthScope, DiskLimits, Owner, OwnerHolder};
+use crate::models::{
+    AccountId, Actor, ActorKind, AuthScope, BoardRole, DiskLimits, Owner, OwnerHolder,
+};
 use crate::routes::test_support::{TEST_SHIPPED_COLUMN, held_disk, refuse_over_limits};
 use crate::{AppState, Args, BODY_LIMIT_BYTES, Command, routes};
 
@@ -710,6 +712,76 @@ async fn board_ls_should_name_a_member_holder_by_username() {
             "{}  {DOING}  unsized  -  {}  Held by me",
             short(&id),
             member.username
+        )
+    );
+}
+
+fn hold_as(server: &Server, task: &str, holder: &str) {
+    let owner = Owner {
+        holder: OwnerHolder::Human {
+            id: holder.to_string(),
+        },
+        lease_expires_at: None,
+        role: None,
+        since: None,
+    };
+    server
+        .db
+        .apply_task_change(task, Actor::SYSTEM, |row| {
+            row.owner = Some(owner);
+            row.claim_fence = 1;
+            ((), true)
+        })
+        .expect("change")
+        .expect("task");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_name_a_joined_member_holder_by_username() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Held by bob", None, &[]).await;
+    let bob = server.db.create_user("bob").expect("member");
+    server
+        .db
+        .set_board_member(&server.board_id, "bob", BoardRole::Member)
+        .expect("join");
+
+    // A joined member holds the card
+    hold_as(&server, &id, bob.as_str());
+
+    // The cell names the member by username
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!("{}  {DOING}  unsized  -  bob  Held by bob", short(&id))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_ls_should_show_the_id_of_a_holder_removed_from_the_board() {
+    let server = start().await;
+    let id = server.card(&server.doing, "Held by bob", None, &[]).await;
+    let bob = server.db.create_user("bob").expect("member");
+    server
+        .db
+        .set_board_member(&server.board_id, "bob", BoardRole::Member)
+        .expect("join");
+    hold_as(&server, &id, bob.as_str());
+
+    // The member leaves the board and keeps the hold
+    assert!(
+        server
+            .db
+            .remove_board_member(&server.board_id, &bob)
+            .expect("remove")
+    );
+
+    // The cell falls back to the member id
+    assert_eq!(
+        server.output(ls(None, None, None)).await,
+        format!(
+            "{}  {DOING}  unsized  -  {}  Held by bob",
+            short(&id),
+            bob.as_str()
         )
     );
 }

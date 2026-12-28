@@ -490,6 +490,27 @@ async fn two_members_of_a_shared_board_should_watch_the_same_column_apart() {
 }
 
 #[tokio::test]
+async fn export_data_should_list_only_the_accounts_on_the_board() {
+    let (_dir, fx) = fixture();
+    let carol = member_fixture(&fx, "carol");
+    let bob = member_fixture(&fx, "bob");
+    fx.db.create_user("dave").expect("outsider");
+    let uri = format!("/api/boards/{}/export-data", fx.board_id);
+
+    for reader in [&fx, &bob, &carol] {
+        let (status, data) = send(reader, "GET", &uri, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        let names: Vec<&str> = data["users"]
+            .as_array()
+            .expect("users")
+            .iter()
+            .map(|user| user["username"].as_str().expect("username"))
+            .collect();
+        assert_eq!(names, ["admin", "bob", "carol"], "{data}");
+    }
+}
+
+#[tokio::test]
 async fn config_put_should_rename_the_board_and_return_the_new_name() {
     let (_dir, fx) = fixture();
     let uri = format!("/api/boards/{}/config", fx.board_id);

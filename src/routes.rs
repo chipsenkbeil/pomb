@@ -21587,6 +21587,7 @@ struct BoardExportData {
     columns: Vec<ExportColumnRef>,
     swimlanes: Vec<ExportNamedRef>,
     colors: Vec<ExportColorRef>,
+    /// Every account on the board, the owner first and then each joined member by handle.
     users: Vec<ExportUserRef>,
     /// Tasks deleted from the board that wait in its recycle bin, which the board history reports.
     deleted: Vec<ExportDeletedTask>,
@@ -21767,7 +21768,12 @@ async fn board_export_data(
     let columns = db.list_columns(&id).map_err(AppError::from)?;
     let swimlanes = db.list_swimlanes(&id).map_err(AppError::from)?;
     let colors = db.list_colors(&id).map_err(AppError::from)?;
-    let users = db.list_users().map_err(AppError::from)?;
+    let users: Vec<UserRow> = db
+        .board_members(&board)
+        .map_err(AppError::from)?
+        .into_iter()
+        .map(|member| member.user)
+        .collect();
     let ids = db.board_task_ids(&id).map_err(AppError::from)?;
     let now = Utc::now().timestamp();
     let mut deleted = db.binned_tasks(&board).map_err(AppError::from)?;

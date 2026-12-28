@@ -60,12 +60,12 @@ pub struct Export {
     /// The palette colors.
     #[serde(default)]
     pub colors: Vec<Color>,
-    /// The members of the instance.
+    /// Every account on the board, the owner first.
     #[serde(default)]
     pub users: Vec<User>,
 }
 
-/// One member of the instance.
+/// One account on the board.
 #[derive(Debug, Deserialize)]
 pub struct User {
     /// Id of the member.
