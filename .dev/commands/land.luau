@@ -186,7 +186,7 @@ local function listed_files(repo: string, rev: string, filter: string): { string
     local out = capture(
         git(repo, "diff-tree", "-z", "--no-commit-id", "--name-only", "-r", filter, rev),
         QUIET,
-        ("Could not list the files commit %s changes, so nothing landed."):format(rev)
+        `Could not list the files commit {rev} changes, so nothing landed.`
     )
     local found: { string } = {}
     for path in out:gmatch("([^\0]+)") do
@@ -214,7 +214,7 @@ local function needs_nixcheck(repo: string, rev: string): boolean
 end
 
 local function card_labels(repo: string, card: string): { string }
-    local failure = ("Could not read the labels of card %s, so nothing landed."):format(card)
+    local failure = `Could not read the labels of card {card}, so nothing landed.`
     local argv = { "dev", "board", "ls", "--label", STANDALONE_LABEL }
     local out = capture(argv, { cwd = repo, stderr = "null" }, failure)
     for _, row in ipairs(lines(out)) do
@@ -240,7 +240,7 @@ local function forget_jj_workspace(repo: string, path: string)
         { cwd = repo }
     )
     if code ~= 0 then
-        warn(("Could not list jj workspaces, so the workspace at %s is left in jj.\n"):format(path))
+        warn(`Could not list jj workspaces, so the workspace at {path} is left in jj.\n`)
         return
     end
     for _, line in ipairs(lines(listing)) do
@@ -248,7 +248,7 @@ local function forget_jj_workspace(repo: string, path: string)
         if name and ws_root == path then
             local forget = { "jj", "--no-pager", "workspace", "forget", name }
             if os.run(forget, { cwd = repo }) ~= 0 then
-                warn(("Could not forget jj workspace %s.\n"):format(name))
+                warn(`Could not forget jj workspace {name}.\n`)
             end
         end
     end
@@ -271,13 +271,11 @@ local function retire_if_landed(repo: string, cand: string, entry: WorktreeEntry
     end
     local dirty = read_git(path, "status", "--porcelain")
     if dirty ~= "" then
-        say(("Kept %s and branch %s because it has uncommitted changes.\n"):format(path, branch))
+        say(`Kept {path} and branch {branch} because it has uncommitted changes.\n`)
         return
     end
     if run_git(repo, "worktree", "remove", path) ~= 0 then
-        say(
-            ("Kept %s and branch %s because git worktree remove refused it.\n"):format(path, branch)
-        )
+        say(`Kept {path} and branch {branch} because git worktree remove refused it.\n`)
         return
     end
     if fs.is_dir(repo .. "/.jj") then
@@ -287,7 +285,7 @@ local function retire_if_landed(repo: string, cand: string, entry: WorktreeEntry
     if run_git(repo, "show-ref", "--verify", "-q", "refs/heads/" .. branch) == 0 then
         run_git(repo, "branch", "-q", "-D", branch)
     end
-    say(("Removed %s and deleted branch %s.\n"):format(path, branch))
+    say(`Removed {path} and deleted branch {branch}.\n`)
 end
 
 local function retire_landed_worktrees(repo: string, cand: string)
@@ -314,7 +312,7 @@ local function retire_card_workspace(repo: string, card: string)
     end
     local removed, why = vcs.remove_workspace(repo, name)
     if not removed then
-        say(("Kept %s because dev ws rm refused it: %s.\n"):format(path, assert(why)))
+        say(`Kept {path} because dev ws rm refused it: {assert(why)}.\n`)
         return
     end
     if fs.is_dir(repo .. "/.jj") then
@@ -323,7 +321,7 @@ local function retire_card_workspace(repo: string, card: string)
     if run_git(repo, "show-ref", "--verify", "-q", "refs/heads/" .. name) == 0 then
         run_git(repo, "branch", "-q", "-D", name)
     end
-    say(("Removed %s and deleted its bookmark.\n"):format(path))
+    say(`Removed {path} and deleted its bookmark.\n`)
 end
 
 local function card_in(dir: string, card: string): (board.CardHandle?, string?)
@@ -338,7 +336,7 @@ local function workspace_card(root: string): string
     local name = scm.workspace(root):name()
     local found, message = card_in(root, name)
     if not found then
-        return die(("Cannot land the workspace %s as a card. %s"):format(name, assert(message)))
+        return die(`Cannot land the workspace {name} as a card. {assert(message)}`)
     end
     return found.card.id:sub(1, board.MIN_PREFIX)
 end
@@ -361,21 +359,13 @@ local function apply(opts: ApplyOpts): string
     if opts.fork == base then
         if run_git(wt, "reset", "-q", "--hard", cand) ~= 0 then
             die(
-                ("Commit %s does not reset onto %s/main, and the worktree is left at %s."):format(
-                    opts.commit,
-                    remote,
-                    wt
-                )
+                `Commit {opts.commit} does not reset onto {remote}/main, and the worktree is left at {wt}.`
             )
         end
     elseif os.run(git(wt, "cherry-pick", cand), { stdout = "null" }) ~= 0 then
         run_git(wt, "cherry-pick", "--abort")
         die(
-            ("Commit %s does not apply onto %s/main, and the worktree is left at %s."):format(
-                opts.commit,
-                remote,
-                wt
-            )
+            `Commit {opts.commit} does not apply onto {remote}/main, and the worktree is left at {wt}.`
         )
     end
     if remote == "gerrit" then
@@ -383,7 +373,7 @@ local function apply(opts: ApplyOpts): string
         local trailers = os.capture_input(git(wt, "interpret-trailers", "--parse"), body, QUIET)
         if not trailers:find("Change-Id:", 1, true) then
             if not forge.add_change_id(wt, forge.jj_change_id(repo, cand)) then
-                die(("Could not add a Change-Id, and the worktree is left at %s."):format(wt))
+                die(`Could not add a Change-Id, and the worktree is left at {wt}.`)
             end
         end
     end
@@ -480,26 +470,18 @@ local function wait_for_release(repo: string)
         end
         if not lock.alive(holder) then
             say(
-                ("The release lock of batch %s names a process that is gone, so it is taken over.\n"):format(
-                    holder.batch
-                )
+                `The release lock of batch {holder.batch} names a process that is gone, so it is taken over.\n`
             )
             lock.clear(repo)
             return
         end
         if waited >= bound then
             die(
-                ("The release of batch %s still held the release lock after %s seconds, so nothing landed."):format(
-                    holder.batch,
-                    tostring(bound)
-                )
+                `The release of batch {holder.batch} still held the release lock after {bound} seconds, so nothing landed.`
             )
         end
         say(
-            ("Waiting for the release of batch %s (pid %s) to finish before landing.\n"):format(
-                holder.batch,
-                tostring(holder.pid)
-            )
+            `Waiting for the release of batch {holder.batch} (pid {holder.pid}) to finish before landing.\n`
         )
         os.nap(interval)
         waited += interval
@@ -508,20 +490,13 @@ end
 
 local function wait_target(holder: lock.LandHolder?, first: lock.Ticket?): (string?, string?)
     if holder then
-        local now = if holder.gate then (", now in the %s gate,"):format(holder.gate) else ""
-        return ("held %s %s %s"):format(holder.card, tostring(holder.pid), holder.gate or ""),
-            ("Waiting for the land of card %s (pid %s)%s to finish before landing."):format(
-                holder.card,
-                tostring(holder.pid),
-                now
-            )
+        local now = if holder.gate then `, now in the {holder.gate} gate,` else ""
+        return `held {holder.card} {holder.pid} {holder.gate or ""}`,
+            `Waiting for the land of card {holder.card} (pid {holder.pid}){now} to finish before landing.`
     end
     if first then
-        return ("queued %s %s"):format(first.card, tostring(first.pid)),
-            ("Waiting for the land of card %s (pid %s) to take its turn before landing."):format(
-                first.card,
-                tostring(first.pid)
-            )
+        return `queued {first.card} {first.pid}`,
+            `Waiting for the land of card {first.card} (pid {first.pid}) to take its turn before landing.`
     end
     return nil, nil
 end
@@ -553,16 +528,14 @@ local function take_land_lock(repo: string, card: string): number
         local holder = lock.land.holder(repo)
         if holder and not lock.land.alive(holder) then
             say(
-                ("The land lock of card %s names a process that is gone, so it is taken over.\n"):format(
-                    holder.card
-                )
+                `The land lock of card {holder.card} names a process that is gone, so it is taken over.\n`
             )
             lock.land.clear(repo, holder)
             continue
         end
         local first = ahead[1]
         local target, line = wait_target(holder, first)
-        local key = if target then ("%s ahead %d"):format(target, #ahead) else nil
+        local key = if target then `{target} ahead {#ahead}` else nil
         local moved = key ~= nil and key ~= said
         if moved then
             said = key
@@ -571,21 +544,15 @@ local function take_land_lock(repo: string, card: string): number
         if stalled >= bound then
             if holder then
                 die(
-                    ("The land of card %s still held the land lock after %s seconds, so nothing landed."):format(
-                        holder.card,
-                        tostring(bound)
-                    )
+                    `The land of card {holder.card} still held the land lock after {bound} seconds, so nothing landed.`
                 )
             end
             die(
-                ("The land of card %s still stood ahead in the land queue after %s seconds, so nothing landed."):format(
-                    if first then first.card else "?",
-                    tostring(bound)
-                )
+                `The land of card {if first then first.card else "?"} still stood ahead in the land queue after {bound} seconds, so nothing landed.`
             )
         end
         if moved then
-            say(("%s Lands ahead of this one: %d.\n"):format(assert(line), #ahead))
+            say(`{assert(line)} Lands ahead of this one: {#ahead}.\n`)
         end
         os.nap(interval)
         waited += interval
@@ -596,7 +563,7 @@ end
 local function check_attribution(root: string, wt: string)
     local argv = { "dev", "-l", helper(root, "push_main"), wt, "--check" }
     if os.run(argv, { cwd = wt }) ~= 0 then
-        die(("The attribution check failed, and the worktree is left at %s."):format(wt))
+        die(`The attribution check failed, and the worktree is left at {wt}.`)
     end
 end
 
@@ -663,7 +630,7 @@ local function review_problem(repo: string, wt: string, card: string, sha: strin
     local reviewer_token_setting = "board.pomb.reviewer_token"
     local out, code = os.capture({ "dev", "board", "show", card }, { cwd = repo, stderr = "null" })
     if code ~= 0 then
-        die(("Could not read card %s to check its reviews, so nothing was pushed."):format(card))
+        die(`Could not read card {card} to check its reviews, so nothing was pushed.`)
     end
     local comments: { board.Comment } = {}
     for _, line in ipairs(lines(out)) do
@@ -681,13 +648,8 @@ local function review_problem(repo: string, wt: string, card: string, sha: strin
     end
     if config.user(reviewer_token_setting) ~= nil then
         for _, shared in ipairs(land.shared_credentials(comments, state)) do
-            found[#found + 1] = ("The %s review by %s was recorded on the credential of %s, which claimed the card. Record a new %s review from a reviewer credential, which a reviewer holds only when its agent name has the form PROJECT/%s-reviewer/CARD."):format(
-                shared.kind,
-                shared.by,
-                shared.claimant,
-                shared.kind,
-                shared.kind
-            )
+            found[#found + 1] =
+                `The {shared.kind} review by {shared.by} was recorded on the credential of {shared.claimant}, which claimed the card. Record a new {shared.kind} review from a reviewer credential, which a reviewer holds only when its agent name has the form PROJECT/{shared.kind}-reviewer/CARD.`
         end
     end
     local handle, why = card_in(wt, card)
@@ -755,18 +717,13 @@ local function carry_refusal(opts: CarryRefusalOpts, reason: string?)
     local current = read_git(opts.repo, "rev-parse", opts.remote .. "/main")
     if refetched ~= 0 or current == opts.base then
         die(
-            ("The check and reviews of card %s could not be carried onto commit %s: %s So nothing was pushed, and the worktree is left at %s."):format(
-                opts.card,
-                opts.sha,
-                reason or "no reason given",
-                opts.wt
-            )
+            `The check and reviews of card {opts.card} could not be carried onto commit {opts.sha}: {reason or "no reason given"} So nothing was pushed, and the worktree is left at {opts.wt}.`
         )
     end
 end
 
 local function judged(record: CheckRecord): string
-    return ("judged dev-check commit %s, mode %s"):format(record.commit, record.mode)
+    return `judged dev-check commit {record.commit}, mode {record.mode}`
 end
 
 local function skip_reason(repo: string, card: string, cand: string): (string?, string?)
@@ -779,23 +736,16 @@ local function skip_reason(repo: string, card: string, cand: string): (string?, 
         return nil, "the card has no dev-check note"
     end
     if record.mode ~= "run" then
-        return nil, ("its latest dev-check has mode %s (%s)"):format(record.mode, judged(record))
+        return nil, `its latest dev-check has mode {record.mode} ({judged(record)})`
     end
     local checks = card_checks(out)
     if record.sum ~= check.fingerprint(checks) then
-        return nil,
-            ("the card's checks rows changed since its latest dev-check (%s)"):format(
-                judged(record)
-            )
+        return nil, `the card's checks rows changed since its latest dev-check ({judged(record)})`
     end
     for index, listed in ipairs(checks) do
         if not record.rows[index] then
             return nil,
-                ("its latest dev-check has no result for row %d, %s (%s)"):format(
-                    index,
-                    listed,
-                    judged(record)
-                )
+                `its latest dev-check has no result for row {index}, {listed} ({judged(record)})`
         end
     end
     for _, row in ipairs({ "dev --remote lint", "dev --remote test" }) do
@@ -806,48 +756,31 @@ local function skip_reason(repo: string, card: string, cand: string): (string?, 
             end
         end
         if not position then
-            return nil, ("its card has no checks row for %s (%s)"):format(row, judged(record))
+            return nil, `its card has no checks row for {row} ({judged(record)})`
         end
         if record.rows[position] ~= "pass" then
             return nil,
-                ("its latest dev-check has no pass for %s (row %d, %s)"):format(
-                    row,
-                    position,
-                    judged(record)
-                )
+                `its latest dev-check has no pass for {row} (row {position}, {judged(record)})`
         end
     end
     if record.commit == cand then
-        return ("its latest dev-check passed lint and test on commit %s, mode %s"):format(
-            cand,
-            record.mode
-        ),
-            nil
+        return `its latest dev-check passed lint and test on commit {cand}, mode {record.mode}`, nil
     end
     local want = patch_id(repo, cand)
     if want and want == patch_id(repo, record.commit) then
-        return ("its latest dev-check passed lint and test on commit %s, mode %s, which has the same patch-id"):format(
-            record.commit,
-            record.mode
-        ),
+        return `its latest dev-check passed lint and test on commit {record.commit}, mode {record.mode}, which has the same patch-id`,
             nil
     end
-    return nil,
-        ("its latest dev-check commit %s is not this patch (mode %s)"):format(
-            record.commit,
-            record.mode
-        )
+    return nil, `its latest dev-check commit {record.commit} is not this patch (mode {record.mode})`
 end
 
 local function gates(opts: GatesOpts)
     local root, wt, card, attempt, names = opts.root, opts.wt, opts.card, opts.attempt, opts.names
     local logs = assert(fs.mktemp({ prefix = "land-" .. card, dir = true }))
-    say(
-        ("Attempt %s of %s, with logs in %s.\n"):format(tostring(attempt), tostring(ATTEMPTS), logs)
-    )
+    say(`Attempt {attempt} of {ATTEMPTS}, with logs in {logs}.\n`)
     for _, gate in ipairs(names) do
         lock.land.note_gate(assert(land_lock_repo), gate)
-        say(("Running dev --remote %s.\n"):format(gate))
+        say(`Running dev --remote {gate}.\n`)
         local log = `{logs}/{gate}.log`
         local err_log = `{logs}/{gate}.err`
         local ran, code = drain.run({
@@ -864,25 +797,15 @@ local function gates(opts: GatesOpts)
         })
         local output = ran
             or die(
-                ("The ci hub was still draining after %s seconds, so dev --remote %s did not run, nothing was pushed, and the worktree is left at %s."):format(
-                    tostring(code),
-                    gate,
-                    wt
-                )
+                `The ci hub was still draining after {code} seconds, so dev --remote {gate} did not run, nothing was pushed, and the worktree is left at {wt}.`
             )
         if code ~= 0 then
             local err = trim(fs.read(err_log) or "")
             die(
-                ("The dev --remote %s gate did not pass on this worktree: %s, so see %s/%s.log, and the worktree is left at %s."):format(
-                    gate,
-                    err,
-                    logs,
-                    gate,
-                    wt
-                )
+                `The dev --remote {gate} gate did not pass on this worktree: {err}, so see {logs}/{gate}.log, and the worktree is left at {wt}.`
             )
         end
-        say(("The %s gate ran as ci run %s.\n"):format(gate, trim(output)))
+        say(`The {gate} gate ran as ci run {trim(output)}.\n`)
     end
 end
 
@@ -923,7 +846,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         local commit = named_commit or head_commit(root)
         local card = named_card or workspace_card(root)
         if card:find("[^A-Za-z0-9]") then
-            die(("The --card value must be letters and digits, got '%s'."):format(card))
+            die(`The --card value must be letters and digits, got '{card}'.`)
         end
         local repo = main_repo_of(root)
         local remote, rerr = forge.remote(repo)
@@ -937,7 +860,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         end
         local cand, code = read_git(repo, "rev-parse", "--verify", commit .. "^{commit}")
         if code ~= 0 then
-            die(("No such commit: %s."):format(commit))
+            die(`No such commit: {commit}.`)
         end
         local base: string
         base, code = read_git(repo, "rev-parse", remote .. "/main")
@@ -947,29 +870,21 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         local fork: string
         fork, code = read_git(repo, "merge-base", base, cand)
         if code ~= 0 then
-            die(("Commit %s shares no history with %s/main."):format(commit, remote))
+            die(`Commit {commit} shares no history with {remote}/main.`)
         end
         local count = read_git(repo, "rev-list", "--count", `{fork}..{cand}`)
         if count ~= "1" then
-            die(
-                ("Commit %s is %s commits past %s/main, expected exactly one."):format(
-                    commit,
-                    count,
-                    remote
-                )
-            )
+            die(`Commit {commit} is {count} commits past {remote}/main, expected exactly one.`)
         end
         if versions(repo, cand .. "^") ~= versions(repo, cand) then
             die(
-                ("Commit %s changes the package version in Cargo.toml or Cargo.lock, and only dev release bumps it."):format(
-                    commit
-                )
+                `Commit {commit} changes the package version in Cargo.toml or Cargo.lock, and only dev release bumps it.`
             )
         end
         local standalone_problem =
             standalone.land_problem(added_files(repo, cand), card_labels(repo, card))
         if standalone_problem then
-            die(("Commit %s %s, so nothing landed."):format(commit, standalone_problem))
+            die(`Commit {commit} {standalone_problem}, so nothing landed.`)
         end
 
         -- Decide whether the nixcheck gate runs
@@ -980,16 +895,12 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         if fs.exists(wt) then
             if read_git(wt, "status", "--porcelain") ~= "" then
                 die(
-                    ("Worktree .dev/worktrees/land-%s has uncommitted changes, so it is kept and nothing landed."):format(
-                        card
-                    )
+                    `Worktree .dev/worktrees/land-{card} has uncommitted changes, so it is kept and nothing landed.`
                 )
             end
             if run_git(repo, "worktree", "remove", wt) ~= 0 then
                 die(
-                    ("Worktree .dev/worktrees/land-%s could not be removed, so remove it by hand and land the card again."):format(
-                        card
-                    )
+                    `Worktree .dev/worktrees/land-{card} could not be removed, so remove it by hand and land the card again.`
                 )
             end
         end
@@ -1001,14 +912,10 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         local function reapply()
             if attempt >= ATTEMPTS then
                 die(
-                    ("The branch %s/main moved on %s times, so nothing was pushed, the worktree is left at %s, and you should land the card again."):format(
-                        remote,
-                        tostring(ATTEMPTS),
-                        wt
-                    )
+                    `The branch {remote}/main moved on {ATTEMPTS} times, so nothing was pushed, the worktree is left at {wt}, and you should land the card again.`
                 )
             end
-            say(("The branch %s/main moved on, so the commit is applied again.\n"):format(remote))
+            say(`The branch {remote}/main moved on, so the commit is applied again.\n`)
             run_git(repo, "worktree", "remove", "--force", wt)
             drop_land_lock({ keep_ticket = true })
             attempt += 1
@@ -1040,11 +947,9 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
             })
             local landed, state_why = scm.workspace(wt):state()
             if not landed then
+                local sentence = command.vcs_sentence(assert(state_why), wt)
                 return die(
-                    ("Could not read the landed commit in %s: %s So nothing was pushed."):format(
-                        wt,
-                        command.vcs_sentence(assert(state_why), wt)
-                    )
+                    `Could not read the landed commit in {wt}: {sentence} So nothing was pushed.`
                 )
             end
             state = landed
@@ -1054,12 +959,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                 local problem = review_problem(repo, wt, card, sha)
                 if problem then
                     die(
-                        ("The reviews of card %s do not cover commit %s: %s So nothing was pushed, and the worktree is left at %s."):format(
-                            card,
-                            sha,
-                            problem,
-                            wt
-                        )
+                        `The reviews of card {card} do not cover commit {sha}: {problem} So nothing was pushed, and the worktree is left at {wt}.`
                     )
                 end
             end
@@ -1076,7 +976,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
             verdict = decided
             local skipped = decided[1]
             if skipped then
-                say(("The gates are skipped because %s.\n"):format(skipped))
+                say(`The gates are skipped because {skipped}.\n`)
                 if nixcheck then
                     say(
                         "The nixcheck gate runs because the commit changes tests, .dev or a Cargo file.\n"
@@ -1090,7 +990,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                     })
                 end
             else
-                say(("The gates run because %s.\n"):format(assert(decided[2])))
+                say(`The gates run because {assert(decided[2])}.\n`)
                 local names = if nixcheck
                     then { "lint", "test", "nixcheck" }
                     else { "lint", "test" }
@@ -1123,10 +1023,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                     })
                     if not held then
                         die(
-                            ("The ci hub was still draining after %s seconds, so the push was held, nothing was pushed, and the worktree is left at %s."):format(
-                                tostring(bound),
-                                wt
-                            )
+                            `The ci hub was still draining after {bound} seconds, so the push was held, nothing was pushed, and the worktree is left at {wt}.`
                         )
                     end
                     local push = { "dev", "-l", helper(root, "push_main"), wt }
@@ -1147,12 +1044,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                     break
                 end
                 if status ~= MAIN_MOVED_STATUS then
-                    die(
-                        ("The push failed with status %s, and the worktree is left at %s."):format(
-                            tostring(status),
-                            wt
-                        )
-                    )
+                    die(`The push failed with status {status}, and the worktree is left at {wt}.`)
                 end
                 reapply()
             end
@@ -1160,7 +1052,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
 
         -- Clean up and note the sha on the card
         run_git(repo, "worktree", "remove", "--force", wt)
-        say(("Landed %s.\n"):format(sha))
+        say(`Landed {sha}.\n`)
         local body = `landed {sha} on {remote}/main, waited {lock_wait} s for the land lock`
         finish_landing(repo, card, state, body)
         retire_landed_worktrees(repo, cand)
