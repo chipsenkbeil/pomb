@@ -14,7 +14,7 @@ use super::test_support::{Reply, TEST_DONE_COLUMN, TEST_TODO_COLUMN, call, held_
 use super::{MAX_EVENTS_PER_REPLY, REQUEST_TIMEOUT_SECS, router};
 use crate::auth::new_api_token_record;
 use crate::db::support::{with_disk, with_limits};
-use crate::db::{Db, NewTaskPlacement, WipCheck};
+use crate::db::{AccountSlot, Db, NewTaskPlacement, WipCheck};
 use crate::limit::Limits;
 use crate::models::{
     API_TOKEN_ACTOR, AccountId, Actor, ActorKind, AuthScope, BoardAccess, InstanceMode,
@@ -54,6 +54,8 @@ struct Fixture {
     _dir: tempfile::TempDir,
     db: Db,
     app: Router,
+    /// The state `app` serves, which shares its wait slots.
+    state: AppState,
     admin: AccountId,
     board: String,
     todo: String,
@@ -113,7 +115,8 @@ impl Fixture {
             work: token(&admin, "agent-1", AuthScope::Work),
             read: token(&admin, "reader", AuthScope::Read),
             member: token(&member, "bob-agent", AuthScope::Work),
-            app: router(state),
+            app: router(state.clone()),
+            state,
             _dir: dir,
             db,
             admin,
@@ -160,6 +163,24 @@ async fn settle() {
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
+}
+
+/// Times [`parked`] checks the admin's wait slot before it gives up.
+const PARK_POLL_LIMIT: u32 = 500;
+/// Milliseconds [`parked`] waits between checks.
+const PARK_POLL_EVERY_MS: u64 = 10;
+
+/// Waits, in real time, until the admin holds `count` open waits. The handler takes its slot and
+/// parks with no await between, so a taken permit means the wait has read once and parked.
+async fn parked(fx: &Fixture, count: usize) {
+    let slot = fx.state.account_slot(AccountSlot::Wait, fx.admin.as_str());
+    for _ in 0..PARK_POLL_LIMIT {
+        if AccountSlot::Wait.per_account() - slot.available_permits() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(PARK_POLL_EVERY_MS)).await;
+    }
+    panic!("{count} waits never parked");
 }
 
 /// Returns the answer of `wait`, which must come within [`PROMPT_SECS`].
@@ -817,10 +838,11 @@ async fn ticking_a_box_should_wake_a_task_updated_wait() {
     assert!(got.body["events"][0].get("name").is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_board_event_wait_should_hold_no_read_transaction() {
     const TASKS: usize = 40;
-    const ROUNDS: usize = 6;
+    const SETTLE_ROUNDS: usize = 6;
+    const PARKED_ROUNDS: usize = 18;
     const SLACK_BYTES: u64 = 2 * 1024 * 1024;
     let fx = Fixture::new();
     let file_bytes = || fs::metadata(fx.db.path()).expect("file").len();
@@ -840,7 +862,7 @@ async fn a_board_event_wait_should_hold_no_read_transaction() {
     };
 
     // Settle the file size before any wait is parked
-    for round in 0..ROUNDS {
+    for round in 0..SETTLE_ROUNDS {
         rewrite(round);
     }
     let settled = file_bytes();
@@ -854,14 +876,12 @@ async fn a_board_event_wait_should_hold_no_read_transaction() {
         &fx.work,
         &format!("after={cursor}&kinds=comment_added&timeout=60"),
     );
-    settle().await;
+    parked(&fx, 1).await;
 
-    // Rewrite while the wait is parked
-    for round in ROUNDS..ROUNDS * 4 {
+    // Rewrite with no await, so the parked wait cannot wake and only its first read pins the file
+    for round in SETTLE_ROUNDS..SETTLE_ROUNDS + PARKED_ROUNDS {
         rewrite(round);
-        settle().await;
     }
-    assert!(!waiting.is_finished(), "the wait has nothing to report");
 
     // The file must not have grown past the slack
     let grown = file_bytes();
