@@ -4090,6 +4090,224 @@ async fn whoami_should_list_a_narrowed_grant_as_lacking() {
     );
 }
 
+fn granted_role(fx: &Fixture, name: &str, template: &[Permission]) -> AgentRoleRow {
+    let role = fx
+        .db
+        .create_agent_role(
+            fx.alice.as_str(),
+            name,
+            template.iter().copied().collect(),
+            false,
+        )
+        .expect("role");
+    assert!(
+        fx.db
+            .grant_agent_role(fx.alice.as_str(), &role.id, &fx.boards[ALICE])
+            .expect("grant")
+    );
+    role
+}
+
+#[must_use]
+fn withheld_of(reply: &Value) -> Vec<(String, String)> {
+    reply["withheld"]
+        .as_array()
+        .expect("withheld")
+        .iter()
+        .map(|entry| {
+            (
+                entry["permission"]
+                    .as_str()
+                    .expect("permission")
+                    .to_string(),
+                entry["reason"].as_str().expect("reason").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn named_reasons(pairs: &[(Permission, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(permission, reason)| (permission.name().to_string(), reason.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn role_child_should_name_what_its_issuer_lacks_and_what_no_child_holds() {
+    // Make a role and an issuer that lacks one of its permissions
+    let fx = Fixture::new();
+    let role = granted_role(
+        &fx,
+        "writer",
+        &[
+            Permission::TokensIssue,
+            Permission::TasksRead,
+            Permission::TasksClaim,
+            Permission::TasksMove,
+        ],
+    );
+    let (_, lead) = issuer_token(
+        &fx,
+        Some(&[
+            Permission::TokensIssue,
+            Permission::BoardsRead,
+            Permission::TasksRead,
+            Permission::TasksClaim,
+        ]),
+        BoardAccess::All,
+        None,
+    );
+
+    // Issue a child as the role
+    let made = issue_child(&fx, &lead, json!({"name": "kid", "role_id": role.id})).await;
+
+    // Check the withheld list in the answer, the grant and whoami
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let expected = named_reasons(&[
+        (Permission::TasksMove, "issuer"),
+        (Permission::TokensIssue, "child"),
+    ]);
+    let mut listed = withheld_of(&made.body);
+    listed.sort();
+    assert_eq!(listed, expected);
+    let held = permission_names(&made.body);
+    assert!(!held.contains("tasks.move") && !held.contains("tokens.issue"));
+    assert!(held.contains("tasks.claim"));
+    let who = whoami(&fx, made.body["raw_token"].as_str().expect("raw")).await;
+    let mut again = withheld_of(&who);
+    again.sort();
+    assert_eq!(again, expected);
+}
+
+#[tokio::test]
+async fn lead_preset_issuer_child_of_the_lead_role_should_lack_issue_and_decide_locked() {
+    // Make an issuer holding the lead preset and the standard lead role
+    let fx = Fixture::new();
+    let role = standard_role(&fx, "lead").await;
+    let held: Vec<Permission> = Preset::Lead.permissions().into_iter().collect();
+    let (_, lead) = issuer_token(&fx, Some(&held), BoardAccess::All, None);
+
+    // Issue a child as the lead role
+    let made = issue_child(&fx, &lead, json!({"name": "kid", "role_id": role["id"]})).await;
+
+    // Check the answer and whoami name both permissions and the child holds neither
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let expected = named_reasons(&[
+        (Permission::CommentsDecideLocked, "issuer"),
+        (Permission::TokensIssue, "child"),
+    ]);
+    let mut listed = withheld_of(&made.body);
+    listed.sort();
+    assert_eq!(listed, expected);
+    let granted = permission_names(&made.body);
+    assert!(!granted.contains(Permission::CommentsDecideLocked.name()));
+    assert!(!granted.contains(Permission::TokensIssue.name()));
+    let who = whoami(&fx, made.body["raw_token"].as_str().expect("raw")).await;
+    let mut again = withheld_of(&who);
+    again.sort();
+    assert_eq!(again, expected);
+}
+
+#[tokio::test]
+async fn all_issuer_child_should_list_a_grant_only_role_permission_as_withheld() {
+    // Make a role holding a grant-only permission and an all-grant issuer
+    let fx = Fixture::new();
+    let role = granted_role(
+        &fx,
+        "judge",
+        &[Permission::TasksRead, Permission::CommentsDecideLocked],
+    );
+    let all_issuer = format!(
+        "Bearer {}",
+        browser_token(&fx, json!({"name": "all-issuer", "preset": "all"})).await
+    );
+
+    // Issue a child as the role
+    let made = issue_child(&fx, &all_issuer, json!({"name": "kid", "role_id": role.id})).await;
+
+    // Check the answer and whoami both list the grant-only permission
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let expected = named_reasons(&[(Permission::CommentsDecideLocked, "issuer")]);
+    assert_eq!(withheld_of(&made.body), expected);
+    assert!(!permission_names(&made.body).contains(Permission::CommentsDecideLocked.name()));
+    let who = whoami(&fx, made.body["raw_token"].as_str().expect("raw")).await;
+    assert_eq!(withheld_of(&who), expected);
+}
+
+#[tokio::test]
+async fn child_with_nothing_withheld_should_answer_an_empty_list() {
+    // Make a role its issuer fully covers
+    let fx = Fixture::new();
+    let role = granted_role(&fx, "reader", &[Permission::TasksRead]);
+    let (_, lead) = issuer_token(
+        &fx,
+        Some(&[
+            Permission::TokensIssue,
+            Permission::BoardsRead,
+            Permission::TasksRead,
+        ]),
+        BoardAccess::All,
+        None,
+    );
+
+    // Issue a child as the role and another by permissions
+    let by_role = issue_child(&fx, &lead, json!({"name": "by-role", "role_id": role.id})).await;
+    let by_preset = issue_child(
+        &fx,
+        &lead,
+        json!({"name": "by-preset", "permissions": ["tasks.read"]}),
+    )
+    .await;
+
+    // Check both answers, their whoami and a root token's whoami list nothing
+    for made in [&by_role, &by_preset] {
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        assert_eq!(made.body["withheld"], json!([]));
+        let who = whoami(&fx, made.body["raw_token"].as_str().expect("raw")).await;
+        assert_eq!(who["withheld"], json!([]));
+    }
+    let root = browser_token(&fx, json!({"name": "root", "preset": "read"})).await;
+    assert_eq!(whoami(&fx, &root).await["withheld"], json!([]));
+}
+
+#[tokio::test]
+async fn the_openapi_spec_should_name_withheld_and_both_reasons() {
+    // Read the spec
+    let fx = Fixture::new();
+    let spec = fx.browse(ALICE, "GET", "/api/v1/openapi.json", None).await;
+
+    // Check both answers carry the field and the enum holds both reasons
+    let schemas = &spec.body["components"]["schemas"];
+    for schema in ["CreateTokenResponse", "Whoami"] {
+        let text = schemas[schema].to_string();
+        assert!(
+            text.contains("\"withheld\"") && text.contains("#/components/schemas/Withheld\""),
+            "{schema}: {text}"
+        );
+    }
+    assert_eq!(
+        schemas["WithheldReason"]["enum"],
+        json!(["child", "issuer"])
+    );
+
+    // Check both routes describe the field and the reasons
+    for (path, method) in [
+        ("/api/v1/auth/whoami", "get"),
+        ("/api/v1/auth/tokens/children", "post"),
+    ] {
+        let description = spec.body["paths"][path][method]["description"]
+            .as_str()
+            .expect("description");
+        assert!(
+            description.contains("withheld")
+                && description.contains("`child`")
+                && description.contains("`issuer`"),
+            "{path}: {description}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn child_token_should_not_gain_edit_locked() {
     let fx = Fixture::new();

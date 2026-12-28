@@ -30704,6 +30704,9 @@ struct CreateTokenResponse {
     /// What the token may do and where.
     #[serde(flatten)]
     grant: GrantView,
+    /// The role permissions the cut to the caller left out of a child made with `role_id`, each
+    /// with its reason. Empty for every other token.
+    withheld: Vec<Withheld>,
     /// The raw token, shown exactly once. Never stored server-side.
     raw_token: String,
 }
@@ -32122,6 +32125,11 @@ struct Whoami {
     /// How far the token's permissions have moved from its role's current template, null for a
     /// credential issued as no role and for one whose role is gone.
     drift: Option<Drift>,
+    /// For a child issued as a role, the permissions of the role's current template that the cut to
+    /// its issuer leaves out, each with the reason: `child` for a permission no child may hold,
+    /// `issuer` for one its issuer lacks. Empty for every other credential and when nothing is
+    /// withheld.
+    withheld: Vec<Withheld>,
     /// What the credential may do and where.
     #[serde(flatten)]
     grant: GrantView,
@@ -32159,6 +32167,26 @@ impl Drift {
     fn is_clear(&self) -> bool {
         self.beyond.is_empty() && self.lacks.is_empty()
     }
+}
+
+/// Why a child token was not given a permission of its role.
+#[derive(serde::Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum WithheldReason {
+    /// No child may hold the permission, which is `tokens.issue` today.
+    Child,
+    /// The issuer lacks the permission, which includes the grant-only permissions an issuer with
+    /// the all grant never holds.
+    Issuer,
+}
+
+/// A permission of a role template that a child made with the role was not given.
+#[derive(serde::Serialize, ToSchema)]
+struct Withheld {
+    /// The wire name of the permission.
+    permission: &'static str,
+    /// Why the child lacks it.
+    reason: WithheldReason,
 }
 
 /// The string `all`: every board of the account.
@@ -32225,13 +32253,21 @@ impl GrantView {
     }
 }
 
-/// Returns the kind, name, scope, expiry and grant of the credential that made the request, with
+/// Returns the credential that made the request.
+///
+/// The answer holds the kind, name, scope, expiry and grant of the credential, with
 /// the role name and `agent-N` label of a token issued as a role, the `preset` a token was minted
 /// from and the `parent_token` that issued it, each null when it has none. For a token issued as
 /// a role, `drift` lists the permissions it holds beyond the role's current template (`beyond`)
 /// and the template permissions it lacks (`lacks`), both counting the required permissions as part
 /// of the template, and is null for any other credential. A token issued with fewer permissions
 /// than the template, such as a child cut to its issuer's grant, lists the difference in `lacks`.
+/// For a child issued as a role, `withheld` names each permission of the role's current template
+/// that the cut to its issuer leaves out, with the reason `child` (no child may hold it, as with
+/// `tokens.issue`) or `issuer` (its issuer lacks it, as an issuer with the all grant lacks the
+/// grant-only permissions). A permission that only the mint request's `preset` or `permissions`
+/// left out is not listed, and `drift` shows the rest. It matches the `withheld` of the mint answer
+/// while the role is unchanged, and is an empty array for any other credential.
 /// `permissions` lists every permission it holds, and `boards` is the string `all` or an array of
 /// the `id` and `name` of each board assigned to it.
 /// Every token reaches this route whatever it holds. A revoked or expired token is a 401.
@@ -32257,6 +32293,21 @@ async fn whoami(
             .map(|role| Drift::of(user.permissions(), &role)),
         _ => None,
     };
+    let withheld = match (&account, &user.parent_token, user.stamp.role_id.as_deref()) {
+        (Some(account), Some(parent), Some(role_id)) => {
+            let issuer = account
+                .list_api_tokens()
+                .map_err(AppError::from)?
+                .into_iter()
+                .find(|token| token.id == parent.id);
+            let role = account.agent_role(role_id).map_err(AppError::from)?;
+            match (role, issuer) {
+                (Some(role), Some(issuer)) => role_cut(&role, &issuer.effective_permissions()).1,
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
     let name = match user.token_name {
         Some(token_name) => token_name,
         None if user.kind == CredentialKind::Bootstrap => "bootstrap".to_string(),
@@ -32275,6 +32326,7 @@ async fn whoami(
         preset: user.preset,
         parent_token: user.parent_token,
         drift,
+        withheld,
         grant,
     }))
 }
@@ -32646,6 +32698,7 @@ async fn create_api_token(
             &record.effective_permissions(),
             &record.boards,
         )?,
+        withheld: Vec::new(),
         raw_token: raw,
     }))
 }
@@ -32694,6 +32747,12 @@ struct CreateChildTokenInput {
 /// Or send `role_id` to issue the child as an agent role. The child holds the role's template and
 /// the required permissions. They are cut to what the caller holds. They never include
 /// `tokens.issue`.
+///
+/// The answer's `withheld` lists each permission of the role's template the cut to the caller
+/// leaves out, with the reason `child` (no child may hold it, as with `tokens.issue`) or `issuer`
+/// (the caller lacks it, as a caller with the all grant lacks the grant-only permissions). A
+/// permission that only the request's `preset` or `permissions` leave out is not listed. It is an
+/// empty array when nothing is withheld and for a child made without a role.
 ///
 /// The child reaches the caller's boards the role is granted on. It gets the role's name and the
 /// next `agent-N` label.
@@ -32755,6 +32814,10 @@ async fn create_child_token(
         Some(role) => role_child_grant(&account, &user, role, ask)?,
         None => plain_child_grant(&account, &user, ask)?,
     };
+    let withheld = role
+        .as_ref()
+        .map(|role| role_cut(role, user.permissions()).1)
+        .unwrap_or_default();
     let hours = checked_token_hours(
         "expires_in_hours",
         input.expires_in_hours.unwrap_or(Hours::DEFAULT.get()),
@@ -32794,6 +32857,7 @@ async fn create_child_token(
             &record.effective_permissions(),
             &record.boards,
         )?,
+        withheld,
         raw_token: raw,
     }))
 }
@@ -32913,6 +32977,33 @@ fn plain_child_grant(
     Ok((scope, permissions, boards, all))
 }
 
+/// Splits the template of `role`, with the required permissions, by what a child of an issuer
+/// holding `issuer` gets. The first set is what the child holds, and the list names each template
+/// permission it does not hold with the reason.
+fn role_cut(
+    role: &AgentRoleRow,
+    issuer: &BTreeSet<Permission>,
+) -> (BTreeSet<Permission>, Vec<Withheld>) {
+    let mut allowed = BTreeSet::new();
+    let mut withheld = Vec::new();
+    for permission in Permission::with_required(&role.effective_permissions()) {
+        if permission == Permission::TokensIssue {
+            withheld.push(Withheld {
+                permission: permission.name(),
+                reason: WithheldReason::Child,
+            });
+        } else if issuer.contains(&permission) {
+            allowed.insert(permission);
+        } else {
+            withheld.push(Withheld {
+                permission: permission.name(),
+                reason: WithheldReason::Issuer,
+            });
+        }
+    }
+    (allowed, withheld)
+}
+
 /// Returns the grant of a child issued as `role`: the role's template and the required permissions
 /// cut to what the caller holds, without `tokens.issue`, narrowed by what `ask` lists, on the
 /// caller's boards the role is granted on, narrowed the same way. A permission or board the cut
@@ -32930,12 +33021,7 @@ fn role_child_grant(
         boards,
     } = ask;
     let all = user.all && role.all && preset.is_none() && listed.is_none();
-    let mut allowed: BTreeSet<Permission> =
-        Permission::with_required(&role.effective_permissions())
-            .intersection(user.permissions())
-            .copied()
-            .collect();
-    allowed.remove(&Permission::TokensIssue);
+    let (allowed, _) = role_cut(role, user.permissions());
     let named = if preset.is_some() || listed.is_some() {
         Some(named_grant(preset, listed)?.1)
     } else {
