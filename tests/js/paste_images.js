@@ -1,4 +1,5 @@
 const { slice } = require('./support/slice.js');
+const { fakeXhr } = require('./support/fake_xhr.js');
 
 function Event(type) { this.type = type; }
 var modalDirty = false;
@@ -11,10 +12,12 @@ function toast(message) { toasts.push(message); }
 function attachmentRefusal() { return Promise.resolve(); }
 function hasFiles() { return true; }
 var document = { getElementById: function () { return null; } };
-function fetch(url) {
-  uploads.push(url);
-  return Promise.resolve({ ok: uploadOk, json: function () { return Promise.resolve({ id: 'a' + uploads.length, name: 'n' }); } });
-}
+const XMLHttpRequest = fakeXhr((xhr) => {
+  uploads.push(xhr.url);
+  return uploadOk ? { status: 200, text: JSON.stringify({ id: 'a' + uploads.length, name: 'n' }) } : { status: 500 };
+}, []);
+const pageProgress = { begin: () => {}, end: () => {} };
+const uploadProgressText = (name, fraction) => name + ' ' + fraction;
 eval(slice("  var PASTE_IMAGE_TYPE", "  function uploadAttachments"));
 eval(slice("  function deleteAttachmentMessage", "  function deleteModalAttachment"));
 

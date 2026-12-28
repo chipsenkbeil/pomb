@@ -1,19 +1,23 @@
 const { slice } = require('./support/slice.js');
+const { fakeXhr } = require('./support/fake_xhr.js');
 
 let modalDirty = false;
 let docState = { taskId: 't1' };
 const toasts = [];
 const refusals = [];
-const urls = [];
+const sent = [];
 const inserted = [];
-let respond = () => ({ ok: true, json: () => Promise.resolve({ id: 'a1', name: 'notes.pdf' }) });
+const reply = (id, name) => ({ status: 200, text: JSON.stringify({ id, name }) });
+let respond = () => reply('a1', 'notes.pdf');
 let dialogHidden = false;
 let clicks = 0;
 const BYTES_PER_MIB = 1048576;
 const toast = (message) => { toasts.push(message); };
 const attachmentRefusal = (res, name, limit) => { refusals.push([res.status, name, limit]); return Promise.resolve(); };
 const insertAtCaret = (el, text) => { inserted.push(text); };
-const fetch = (url) => { urls.push(url); try { return Promise.resolve(respond()); } catch (e) { return Promise.reject(e); } };
+const XMLHttpRequest = fakeXhr((xhr) => respond(xhr), sent);
+const pageProgress = { begin: () => {}, end: () => {} };
+const uploadProgressText = (name, fraction) => name + ' ' + fraction;
 const nodes = {
   'doc-text': { value: '' },
   'document-dialog': { get hidden() { return dialogHidden; } },
@@ -21,7 +25,7 @@ const nodes = {
   'modal-attachment-file': { getAttribute: () => String(2 * BYTES_PER_MIB) },
 };
 const document = { getElementById: (id) => nodes[id] };
-eval(slice('  function uploadFile(', '  function attachPastedImages') +
+eval(slice('  const uploadRow', '  function attachPastedImages') +
   slice('  function attachmentLink(', '  function wireDocumentDialog'));
 
 const { check, finish } = require('./support/check.js');
@@ -46,19 +50,19 @@ check('doc_attach_inserts_link: the Attach tool opens the file input', clicks, 1
 (async () => {
   attachToDocument({ name: 'notes.pdf', type: 'application/pdf' });
   await later();
-  check('doc_attach_inserts_link: the file is posted to the task', urls[0],
+  check('doc_attach_inserts_link: the file is posted to the task', sent[0].url,
     '/api/tasks/t1/attachments?name=notes.pdf&mime=application%2Fpdf');
   check('doc_attach_inserts_link: the link is inserted', inserted, ['[notes.pdf](/api/tasks/t1/attachments/a1/file)']);
   check('doc_attach_inserts_link: the modal is marked dirty', modalDirty, true);
 
   attachToDocument({ name: 'blob', type: '' });
   await later();
-  check('doc_attach_inserts_link: an empty type falls back to octet-stream', urls[1],
+  check('doc_attach_inserts_link: an empty type falls back to octet-stream', sent[1].url,
     '/api/tasks/t1/attachments?name=blob&mime=application%2Foctet-stream');
 
   inserted.length = 0;
   modalDirty = false;
-  respond = () => ({ ok: false, status: 413 });
+  respond = () => ({ status: 413 });
   attachToDocument({ name: 'big.bin', type: '' });
   await later();
   check('doc_attach_refused: nothing is inserted', inserted, []);
@@ -71,7 +75,7 @@ check('doc_attach_inserts_link: the Attach tool opens the file input', clicks, 1
   check('doc_attach_refused: a network failure inserts nothing', inserted, []);
   check('doc_attach_refused: a network failure toasts the name', toasts, ['Could not upload lost.txt.']);
 
-  respond = () => ({ ok: true, json: () => Promise.resolve({ id: 'a2', name: 'late.txt' }) });
+  respond = () => reply('a2', 'late.txt');
   toasts.length = 0;
   dialogHidden = true;
   attachToDocument({ name: 'late.txt', type: 'text/plain' });
@@ -80,11 +84,11 @@ check('doc_attach_inserts_link: the Attach tool opens the file input', clicks, 1
   check('doc_attach_stale: a closed dialog toasts', toasts, ['late.txt was attached, but the text it belonged to is gone.']);
   dialogHidden = false;
 
-  const before = urls.length;
+  const before = sent.length;
   attachToDocument(undefined);
   docState = { taskId: null };
   attachToDocument({ name: 'x', type: '' });
   await later();
-  check('doc_attach_refused: no file or no task uploads nothing', urls.length, before);
+  check('doc_attach_refused: no file or no task uploads nothing', sent.length, before);
   finish();
 })();

@@ -8,6 +8,33 @@
 (function () {
   'use strict';
 
+  const PAGE_PROGRESS_DELAY_MS = 300;
+
+  const pageProgressBar = () => {
+    let bar = document.getElementById('page-progress');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'page-progress';
+      bar.className = 'page-progress';
+      bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-label', 'Working');
+      bar.hidden = true;
+      document.body.appendChild(bar);
+    }
+    return bar;
+  };
+
+  const pageProgress = requestProgress(
+    PAGE_PROGRESS_DELAY_MS,
+    { set: (run, ms) => window.setTimeout(run, ms), clear: (handle) => window.clearTimeout(handle) },
+    (on) => { pageProgressBar().hidden = !on; },
+  );
+
+  if (typeof window.fetch === 'function') {
+    const pageFetch = window.fetch.bind(window);
+    window.fetch = trackedFetch(() => pageFetch, pageProgress);
+  }
+
   if (window.htmx) {
     window.htmx.config.allowEval = false;
     window.htmx.config.includeIndicatorStyles = false;
@@ -11077,14 +11104,57 @@
     return uploadFile(id, file, name);
   }
 
+  const uploadRow = (name) => {
+    const panel = document.getElementById('tm-panel-attachments');
+    if (!panel) return { update: () => {}, done: () => {} };
+    const row = document.createElement('div');
+    row.className = 'tm-upload';
+    row.setAttribute('role', 'status');
+    const label = document.createElement('span');
+    label.className = 'tm-upload-label';
+    label.textContent = uploadProgressText(name, 0);
+    const meter = document.createElement('progress');
+    meter.max = 1;
+    meter.value = 0;
+    row.append(label, meter);
+    panel.prepend(row);
+    return {
+      update: (fraction) => {
+        label.textContent = uploadProgressText(name, fraction);
+        meter.value = fraction;
+      },
+      done: () => row.remove(),
+    };
+  };
+
+  const postAttachment = (url, file, onProgress) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.responseType = 'text';
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable) onProgress(event.loaded / event.total);
+    });
+    xhr.addEventListener('load', () => resolve({
+      ok: xhr.status >= 200 && xhr.status < 300,
+      status: xhr.status,
+      headers: { get: (key) => xhr.getResponseHeader(key) },
+      text: () => Promise.resolve(xhr.responseText),
+      json: () => new Promise((done) => done(JSON.parse(xhr.responseText))),
+    }));
+    xhr.addEventListener('error', () => reject(new Error('upload failed')));
+    xhr.addEventListener('abort', () => reject(new Error('upload aborted')));
+    xhr.addEventListener('loadend', pageProgress.end);
+    xhr.send(file);
+    pageProgress.begin();
+  });
+
+  const attachmentUrl = (id, name, file) => '/api/tasks/' + encodeURIComponent(id) + '/attachments?name=' +
+    encodeURIComponent(name) + '&mime=' + encodeURIComponent(file.type || 'application/octet-stream');
+
   function uploadFile(id, file, name) {
-    const url = '/api/tasks/' + encodeURIComponent(id) + '/attachments?name=' +
-      encodeURIComponent(name) + '&mime=' + encodeURIComponent(file.type || 'application/octet-stream');
-    return fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: file,
-    }).then((res) => {
+    const row = uploadRow(name);
+    return postAttachment(attachmentUrl(id, name, file), file, row.update).then((res) => {
       if (res.ok) return res.json();
       const input = document.getElementById('modal-attachment-file');
       const max = input ? parseInt(input.getAttribute('data-max-bytes'), 10) : 0;
@@ -11092,7 +11162,7 @@
     }).catch(() => {
       toast('Could not upload ' + name + '.');
       return null;
-    });
+    }).finally(row.done);
   }
 
   const attachmentImageMarkup = (name, id) => '![' + imageAlt(name) + '](attachment:' + id + ')\n';
@@ -11162,18 +11232,14 @@
         next();
         return;
       }
-      var url = '/api/tasks/' + encodeURIComponent(id) + '/attachments?name=' +
-        encodeURIComponent(file.name) + '&mime=' + encodeURIComponent(file.type || 'application/octet-stream');
-      fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-      })
+      const row = uploadRow(file.name);
+      postAttachment(attachmentUrl(id, file.name, file), file, row.update)
         .then(function (res) {
           if (res.ok) { uploaded++; return null; }
           return attachmentRefusal(res, file.name, limitMiB);
         })
         .catch(function () { toast('Could not upload ' + file.name + '.'); })
+        .finally(row.done)
         .then(next);
     }
     next();

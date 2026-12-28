@@ -1,13 +1,15 @@
 const { slice } = require('./support/slice.js');
+const { fakeXhr } = require('./support/fake_xhr.js');
 
 let modalDirty = false;
 let docState = { taskId: 't1' };
 const toasts = [];
 const refusals = [];
-const urls = [];
+const sent = [];
 const inserted = [];
 const previews = [];
-let respond = () => ({ ok: true, json: () => Promise.resolve({ id: 'a1', name: 'shot.png' }) });
+const reply = (id, name) => ({ status: 200, text: JSON.stringify({ id, name }) });
+let respond = () => reply('a1', 'shot.png');
 let dialogHidden = false;
 let imageClicks = 0;
 let attachClicks = 0;
@@ -16,7 +18,9 @@ const PASTE_IMAGE_TYPE = /^image\/(png|jpeg|webp|gif)$/;
 const toast = (message) => { toasts.push(message); };
 const attachmentRefusal = (res, name, limit) => { refusals.push([res.status, name, limit]); return Promise.resolve(); };
 const insertAtCaret = (el, text) => { inserted.push(text); };
-const fetch = (url) => { urls.push(url); try { return Promise.resolve(respond()); } catch (e) { return Promise.reject(e); } };
+const XMLHttpRequest = fakeXhr((xhr) => respond(xhr), sent);
+const pageProgress = { begin: () => {}, end: () => {} };
+const uploadProgressText = (name, fraction) => name + ' ' + fraction;
 const api = (url, method, body) => {
   previews.push([url, method, body]);
   return Promise.resolve({ ok: true, text: () => Promise.resolve('<p>html</p>') });
@@ -55,26 +59,26 @@ check('doc_image_inserts_markup: the Image tool types no template', nodes['doc-t
     [['/api/markdown/preview', 'POST', { description: '![x](attachment:a1)', task_id: 't1' }]]);
 
   await attachChosenImage(png('shot.png'));
-  check('doc_image_inserts_markup: the image is posted to the task', urls[0],
+  check('doc_image_inserts_markup: the image is posted to the task', sent[0].url,
     '/api/tasks/t1/attachments?name=shot.png&mime=image%2Fpng');
   check('doc_image_inserts_markup: the markup is inserted', inserted, ['![shot](attachment:a1)\n']);
   check('doc_image_inserts_markup: the modal is marked dirty', modalDirty, true);
 
-  respond = () => ({ ok: true, json: () => Promise.resolve({ id: 'a2', name: 'pasted' }) });
+  respond = () => reply('a2', 'pasted');
   await attachChosenImage(png('image.png'));
-  check('doc_image_inserts_markup: a camera name gets a unique one', /^\/api\/tasks\/t1\/attachments\?name=pasted-\d+-0\.png&/.test(urls[1]), true);
+  check('doc_image_inserts_markup: a camera name gets a unique one', /^\/api\/tasks\/t1\/attachments\?name=pasted-\d+-0\.png&/.test(sent[1].url), true);
 
-  const posted = urls.length;
+  const posted = sent.length;
   inserted.length = 0;
   await attachChosenImage({ name: 'doc.pdf', type: 'application/pdf' });
   await attachChosenImage({ name: 'mystery', type: '' });
-  check('doc_image_type: a non-image file uploads nothing', [urls.length, inserted], [posted, []]);
+  check('doc_image_type: a non-image file uploads nothing', [sent.length, inserted], [posted, []]);
   check('doc_image_type: a non-image file toasts the allowed types', toasts,
     ['Only PNG, JPEG, WebP and GIF images can be inserted.', 'Only PNG, JPEG, WebP and GIF images can be inserted.']);
   toasts.length = 0;
 
   modalDirty = false;
-  respond = () => ({ ok: false, status: 413 });
+  respond = () => ({ status: 413 });
   await attachChosenImage(png('big.png'));
   check('doc_image_refused: nothing is inserted', inserted, []);
   check('doc_image_refused: the refusal names the file and limit', refusals, [[413, 'big.png', 2]]);
@@ -85,7 +89,7 @@ check('doc_image_inserts_markup: the Image tool types no template', nodes['doc-t
   check('doc_image_refused: a network failure inserts nothing', inserted, []);
   check('doc_image_refused: a network failure toasts the name', toasts, ['Could not upload lost.png.']);
 
-  respond = () => ({ ok: true, json: () => Promise.resolve({ id: 'a3', name: 'late.png' }) });
+  respond = () => reply('a3', 'late.png');
   toasts.length = 0;
   dialogHidden = true;
   await attachChosenImage(png('late.png'));
@@ -93,10 +97,10 @@ check('doc_image_inserts_markup: the Image tool types no template', nodes['doc-t
   check('doc_image_stale: a closed dialog toasts', toasts, ['late.png was attached, but the text it belonged to is gone.']);
   dialogHidden = false;
 
-  const before = urls.length;
+  const before = sent.length;
   await attachChosenImage(undefined);
   docState = { taskId: null };
   await attachChosenImage(png('x.png'));
-  check('doc_image_refused: no file or no task uploads nothing', urls.length, before);
+  check('doc_image_refused: no file or no task uploads nothing', sent.length, before);
   finish();
 })();

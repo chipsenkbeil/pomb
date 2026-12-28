@@ -404,6 +404,53 @@ function boardEventPlan(events, cardColumns) {
   return { refresh: refresh, reload: reload };
 }
 
+const BACKGROUND_REQUEST = Object.freeze([/^\/api\/boards\/[^/?]+\/events\/wait(\?|$)/, /^\/api\/timer\/status(\?|$)/]);
+
+const isBackgroundRequest = (url) => {
+  const path = String(url).replace(/^https?:\/\/[^/]+/, '');
+  return BACKGROUND_REQUEST.some((pattern) => pattern.test(path));
+};
+
+const requestProgress = (delayMs, timers, show) => {
+  let active = 0;
+  let pending = null;
+  let visible = false;
+  const set = (on) => {
+    if (on === visible) return;
+    visible = on;
+    show(on);
+  };
+  return {
+    begin: () => {
+      active += 1;
+      if (active !== 1) return;
+      pending = timers.set(() => {
+        pending = null;
+        set(true);
+      }, delayMs);
+    },
+    end: () => {
+      if (active === 0) return;
+      active -= 1;
+      if (active > 0) return;
+      if (pending !== null) timers.clear(pending);
+      pending = null;
+      set(false);
+    },
+  };
+};
+
+const trackedFetch = (getFetch, progress) => (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const sent = getFetch()(input, init);
+  if (isBackgroundRequest(url)) return sent;
+  progress.begin();
+  sent.then(progress.end, progress.end);
+  return sent;
+};
+
+const uploadProgressText = (name, fraction) => name + ' ' + Math.round(Math.min(Math.max(fraction, 0), 1) * 100) + '%';
+
   var ReportRange = (function () {
     var DAY_MS = 86400000;
     var MAX_YEARS = 3;
@@ -919,5 +966,5 @@ function boardEventPlan(events, cardColumns) {
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, isBackgroundRequest: isBackgroundRequest, requestProgress: requestProgress, trackedFetch: trackedFetch, uploadProgressText: uploadProgressText, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
 }
