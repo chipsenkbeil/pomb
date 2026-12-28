@@ -39,7 +39,7 @@ test("only the lint, test and nix check jobs set reuse", function()
     eq(names(FOUND, true), { "lint", "nixcheck", "test" })
 end)
 
-test("the jobs that return a patch, an artifact or a build leave reuse off", function()
+test("the jobs that return an artifact or a build leave reuse off", function()
     eq(names(FOUND, false), { "build", "lock", "regress" })
 end)
 

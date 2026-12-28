@@ -112,9 +112,10 @@ return {
     name = "jobs",
     on = { change = true },
     jobs = {
-        -- Set reuse on pass or fail jobs only (the rest return a patch or an artifact)
+        -- Set reuse on pass or fail jobs only (the rest return an artifact or a build)
         lint = {
             title = "Lint Rust",
+            fail_fast = true,
             reuse = true,
             matrix = { RUNNER },
             run = function()
