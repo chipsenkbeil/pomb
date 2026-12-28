@@ -3,6 +3,7 @@ local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")
 local shape = require("@dev/shape")
+local ciruns = require("@lib/pomb/ciruns")
 local forge = require("@lib/pomb/forge")
 local lock = require("@lib/pomb/lock")
 local nixpin = require("@lib/pomb/nixpin")
@@ -171,6 +172,49 @@ local function request_block(found: Found, sha: string, hash: string, schema_lin
     say("===========================\n")
 end
 
+local function gate_label(batch: string, gate: string): string
+    return `pomb/release/{batch}/{gate}`
+end
+
+local function stop_gate_runs(trees: { [string]: string }, batch: string, sha: string)
+    local source = ciruns.source(sha)
+    for _, gate in ipairs(GATES) do
+        local label = gate_label(batch, gate)
+        for _, row in ipairs(ciruns.list(trees[gate], source, label)) do
+            if ciruns.unfinished(row.status) then
+                local code = os.run(
+                    { "ci", "-C", trees[gate], "stop", row.run },
+                    { env = { DEV_AGENT = label }, stdout = "null" }
+                )
+                if code ~= 0 then
+                    command.note(`The ci stop of run {row.run} for {label} failed with {code}.`)
+                end
+            end
+        end
+    end
+end
+
+local function end_gates(procs: { [string]: os.Process })
+    local term_wait_secs = 10
+    local kill_wait_secs = 10
+    for _, proc in pairs(procs) do
+        proc:kill("TERM")
+    end
+    local deadline = os.monotonic() + term_wait_secs
+    local late: { os.Process } = {}
+    for _, proc in pairs(procs) do
+        if proc:wait(math.max(deadline - os.monotonic(), 0)) == nil then
+            late[#late + 1] = proc
+        end
+    end
+    for _, proc in ipairs(late) do
+        proc:kill("KILL")
+    end
+    for _, proc in ipairs(late) do
+        proc:wait(kill_wait_secs)
+    end
+end
+
 return command({
     summary = "Cut a release from the remote's main as it stands and print the homelab request",
     remote = false,
@@ -196,7 +240,7 @@ return command({
 Each card lands on main through dev land after its own verification, so a release adds only the version bump. Steps, any failure aborts before the push:
 1. Refuse unless <remote>/main has a commit since its last v* tag.
 2. Refuse unless the nixpkgs rev in .dev/nix/pomb.nix at <remote>/main equals the rev that the root nixpkgs input of homelab's flake.lock locks on Gerrit (read once from homelab main with curl), naming both revs and the file to bump, and refuse when either rev cannot be read. Nothing is made before this check, and --dry-run runs it too. Then make .dev/worktrees/release-<N> on <remote>/main. Refuse when dev sync --check --strict run there exits non-zero and reports that the dev commands are behind or ahead of the lint templates, naming the .dev/sync-rev found in that worktree and leaving it behind. A dev with no sync command or no template clone refuses nothing. Then bump the version with the bump_version helper in it and commit "Release batch-<N>: <summary>" with only Cargo.toml and Cargo.lock. Then refuse unless the new version differs from the last v* tag's and Cargo.lock's pomb entry matches it, and refuse when batch-<N> or v<version> already exists locally or on the remote.
-3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. Refuse when a live release holds it. Run dev --remote lint, dev --remote test, dev --remote nixcheck and dev --remote build through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
+3. Take the release lock .dev/release.lock in the main checkout, which names the batch and the pid and which dev land waits on, and drop it on every exit and once the push is done. A TERM, INT or HUP that ends dev release while the gates run (and so a timeout that fires) ends each gate process (TERM, then KILL for one still alive 10 seconds later), stops each of their unfinished ci runs (queued, waiting, launching or running) as its gate agent, removes the gate worktrees, drops the lock and exits with 128 plus the signal. It names the release worktree and the logs folder on stderr, which it keeps. A signal at any other time only drops the lock, and a KILL does nothing. Refuse when a live release holds it. Run dev --remote lint, dev --remote test, dev --remote nixcheck and dev --remote build through the release_gate helper at the same time on ci, each in its own gate worktree gate-<N>-<gate> of the release commit, logging to a temp dir, so the lock lasts about the slowest gate and is held until the push. A gate refused because the ci hub is draining is run again alone after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Every gate is waited out first. Any other failing gate aborts before the push, and so does a gate whose ci run is not a new passed run from a clean local source at the gate worktree's HEAD (local@ and its first 12 characters) started by the gate's own agent, pomb/release/<N>/<gate>.
 4. Refuse attribution trailers in the new commit and refuse when <remote>/main moved since step 1, then push to main on the remote of record. The fetch that checks this is tried up to 5 times, 15 seconds apart, whatever way it failed.
 5. Tag batch-<N> and v<version> at the pushed commit with the push_tag helper, then compute the nix hash of the commit's tree and print the request block. A failed tag prints the `dev -l .dev/helpers/push_tag.luau` command to rerun for it.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. On gerrit the release commit carries a Change-Id trailer.
@@ -382,6 +426,8 @@ Repeat --env to list pomb.service environment changes in the request.
         for _, gate in ipairs(GATES) do
             gate_trees[gate] = ("%s/.dev/worktrees/gate-%s-%s"):format(repo, found.batch, gate)
         end
+        local procs: { [string]: os.Process } = {}
+        local gates_armed = false
 
         -- Remove every gate worktree
         local function drop_gate_trees()
@@ -390,8 +436,33 @@ Repeat --env to list pomb.service environment changes in the request.
             end
         end
 
+        -- Remove every gate worktree and stop the signal cleanups that guard them
+        local function finish_gates()
+            drop_gate_trees()
+            gates_armed = false
+        end
+
+        -- Register the signal cleanups, which the runtime runs newest first
+        os.on_exit(function()
+            lock.drop(repo)
+        end)
+        os.on_exit(function()
+            if gates_armed then
+                finish_gates()
+                command.note(
+                    `The release was stopped. The gate worktrees are removed, and the release worktree is kept at {wt} and the logs at {logs}.`
+                )
+            end
+        end)
+        os.on_exit(function()
+            if gates_armed then
+                stop_gate_runs(gate_trees, found.batch, sha)
+            end
+        end)
+
         -- Make a fresh worktree per gate
         drop_gate_trees()
+        gates_armed = true
         for _, gate in ipairs(GATES) do
             if
                 os.run(
@@ -399,7 +470,7 @@ Repeat --env to list pomb.service environment changes in the request.
                     { cwd = repo }
                 ) ~= 0
             then
-                drop_gate_trees()
+                finish_gates()
                 die(
                     ("The git worktree add failed for %s. The worktree is left at %s."):format(
                         gate_trees[gate],
@@ -410,21 +481,32 @@ Repeat --env to list pomb.service environment changes in the request.
         end
 
         -- Run the gates on ci in parallel
-        local jobs: { string } = {}
         for _, gate in ipairs(GATES) do
             say(("Running dev --remote %s.\n"):format(gate))
-            jobs[#jobs + 1] = ("( cd %s && DEV_AGENT=%s dev -l %s %s %s %s; echo $? >%s ) &"):format(
-                os.quote(gate_trees[gate]),
-                os.quote(`pomb/release/{found.batch}/{gate}`),
-                os.quote(helper(ctx, "release_gate")),
-                os.quote(gate_trees[gate]),
-                gate,
-                os.quote(logs),
-                os.quote(`{logs}/{gate}.code`)
+            procs[gate] = assert(
+                os.spawn(
+                    { "dev", "-l", helper(ctx, "release_gate"), gate_trees[gate], gate, logs },
+                    {
+                        cwd = gate_trees[gate],
+                        env = { DEV_AGENT = gate_label(found.batch, gate) },
+                        stdout = "inherit",
+                        stderr = "inherit",
+                    }
+                )
             )
         end
-        os.run({ "bash", "-c", table.concat(jobs, "\n") .. "\nwait" }, { cwd = repo })
-        drop_gate_trees()
+
+        -- Register the gate stop after the spawns, so it runs before dev's own stop
+        os.on_exit(function()
+            if gates_armed then
+                end_gates(procs)
+            end
+        end)
+        for _, gate in ipairs(GATES) do
+            local status = procs[gate]:wait() or 1
+            assert(fs.write(`{logs}/{gate}.code`, `{status}\n`))
+        end
+        finish_gates()
 
         -- Read one of a gate's result files
         local function gate_file(gate: string, ext: string): string

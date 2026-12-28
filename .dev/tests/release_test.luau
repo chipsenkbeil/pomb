@@ -19,6 +19,7 @@ os.defaults.unset = { "DEV_AGENT" }
 local RELEASE = { "release", "--batch", "7", "--summary", "cut it" }
 local LOCAL, REMOTE = "local", "remote"
 local ALL_GATES = "build,lint,nixcheck,test"
+local GATE_NAMES = { "build", "lint", "nixcheck", "test" }
 local PIN = string.rep("a", 40)
 local OTHER_PIN = string.rep("b", 40)
 local LOCK_PATH = "projects/homelab/branches/main/files/flake.lock/content"
@@ -28,6 +29,7 @@ local FILES = {
     "helpers/release_gate.luau",
     "helpers/push_main.luau",
     "helpers/push_tag.luau",
+    "lib/pomb/ciruns.luau",
     "lib/pomb/cargo.luau",
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
@@ -53,14 +55,20 @@ local STUB_DEV = table.concat({
     [[[ "$1" != "$FAIL_GATE" ] || exit 1]],
     [[[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { echo 'Error: the hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; exit 1; }]],
     [[touch '@dir@/runs.jsonl']],
+    [[[ -z "$GATE_WAIT" ] || { g=$1; case "$g" in lint) st=queued;; nixcheck) st=waiting;; test) st=launching;; *) st=running;; esac; printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"%s"}\n' "$g" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$st" >>"$RUNS"; echo "start $g" >>"$EVENTS"; if [ "$GATE_WAIT" = ignore ]; then trap '' TERM; echo $$ >"$EVENTS.pid.$g"; while [ ! -e "$EVENTS.done" ]; do sleep 0.2; done; exit 0; fi; sleep 60 & pid=$!; trap 'trap "" TERM; echo "end $g" >>"$EVENTS"; kill $pid; exit 143' TERM; wait $pid; }]],
     [[printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"passed"}\n' "$1" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" >>'@dir@/runs.jsonl']],
     [[echo 'Summary [1s] 1 tests run: 1 passed']],
     "",
 }, "\n")
 
 local STUB_CI = table.concat({
+    [[dir=.; [ "$1" != -C ] || { dir=$2; shift 2; }]],
+    [[[ "$1" != stop ] || { echo "stop $2 $DEV_AGENT" >>"$EVENTS"; exit 0; }]],
     [[touch '@dir@/runs.jsonl']],
-    [[jq -s '{protocol: 48, runs: .}' '@dir@/runs.jsonl']],
+    [[src="local@$(git -C "$dir" rev-parse HEAD 2>/dev/null | cut -c1-12)"]],
+    [[other='{"run":"run-other","repo":"other-0123","source":"%s","kind":"run","created_by":"pomb/release/8/lint","status":"running"}']],
+    [[finished='{"run":"run-finished","repo":"build-0123","source":"%s","kind":"run","created_by":"pomb/release/7/build","status":"passed"}']],
+    [[{ cat "$RUNS"; [ -z "$GATE_WAIT" ] || printf "$other\n$finished\n" "$src" "$src"; } | jq -s '{protocol: 48, runs: .}']],
     "",
 }, "\n")
 
@@ -204,20 +212,30 @@ local function fixture(
     return { dir = dir, repo = repo, remote = `{dir}/remote.git`, kind = kind }
 end
 
+local function release_env(fix: Fixture, env: { [string]: string }?): { [string]: string }
+    local path = `{fix.dir}/bin:{os.getenv("PATH") or ""}`
+    if fix.kind == jjenv.Kind.JJ then
+        path = `{fix.repo}/bin:{path}`
+    end
+    local vars: { [string]: string } = {
+        TMPDIR = fix.dir,
+        PATH = path,
+        EVENTS = `{fix.dir}/events.log`,
+        RUNS = `{fix.dir}/runs.jsonl`,
+        SLEEPS = `{fix.dir}/sleeps`,
+    }
+    for name, value in pairs(env or {}) do
+        vars[name] = value
+    end
+    return vars
+end
+
 local function release(
     fix: Fixture,
     args: { string },
     env: { [string]: string }?
 ): (string, number, string)
-    local path = `{fix.dir}/bin:{os.getenv("PATH") or ""}`
-    if fix.kind == jjenv.Kind.JJ then
-        path = `{fix.repo}/bin:{path}`
-    end
-    local vars: { [string]: string } = { TMPDIR = fix.dir, PATH = path }
-    for name, value in pairs(env or {}) do
-        vars[name] = value
-    end
-    return testenv.command(fix.repo, args, { env = vars })
+    return testenv.command(fix.repo, args, { env = release_env(fix, env) })
 end
 
 local function remote_ref(fix: Fixture, spec: string): string
@@ -990,5 +1008,207 @@ test("release should hold the release lock until the push", function()
     eq(code, 0, err)
     eq(fs.read(note), "held\n")
     ok(not fs.exists(lock_path(fix)))
+    done(fix)
+end)
+
+local function release_spawn(fix: Fixture, extra: { [string]: string }): os.Process
+    local env: { [string]: string | number } = {}
+    for name, value in pairs(release_env(fix, extra)) do
+        env[name] = value
+    end
+    return assert(os.spawn({ runtime.exe, table.unpack(RELEASE) }, {
+        cwd = fix.repo,
+        env = env,
+        stdin = "null",
+        stdout = `{fix.dir}/release-out`,
+        stderr = `{fix.dir}/release-err`,
+    }))
+end
+
+local function gates_started(fix: Fixture): boolean
+    local started = 0
+    for _, line in ipairs(events(fix)) do
+        if line:find("^start ") then
+            started += 1
+        end
+    end
+    return started == #GATE_NAMES
+end
+
+local function send_signal(proc: os.Process, name: string)
+    eq(os.run({ "kill", `-{name}`, tostring(proc.pid) }), 0)
+end
+
+type Signalled = {
+    ---more environment variables for the release
+    env: { [string]: string },
+    ---whether the release has reached the point where the signal is sent
+    ready: (fix: Fixture) -> boolean,
+    ---sends the signal to the release
+    send: (proc: os.Process) -> (),
+}
+
+local function release_signalled(fix: Fixture, how: Signalled): (number?, string)
+    local GATE_START_SECS = 60
+    local SIGNAL_EXIT_WAIT_SECS = 120
+    local proc = release_spawn(fix, how.env)
+    local started = testkit.wait_until(function(): boolean
+        return how.ready(fix)
+    end, GATE_START_SECS)
+    if not started then
+        proc:kill()
+    end
+    ok(started, fs.read(`{fix.dir}/release-err`) or "")
+    how.send(proc)
+    local code = proc:wait(SIGNAL_EXIT_WAIT_SECS)
+    if code == nil then
+        proc:kill("KILL")
+    end
+    return code, fs.read(`{fix.dir}/release-err`) or ""
+end
+
+local function expect_gates_stopped(fix: Fixture)
+    local list = events(fix)
+    local text = table.concat(list, "\n")
+    local ends, last_end, first_stop = 0, 0, #list + 1
+    local stops: { string } = {}
+    for i, line in ipairs(list) do
+        if line:find("^end ") then
+            ends += 1
+            last_end = i
+        elseif line:find("^stop ") then
+            first_stop = math.min(first_stop, i)
+            stops[#stops + 1] = line
+        end
+    end
+    eq(ends, 4, text)
+    ok(last_end < first_stop, text)
+    table.sort(stops)
+    eq(
+        table.concat(stops, ","),
+        "stop run-build pomb/release/7/build,stop run-lint pomb/release/7/lint,stop run-nixcheck pomb/release/7/nixcheck,stop run-test pomb/release/7/test",
+        text
+    )
+end
+
+local function in_gates(name: string): Signalled
+    return {
+        env = { GATE_WAIT = "1" },
+        ready = gates_started,
+        send = function(proc: os.Process)
+            send_signal(proc, name)
+        end,
+    }
+end
+
+test("release should stop its gate processes and gate runs when a TERM ends it", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local code, err = release_signalled(fix, in_gates("TERM"))
+    eq(code, 143, err)
+    expect_gates_stopped(fix)
+    done(fix)
+end)
+
+test(
+    "release should remove its gate worktrees and lock but keep its own worktree when a TERM ends it",
+    function()
+        local fix = fixture("0.5.85", "0.5.85", 1)
+        local code, err = release_signalled(fix, in_gates("TERM"))
+        eq(code, 143, err)
+        for _, gate in ipairs(GATE_NAMES) do
+            ok(not fs.exists(`{fix.repo}/.dev/worktrees/gate-7-{gate}`))
+        end
+        ok(not fs.exists(lock_path(fix)))
+        local wt = `{fix.repo}/.dev/worktrees/release-7`
+        ok(fs.exists(wt))
+        local logs = assert((fs.read(`{fix.dir}/release-out`) or ""):match("Logs are in (%S+)%."))
+        ok(fs.is_dir(logs))
+        ok(err:find(wt, 1, true), err)
+        ok(err:find(logs, 1, true), err)
+        done(fix)
+    end
+)
+
+test("release should stop its gate runs when an INT or a HUP ends it", function()
+    for _, case in ipairs({ { name = "INT", exit = 130 }, { name = "HUP", exit = 129 } }) do
+        local fix = fixture("0.5.85", "0.5.85", 1)
+        local code, err = release_signalled(fix, in_gates(case.name))
+        eq(code, case.exit, `{case.name}: {err}`)
+        expect_gates_stopped(fix)
+        ok(not fs.exists(`{fix.repo}/.dev/worktrees/gate-7-lint`))
+        ok(not fs.exists(lock_path(fix)))
+        done(fix)
+    end
+end)
+
+test("release should stop its gate runs when its whole process group gets a TERM", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local group = in_gates("TERM")
+    group.send = function(proc: os.Process)
+        ok(proc:kill("TERM"))
+    end
+    local code, err = release_signalled(fix, group)
+    eq(code, 143, err)
+    expect_gates_stopped(fix)
+    ok(not fs.exists(`{fix.repo}/.dev/worktrees/gate-7-lint`))
+    ok(not fs.exists(lock_path(fix)))
+    done(fix)
+end)
+
+test("release should kill a gate that ignores the TERM and still stop its gate runs", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local ignoring = in_gates("TERM")
+    ignoring.env = { GATE_WAIT = "ignore" }
+    local code, err = release_signalled(fix, ignoring)
+    eq(code, 143, err)
+    local stops = 0
+    for _, line in ipairs(events(fix)) do
+        if line:find("^stop ") then
+            stops += 1
+        end
+    end
+    eq(stops, 4, table.concat(events(fix), "\n"))
+    for _, gate in ipairs(GATE_NAMES) do
+        local pid = assert((fs.read(`{fix.dir}/events.log.pid.{gate}`) or ""):match("%d+"))
+        ok(os.run({ "kill", "-0", pid }, { stderr = "null" }) ~= 0, gate)
+    end
+    assert(fs.write(`{fix.dir}/events.log.done`, ""))
+    done(fix)
+end)
+
+test("release should drop only its lock when a TERM ends it after the gates", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    stub(
+        fix.dir,
+        "sleep",
+        'echo "$*" >>"$SLEEPS"\ntail -f /dev/null &\ntrap \'kill $!; exit 143\' TERM\nwait $!\n'
+    )
+    local after_gates = {
+        env = { HIDE_REMOTE = "1" },
+        ready = function(found: Fixture): boolean
+            return fs.exists(`{found.dir}/sleeps`)
+        end,
+        send = function(proc: os.Process)
+            send_signal(proc, "TERM")
+        end,
+    }
+    local code, err = release_signalled(fix, after_gates)
+    eq(code, 143, err)
+    ok(not fs.exists(lock_path(fix)))
+    for _, line in ipairs(events(fix)) do
+        ok(not line:find("^stop "), line)
+    end
+    ok(not err:find("The release was stopped", 1, true), err)
+    done(fix)
+end)
+
+test("release should stop no gate run and print no cleanup note when it ends normally", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local _, code, err = release(fix, RELEASE)
+    eq(code, 0, err)
+    for _, line in ipairs(events(fix)) do
+        ok(not line:find("^stop "), line)
+    end
+    ok(not err:find("The release was stopped", 1, true), err)
     done(fix)
 end)

@@ -18,6 +18,21 @@ function M.stub(path: string, body: string)
     assert(os.run({ "chmod", "755", path }) == 0)
 end
 
+---Poll `ready` until it holds or `secs` seconds pass.
+---@param ready the condition to wait for
+---@param secs the longest wait in seconds
+---@return whether the condition held by the end
+function M.wait_until(ready: () -> boolean, secs: number): boolean
+    local POLL_SECS = 0.05
+    for _ = 1, math.ceil(secs / POLL_SECS) do
+        if ready() then
+            return true
+        end
+        os.nap(POLL_SECS)
+    end
+    return ready()
+end
+
 ---Build the context of a command run in `root` with `words` after the command words.
 ---@param root absolute path of the project root
 ---@param words the words after the command words

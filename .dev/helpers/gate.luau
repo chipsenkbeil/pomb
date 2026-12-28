@@ -4,39 +4,14 @@
 local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")
-local json = require("@dev/json")
+local ciruns = require("@lib/pomb/ciruns")
 local vcs = require("@lib/pomb/vcs")
 
 local words: { string } = { ... }
 
-type Row = {
-    ---the ci run id
-    run: string,
-    ---the repo the run tested
-    repo: string,
-    ---the run status
-    status: string,
-    ---where the run's source came from
-    source: string,
-    ---who started the run
-    created_by: string?,
-}
-
 local function fail(...: string | number): number
     command.note(table.concat({ ... }))
     return 1
-end
-
-local function runs(wt: string, source: string, agent: string?): { Row }
-    local out = os.capture({ "ci", "-C", wt, "--json", "ps", "-a", "-n", "2000" })
-    local doc: { runs: { Row }? } = json.decode(out) or {}
-    local rows: { Row } = {}
-    for _, row in ipairs(doc.runs or {}) do
-        if row.source == source and (not agent or row.created_by == agent) then
-            rows[#rows + 1] = row
-        end
-    end
-    return rows
 end
 
 local wt, gate, log = words[1], words[2], words[3]
@@ -48,14 +23,14 @@ local head = vcs.head(wt)
 if not head then
     return fail("Could not read the HEAD commit of ", wt, ", so no ci run can be matched to it.")
 end
-local source = "local@" .. head:sub(1, 12)
+local source = ciruns.source(head)
 local agent = os.getenv("DEV_AGENT")
 if agent == "" then
     agent = nil
 end
 
 local known: { [string]: boolean } = {}
-for _, row in ipairs(runs(wt, source, agent)) do
+for _, row in ipairs(ciruns.list(wt, source, agent)) do
     known[row.run] = true
 end
 fs.remove(log)
@@ -64,8 +39,8 @@ if status ~= 0 then
     return fail("The command dev --remote ", gate, " failed in ", wt, ".")
 end
 
-local fresh: { Row } = {}
-for _, row in ipairs(runs(wt, source, agent)) do
+local fresh: { ciruns.Row } = {}
+for _, row in ipairs(ciruns.list(wt, source, agent)) do
     if not known[row.run] then
         fresh[#fresh + 1] = row
     end

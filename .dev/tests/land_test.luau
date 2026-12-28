@@ -25,6 +25,7 @@ local COMMANDS = {
     "helpers/gate.luau",
     "helpers/push_main.luau",
     "helpers/push_tag.luau",
+    "lib/pomb/ciruns.luau",
     "lib/pomb/cargo.luau",
     "lib/pomb/drain.luau",
     "lib/pomb/forge.luau",
@@ -510,7 +511,6 @@ local STUB_TICK_SLEEP = table.concat({
 
 local WAIT_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2" }
 local BOUND_ENV = { POMB_LAND_WAIT_INTERVAL = "0.2", POMB_LAND_WAIT_BOUND = "0.4" }
-local POLL_SECS = 0.05
 local MARKER_WAIT_SECS = 30
 local LAND_WAIT_SECS = 60
 local TERM_WAIT_SECS = 10
@@ -529,15 +529,7 @@ local function hold_lock(fix: Fixture, pid: number)
     assert(fs.write(lock_path(fix), ("batch=9 pid=%d\n"):format(pid)))
 end
 
-local function wait_until(ready: () -> boolean, secs: number): boolean
-    for _ = 1, math.ceil(secs / POLL_SECS) do
-        if ready() then
-            return true
-        end
-        os.nap(POLL_SECS)
-    end
-    return ready()
-end
+local wait_until = testkit.wait_until
 
 local function land_output(fix: Fixture): string
     return fs.read(`{fix.dir}/land-out`) or ""
