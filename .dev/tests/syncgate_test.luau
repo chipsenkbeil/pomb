@@ -14,7 +14,7 @@ local function project(rev: string): string
 end
 
 local function answering(output: string, code: number): syncgate.Run
-    return function(argv)
+    return function(argv: { string })
         eq(argv, { "dev", "sync", "--check", "--strict" })
         return output, code
     end

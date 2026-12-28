@@ -34,7 +34,7 @@ end
 test("seeder should print the board id the seed returns", function()
     local dir = stub(0)
     local args = { base_url = "http://x", cookie_jar = "jar" }
-    local passed, code, out = run(dir, args, function(client)
+    local passed, code, out = run(dir, args, function(client: seeder.Client)
         return client.get("/api/boards").id .. client.mk({ name = "Card" })
     end)
     ok(passed, code)
@@ -49,7 +49,7 @@ end)
 test("seeder should return curl's code when a request is refused", function()
     local dir = stub(22)
     local args = { base_url = "http://x", cookie_jar = "jar" }
-    local passed, code, out = run(dir, args, function(client)
+    local passed, code, out = run(dir, args, function(client: seeder.Client)
         client.api("GET", "/api/boards")
         return "never"
     end)

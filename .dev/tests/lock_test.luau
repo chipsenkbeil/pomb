@@ -67,7 +67,7 @@ local function fixture(kind: jjenv.Kind): Fixture
     return { dir = dir, work = work }
 end
 
-case("lock refuses a missing package", function(kind)
+case("lock refuses a missing package", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code = testenv.command(fix.work, { "lock" })
     eq(code, 2)
@@ -75,7 +75,7 @@ case("lock refuses a missing package", function(kind)
     eq(fs.read(fix.work .. "/Cargo.lock"), "original\n")
 end)
 
-case("lock writes the fetched lock file", function(kind)
+case("lock writes the fetched lock file", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local before = git(fix.work, "status", "--porcelain")
     local words = { "lock", "webauthn-rs", "--precise", "0.6.2" }
@@ -89,14 +89,14 @@ case("lock writes the fetched lock file", function(kind)
     ok((assert(fs.read(fix.dir .. "/args")):find("webauthn-rs 0.6.2", 1, true)))
 end)
 
-case("lock removes the temp dir after a passing run", function(kind)
+case("lock removes the temp dir after a passing run", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     local _, code, err = testenv.command(fix.work, { "lock", "webauthn-rs" })
     eq(code, 0, err)
     ok(not fs.exists((assert(fs.read(fix.dir .. "/where")):gsub("%s+$", ""))))
 end)
 
-case("lock removes the temp dir after a failing run", function(kind)
+case("lock removes the temp dir after a failing run", function(kind: jjenv.Kind)
     local fix = fixture(kind)
     assert(fs.write(fix.dir .. "/fail", ""))
     local _, code = testenv.command(fix.work, { "lock", "webauthn-rs" })

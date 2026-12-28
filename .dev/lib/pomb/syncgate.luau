@@ -13,7 +13,7 @@ export type Run = (argv: { string }) -> (string, number)
 ---@param root absolute path of the project root
 ---@return a function that runs a command and returns its output and exit code
 function M.runner(root: string): Run
-    return function(argv)
+    return function(argv: { string })
         return os.capture(argv, { cwd = root, stderr = "stdout" })
     end
 end
