@@ -684,7 +684,11 @@ const title = () => el('ex-title').textContent;
   check('Rename patches the chosen template and the select shows the new name',
     [templateCalls.filter((c) => c.method === 'PATCH').map((c) => [c.path, c.data]), options()[2], el('ex-template').value, el('export-status').textContent],
     [[['/api/boards/b1/export-templates/tpl2', { name: 'Monthly' }]], ['tpl2', 'Monthly'], 'tpl2', 'Renamed template Monthly.']);
+  check('export_wizard_should_confirm_a_rename_in_the_dialog: the dialog note reads the rename message',
+    el('ex-template-note').textContent, 'Renamed template Monthly.');
   await press('ex-template-delete');
+  check('export_wizard_should_confirm_a_delete_in_the_dialog: the note replaces the rename message and the status line says the same',
+    [el('ex-template-note').textContent, el('export-status').textContent], ['Deleted template Monthly.', 'Deleted template Monthly.']);
   check('Delete removes the chosen template and clears the choice',
     [templateCalls.filter((c) => c.method === 'DELETE').map((c) => c.path), options(), el('ex-template').value, el('ex-template-delete').hidden, el('ex-template-name').value],
     [['/api/boards/b1/export-templates/tpl2'], [['', 'No template'], ['old', 'Old']], '', true, '']);
