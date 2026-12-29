@@ -381,6 +381,30 @@ Example:
 dev --remote lint
 ```
 
+### dev load
+
+Measure Pomb request latency under parallel agent clients on a seeded corpus.
+It measures only and fixes nothing.
+
+- `--base-url URL`: the loopback address the measured server listens on
+  (default `http://127.0.0.1:3431`), refused when the host is not loopback
+- `--binary PATH`: the release pomb to start (default `target/release/pomb`)
+- `--clients N`: how many clients run at once (default 40)
+- `--ops N`: how many steps each client runs (default 300)
+
+It starts the binary with no sign-in, seeds 6 boards, 1500 cards in one Done
+column and one card with a 44 KB note thread, and runs the clients over show,
+note, ls and move with the dev board client limits (30 seconds per request, 10
+to connect). A request over 30 seconds counts as a timeout. It prints p50, p99
+and max seconds per route, the slowest route, and whether any route's p99
+passes 15 seconds.
+
+Example:
+
+```sh
+dev --remote load
+```
+
 ### dev lock
 
 Resolve `Cargo.lock` for one dependency on ci, with no cargo run on this

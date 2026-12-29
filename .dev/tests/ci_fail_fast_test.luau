@@ -40,7 +40,7 @@ test("only the lint job sets fail_fast", function()
 end)
 
 test("every job but lint leaves fail_fast off", function()
-    eq(names(FOUND, false), { "build", "lock", "nixcheck", "regress", "test" })
+    eq(names(FOUND, false), { "build", "load", "lock", "nixcheck", "regress", "test" })
 end)
 
 test("a job block with fail_fast is told from one without in sample text", function()

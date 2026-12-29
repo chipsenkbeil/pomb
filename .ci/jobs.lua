@@ -3,6 +3,10 @@
 --   ci run --local --job lint -f
 --   ci run --local --job test -f
 --   ci run --local --job build -f
+--   ci run --local --job load -f
+--
+-- The load job builds the release binary, starts it on loopback with a seeded corpus and prints
+-- p50, p99 and max seconds per route under 40 parallel clients.
 --
 -- The regress job builds the shipped tree and a baseline tree, serves both
 -- under a frozen clock, and fails when the parity harness's regress.mjs finds
@@ -168,6 +172,23 @@ return {
                 end
                 run("Update Cargo.lock", update)
                 ci.artifact("Cargo.lock")
+            end,
+        },
+        load = {
+            title = "Load Pomb",
+            matrix = { RUNNER },
+            run = function()
+                check_rust()
+                run("Build release", "dev build")
+                local command = "dev load"
+                local args = {}
+                for _, word in ipairs(ci.args) do
+                    args[#args + 1] = shell_quote(word)
+                end
+                if #args > 0 then
+                    command = command .. " " .. table.concat(args, " ")
+                end
+                run("Run load", command)
             end,
         },
         regress = {

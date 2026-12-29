@@ -62,7 +62,29 @@ test("only the lint, test and nix check jobs set reuse", function()
 end)
 
 test("the jobs that return an artifact or a build leave reuse off", function()
-    eq(names(FOUND, false), { "build", "lock", "regress" })
+    eq(names(FOUND, false), { "build", "load", "lock", "regress" })
+end)
+
+test("the load job builds the release binary, then runs dev load with its quoted words", function()
+    local scripts: { string } = {}
+    local env = {
+        ci = {
+            args = { "--ops", "it's" },
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, _: { title: string })
+                scripts[#scripts + 1] = script
+            end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs.load.run()
+    local tail = "dev load '--ops' 'it'\\''s'"
+    ok(scripts[#scripts]:sub(-#tail) == tail, `the last step is not dev load: {scripts[#scripts]}`)
+    ok(scripts[#scripts - 1]:sub(-#"dev build") == "dev build", "dev build does not come first")
 end)
 
 test("no job names the undated nightly toolchain", function()

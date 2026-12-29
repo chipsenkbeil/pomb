@@ -52,6 +52,13 @@ local function client(base: string, jar: string, order: { string }): Client
     return self
 end
 
+---Make the curl client of a server.
+---@param base the server's base URL
+---@param jar a curl cookie jar sent with every request
+---@param order key order `mk` encodes a task with
+---@return the client
+M.client = client
+
 ---Run a parity seeder: run `seed` and print the board id it returns.
 ---@param args the command's arguments, `base_url` and `cookie_jar`
 ---@param order key order `mk` encodes a task with
