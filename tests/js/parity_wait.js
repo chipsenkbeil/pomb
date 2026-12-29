@@ -21,14 +21,14 @@ const stubPage = () => {
   return { page, handlers };
 };
 
-const runAdvance = async (runSteps, finishRequest, method = 'GET', route = '/api/slow') => {
+const runAdvance = async (runSteps, finishRequest, method = 'GET', route = '/api/slow', label = '') => {
   const { page, handlers } = stubPage();
   const req = { url: () => 'http://127.0.0.1:1' + route, method: () => method };
   const warnings = [];
   const realWarn = console.warn;
   console.warn = (line) => warnings.push(String(line));
   try {
-    const pending = runSteps(page, [{ advance: 1 }], state, 'http://127.0.0.1:1', { clockMs: 0 });
+    const pending = runSteps(page, [{ advance: 1 }], state, 'http://127.0.0.1:1', { clockMs: 0 }, label);
     handlers.request(req);
     if (finishRequest) handlers.requestfinished(req);
     await pending;
@@ -46,6 +46,11 @@ const main = async () => {
   check(suite + 'the warning names the URL', (slow[0] || '').includes('http://127.0.0.1:1/api/slow'), true);
   check(suite + 'the warning starts with waitForRequests', (slow[0] || '').startsWith('waitForRequests gave up'), true);
   check(suite + 'the warning names the cap', (slow[0] || '').includes('5000 ms'), true);
+
+  check(suite + 'a warning with no label names no entry', (slow[0] || '').includes(' in '), false);
+
+  const named = await runAdvance(runSteps, false, 'GET', '/api/slow', 'columns-10-wip setup');
+  check(suite + 'the warning names the entry and phase it fired in', (named[0] || '').includes('5000 ms in columns-10-wip setup with 1 request'), true);
 
   const quick = await runAdvance(runSteps, true);
   check(suite + 'a finished request gives no warning', quick.length, 0);

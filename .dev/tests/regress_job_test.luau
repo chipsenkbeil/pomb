@@ -91,6 +91,58 @@ test("regress job runs its quoted words", function()
     )
 end)
 
+test("the regress job prints a timing line per phase and keeps a failing rc", function()
+    -- Record the script the job would run instead of sending it to ci
+    local scripts: { [string]: string } = {}
+    local env = {
+        ci = {
+            args = {},
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, opts: { title: string })
+                scripts[opts.title] = script
+            end,
+            artifact = function(_: string) end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs.regress.run()
+    local script = assert(scripts["Run regress"], "the job ran no Run regress script")
+
+    -- Stub dev so the finder step fails and tar leaves a marker
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.mkdir(`{dir}/bin`))
+    assert(fs.mkdir(`{dir}/.ci-baseline`))
+    testkit.stub(`{dir}/bin/dev`, '[ "$2" = finder ] && exit 3; exit 0')
+    testkit.stub(`{dir}/bin/tar`, `touch '{dir}/tar-ran'`)
+    local path = `{dir}/bin:{os.getenv("PATH") or ""}`
+    local out, code = os.capture({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
+    eq(code, 0)
+
+    -- Read the phase names in the order the script printed them
+    local phases: { string } = {}
+    for name in out:gmatch("phase ([%a ]-): %d+ s") do
+        table.insert(phases, name)
+    end
+    eq(phases, {
+        "candidate build",
+        "baseline build",
+        "server start",
+        "case replay",
+        "overflow",
+        "finder",
+        "cardmenu",
+        "chartexport",
+    })
+
+    -- The failing step sets rc and the report archive is still made
+    eq(fs.read(`{dir}/regress-out/rc`), "3\n")
+    ok(fs.exists(`{dir}/tar-ran`), "the script never reached the report archive")
+end)
+
 test("the regress job prints the shipped file before the toolchain checks", function()
     -- Record the steps in the order the job runs them
     local titles: { string } = {}

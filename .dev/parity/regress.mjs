@@ -57,6 +57,7 @@ const browser = await pw.chromium.launch({
 // differently from every later page, so a throwaway render comes first
 const warmup = manifest.entries.find((entry) => selected(entry.id) && !entry.skip);
 if (warmup) await playEntry(browser, cand, cand.base, warmup, (page) => page.screenshot());
+const replayMs = { candidate: 0, baseline: 0 };
 const report = { candidate: cand.base, baseline: base.base, chromium: browser.version(), entries: [] };
 
 for (const entry of manifest.entries) {
@@ -70,7 +71,9 @@ for (const entry of manifest.entries) {
   const shots = {};
   for (const [name, st] of [['candidate', cand], ['baseline', base]]) {
     const file = path.join(args.out, name, `${entry.id}.png`);
+    const playStart = Date.now();
     const res = await playEntry(browser, st, st.base, entry, (page) => page.screenshot({ path: file }));
+    replayMs[name] += Date.now() - playStart;
     if (res.error) {
       rec.status = 'error';
       rec.error = `${name}: ${res.error}`;
@@ -97,6 +100,7 @@ for (const r of report.entries) {
 }
 for (const line of selectionLines(args.only, manifest.entries, selected)) console.log(line);
 console.log(`\n${report.entries.length} entries, ${bad} differ or failed; ${((Date.now() - started) / 1000).toFixed(1)}s`);
+console.log(`replay seconds: candidate ${(replayMs.candidate / 1000).toFixed(1)}, baseline ${(replayMs.baseline / 1000).toFixed(1)}`);
 report.summary = { entries: report.entries.length, differing: bad, maxDiff };
 writeFileSync(path.join(args.out, 'report.json'), JSON.stringify(report, null, 1) + '\n');
 process.exit(bad ? 1 : 0);

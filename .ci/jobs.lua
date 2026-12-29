@@ -20,7 +20,8 @@
 -- again. A copy with no uncommitted change also passes `--source-tree` with its commit's tree,
 -- so the run's tree is the one a board check expects.
 --
--- The job prints the copy's .ci-shipped first and fails when it is missing.
+-- The job prints the copy's .ci-shipped first and fails when it is missing, and it prints a
+-- `phase NAME: N s` line after each of its eight phases, so its log holds the seconds each took.
 --
 -- The job keeps regress-report.tgz (report.json plus candidate, baseline and
 -- diff screenshots). `ci ps RUN` lists the files and `ci cp RUN:PATH DST`
@@ -84,21 +85,33 @@ out=$root/regress-out
 rm -rf "$out" && mkdir -p "$out"
 
 [ -d .ci-baseline ] || { echo "no .ci-baseline/ in the shipped tree" >&2; exit 1; }
+SECONDS=0
+mark=0
+phase() { echo "phase $1: $((SECONDS - mark)) s"; mark=$SECONDS; }
+
 CARGO_TARGET_DIR=$root/target dev build
+phase "candidate build"
 CARGO_TARGET_DIR=$root/target-baseline dev build -- --manifest-path .ci-baseline/Cargo.toml
+phase "baseline build"
 
 trap 'for s in "$out"/cand/state.json "$out"/base/state.json; do
   [ -f "$s" ] && kill "$(jq -r .pid "$s")" 2>/dev/null || true; done' EXIT
 dev parity startserver "$root/target/release/pomb" 3421 "$out/cand" >/dev/null
 dev parity startserver "$root/target-baseline/release/pomb" 3420 "$out/base" >/dev/null
+phase "server start"
 
 rc=0
 dev parity regress --candidate "$out/cand/state.json" \
   --baseline "$out/base/state.json" --out "$out/report" ]=] .. table.concat(quoted, " ") .. [=[ || rc=$?
+phase "case replay"
 dev parity overflow "$out/cand/state.json" 390 || rc=$?
+phase "overflow"
 dev parity finder --candidate "$out/cand/state.json" || rc=$?
+phase "finder"
 dev parity cardmenu --candidate "$out/cand/state.json" || rc=$?
+phase "cardmenu"
 dev parity chartexport --candidate "$out/cand/state.json" || rc=$?
+phase "chartexport"
 echo "$rc" >"$out/rc"
 seeders=$out/seeders
 for pair in cand:candidate base:baseline; do

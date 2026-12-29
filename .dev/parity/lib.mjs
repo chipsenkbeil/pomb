@@ -206,7 +206,7 @@ const trackRequests = (page) => {
 // Wait until the page has no request in flight and stays that way for quietMs,
 // so a request the page starts only after another one ends (Take break's
 // chain) is caught too. Gives up after timeoutMs.
-const waitForRequests = async (page, quietMs = 100, timeoutMs = 5000) => {
+const waitForRequests = async (page, label, quietMs = 100, timeoutMs = 5000) => {
   const pending = trackRequests(page);
   const deadline = Date.now() + timeoutMs;
   let quietSince = Date.now();
@@ -217,12 +217,13 @@ const waitForRequests = async (page, quietMs = 100, timeoutMs = 5000) => {
   }
   if (pending.size > 0) {
     const urls = [...pending].map((req) => req.url()).join(', ');
-    console.warn(`waitForRequests gave up after ${timeoutMs} ms with ${pending.size} request${pending.size === 1 ? '' : 's'} pending: ${urls}`);
+    const where = label ? ` in ${label}` : '';
+    console.warn(`waitForRequests gave up after ${timeoutMs} ms${where} with ${pending.size} request${pending.size === 1 ? '' : 's'} pending: ${urls}`);
   }
 };
 
 // Replay a setup step list. Step kinds are documented in README.md.
-export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
+export async function runSteps(page, steps, state, baseUrl, ctxInfo, label = '') {
   trackRequests(page);
   for (const raw of steps || []) {
     const step = JSON.parse(JSON.stringify(raw), (_, v) => sub(v, state));
@@ -242,7 +243,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         await page.locator(arg).nth(step.nth || 0).hover({ timeout: 5000 });
         break;
       case 'contextmenu':
-        await waitForRequests(page);
+        await waitForRequests(page, label);
         await page.locator(arg).nth(step.nth || 0).dispatchEvent('contextmenu', { bubbles: true, cancelable: true, clientX: step.x ?? 0, clientY: step.y ?? 0, button: 2 });
         break;
       case 'fill':
@@ -258,7 +259,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         await page.mouse.move(arg[0], arg[1]);
         break;
       case 'clickAt':
-        if (step.button === 'right') await waitForRequests(page);
+        if (step.button === 'right') await waitForRequests(page, label);
         await page.mouse.click(arg[0], arg[1], { button: step.button || 'left' });
         break;
       case 'dragTo': {
@@ -321,7 +322,7 @@ export async function runSteps(page, steps, state, baseUrl, ctxInfo) {
         {
           const slow = Math.min(arg, 5);
           // Let in-flight requests land before the clocks move.
-          await waitForRequests(page);
+          await waitForRequests(page, label);
           if (arg > slow) {
             ctxInfo.clockMs += (arg - slow) * 1000;
             await setServerClock(state, ctxInfo.clockMs);
@@ -390,7 +391,7 @@ export async function playEntry(browser, state, baseUrl, entry, inspect, debugDi
     page = await ctx.newPage();
     page.on('console', (m) => m.type() === 'error' && out.consoleErrors.push(m.text()));
     page.on('pageerror', (e) => out.consoleErrors.push(String(e)));
-    await runSteps(page, entry.setup, state, baseUrl, info);
+    await runSteps(page, entry.setup, state, baseUrl, info, `${entry.id} setup`);
     await settle(page, entry.settleMs ?? 500);
     // Two animation frames, so layout and paint have caught up (a paused
     // browser clock never fires them).
@@ -410,7 +411,7 @@ export async function playEntry(browser, state, baseUrl, entry, inspect, debugDi
     if (page && entry.teardown) {
       try {
         await page.goto(baseUrl + '/login', { waitUntil: 'load' });
-        await runSteps(page, entry.teardown, state, baseUrl);
+        await runSteps(page, entry.teardown, state, baseUrl, undefined, `${entry.id} teardown`);
       } catch (e) {
         out.error ??= `teardown: ${String(e.message || e).split('\n')[0]}`;
       }
