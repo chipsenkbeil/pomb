@@ -1,6 +1,7 @@
-const { slice } = require('./support/slice.js');
+const { slice, block } = require('./support/slice.js');
 const pageScripts = slice('  var BoardHistoryPage = (function () {', '  // Calendar report: tasks laid out by due date');
-var BoardHistoryPage, PrintBoard;
+const chromeSrc = block('  var BoardChrome = {', '\n  };');
+var BoardHistoryPage, PrintBoard, BoardChrome;
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -10,6 +11,8 @@ const phrases = {
 };
 const elements = {};
 const bodyClasses = [];
+const filterControls = {};
+const checkedLabels = [];
 const element = (id) => {
   if (elements[id]) return elements[id];
   const el = {
@@ -41,7 +44,8 @@ var document = {
   querySelector: () => ({
     getAttribute: (name) => (name === 'data-relation-phrases' ? JSON.stringify(phrases) : null),
   }),
-  getElementById: element,
+  getElementById: (id) => filterControls[id] || element(id),
+  querySelectorAll: (selector) => (selector === 'input[name="f-label"]:checked' ? checkedLabels : []),
   createElement: () => ({ value: '', textContent: '', selected: false }),
   addEventListener: () => {},
   body: {
@@ -51,12 +55,18 @@ var document = {
 };
 let board = null;
 let loadStatus = 200;
-const apiJson = () => Promise.resolve({
-  ok: loadStatus === 200, status: loadStatus, json: () => Promise.resolve(board),
-});
+const apiPaths = [];
+const apiJson = (path) => {
+  apiPaths.push(path);
+  return Promise.resolve({
+    ok: loadStatus === 200, status: loadStatus, json: () => Promise.resolve(board),
+  });
+};
 const toasts = [];
 const toast = (message) => { toasts.push(message); };
+const boardId = () => 'b1';
 eval(pageScripts);
+eval(chromeSrc);
 
 const RealDate = Date;
 Date = class extends RealDate {
@@ -183,6 +193,25 @@ const startedWith = () => [
   check('print_starts_from_board_filter open sets the selects', [
     element('print-board-color').value, element('print-board-label').value,
   ], ['k2', 'api']);
+
+  board = boardData();
+  apiPaths.length = 0;
+  filterControls['f-user'] = { tagName: 'SELECT', value: 'timer' };
+  filterControls['f-color'] = { tagName: 'SELECT', value: 'yellow' };
+  checkedLabels.push({ value: 'api' });
+  BoardChrome.reportAction('print', 'Print');
+  await flush();
+  check('print_starts_from_board_filter reportAction loads the board it names', apiPaths,
+    ['/api/boards/b1/export-data']);
+  check('print_starts_from_board_filter reportAction hands the color and label over', startedWith(),
+    ['k1', 'api', ['First']]);
+  filterControls['f-user'].value = 'yellow';
+  filterControls['f-color'].value = 'all';
+  checkedLabels.length = 0;
+  BoardChrome.reportAction('print', 'Print');
+  await flush();
+  check('print_starts_from_board_filter reportAction reads the color from f-color alone', startedWith(),
+    ['', '', ['Second', 'First', 'Old done', 'New done']]);
 
   const before = sheet();
   loadStatus = 500;

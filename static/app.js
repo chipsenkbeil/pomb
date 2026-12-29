@@ -19634,7 +19634,6 @@
           break;
         case 'print':
           PrintBoard.open(boardId(), {
-            user: this.filterValue('f-user'),
             color: this.filterValue('f-color'),
             labels: this.filterLabels(),
           });
