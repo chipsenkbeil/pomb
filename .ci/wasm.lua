@@ -5,7 +5,7 @@ return {
     jobs = {
         wasm = {
             title = "Nix wasm build",
-            matrix = { { target = "archlinux-base", vm = true, shape = "large" } },
+            matrix = { { target = "archlinux-base", vm = true } },
             run = function()
                 ci.sh(
                     'chown -R runner "$PWD" && runuser -u runner -- dev wasmbuild',
