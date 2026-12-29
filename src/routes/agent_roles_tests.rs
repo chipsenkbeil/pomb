@@ -637,48 +637,29 @@ async fn token_should_carry_its_role_snapshot() {
 
 #[tokio::test]
 async fn role_rename_should_not_change_a_live_token_snapshot() {
+    // Issue a token as a role
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;
     let (record, raw) = issue_as(&fx, &role, "agent-one");
-    let uri = format!("/api/v1/agent-roles/{}", role["id"].as_str().expect("id"));
-
-    let body = json!({"name": "shaper", "permissions": ["tasks.read"]});
-    let patched = fx.browse(ALICE, "PATCH", &uri, Some(body)).await;
-    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
-
-    let view = listed_token(&fx, &record.id).await;
-    assert_eq!(view["role_name"], "planner");
-    assert_eq!(view["label"], "agent-1");
-    let who = whoami(&fx, &raw).await;
-    assert_eq!(who["role_name"], "planner");
-
-    let (later, _) = issue_as(&fx, &patched.body, "agent-two");
-    assert_eq!(later.stamp.role_name.as_deref(), Some("shaper"));
-    assert_eq!(later.stamp.label.as_deref(), Some("agent-2"));
-}
-
-#[tokio::test]
-async fn a_listed_token_should_carry_its_role_id() {
-    // Issue a token as a role and a token as none
-    let fx = Fixture::new();
-    let role = fx.create(ALICE, "planner").await;
-    let (record, _) = issue_as(&fx, &role, "agent-one");
-    let (plain, _) = new_api_token_record(&fx.alice, "plain", AuthScope::Work, None);
-    fx.db.create_api_token(&plain).expect("token");
     let uri = format!("/api/v1/agent-roles/{}", role["id"].as_str().expect("id"));
 
     // Rename the role
     let body = json!({"name": "shaper", "permissions": ["tasks.read"]});
     let patched = fx.browse(ALICE, "PATCH", &uri, Some(body)).await;
     assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
-    assert_eq!(patched.body["name"], "shaper");
 
-    // A listed token keeps the role id and the name from its issue
+    // The token keeps the role id, name and label from its issue
     let view = listed_token(&fx, &record.id).await;
     assert_eq!(view["role_id"], role["id"]);
     assert_eq!(view["role_name"], "planner");
-    let plain_view = listed_token(&fx, &plain.id).await;
-    assert_eq!(plain_view["role_id"], Value::Null);
+    assert_eq!(view["label"], "agent-1");
+    let who = whoami(&fx, &raw).await;
+    assert_eq!(who["role_name"], "planner");
+
+    // A token issued after the rename carries the new name
+    let (later, _) = issue_as(&fx, &patched.body, "agent-two");
+    assert_eq!(later.stamp.role_name.as_deref(), Some("shaper"));
+    assert_eq!(later.stamp.label.as_deref(), Some("agent-2"));
 }
 
 #[tokio::test]
@@ -712,6 +693,7 @@ async fn roleless_token_should_report_no_role() {
     fx.db.create_api_token(&record).expect("token");
 
     let view = listed_token(&fx, &record.id).await;
+    assert_eq!(view["role_id"], Value::Null);
     assert_eq!(view["role_name"], Value::Null);
     assert_eq!(view["label"], Value::Null);
     let who = whoami(&fx, &raw).await;
