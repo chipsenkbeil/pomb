@@ -6214,7 +6214,7 @@ struct TimerStatisticsTemplate {
 /// Export report page: download the board's tasks as a file.
 #[derive(Template)]
 #[template(path = "export.html")]
-struct ExportTemplate {
+struct ExportPageTemplate {
     /// Top bar data.
     chrome: ShellChrome,
     board_id: String,
@@ -19594,10 +19594,10 @@ async fn export_page(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path(board_id): Path<String>,
-) -> Result<ExportTemplate, AppError> {
+) -> Result<ExportPageTemplate, AppError> {
     let board = found(account.board(&board_id), "board not found")?.into_row();
     let chrome = shell_chrome(&state, &account, &user.username)?;
-    Ok(ExportTemplate {
+    Ok(ExportPageTemplate {
         chrome,
         board_id: board.id,
         board_name: board.name,
@@ -22704,7 +22704,7 @@ struct ExportTemplateView {
 
 impl ExportTemplateView {
     /// Builds the view of `template`.
-    fn new(template: &crate::models::ExportTemplate) -> Self {
+    fn new(template: &ExportTemplate) -> Self {
         Self {
             id: template.id.clone(),
             name: template.name.clone(),
@@ -22832,7 +22832,7 @@ async fn create_export_template(
 ) -> Result<Json<ExportTemplateView>, AppError> {
     let input: ExportTemplateInput = parse_body(&headers, body).await?;
     let board = found(account.board(&id), "board not found")?;
-    let template = crate::models::ExportTemplate {
+    let template = ExportTemplate {
         id: Uuid::new_v4().to_string(),
         owner_id: account.account_id().as_str().to_string(),
         name: export_template_name(&input.name)?,
