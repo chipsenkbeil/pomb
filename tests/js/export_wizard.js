@@ -157,8 +157,12 @@ const RECORD_KEYS = [
 ];
 
 const RealDate = Date;
+const ECMA_DATE = /^\d{4}(-\d{2}(-\d{2})?)?(T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 Date = class extends RealDate {
-  constructor(...args) { super(...(args.length ? args : [NOW.getTime()])); }
+  constructor(...args) {
+    const lone = args.length === 1 && typeof args[0] === 'string';
+    super(...(lone && !ECMA_DATE.test(args[0]) ? [NaN] : args.length ? args : [NOW.getTime()]));
+  }
   static now() { return NOW.getTime(); }
 };
 
@@ -555,6 +559,14 @@ const title = () => el('ex-title').textContent;
     ['2026-10-30 05:00 PM', '2026-10-30 09:05 AM', '2026-10-30 12:30 AM', '2026-10-30 12:00 PM']);
   check('due_text: a stored date with a space separator reads the same',
     (await recordOf({ due_at: '2026-10-30 17:00:00', due_done: true })).due_at, '2026-10-30 05:00 PM (Done)');
+  check('due_text_should_read_lowercase_t_and_z: a stored date with a lowercase t and z reads the same',
+    (await recordOf({ due_at: localIso(2026, 10, 30, 17, 0).toLowerCase() })).due_at, '2026-10-30 05:00 PM');
+  check('strict_date_should_read_only_the_ecma_format: the test Date refuses the forms parseDueAt rewrites',
+    [
+      '2026-10-30 17:00:00', '2026-10-30t17:00:00', '2026-10-30T17:00:00z',
+      '2026-10-30', '2026-10-30T17:00:00', '2026-10-30T17:00:00.000Z', '2026-10-30T17:00:00+01:00',
+    ].map((s) => Number.isNaN(new Date(s).getTime())),
+    [true, true, true, false, false, false, false]);
   check('due_text: a done due date ends with (Done)',
     (await recordOf({ due_at: localIso(2026, 10, 30, 17, 0), due_done: true })).due_at, '2026-10-30 05:00 PM (Done)');
   check('due_text: no due date is empty even when done', (await recordOf({ due_done: true })).due_at, '');
