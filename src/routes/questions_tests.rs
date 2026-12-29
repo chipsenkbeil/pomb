@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 use tower::ServiceExt;
 
 use super::server::{passkey_mode, unthrottled_limits};
@@ -42,6 +43,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     db: Db,
     user_id: AccountId,
+    state: AppState,
     app: axum::Router,
     cookie: String,
     bearer: String,
@@ -115,17 +117,19 @@ fn fixture() -> Fixture {
     let done = db
         .create_column(&board_id, TEST_SHIPPED_COLUMN, None)
         .expect("column");
-    let app = router(with_limits(
+    let state = with_limits(
         with_disk(
             AppState::new(db.clone(), None, passkey_mode()),
             held_disk(&db),
         ),
         unthrottled_limits(),
-    ));
+    );
+    let app = router(state.clone());
     Fixture {
         _dir: dir,
         db,
         user_id,
+        state,
         app,
         cookie: format!("session={session}"),
         bearer: format!("Bearer {raw}"),
@@ -2692,6 +2696,57 @@ async fn questions_html(fx: &Fixture, caller: Caller<'_>) -> String {
     let (status, html) = send(fx, caller, "GET", "/questions", None).await;
     assert_eq!(status, StatusCode::OK, "{html}");
     html.as_str().expect("html").to_string()
+}
+
+async fn hold_every_board_slot(fx: &Fixture) -> Vec<OwnedSemaphorePermit> {
+    let mut held = Vec::new();
+    for _ in 0..AppState::BOARDS_AT_ONCE {
+        held.push(fx.state.boards.clone().acquire_owned().await.expect("slot"));
+    }
+    held
+}
+
+#[tokio::test(start_paused = true)]
+async fn questions_page_should_answer_busy_while_the_board_slots_are_held() {
+    let fx = fixture();
+
+    // Hold every whole-board slot of the server
+    let held = hold_every_board_slot(&fx).await;
+
+    // The page finds no free slot and answers busy
+    let (status, busy) = send(&fx, Caller::Token, "GET", "/questions", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{busy}");
+    assert_eq!(busy["code"], "busy");
+
+    // Release the slots and see the page served again
+    drop(held);
+    let html = questions_html(&fx, Caller::Token).await;
+    assert!(html.contains("data-page=\"questions\""), "{html}");
+    assert_eq!(
+        fx.state.boards.available_permits(),
+        AppState::BOARDS_AT_ONCE
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_open_questions_should_answer_busy_while_the_board_slots_are_held() {
+    let fx = fixture();
+
+    // Hold every whole-board slot of the server
+    let held = hold_every_board_slot(&fx).await;
+
+    // The list finds no free slot and answers busy
+    let (status, busy) = send(&fx, Caller::Token, "GET", OPEN_QUESTIONS, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{busy}");
+    assert_eq!(busy["code"], "busy");
+
+    // Release the slots and see the list served again
+    drop(held);
+    assert!(open_questions(&fx, Caller::Token).await.is_empty());
+    assert_eq!(
+        fx.state.boards.available_permits(),
+        AppState::BOARDS_AT_ONCE
+    );
 }
 
 #[tokio::test]
