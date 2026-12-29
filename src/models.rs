@@ -6500,7 +6500,7 @@ pub enum DeviceAuthStatus {
     Pending,
     /// The owner approved the request.
     Approved,
-    /// When the owner denied the request.
+    /// The owner denied the request, or its approval was cancelled before the token was issued.
     Denied,
     /// The token was handed to the device; the code cannot be used again.
     Issued,

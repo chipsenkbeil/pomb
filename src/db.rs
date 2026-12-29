@@ -1253,7 +1253,7 @@ pub enum DevicePoll {
     /// spent.
     Issued(Vec<ApiTokenRecord>),
     Pending,
-    /// When the owner denied the pairing.
+    /// When the owner denied the pairing, or its approval was cancelled.
     Denied,
     /// When the device code expired.
     Expired,

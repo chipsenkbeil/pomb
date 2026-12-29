@@ -31343,7 +31343,7 @@ fn device_token_records(row: &DeviceAuthRow) -> Vec<(ApiTokenRecord, String)> {
     responses(
         (status = 200, description = "Approved: the new API tokens, returned once, one per grant in `tokens`", body = DeviceTokenResponse),
         (status = 400, description = "`invalid_request`: device_code is required, or `invalid_grant`: unknown or already used"),
-        (status = 403, description = "`access_denied`: the person denied the request"),
+        (status = 403, description = "`access_denied`: the person denied the request, or its approval was cancelled before the token was issued"),
         (status = 410, description = "`device_code_expired`: not approved within expires_in_seconds"),
         (status = 428, description = "`authorization_pending`: not approved yet, poll again later"),
         (status = 409, description = "`quota_exceeded`: the tokens to issue would take the approving account past 50, so no token is issued and the request stays approved until one is revoked"),
