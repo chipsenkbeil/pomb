@@ -51,12 +51,11 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 
 let delayMs = 0;
-let failNext = false;
+const FAILING_QUERY = '"unterminated';
 let lastQuery = '';
 await page.route('**/api/search*', async (route) => {
   lastQuery = new URL(route.request().url()).searchParams.get('q');
-  if (failNext) {
-    failNext = false;
+  if (lastQuery.endsWith(FAILING_QUERY)) {
     await new Promise((r) => setTimeout(r, delayMs));
     return route.fulfill({ status: 400, contentType: 'application/json', body: '{"code":"invalid_request","message":"bad terms"}' });
   }
@@ -110,8 +109,7 @@ await openFinder();
 await retype(second.q);
 await page.waitForFunction((n) => document.querySelector('.finder-row-name')?.textContent === n, second.items[0].name);
 delayMs = FAILING_SEARCH_MS;
-failNext = true;
-await retype('"unterminated');
+await retype(FAILING_QUERY);
 await page.keyboard.press('Enter');
 await page.waitForFunction(() => [...document.querySelectorAll('.finder-note')].some((n) => n.textContent === 'bad terms'));
 await page.waitForTimeout(FAILURE_SETTLE_MS);
