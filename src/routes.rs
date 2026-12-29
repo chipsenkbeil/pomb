@@ -41162,6 +41162,25 @@ mod tests {
         }
     }
 
+    /// Every page that mounts the bookmark drawer needs one toast host to show its gone-link message.
+    #[tokio::test]
+    async fn bookmark_drawer_pages_should_carry_one_toast_host() {
+        let (_dir, fx) = kf221_fixture();
+        for page in [
+            "",
+            "/throughput",
+            "/burndown",
+            "/cycle-lead",
+            "/cumulative-flow",
+            "/monte-carlo",
+        ] {
+            let uri = format!("/b/{}{page}", fx.board_id);
+            let (status, html) = send(&fx, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}: {html}");
+            assert_eq!(html.matches("id=\"toast\"").count(), 1, "{page}");
+        }
+    }
+
     /// The Time in column page renders for a board member and loads the script that fills it.
     #[tokio::test]
     async fn time_in_column_page_should_render_with_its_filters() {

@@ -13,4 +13,4 @@
   </div>
 </div>
 {% endblock %}
-{% block shell_scripts %}<div hidden data-page-init="ThroughputPage" data-board-id="{{ board_id }}"></div>{% endblock %}
+{% block shell_scripts %}{% include "_toast.html" %}<div hidden data-page-init="ThroughputPage" data-board-id="{{ board_id }}"></div>{% endblock %}
