@@ -1,6 +1,6 @@
 --!strict
 local command = require("@dev/command")
-local forge = require("@dev/forge")
+local forge = require("@lib/pomb/forge")
 local fs = require("@dev/fs")
 local os = require("@dev/os")
 local regress_baseline = require("@lib/pomb/regress_baseline")
@@ -43,15 +43,15 @@ local function merge_base(root: string, remote_main: string): string
 end
 
 local function fetched_main(root: string): (string?, number?)
-    local found, why = forge.resolve(root)
-    if not found then
+    local remote, why = forge.remote(root)
+    if not remote then
         return command.die(command.vcs_sentence(why or "", root)), nil
     end
-    local code = vcs.fetch(root, found.remote)
+    local code = vcs.fetch(root, remote)
     if code ~= 0 then
         return nil, code
     end
-    return `{found.remote}/main`, nil
+    return `{remote}/main`, nil
 end
 
 local function baseline_rev(root: string, requested: string?): (string?, number?)

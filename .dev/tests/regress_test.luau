@@ -425,6 +425,20 @@ case("regress fetches the baseline through its checkout kind", function(kind: jj
     eq(git_calls(fix):find("fetch", 1, true) ~= nil, false)
 end)
 
+case("regress refuses a remote of record the checkout lacks", function(kind: jjenv.Kind)
+    local fix = fixture(kind)
+    git(fix.work, "config", "forge.remote", "nosuch")
+    local _, code, err = regress(fix)
+    eq(code, 1, err)
+    ok(
+        err:lower():find("remote of record nosuch is not a remote of this repo.", 1, true) ~= nil,
+        err
+    )
+    eq(seen(fix), nil)
+    ok(not fs.exists(`{fix.dir}/jobs`))
+    ok(not fs.exists(`{fix.dir}/cp`))
+end)
+
 test("regress reads the checkout through jj when .jj exists", function()
     local fix = fixture(Kind.JJ)
     local _, code, err = regress(fix)
