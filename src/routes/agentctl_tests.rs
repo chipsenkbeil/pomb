@@ -12634,6 +12634,43 @@ async fn time_spent_should_break_a_tie_between_equal_start_times_on_the_greater_
     );
 }
 
+#[tokio::test]
+async fn time_spent_should_label_a_deleted_role_by_its_newest_instant_across_utc_offsets() {
+    let (_dir, fx) = fixture();
+    let role = role_of(&fx, "reviewer", &["tasks.read", "time.write"]);
+    let id = create(&fx, json!({"column_id": fx.col_todo, "name": "Timed"})).await;
+    let uri = format!("/api/tasks/{id}/time");
+    let east = chrono::FixedOffset::east_opt(5 * 3600).expect("offset");
+
+    // Log the older entry under the old name, written at +05:00 so its string reads later
+    let older = (chrono::Utc::now() - chrono::Duration::hours(2))
+        .with_timezone(&east)
+        .to_rfc3339();
+    let before = role_token(&fx, &role, "before-rename");
+    log_minutes_at(&fx, &before, &uri, older).await;
+
+    // Rename the role and log the newer entry at +00:00
+    fx.db
+        .update_agent_role(fx.user_id.as_str(), &role.id, Some("qa"), None, None)
+        .expect("rename")
+        .expect("role");
+    let newer = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let after = role_token(&fx, &role, "after-rename");
+    log_minutes_at(&fx, &after, &uri, newer).await;
+
+    // Delete the role and expect the name on the newest instant
+    fx.db
+        .delete_agent_role(fx.user_id.as_str(), &role.id)
+        .expect("delete")
+        .expect("role");
+    let (status, report) = call(&fx, "GET", "/api/timer/time-spent", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        report["roles"],
+        json!([{"role": "qa", "role_id": role.id, "minutes": 20, "seconds": 1200, "cost_usd": null}])
+    );
+}
+
 async fn log_minutes_at(fx: &Fixture, token: &str, uri: &str, started_at: String) {
     let (status, reply) = request(
         fx,
