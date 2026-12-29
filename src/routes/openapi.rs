@@ -782,18 +782,10 @@ fn spec_should_name_the_upload_download_and_device_limits_the_server_enforces() 
         format!("{} uploads are running", AppState::UPLOADS_AT_ONCE),
         format!("sends {} downloads at once", AppState::DOWNLOADS_AT_ONCE),
         format!("{} downloads are running", AppState::DOWNLOADS_AT_ONCE),
-        format!("reads no bytes of the file for {SEND_SECS} seconds"),
         format!(
             "sends {} whole-board reads at once",
             AppState::BOARDS_AT_ONCE
         ),
-        format!("reads no bytes of the archive for {SEND_SECS} seconds"),
-        format!("averages under the send floor after the first {SEND_SECS} seconds"),
-        format!(
-            "The floor is {} KiB a second",
-            InstanceSettings::DEFAULT_SEND_FLOOR_KIB
-        ),
-        "unless the admin sets another in the settings".to_string(),
         format!(
             "{} device requests from this client network, or {} in all",
             Db::MAX_PENDING_DEVICE_AUTHS_PER_NETWORK,
@@ -801,6 +793,37 @@ fn spec_should_name_the_upload_download_and_device_limits_the_server_enforces() 
         ),
     ] {
         assert!(spec.contains(&phrase), "the spec no longer says {phrase:?}");
+    }
+}
+
+#[test]
+fn spec_should_state_the_send_floor_on_each_sending_operation() {
+    let spec = spec();
+    let fragments = [
+        "no bytes".to_string(),
+        format!("for {SEND_SECS} seconds"),
+        format!("under the send floor after the first {SEND_SECS} seconds"),
+        format!(
+            "The floor is {} KiB a second unless the admin sets another in the settings",
+            InstanceSettings::DEFAULT_SEND_FLOOR_KIB
+        ),
+    ];
+    for (method, path) in [
+        ("get", "/api/tasks/{id}/attachments/{attachment_id}/file"),
+        ("get", "/api/tasks/{id}/attachments/{attachment_id}/image"),
+        ("get", "/api/boards/{id}/export-data"),
+        ("get", "/api/boards/{id}/history"),
+        ("get", "/api/boards/{id}/archive"),
+        ("get", "/api/calendar-export"),
+        ("get", "/api/calendar-feed/{token}"),
+    ] {
+        let text = prose_of(&spec["paths"][path][method]);
+        for fragment in &fragments {
+            assert!(
+                text.contains(fragment),
+                "{method} {path} no longer says {fragment:?}"
+            );
+        }
     }
 }
 

@@ -18101,6 +18101,9 @@ async fn download_attachment(
 /// 40 megapixels answer 415. The reply carries `nosniff`, an inline disposition and a policy that
 /// sandboxes it and loads nothing. It shares the download slots: 8 at once, 2 from one account's
 /// tasks, and one that waits more than 10 seconds gets 503 `busy`.
+/// A client that reads no bytes of the image for 120 seconds loses the connection, as does one
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 #[utoipa::path(
     get,
     path = "/api/tasks/{id}/attachments/{attachment_id}/image",
@@ -21901,6 +21904,9 @@ fn load_history_page(
 /// `format=xlsx` or `format=csv` downloads the same rows as a file.
 /// The server builds 3 whole-board responses at once, 1 for each account, and one that waits more
 /// than 10 seconds gets 503 `busy`.
+/// A client that reads no bytes of the history for 120 seconds loses the connection, as does one
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 #[utoipa::path(
     get,
     path = "/api/boards/{id}/history",
@@ -22966,6 +22972,9 @@ fn export_day(name: &str, value: Option<&str>) -> Result<Option<NaiveDate>, AppE
 /// Repeat, one row per due date. The stored due dates are exported, not the instances a repeat
 /// would add. The server builds 3 whole-board responses at once, 1 for each account, and one that
 /// waits more than 10 seconds gets 503 `busy`.
+/// A client that reads no bytes of the file for 120 seconds loses the connection, as does one
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 #[utoipa::path(
     get,
     path = "/api/calendar-export",
@@ -23077,6 +23086,9 @@ async fn export_calendar(
 /// The server builds 3 whole-board responses at once, at most 1 feed of the board owner's boards,
 /// and one that waits more than 10 seconds gets 503 `busy`. A feed never waits for the owner's own
 /// board pages. An unknown token gets 404 without waiting.
+/// A client that reads no bytes of the feed for 120 seconds loses the connection, as does one
+/// that averages under the send floor after the first 120 seconds. The floor is 64 KiB a second
+/// unless the admin sets another in the settings.
 #[utoipa::path(
     get,
     path = "/api/calendar-feed/{token}",
