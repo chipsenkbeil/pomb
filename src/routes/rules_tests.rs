@@ -2645,8 +2645,11 @@ mod outcomes_lock {
 
     #[tokio::test]
     async fn outcomes_lock_should_leave_subtask_due_date_open() {
+        // Lock the outcomes of a card that holds a subtask
         let fx = Fixture::new();
         let (id, sub) = locked_card(&fx).await;
+
+        // Set the subtask due date through the API
         let uri = format!("/api/tasks/{id}/subtasks/{sub}");
         let (status, text) = fx
             .json(
@@ -2657,6 +2660,8 @@ mod outcomes_lock {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{text}");
+
+        // Read the card back and check the date stuck
         let (_, text) = fx
             .call(
                 Who::Session,

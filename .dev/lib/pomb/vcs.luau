@@ -31,7 +31,7 @@ local function jj_commit(dir: string, revset: string): string?
         { "jj", "--no-pager", "log", "--no-graph", "-r", revset, "-T", 'commit_id ++ "\\n"' },
         quiet(dir)
     )
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Copy the tracked and new unignored files of the working copy at `root` into `tree`.
@@ -43,7 +43,7 @@ end
 ---@return code exit status of the copy
 function M.stage(root: string, tree: string): number
     -- Copy the listed files of the working copy into tree
-    local lister = is_jj(root) and STAGE.jj or STAGE.git
+    local lister = if is_jj(root) then STAGE.jj else STAGE.git
     local copied = os.run({
         "bash",
         "-o",
@@ -58,7 +58,7 @@ function M.stage(root: string, tree: string): number
     end
 
     -- Find the commit the copy stands on and the object store that holds it
-    local sha = is_jj(root) and jj_commit(root, "@") or M.head(root)
+    local sha = if is_jj(root) then jj_commit(root, "@") else M.head(root)
     local store: string?
     if is_jj(root) then
         store = os.capture({ "jj", "--no-pager", "git", "root" }, quiet(root))
@@ -100,7 +100,7 @@ function M.staged_tree(tree: string): string?
     end
     local out, code =
         os.capture({ "git", "-C", tree, "show", "-s", "--format=%T", "HEAD" }, quiet())
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Write the files of commit `rev` under `tree/prefix`.
@@ -137,7 +137,7 @@ function M.head(dir: string): string?
         return jj_commit(dir, "@-")
     end
     local out, code = os.capture({ "git", "-C", dir, "rev-parse", "HEAD" }, quiet())
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Name the first parent of a commit.
@@ -150,7 +150,7 @@ function M.parent(root: string, rev: string): string?
     end
     local out, code =
         os.capture({ "git", "rev-parse", "--verify", "--quiet", `{rev}^` }, quiet(root))
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Find the newest common ancestor of the current commit and `remote_main`.
@@ -162,7 +162,7 @@ function M.merge_base(root: string, remote_main: string): string?
         return jj_commit(root, ("heads(::@- & ::%s)"):format(jj_revset(remote_main)))
     end
     local out, code = os.capture({ "git", "merge-base", "HEAD", remote_main }, quiet(root))
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Name the commit that holds the change under test.
@@ -185,7 +185,7 @@ function M.fork_point(root: string, rev: string, remote_main: string): string?
         return jj_commit(root, `heads(::{rev} & ::{jj_revset(remote_main)})`)
     end
     local out, code = os.capture({ "git", "merge-base", rev, remote_main }, quiet(root))
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 local JJ_DIFF_ENTRY =
@@ -253,8 +253,9 @@ end
 ---@param remote remote name
 ---@return code exit status of the fetch
 function M.fetch(root: string, remote: string): number
-    local argv = is_jj(root) and { "jj", "--no-pager", "git", "fetch", "--remote", remote }
-        or { "git", "fetch", "-q", remote }
+    local argv = if is_jj(root)
+        then { "jj", "--no-pager", "git", "fetch", "--remote", remote }
+        else { "git", "fetch", "-q", remote }
     return os.run(argv, { cwd = root }) or 1
 end
 
@@ -268,7 +269,7 @@ function M.resolve(root: string, rev: string): string?
     end
     local out, code =
         os.capture({ "git", "rev-parse", "--verify", "--quiet", rev .. "^{commit}" }, quiet(root))
-    return code == 0 and out:match("^%x+") or nil
+    return if code == 0 then out:match("^%x+") else nil
 end
 
 ---Read the file at `path` in commit `rev`.
@@ -277,18 +278,20 @@ end
 ---@param path path of the file from the repository root
 ---@return content file content, nil when the commit or the file is missing
 function M.show(root: string, rev: string, path: string): string?
-    local argv = is_jj(root) and { "jj", "--no-pager", "file", "show", "-r", rev, path }
-        or { "git", "show", `{rev}:{path}` }
+    local argv = if is_jj(root)
+        then { "jj", "--no-pager", "file", "show", "-r", rev, path }
+        else { "git", "show", `{rev}:{path}` }
     local out, code = os.capture(argv, quiet(root))
-    return code == 0 and out or nil
+    return if code == 0 then out else nil
 end
 
 ---Find the main checkout of the repository that holds `dir`, even from a linked worktree or workspace.
 ---@param dir absolute path inside the repository, a jj one when `.jj` exists there
 ---@return root absolute path of the main checkout, nil when `dir` is in no repository
 function M.repo_root(dir: string): string?
-    local argv = is_jj(dir) and { "jj", "--no-pager", "git", "root" }
-        or { "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }
+    local argv = if is_jj(dir)
+        then { "jj", "--no-pager", "git", "root" }
+        else { "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }
     local out, code = os.capture(argv, quiet(dir))
     local path = out:gsub("%s+$", "")
     if code ~= 0 or path == "" then
@@ -330,7 +333,7 @@ function M.last_tag(root: string, rev: string, glob: string): string?
     end
     local out, code =
         os.capture({ "git", "describe", "--tags", "--match", glob, "--abbrev=0", rev }, quiet(root))
-    return code == 0 and out:match("^[^\n]+") or nil
+    return if code == 0 then out:match("^[^\n]+") else nil
 end
 
 export type Workspace = {
@@ -369,8 +372,10 @@ end
 function M.card_workspaces(root: string, card: string): { Workspace }?
     local CARD_PREFIX_CHARS = 8
     return listed_workspaces(root, function(name: string): boolean
-        return name:sub(1, #card) == card
-            or (#name >= CARD_PREFIX_CHARS and card:sub(1, #name) == name)
+        if name:sub(1, #card) == card then
+            return true
+        end
+        return #name >= CARD_PREFIX_CHARS and card:sub(1, #name) == name
     end)
 end
 
@@ -457,7 +462,7 @@ function M.count_between(root: string, from: string, to: string): number?
     end
     local out, code =
         os.capture({ "git", "rev-list", "--count", ("%s..%s"):format(from, to) }, quiet(root))
-    return code == 0 and tonumber(out) or nil
+    return if code == 0 then tonumber(out) else nil
 end
 
 return M

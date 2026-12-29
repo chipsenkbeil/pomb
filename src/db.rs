@@ -2289,6 +2289,7 @@ fn split_settings_reads(txn: &WriteTxn<'_>, tables: &[Rows]) -> DbResult<()> {
 /// one transaction with another standard-named role of its account, as the seeded roles are. A
 /// lone standard-named role is a custom one and keeps no key.
 fn assign_role_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
+    // Group the standard-named roles by account and creation second
     let mut named: BTreeMap<(String, i64), BTreeSet<String>> = BTreeMap::new();
     for role in rows_in::<AgentRoleRow, _>(
         &txn.open_table(AGENT_ROLES)
@@ -2306,11 +2307,15 @@ fn assign_role_keys(txn: &WriteTxn<'_>) -> DbResult<()> {
                 .insert(role.name);
         }
     }
+
+    // Keep the groups of two or more names, which the seeding made
     let batches: BTreeSet<(String, i64)> = named
         .into_iter()
         .filter(|(_, names)| names.len() >= 2)
         .map(|(batch, _)| batch)
         .collect();
+
+    // Key the roles in those groups
     rewrite_rows(txn, AGENT_ROLES, |_, role| {
         let account = role.get("account_id").and_then(serde_json::Value::as_str);
         let created = role.get("created_at").and_then(serde_json::Value::as_i64);
@@ -27572,6 +27577,7 @@ mod role_key_upgrade_tests {
 
     #[test]
     fn should_stamp_standard_role_keys_once_at_upgrade() {
+        // Seed a database with a standard reviewer and a custom scribe, then clear every key
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("test.redb");
         let path = path.to_str().expect("utf8 path");
@@ -27587,12 +27593,16 @@ mod role_key_upgrade_tests {
         };
         rewrite_roles(path, clear_keys);
         stamp(path, 79);
+
+        // Upgrade and check only the standard role gets its key
         let db = Db::connect(path).expect("upgrade");
         assert_eq!(
             key_of(&db, &account, &reviewer),
             Some(StandardKey::Reviewer)
         );
         assert_eq!(key_of(&db, &account, &scribe), None);
+
+        // Rename the keyed role and add a custom reviewer, then reopen to check a rerun is a no-op
         db.update_agent_role(account.as_str(), &reviewer, Some("checker"), None, None)
             .expect("rename");
         let held = BTreeSet::from([Permission::TasksRead]);
@@ -27610,6 +27620,7 @@ mod role_key_upgrade_tests {
 
     #[test]
     fn a_custom_reviewer_should_stay_unkeyed_after_the_schema_81_upgrade() {
+        // Seed a renamed seeded reviewer beside a custom one named reviewer
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("test.redb");
         let path = path.to_str().expect("utf8 path");
@@ -27625,6 +27636,8 @@ mod role_key_upgrade_tests {
                 .expect("custom");
             (account, seeded, custom.id)
         };
+
+        // Clear every key and move the custom role to a later creation second
         rewrite_roles(path, |role| {
             clear_keys(role);
             if role.get("id").and_then(serde_json::Value::as_str) == Some(custom.as_str()) {
@@ -27633,9 +27646,13 @@ mod role_key_upgrade_tests {
             }
         });
         stamp(path, 79);
+
+        // Upgrade and check neither reviewer got a key
         let db = Db::connect(path).expect("upgrade");
         assert_eq!(key_of(&db, &account, &custom), None);
         assert_eq!(key_of(&db, &account, &seeded), None);
+
+        // Check every other standard role kept its key
         for standard in STANDARD_ROLES
             .iter()
             .filter(|standard| standard.key != StandardKey::Reviewer)
