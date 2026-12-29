@@ -14,11 +14,11 @@ local function need(ok: boolean?, err: string?)
 end
 
 return command({
-    summary = "Start a Pomb binary without sign-in under a frozen server clock and seed the parity boards",
+    summary = "Start a Pomb binary without sign-in under a frozen server clock and seed the shot boards",
     long = [[
 Start a Pomb binary without sign-in (--auth none) under a frozen server
-clock, seed the three parity boards and write WORKDIR/state.json for
-run.mjs and regress.mjs.
+clock, seed the shot boards and write WORKDIR/state.json for regress.mjs
+and the other screenshot scripts.
 
 BINARY is a release or debug pomb executable, PORT a free TCP port
 (127.0.0.1 only), WORKDIR a scratch directory for the database, an empty
@@ -32,9 +32,9 @@ columns, so a board's group band renders in every run.
 
 The Golden Master board is seeded with the clock frozen at
 PARITY_SEED_TIME (the fixture's capture day). The server then restarts on
-the same database with the clock frozen at PARITY_SERVE_TIME (the day the
-goldens were captured), so Done groups and overdue counts match the
-goldens, and the Visual Test and Epic boards are seeded on that day.
+the same database with the clock frozen at PARITY_SERVE_TIME, so Done
+groups and overdue counts are the same in every run, and the Visual Test
+and Epic boards are seeded on that day.
 
 Env: PARITY_SEED_TIME (default "2026-09-30 15:22:00"), PARITY_SERVE_TIME
 (default "2026-10-16 18:00:00"), PARITY_TZ (default America/Chicago),
@@ -211,10 +211,10 @@ faketime package on Linux). Stop the server with
         for _, hint in ipairs({ "members", "timer" }) do
             api("PUT", "/api/settings", `\{"dismiss_hint":"{hint}"}`)
         end
-        local vt = seed({ "dev", "parity", "seedvisualtest", base, jar }, `{work}/seed-vt.err`)
-        local ep = seed({ "dev", "parity", "seedepic", base, jar }, `{work}/seed-ep.err`)
-        local pn = seed({ "dev", "parity", "seedpanel", base, jar }, `{work}/seed-pn.err`)
-        local qn = seed({ "dev", "parity", "seedquestion", base, jar }, `{work}/seed-qn.err`)
+        local vt = seed({ "dev", "shots", "seedvisualtest", base, jar }, `{work}/seed-vt.err`)
+        local ep = seed({ "dev", "shots", "seedepic", base, jar }, `{work}/seed-ep.err`)
+        local pn = seed({ "dev", "shots", "seedpanel", base, jar }, `{work}/seed-pn.err`)
+        local qn = seed({ "dev", "shots", "seedquestion", base, jar }, `{work}/seed-qn.err`)
 
         -- Read the server's date header
         local date_header = ""

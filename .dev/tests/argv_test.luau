@@ -14,16 +14,19 @@ test("extend with no words leaves the list as it is", function()
     eq(argv.extend({ "cargo" }, {}), { "cargo" })
 end)
 
-test("node builds the node command for a parity script", function()
+test("node builds the node command for a screenshot script", function()
     local ctx = testkit.context("/repo", { "--candidate", "x" })
     eq(argv.node(ctx, "finder"), { "node", "/repo/.dev/parity/finder.mjs", "--candidate", "x" })
 end)
 
 test("node with no arguments is the bare command", function()
-    eq(argv.node(testkit.context("/repo", {}), "run"), { "node", "/repo/.dev/parity/run.mjs" })
+    eq(
+        argv.node(testkit.context("/repo", {}), "regress"),
+        { "node", "/repo/.dev/parity/regress.mjs" }
+    )
 end)
 
 test("node keeps an argument with a space as one word", function()
     local ctx = testkit.context("/repo", { "two words" })
-    eq(argv.node(ctx, "suggest"), { "node", "/repo/.dev/parity/suggest.mjs", "two words" })
+    eq(argv.node(ctx, "overflow"), { "node", "/repo/.dev/parity/overflow.mjs", "two words" })
 end)

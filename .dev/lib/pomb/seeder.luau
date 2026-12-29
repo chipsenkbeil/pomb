@@ -59,7 +59,7 @@ end
 ---@return the client
 M.client = client
 
----Run a parity seeder: run `seed` and print the board id it returns.
+---Run a shot seeder: run `seed` and print the board id it returns.
 ---@param args the command's arguments, `base_url` and `cookie_jar`
 ---@param order key order `mk` encodes a task with
 ---@param seed builds the board and returns its id

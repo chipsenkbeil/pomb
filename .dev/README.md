@@ -284,7 +284,7 @@ never lists `lib`, `helpers` or `help` as a command.
 
 ## Commands in this repo
 
-Pomb has the commands below, listed alphabetically, and the `parity`, `site`
+Pomb has the commands below, listed alphabetically, and the `shots`, `site`
 and `tools` commands with their subcommands. The helpers are not listed.
 `dev help <command>` prints the authoritative text for one command.
 
@@ -486,56 +486,6 @@ Example:
 dev --remote nixcheck
 ```
 
-### dev parity
-
-Check Pomb against the KanbanFlow Golden Master. The scripts run here and
-drive Playwright through node, so run them where it is installed (set
-`PW_NODE_MODULES` to a directory holding playwright 1.63).
-
-- `dev parity startserver BINARY PORT WORKDIR`: start a Pomb binary with
-  `--auth none` under a frozen server clock, seed the three parity boards and
-  write `WORKDIR/state.json` (needs libfaketime, and `PARITY_SEED_TIME`,
-  `PARITY_SERVE_TIME`, `PARITY_TZ` and `FAKETIME_LIB` tune it)
-- `dev parity run --state FILE [--manifest FILE] [--out FILE] [--only ID,ID]
-  [--debug-dir DIR]`: replay the parity manifest and compare it with the
-  goldens
-- `dev parity fetchgoldens --out DIR [--manifest FILE]`: put the styles file of
-  each golden under DIR, from the card attachment when the entry names a
-  `card` and from the goldens folder otherwise, and print `source path` per
-  golden
-- `dev parity regress --candidate FILE --baseline FILE --out DIR [--manifest
-  FILE] [--only ID,ID] [--max-diff N] [--fuzz PCT%]`: diff the screenshots of
-  two running builds entry by entry (`--max-diff`: differing pixels allowed,
-  default 0, and `--fuzz`: per-channel tolerance, default 1%)
-- `dev parity suggest --state FILE --entry ID [--manifest FILE]`: print the
-  Pomb element that overlaps each golden element of a manifest entry
-- `dev parity finder --candidate FILE`: check the task finder of a candidate
-  server against its state file
-- `dev parity cardmenu --candidate FILE`: check every action and case of the
-  card right-click menu of a candidate server against its state file
-- `dev parity chartexport --candidate FILE`: export the Throughput report of a
-  candidate server as a PDF and check the file, its decoded JPEG and three
-  control exports against its state file
-- `dev parity overflow STATE_FILE WIDTH`: check that the candidate pages do
-  not scroll sideways at a phone width
-- `dev parity seedepic BASE_URL COOKIE_JAR`: seed the "Pomb Epic Test" board
-- `dev parity seedpanel BASE_URL COOKIE_JAR`: seed the "Pomb Panel Test"
-  board
-- `dev parity seedquestion BASE_URL COOKIE_JAR`: seed the "Pomb Question
-  Test" board
-- `dev parity seedvisualtest BASE_URL COOKIE_JAR`: seed the "Pomb Visual
-  Test" board
-
-Each seed subcommand prints the new board id as the last line of standard
-output.
-
-Example:
-
-```sh
-dev parity startserver target/release/pomb 8099 /tmp/parity-a
-dev parity run --state /tmp/parity-a/state.json --out report.json
-```
-
 ### dev regress
 
 Diff this tree's screenshots against a baseline revision on a ci browser
@@ -603,6 +553,48 @@ dev release --batch 12 --summary "Add card filters" --env POMB_FOO=1
 dev release --hash-only 3f9c2ab4d5e6f708192a3b4c5d6e7f8091a2b3c4
 ```
 
+### dev shots
+
+Run the screenshot scripts that `dev regress` runs on ci. The scripts run here
+and drive Playwright through node, so run them where it is installed (set
+`PW_NODE_MODULES` to a directory holding playwright 1.63).
+
+- `dev shots startserver BINARY PORT WORKDIR`: start a Pomb binary with
+  `--auth none` under a frozen server clock, seed the shot boards and
+  write `WORKDIR/state.json` (needs libfaketime, and `PARITY_SEED_TIME`,
+  `PARITY_SERVE_TIME`, `PARITY_TZ` and `FAKETIME_LIB` tune it)
+- `dev shots regress --candidate FILE --baseline FILE --out DIR [--manifest
+  FILE] [--only ID,ID] [--max-diff N] [--fuzz PCT%]`: diff the screenshots of
+  two running builds entry by entry (`--max-diff`: differing pixels allowed,
+  default 0, and `--fuzz`: per-channel tolerance, default 1%)
+- `dev shots finder --candidate FILE`: check the task finder of a candidate
+  server against its state file
+- `dev shots cardmenu --candidate FILE`: check every action and case of the
+  card right-click menu of a candidate server against its state file
+- `dev shots chartexport --candidate FILE`: export the Throughput report of a
+  candidate server as a PDF and check the file, its decoded JPEG and three
+  control exports against its state file
+- `dev shots overflow STATE_FILE WIDTH`: check that the candidate pages do
+  not scroll sideways at a phone width
+- `dev shots seedepic BASE_URL COOKIE_JAR`: seed the "Pomb Epic Test" board
+- `dev shots seedpanel BASE_URL COOKIE_JAR`: seed the "Pomb Panel Test"
+  board
+- `dev shots seedquestion BASE_URL COOKIE_JAR`: seed the "Pomb Question
+  Test" board
+- `dev shots seedvisualtest BASE_URL COOKIE_JAR`: seed the "Pomb Visual
+  Test" board
+
+Each seed subcommand prints the new board id as the last line of standard
+output.
+
+Example:
+
+```sh
+dev shots startserver target/release/pomb 8099 /tmp/shots-a
+dev shots startserver target/release/pomb 8098 /tmp/shots-b
+dev shots regress --candidate /tmp/shots-a/state.json --baseline /tmp/shots-b/state.json --out report
+```
+
 ### dev site
 
 Host the public Pomb sites. Each subcommand runs here and takes a channel,
@@ -647,7 +639,7 @@ dev test -- -j 1 module
 
 ### dev tools seedgoldenmaster
 
-Reproduce the KanbanFlow Golden Master board on a Pomb instance.
+Seed the Golden Master reference board on a Pomb instance.
 
 - `--as-of YYYY-MM-DD`: shift every fixture date by the whole days between
   2026-09-30 and this day (default: today)

@@ -129,17 +129,17 @@ local function seed(client: seeder.Client): string
 end
 
 return command({
-    summary = 'Seed the "Pomb Visual Test" board behind the KanbanFlow timer, modal and card goldens',
+    summary = 'Seed the "Pomb Visual Test" board behind the timer, modal and card shots',
     positional = true,
     long = [[
-Seed the "Pomb Visual Test" board, the small board behind the
-KanbanFlow timer, modal and card goldens (FQhhSs1).
+Seed the "Pomb Visual Test" board, the small board behind the timer,
+modal and card screenshots.
 
 Prints the new board id as the last line of stdout.
 
 Layout: Personal To-do holds Task Alpha (green, due
 2026-10-02 17:00), Task Beta, Task Delta, Task Epsilon and the long-title
-blue task (the modal goldens' task: markdown description, three subtasks);
+blue task (the modal shots' task: markdown description, three subtasks);
 Do today holds Task Gamma; In progress has WIP limit 3; Done is
 the done column.
 ]],

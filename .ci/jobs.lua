@@ -9,7 +9,7 @@
 -- p50, p99 and max seconds per route under 40 parallel clients.
 --
 -- The regress job builds the shipped tree and a baseline tree, serves both
--- under a frozen clock, and fails when the parity harness's regress.mjs finds
+-- under a frozen clock, and fails when the screenshot harness's regress.mjs finds
 -- any pixel difference between them. The runner has no git history, so the
 -- baseline is the source tree in .ci-baseline/. The words after `--` on
 -- `ci run`, as in `--only id,id`, reach the job as ci.args and go to the
@@ -96,21 +96,21 @@ phase "baseline build"
 
 trap 'for s in "$out"/cand/state.json "$out"/base/state.json; do
   [ -f "$s" ] && kill "$(jq -r .pid "$s")" 2>/dev/null || true; done' EXIT
-dev parity startserver "$root/target/release/pomb" 3421 "$out/cand" >/dev/null
-dev parity startserver "$root/target-baseline/release/pomb" 3420 "$out/base" >/dev/null
+dev shots startserver "$root/target/release/pomb" 3421 "$out/cand" >/dev/null
+dev shots startserver "$root/target-baseline/release/pomb" 3420 "$out/base" >/dev/null
 phase "server start"
 
 rc=0
-dev parity regress --candidate "$out/cand/state.json" \
+dev shots regress --candidate "$out/cand/state.json" \
   --baseline "$out/base/state.json" --out "$out/report" ]=] .. table.concat(quoted, " ") .. [=[ || rc=$?
 phase "case replay"
-dev parity overflow "$out/cand/state.json" 390 || rc=$?
+dev shots overflow "$out/cand/state.json" 390 || rc=$?
 phase "overflow"
-dev parity finder --candidate "$out/cand/state.json" || rc=$?
+dev shots finder --candidate "$out/cand/state.json" || rc=$?
 phase "finder"
-dev parity cardmenu --candidate "$out/cand/state.json" || rc=$?
+dev shots cardmenu --candidate "$out/cand/state.json" || rc=$?
 phase "cardmenu"
-dev parity chartexport --candidate "$out/cand/state.json" || rc=$?
+dev shots chartexport --candidate "$out/cand/state.json" || rc=$?
 phase "chartexport"
 echo "$rc" >"$out/rc"
 seeders=$out/seeders

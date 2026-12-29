@@ -38,8 +38,8 @@ end
 ---@param words the words after the command words
 function M.context(root: string, words: { string }): command.Ctx
     return {
-        name = "parity",
-        words = { "parity" },
+        name = "shots",
+        words = { "shots" },
         root = root,
         argv = words,
         args = words,

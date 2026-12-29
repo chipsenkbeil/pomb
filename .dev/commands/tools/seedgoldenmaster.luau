@@ -550,7 +550,7 @@ local function seed(ctx: command.Ctx, opts: Flags, args: Args): number
 end
 
 return command({
-    summary = "Reproduce the KanbanFlow Golden Master board on a Pomb instance",
+    summary = "Seed the Golden Master reference board on a Pomb instance",
     positional = true,
     long = [[
 BASE_URL is the server, never production. COOKIE_JAR is a curl cookie jar sent with every request, which may be empty against a server without sign-in. FIXTURE_JSON defaults to .dev/golden-master-board.json.
@@ -561,7 +561,7 @@ The fixture was captured on 2026-09-30. Every fixture date shifts by the whole d
 
 The last fixture column becomes the Done column. Its tasks are created in the first column and moved in, so Pomb stamps a completion time. Columns, colors and members resolve by name from API responses, and board colors absent from the fixture palette are deleted. An assignee with no matching username falls back to the only registered user. logged_hours becomes one manual time entry starting 09:00 on the day before --as-of.
 ]],
-    group = "Parity",
+    group = "Shots",
     runs_local = true,
     remote = false,
     flags = {

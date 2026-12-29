@@ -20,8 +20,7 @@ Every verdict carries:
 - The exact commands you ran (build, test server launch, screenshot, diff).
 - Exact paths of every file produced (screenshots, diff heatmaps, reports).
 - The `dev regress` report entry (status, diffPixels) and the path of its
-  `diff/<id>.png` for every permutation checked, plus the `dev parity run`
-  comparison rows for the golden.
+  `diff/<id>.png` for every permutation checked.
 - Viewport, devicePixelRatio, test-instance port, fixture/test-DB identity.
 - Screenshot hygiene per the verification standard: same DPR (1x), fonts
   settled (networkidle + fixed delay), animations settled, scrollbars
@@ -30,11 +29,9 @@ Every verdict carries:
 You verify one card's commit, never a batch. A release is ci on the main commit that
 `dev release` cuts, and it adds only the version bump.
 
-Reference images come from the card. The KanbanFlow golden captures for a
-unit are attached to its card on the board, so read them from the card's
-attachments (`GET /api/tasks/{id}/attachments`) and name each one by its
-attachment name in the evidence. Use the golden folder named in the contract
-only when the card holds no file for that capture, and say so in the evidence.
+Reference images come from the card, when it attaches any: read them from the
+card's attachments (`GET /api/tasks/{id}/attachments`) and name each one by its
+attachment name in the evidence.
 
 A card whose outcome shows in the browser (a visible change, a keyboard or
 focus behaviour, a dialog) takes its browser evidence from `dev regress --only

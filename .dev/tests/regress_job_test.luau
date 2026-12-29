@@ -10,7 +10,7 @@ local test, eq, ok = testing.test, testing.eq, testing.ok
 local ROOT = testkit.root
 
 local JOBS = assert(fs.read(`{ROOT}/.ci/jobs.lua`))
-local SERVER = assert(fs.read(`{ROOT}/.dev/commands/parity/startserver.luau`))
+local SERVER = assert(fs.read(`{ROOT}/.dev/commands/shots/startserver.luau`))
 local GLOB = '"$out/$src"/seed-*.err'
 
 local function collect_logs(text: string): { string }
@@ -74,20 +74,20 @@ test("regress job runs its quoted words", function()
     local code = os.run({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
     eq(code, 0)
 
-    -- Find the parity regress call among the dev calls the script made
+    -- Find the shots regress call among the dev calls the script made
     local call: string? = nil
     for line in (fs.read(`{dir}/dev.log`) or ""):gmatch("[^\n]+") do
-        if line:find("^parity|regress|") then
+        if line:find("^shots|regress|") then
             call = line
         end
     end
 
     -- The words must arrive as separate arguments right after the report path
     local tail = `|--out|{dir}/regress-out/report|--only|it's a b|plain`
-    ok(call ~= nil, "dev never got a parity regress call")
+    ok(call ~= nil, "dev never got a shots regress call")
     ok(
         (call :: string):sub(-#tail) == tail,
-        `the parity regress call does not end with the quoted words: {call}`
+        `the shots regress call does not end with the quoted words: {call}`
     )
 end)
 

@@ -1,12 +1,12 @@
 --!strict
 ---The paths the ci regress job does not read.
 ---
----The job builds the candidate and the baseline with `dev build`, runs the `dev parity` commands
+---The job builds the candidate and the baseline with `dev build`, runs the `dev shots` commands
 ---against both and loads `.ci/jobs.lua`, so it reads the sources, the templates, the static files,
 ---the manifests, the `.dev` commands and modules those steps load, `.dev/parity` and the seed
 ---data. Every path that is not listed here counts as read, a new top-level folder included, so a
 ---missing entry costs a rerun and never a stale verdict. Add an entry only with the reason that
----neither `dev build`, a `dev parity` command, `.dev/parity` nor `.ci/jobs.lua` can read it.
+---neither `dev build`, a `dev shots` command, `.dev/parity` nor `.ci/jobs.lua` can read it.
 local M = {}
 
 type Entry = {
@@ -20,7 +20,7 @@ type Entry = {
 local NOT_READ: { Entry } = {
     {
         path = "AGENTS.md",
-        reason = "no build or parity step opens it, and the binary embeds only static/, templates/ and src/routes/docs/",
+        reason = "no build or shots step opens it, and the binary embeds only static/, templates/ and src/routes/docs/",
     },
     {
         path = "tests/",
@@ -28,7 +28,7 @@ local NOT_READ: { Entry } = {
     },
     {
         path = ".dev/tests/",
-        reason = "the Luau suites run only under dev test, and neither dev build nor a dev parity command requires one",
+        reason = "the Luau suites run only under dev test, and neither dev build nor a dev shots command requires one",
     },
 }
 

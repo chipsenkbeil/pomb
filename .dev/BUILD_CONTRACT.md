@@ -40,9 +40,8 @@ errors and zero failed network requests.
 **L2 — Deterministic visual.** Reproduce the golden master's exact state
 (same fixture data, same viewport, devicePixelRatio 1x, fonts settled via
 networkidle + fixed delay, animations settled, timers at a deterministic
-second). Run `dev regress [REV]` against the base revision and `dev parity run`
-against the goldens, then keep `report.json`, its `diff/<id>.png` images and the
-`dev parity run` table in the worker report. PASS = diffPixels 0, or only
+second). Run `dev regress [REV]` against the base revision, then keep `report.json` and
+its `diff/<id>.png` images in the worker report. PASS = diffPixels 0, or only
 documented-acceptable deviations: subpixel text anti-aliasing (with a zoomed
 crop proving it is AA, not a color/size/weight difference) and dynamic data
 (timestamps, "x minutes ago", random IDs). **Any 1px or 1-shade deviation

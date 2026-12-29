@@ -1,8 +1,7 @@
-// Shared helpers for run.mjs and regress.mjs: Playwright loading, state,
+// Shared helpers for regress.mjs and the other screenshot scripts: Playwright loading, state,
 // deterministic browser contexts, and manifest step replay.
 import { createRequire } from 'node:module';
 import { readFileSync, mkdirSync, existsSync, writeFileSync, renameSync } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0';
@@ -12,9 +11,6 @@ export function loadPlaywright() {
   if (!nm) throw new Error('Set PW_NODE_MODULES to the node_modules directory that holds playwright 1.63.');
   return createRequire(path.join(path.resolve(nm), 'x.js'))('playwright');
 }
-
-export const goldensDir = () =>
-  process.env.POMB_GOLDENS || path.join(homedir(), 'Pictures', 'chipflow-goldens');
 
 export function readJson(p) {
   return JSON.parse(readFileSync(p, 'utf8'));
@@ -378,9 +374,8 @@ export function loadManifest(file) {
 // Replay one entry: reset the server for controlled-clock entries, open a
 // fresh context, run the setup, settle, call inspect(page), run the teardown
 // and clean up. Returns { consoleErrors, error } and never throws, so one
-// broken entry does not stop the run. debugDir keeps a screenshot where the
-// setup or inspect step broke.
-export async function playEntry(browser, state, baseUrl, entry, inspect, debugDir = null) {
+// broken entry does not stop the run.
+export async function playEntry(browser, state, baseUrl, entry, inspect) {
   const out = { consoleErrors: [], error: null };
   let ctx;
   let page;
@@ -403,7 +398,6 @@ export async function playEntry(browser, state, baseUrl, entry, inspect, debugDi
     await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
     await inspect(page);
   } catch (e) {
-    if (debugDir && page) await page.screenshot({ path: path.join(debugDir, `${entry.id}.png`) }).catch(() => {});
     out.error = String(e.message || e).split('\n').slice(0, 6).join(' ').slice(0, 600);
   } finally {
     // "teardown" undoes server-side changes the setup made, so entries stay

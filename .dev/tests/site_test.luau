@@ -31,7 +31,7 @@ test("the site, provision, verify and start-server messages carry no program pre
     for _, file in ipairs(files) do
         table.insert(paths, ".dev/commands/site/" .. file)
     end
-    table.insert(paths, ".dev/commands/parity/startserver.luau")
+    table.insert(paths, ".dev/commands/shots/startserver.luau")
     for _, path in ipairs(paths) do
         local text = assert(fs.read(`{testkit.root}/{path}`))
         for _, prefix in ipairs(banned) do

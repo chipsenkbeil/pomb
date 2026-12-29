@@ -14,7 +14,7 @@ function M.extend(argv: { string }, words: { string }): { string }
     return argv
 end
 
----Build the `node` command line for the parity script `name`.
+---Build the `node` command line for the screenshot script `name`.
 ---@param ctx the command's context
 ---@param name script name under `.dev/parity`, without the extension
 function M.node(ctx: command.Ctx, name: string): { string }

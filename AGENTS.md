@@ -9,8 +9,7 @@ Docker required.
 
 ## Work board
 
-The Pomb board "pomb" (`dev board`) is the single list of work. KanbanFlow
-parity gaps carry the `kf-parity` label, and each card holds its done-when
+The Pomb board "pomb" (`dev board`) is the single list of work, and each card holds its done-when
 outcomes. Release pipeline: build in a worktree, the orchestrator inspects the
 diff, a different worker verifies blind, `dev land` merges it into main and
 moves the card to Release, then `dev release`, the homelab switch,
@@ -30,7 +29,7 @@ touches.
 
 | Command | Runs |
 |---|---|
-| `dev lint` | nightly `cargo fmt --check`, clippy with `-D warnings` (and a release pass when the source mentions `debug_assertions`), `ast-grep scan` and `ast-grep test`, `cargo sort --check`, `cargo deny check -W unmaintained`, the manifests check, the source checks (derive order, module docs, cfg imports, comment periods and runs, getters, doc headings, comment spacing, unsafe), then the project checks from `.dev/project/lint.luau`: `node --check` on `static/app.js`, `static/passkey.js`, `static/pages.js` and `static/docs.js`, no inline scripts, no C build tools in the dependency tree, dev require names (an `@dev` require binds by the last segment of its path, with `dev_os` also passing for `@dev/os`), `shellcheck` and `shfmt` on `.dev/standalone` scripts, private details, and parity history entries |
+| `dev lint` | nightly `cargo fmt --check`, clippy with `-D warnings` (and a release pass when the source mentions `debug_assertions`), `ast-grep scan` and `ast-grep test`, `cargo sort --check`, `cargo deny check -W unmaintained`, the manifests check, the source checks (derive order, module docs, cfg imports, comment periods and runs, getters, doc headings, comment spacing, unsafe), then the project checks from `.dev/project/lint.luau`: `node --check` on `static/app.js`, `static/passkey.js`, `static/pages.js` and `static/docs.js`, no inline scripts, no C build tools in the dependency tree, dev require names (an `@dev` require binds by the last segment of its path, with `dev_os` also passing for `@dev/os`), `shellcheck` and `shfmt` on `.dev/standalone` scripts, and private details |
 | `dev test` | `cargo nextest run --all-features` (it takes any arguments), then `cargo test --doc --all-features` (no arguments runs every doctest, filter words that name no existing path run only the doctests that match them, and only flags or only paths skip them), then, from `.dev/project/test.luau`, each `tests/js/*.js` with `node` against `static/app.js` and the Luau suites (a run with filter words runs only the suites those words name, and a run with only flags skips them) |
 | `dev fmt` | formats here, never on ci (the dated nightly `cargo fmt` that `.dev/rust-nightly` names, with `rustfmt.toml`, and `stylua` on the Lua under `.dev` and `.ci`) |
 | `dev build` | `cargo build --release` |
