@@ -769,7 +769,7 @@ struct SkipCompression;
 struct Compressible;
 
 impl Predicate for Compressible {
-    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    fn should_compress<B>(&self, response: &Response<B>) -> bool
     where
         B: http_body::Body,
     {
@@ -36818,7 +36818,7 @@ mod wrapped_marker_tests {
 #[cfg(test)]
 mod tests {
     use askama::Template;
-    use axum::http::{HeaderMap, Method, Request, StatusCode};
+    use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
     use base64::Engine as _;
     use chrono::{
         DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime,
@@ -38381,7 +38381,7 @@ mod tests {
             .expect("body");
         assert!(body.is_empty());
 
-        let stale = axum::http::HeaderValue::from_static("\"other\"");
+        let stale = HeaderValue::from_static("\"other\"");
         let changed = static_response("app.js", b"body".to_vec(), hash, Some(&stale));
         assert_eq!(changed.status(), StatusCode::OK);
     }
