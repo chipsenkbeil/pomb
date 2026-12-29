@@ -552,14 +552,15 @@ moved. It then tags `batch-N` and `vVERSION` and prints the nix hash and the
 request block. A `--dry-run` leaves the release worktree behind, and
 `dev verify --cleanup` removes it.
 
-A TERM, INT or HUP that ends the release while the four gates run (a `timeout`
-that fires sends one) stops, in this order, the gate processes (TERM, then KILL
-for a gate still alive 10 seconds later), each gate's unfinished ci run (queued,
-waiting, launching or running, stopped as that gate's agent
-`pomb/release/N/GATE`, so a run of another agent stays), and then removes the gate worktrees and drops the lock. The
-release exits with 128 plus the signal and names on stderr the release worktree
-and the logs folder, which it keeps. A signal at any other time only drops the
-lock, and a KILL does nothing.
+A `TERM`, `INT` or `HUP` that ends the release while the four gates run (a
+`timeout` that fires sends one) stops, in this order, the gate processes
+(`TERM`, then `KILL` for a gate still alive 10 seconds later), each gate's
+unfinished ci run (queued, waiting, launching or running, stopped as that
+gate's agent `pomb/release/N/GATE`, so a run of another agent stays), and then
+removes the gate worktrees and drops the lock. The release exits with 128 plus
+the signal and names on stderr the release worktree and the logs folder, which
+it keeps. A signal at any other time only drops the lock, and a `KILL` does
+nothing.
 
 Example:
 
