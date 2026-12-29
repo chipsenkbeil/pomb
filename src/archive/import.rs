@@ -3151,7 +3151,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_import_still_maps_old_members_to_owner() {
+    fn archive_import_should_still_map_old_members_to_owner() {
         let mut document = base();
         document["tasks"][0]["assignees"] = json!(["chip", "ann"]);
         let (import, counts) = read(&document).expect("a board");
@@ -3182,7 +3182,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_import_still_maps_old_claims_to_owner() {
+    fn archive_import_should_still_map_old_claims_to_owner() {
         let soon = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
         let mut document = base();
         let mut claimed = task("t1", "Claimed");

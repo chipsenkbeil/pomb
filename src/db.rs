@@ -21118,7 +21118,7 @@ mod schema_version_tests {
     /// A new account holds the standard roles, and a version-74 account with none gets them while
     /// an account that holds a role keeps only that one.
     #[test]
-    fn standard_roles_added_once_on_upgrade_and_account_creation() {
+    fn standard_roles_should_be_added_once_on_upgrade_and_account_creation() {
         let (_dir, path) = temp_path();
         let (bare, custom) = {
             let db = Db::connect(&path).expect("connect");
@@ -21144,7 +21144,7 @@ mod schema_version_tests {
 
     /// A standard role the owner deleted or edited stays that way after a later start.
     #[test]
-    fn deleted_standard_role_is_not_re_added() {
+    fn deleted_standard_role_should_not_be_re_added() {
         let (_dir, path) = temp_path();
         let (account, edited) = {
             let db = Db::connect(&path).expect("connect");
@@ -27248,7 +27248,7 @@ mod owner_migration_tests {
     }
 
     #[test]
-    fn owner_migration_prefers_live_claim_then_responsible_then_first_member() {
+    fn owner_migration_should_prefer_live_claim_then_responsible_then_first_member() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("test.redb");
         let path = path.to_str().expect("utf8 path");
@@ -28008,7 +28008,7 @@ mod context_tests {
     use super::{DbContext, DbResult, TokenNameTaken};
 
     #[test]
-    fn context_keeps_the_error_as_source() {
+    fn context_should_keep_the_error_as_source() {
         let failed: DbResult<()> = Err(Box::new(TokenNameTaken));
         let wrapped = failed.context("Failed to name the token").unwrap_err();
         assert_eq!(wrapped.to_string(), "Failed to name the token");

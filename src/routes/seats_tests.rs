@@ -104,7 +104,7 @@ fn names(seats: &[Seat]) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn seat_config_round_trips_per_board() {
+async fn seat_config_should_round_trip_per_board() {
     let (_dir, fx) = fixture();
     let other = fx.db.create_board(&fx.user_id, "Other").expect("board");
     let uri = format!("/api/boards/{}/seats", fx.board_id);
@@ -173,7 +173,7 @@ async fn new_card_should_copy_the_board_seats() {
 }
 
 #[tokio::test]
-async fn card_can_add_and_drop_a_seat() {
+async fn card_should_add_and_drop_a_seat() {
     let (_dir, fx) = fixture();
     let first = fx
         .db
@@ -222,7 +222,7 @@ async fn card_can_add_and_drop_a_seat() {
 }
 
 #[tokio::test]
-async fn seat_with_unknown_role_is_refused() {
+async fn seat_with_unknown_role_should_be_refused() {
     let (_dir, fx) = fixture();
     let task = fx
         .db

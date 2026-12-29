@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn egress_counts_response_bytes_per_route() {
+    async fn egress_should_count_response_bytes_per_route() {
         // Serve two routes behind the counting layer
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Db::connect(dir.path().join("egress.redb").to_str().expect("utf8")).expect("db");

@@ -268,7 +268,7 @@ fn assert_refused(reply: &Reply, status: StatusCode, code: &str) {
 }
 
 #[tokio::test]
-async fn seat_take_second_taker_gets_409() {
+async fn seat_take_should_answer_409_to_a_second_taker() {
     let fx = Fixture::new();
     let task = fx.task().await;
 
@@ -313,7 +313,7 @@ async fn seat_take_second_taker_gets_409() {
 }
 
 #[tokio::test]
-async fn seat_verdict_stores_revision_uninterpreted() {
+async fn seat_verdict_should_store_revision_uninterpreted() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
@@ -346,7 +346,7 @@ async fn seat_verdict_stores_revision_uninterpreted() {
 }
 
 #[tokio::test]
-async fn seat_ask_again_resets_changes_needed_only() {
+async fn seat_ask_again_should_reset_changes_needed_only() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let owned = fx.grab(OWNER, &task, "builder").await;
@@ -383,7 +383,7 @@ async fn seat_ask_again_resets_changes_needed_only() {
 }
 
 #[tokio::test]
-async fn seat_lease_lapse_frees_seat_keeps_name() {
+async fn seat_lease_lapse_should_free_seat_and_keep_name() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let taken = fx.take(OWNER, &task, "code", "builder").await;
@@ -405,7 +405,7 @@ async fn seat_lease_lapse_frees_seat_keeps_name() {
 }
 
 #[tokio::test]
-async fn seat_busy_until_verdict() {
+async fn seat_should_stay_busy_until_verdict() {
     let fx = Fixture::new();
     let task = fx.task().await;
     assert!(fx.seat(&task, "code").is_takeable(Utc::now()));
@@ -581,7 +581,7 @@ async fn a_seat_whose_holder_is_a_member_should_never_go_to_a_new_taker() {
 }
 
 #[tokio::test]
-async fn move_into_review_resets_no_seat() {
+async fn move_into_review_should_reset_no_seat() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
@@ -601,7 +601,7 @@ async fn move_into_review_resets_no_seat() {
 }
 
 #[tokio::test]
-async fn seat_drop_without_seats_manage_gets_403() {
+async fn seat_drop_should_answer_403_without_seats_manage() {
     let fx = Fixture::new();
     let task = fx.task().await;
     let uri = format!("/api/tasks/{task}/seats");

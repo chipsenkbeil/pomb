@@ -36767,7 +36767,7 @@ mod wrapped_marker_tests {
     }
 
     #[test]
-    fn wrapped_markers_map_like_bare_markers() {
+    fn wrapped_markers_should_map_like_bare_markers() {
         let count = markers().len();
         for index in 0..count {
             let bare = AppError::from(markers().swap_remove(index));
@@ -38136,7 +38136,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn response_is_gzipped_when_accepted() {
+    async fn response_should_be_gzipped_when_accepted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Db::connect(
             dir.path()
@@ -38348,7 +38348,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn static_asset_answers_304_on_matching_etag() {
+    async fn static_asset_should_answer_304_on_matching_etag() {
         let hash = [0xab; 32];
         let first = static_response("app.js", b"body".to_vec(), hash, None);
         assert_eq!(first.status(), StatusCode::OK);
