@@ -10,6 +10,9 @@ let exportStatus = 200;
 let dataLoads = 0;
 let fieldDefs = [];
 const window = { location: { origin: 'https://pomb.test' } };
+const PHRASES = {
+  related: 'Relates to', blocked_by: 'Depends on', blocks: 'Required by', parent: 'Part of', child: 'Umbrella of',
+};
 
 const makeElement = (id) => {
   const el = {
@@ -48,6 +51,8 @@ const document = {
   },
   createTextNode: (text) => ({ children: [], text }),
   querySelectorAll: () => formatButtons,
+  querySelector: (selector) => (selector === '[data-relation-phrases]'
+    ? { getAttribute: () => JSON.stringify(PHRASES) } : null),
   body: { appendChild: (node) => node },
 };
 const confirms = [];
@@ -97,6 +102,7 @@ const apiJson = (path, method, data) => {
 
 const { ReportLanes, isoDate } = require('../../static/pure.js');
 eval(block('  var LinkKind = ').replace(/\n[\s\S]*/, ''));
+eval(block('  const RelationPhrases = (() => {').replace('const RelationPhrases', 'var RelationPhrases'));
 eval(block('  function parseDueAt(s) {', '\n  }'));
 eval(block('  function saveBlob(filename, blob) {', '\n  }\n'));
 eval(block('  function downloadExcel(filename, rows) {', '\n  }\n'));
@@ -118,6 +124,7 @@ const baseTasks = () => [
   },
   {
     id: 't2', number: 'A-2', name: 'Build', column_id: 'doing', labels: ['ui', 'api'],
+    links: [{ kind: 'blocks', target_id: 't1' }],
   },
   { id: 't3', number: 'A-3', name: 'Ship old', column_id: 'done', completed_at: at(2026, 3, 2) },
   { id: 't4', number: 'A-4', name: 'Ship june', column_id: 'done', color_id: 'red', labels: ['ui'], completed_at: at(2026, 5, 10) },
@@ -252,8 +259,8 @@ const title = () => el('ex-title').textContent;
   const rich = await exportJson(['todo', 'doing'], {}, OTHER_IDS.concat(OPTIONAL_IDS));
   check('a record carries no members or responsible key', rich.map((r) => ['members' in r, 'responsible' in r]), [[false, false], [false, false]]);
   check('attachments join their file names', [rich[0].attachments, rich[1].attachments], ['a.png, b.pdf', '']);
-  check('relations name the other task, or its id when it is not on the board',
-    [rich[0].relations, rich[1].relations], ['Blocked by Build\nRelated to gone-9', '']);
+  check('export_relations_should_read_the_server_phrases: each line names the other task, or its id when it is not on the board',
+    [rich[0].relations, rich[1].relations], ['Depends on Build\nRelates to gone-9', 'Required by Plan']);
   check('the grouping date and the task address come through',
     [rich[0].grouping_date, rich[1].grouping_date, rich[0].url], ['2026-06-01', '', 'https://pomb.test/open/t1']);
   check('the chosen groups alone shape the record',
@@ -467,7 +474,7 @@ const title = () => el('ex-title').textContent;
   const people = JSON.parse((await runFormat('json', ['todo', 'doing'], '', ['relations', 'attachments', 'grouping']))[0].text).tasks;
   check('the new groups reach the file',
     people.map((t) => [t.relations, t.attachments, t.grouping_date]),
-    [['Blocked by Build\nRelated to gone-9', 'a.png, b.pdf', '2026-06-01'], ['', '', '']]);
+    [['Depends on Build\nRelates to gone-9', 'a.png, b.pdf', '2026-06-01'], ['Required by Plan', '', '']]);
 
   dataset.tasks[0].comments = [{ author: 'ann', body: 'Looks good' }, { author: 'bob', body: 'Ship it\nnow' }];
   dataset.tasks[0].timeline_start = '2026-06-01';
@@ -504,13 +511,13 @@ const title = () => el('ex-title').textContent;
   const dueCell ='2026-10-30 05:00 PM (Done)';
   check('formats_agree: json carries the multi-line, hours and due values',
     JSON.parse(wire.json).tasks.map((t) => [t.subtasks, t.relations, t.time_spent_hours, t.due_at]),
-    [[subtasksCell, 'Blocked by Build\nRelated to gone-9', '1.5', dueCell]]);
+    [[subtasksCell, 'Depends on Build\nRelates to gone-9', '1.5', dueCell]]);
   check('formats_agree: csv quotes the multi-line cells',
-    wire.csv.split('\r\n')[1], dueCell + ',1.5,3,1,"[X] Write\n[  ] Test","Blocked by Build\nRelated to gone-9"');
+    wire.csv.split('\r\n')[1], dueCell + ',1.5,3,1,"[X] Write\n[  ] Test","Depends on Build\nRelates to gone-9"');
   check('formats_agree: excel breaks the lines inside the cell',
     wire.excel.match(/<tr>.*?<\/tr>/gs)[1],
-    '<tr><td>' + dueCell + '</td><td>1.5</td><td>3</td><td>1</td><td>[X] Write' + br + '[ &nbsp;] Test</td><td>Blocked by Build' + br
-      + 'Related to gone-9</td></tr>');
+    '<tr><td>' + dueCell + '</td><td>1.5</td><td>3</td><td>1</td><td>[X] Write' + br + '[ &nbsp;] Test</td><td>Depends on Build' + br
+      + 'Relates to gone-9</td></tr>');
   check('formats_agree: xml carries the same values',
     [wire.xml.includes('<subtasks>' + subtasksCell + '</subtasks>'), wire.xml.includes('<time_spent_hours>1.5</time_spent_hours>'),
       wire.xml.includes('<due_at>' + dueCell + '</due_at>')], [true, true, true]);
@@ -538,9 +545,11 @@ const title = () => el('ex-title').textContent;
         { kind: 'blocked_by', target_id: 't2' },
         { kind: 'related', target_id: 'gone-9' },
         { kind: 'parent', target_id: 't2' },
+        { kind: 'child', target_id: 't2' },
+        { kind: 'blocks', target_id: 't2' },
       ],
     }, [build])).relations,
-    'Blocked by Build\nRelated to gone-9\nParent Build');
+    'Depends on Build\nRelates to gone-9\nPart of Build\nUmbrella of Build\nRequired by Build');
   check('relations_and_grouping: no links is empty', (await recordOf({})).relations, '');
   check('relations_and_grouping: the grouping date comes through, or is empty',
     [(await recordOf({ grouping_date: '2026-06-01' })).grouping_date, (await recordOf({})).grouping_date], ['2026-06-01', '']);
@@ -597,7 +606,7 @@ const title = () => el('ex-title').textContent;
     [-1, false, false]);
   check('formats_agree: the shared record has the new value formats',
     [full.subtasks, full.relations, full.time_spent_hours, full.due_at, full.grouping_date],
-    ['[X] Write\n[  ] Test', 'Blocked by Build', '1.5', '2026-10-30 05:00 PM (Done)', '2026-06-01']);
+    ['[X] Write\n[  ] Test', 'Depends on Build', '1.5', '2026-10-30 05:00 PM (Done)', '2026-06-01']);
   const spaced = await recordOf({ description: 'a  b\nc' });
   dataset.tasks = baseTasks();
   dataset.tasks[0].description = 'a  b\nc';

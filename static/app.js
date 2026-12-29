@@ -3365,7 +3365,7 @@
   var LINK_PICKER_DEBOUNCE_MS = 150;
   var EPICS_REFRESH_DEBOUNCE_MS = 150;
   var HIDE_DONE_CHILDREN_FOLD = 'children-done';
-  var LinkKind = { CHILD: 'child', PARENT: 'parent', BLOCKED_BY: 'blocked_by', RELATED: 'related' };
+  var LinkKind = { CHILD: 'child', PARENT: 'parent' };
   var linkPicker = { mode: null, onPick: null, timer: null, seq: 0, opener: null, board: null };
 
   function linkError(message) {
@@ -13452,12 +13452,6 @@
       return m;
     }
 
-    const RELATION_LABELS = Object.freeze({
-      [LinkKind.BLOCKED_BY]: 'Blocked by',
-      [LinkKind.RELATED]: 'Related to',
-      [LinkKind.PARENT]: 'Parent',
-    });
-
     const dueText = (t) => {
       if (!t.due_at) return '';
       const due = parseDueAt(t.due_at);
@@ -13499,7 +13493,7 @@
         attachments: (t.attachments || []).map((a) => a.name).join(', '),
         relations: (t.links || []).map((l) => {
           const other = lookups.tasks[l.target_id];
-          return (RELATION_LABELS[l.kind] || l.kind) + ' ' + (other ? other.name : l.target_id);
+          return RelationPhrases.phrase(l.kind) + ' ' + (other ? other.name : l.target_id);
         }).join('\n'),
         grouping_date: t.grouping_date || '',
         url: lookups.origin + lookups.urlTemplate.replace('{id}', t.id),
@@ -17597,8 +17591,8 @@
     let phrases = null;
 
     const load = () => {
-      const wrap = document.querySelector('.board-wrap');
-      const raw = wrap ? wrap.getAttribute('data-relation-phrases') : null;
+      const holder = document.querySelector('[data-relation-phrases]');
+      const raw = holder ? holder.getAttribute('data-relation-phrases') : null;
       phrases = raw ? JSON.parse(raw) : {};
     };
 

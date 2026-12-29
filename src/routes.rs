@@ -21597,6 +21597,8 @@ struct BoardExportData {
     generated_at: String,
     /// The path that opens a task in the browser, with `{id}` where the task id goes.
     task_url_template: String,
+    /// The tasks on the board, each with its links as `GET /api/tasks/{id}/links` lists them, the
+    /// reverse side of a link another task holds included.
     tasks: Vec<TaskRow>,
 }
 

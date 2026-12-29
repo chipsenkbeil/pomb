@@ -135,7 +135,15 @@ impl Pieces for TaskStream {
     fn next_piece(&mut self) -> Result<Option<Bytes>, ExportFailed> {
         let Self { account, array } = self;
         array
-            .next_piece(|id| account.board_task(id))
+            .next_piece(|id| {
+                let Some(mut row) = account.board_task(id)? else {
+                    return Ok(None);
+                };
+                if let Some(links) = account.list_task_links(id)? {
+                    row.links = links;
+                }
+                Ok(Some(row))
+            })
             .map(|piece| piece.map(Bytes::from))
             .map_err(|error| ExportFailed(error.to_string()))
     }

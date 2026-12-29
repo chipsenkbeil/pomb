@@ -266,6 +266,26 @@ async fn board_page_should_carry_the_relation_phrases() {
 }
 
 #[tokio::test]
+async fn export_page_should_carry_the_relation_phrases() {
+    let fx = Fixture::new();
+    let export = fx.page(&format!("/b/{}/export", fx.board)).await;
+    let start = export
+        .find("data-relation-phrases=\"")
+        .expect("the attribute");
+    let attribute = &export[start..start + export[start..].find("\">").expect("its end")];
+    for (kind, phrase) in [
+        ("related", "Relates to"),
+        ("blocked_by", "Depends on"),
+        ("blocks", "Required by"),
+        ("parent", "Part of"),
+        ("child", "Umbrella of"),
+    ] {
+        let pair = format!("&quot;{kind}&quot;:&quot;{phrase}&quot;");
+        assert!(attribute.contains(&pair), "{pair}: {attribute}");
+    }
+}
+
+#[tokio::test]
 async fn hints_should_show_until_dismissed_for_good() {
     let fx = Fixture::new();
     let uri = format!("/b/{}", fx.board);

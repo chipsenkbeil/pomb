@@ -8488,6 +8488,97 @@ async fn export_data_should_keep_table_rows_as_arrays() {
     assert_eq!(data["tasks"][0]["fields"]["checks"], rows);
 }
 
+/// Reads the export data of `board` and returns each task's name with the kind, target and board
+/// of every link it carries, sorted.
+async fn exported_links(fx: &Fixture, board: &str) -> Vec<(String, Vec<(String, String, String)>)> {
+    let (status, data) = call(fx, "GET", &format!("/api/boards/{board}/export-data"), None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    let mut tasks: Vec<_> = data["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .map(|task| {
+            let mut links: Vec<_> = task["links"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(|link| {
+                    let text = |key: &str| link[key].as_str().unwrap_or_default().to_string();
+                    (text("kind"), text("target_id"), text("board_id"))
+                })
+                .collect();
+            links.sort();
+            (task["name"].as_str().expect("name").to_string(), links)
+        })
+        .collect();
+    tasks.sort();
+    tasks
+}
+
+#[tokio::test]
+async fn export_data_should_list_each_link_on_both_of_its_tasks() {
+    let (_dir, fx) = fixture();
+
+    // Create one task per role in the links
+    let mut ids = Vec::new();
+    for name in ["Blocker", "Blocked", "Umbrella", "Child", "Left", "Right"] {
+        let kind = if name == "Umbrella" { "epic" } else { "task" };
+        let body = json!({"column_id": fx.col_todo, "name": name, "kind": kind});
+        ids.push(create(&fx, body).await);
+    }
+    let [blocker, blocked, umbrella, child, left, right] = &ids[..] else {
+        panic!("six tasks");
+    };
+
+    // Link the three pairs
+    for (task, kind, target) in [
+        (blocked, "blocked_by", blocker),
+        (umbrella, "child", child),
+        (left, "related", right),
+    ] {
+        let (status, created) = link(&fx, task, kind, target).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+    }
+
+    // Expect each link on both of its tasks
+    let board = fx.board_id.as_str();
+    let own = |kind: &str, target: &String| (kind.to_string(), target.clone(), board.to_string());
+    assert_eq!(
+        exported_links(&fx, board).await,
+        vec![
+            ("Blocked".into(), vec![own("blocked_by", blocker)]),
+            ("Blocker".into(), vec![own("blocks", blocked)]),
+            ("Child".into(), vec![own("parent", umbrella)]),
+            ("Left".into(), vec![own("related", right)]),
+            ("Right".into(), vec![own("related", left)]),
+            ("Umbrella".into(), vec![own("child", child)]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn export_data_should_list_a_link_held_on_another_board() {
+    let (_dir, fx) = fixture();
+
+    // Seed a task on another board and one here
+    let (far, _, far_task) = other_board(&fx);
+    let local = create(&fx, json!({"column_id": fx.col_todo, "name": "Local"})).await;
+
+    // Hold the link on the other board's task
+    let (status, created) = link(&fx, &far_task, "blocked_by", &local).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    // Expect the local task to list it
+    assert_eq!(
+        exported_links(&fx, &fx.board_id).await,
+        vec![(
+            "Local".into(),
+            vec![("blocks".into(), far_task.clone(), far.clone())]
+        )]
+    );
+}
+
 async fn provision_patch(
     fx: &Fixture,
     token: &str,
