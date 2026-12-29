@@ -7,6 +7,12 @@ valid:
     #[tokio::test]
     async fn should_work() {}
   - |
+    #[test]
+    fn should_x() {}
+  - |
+    #[test]
+    fn lock_taken_should_x() {}
+  - |
     fn test_helper() {}
   - |
     #[inline]
@@ -15,6 +21,21 @@ invalid:
   - |
     #[test]
     fn test_parse() {}
+  - |
+    #[test]
+    fn seat_busy_until_verdict() {}
+  - |
+    #[test]
+    fn test_should_x() {}
+  - |
+    #[test]
+    fn shouldnt_x() {}
+  - |
+    #[test]
+    fn reshould_x() {}
+  - |
+    #[test]
+    fn lock_taken_should() {}
   - |
     #[tokio::test]
     async fn test_parse() {}

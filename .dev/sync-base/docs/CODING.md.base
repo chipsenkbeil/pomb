@@ -1303,7 +1303,7 @@ A db refusal that has a status of its own is a marker type that implements
 each marker anywhere in the source chain, so a `.context("Failed to X")` on the
 result wraps the error without hiding the marker, and the reply keeps the
 marker's own message. A new marker type joins the `From` conversion and the
-`wrapped_markers_map_like_bare_markers` test.
+`wrapped_markers_should_map_like_bare_markers` test.
 
 Review
 

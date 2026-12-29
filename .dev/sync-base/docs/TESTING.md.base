@@ -41,8 +41,8 @@ say which function a test covers, so each test name does. One module never
 mixes the two forms. A per-function submodule is for a different struct or a
 complex function.
 
-Lint: ast-grep `test-fn-prefix` for the `test_` prefix. The `should` form is
-Review.
+Lint: ast-grep `test-fn-prefix` flags a `test_` prefix and a name with no
+`should_` segment. Bare versus subject form per module is Review.
 
 ```rust
 // Good
