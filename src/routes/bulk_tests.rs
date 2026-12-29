@@ -522,6 +522,28 @@ async fn bulk_labels_should_drop_the_tier_labels_when_adding_needs_human() {
 }
 
 #[tokio::test]
+async fn bulk_labels_should_keep_the_tier_label_when_the_task_already_has_needs_human() {
+    let fx = Fixture::new();
+    let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
+    let tier = EscalationTier::Lead.label();
+    let a = labelled(&fx, &columns[0], "a", &[NEEDS_HUMAN_LABEL]).await;
+    let session = fx.db.create_session(&fx.admin, "").expect("session");
+    let cookie = format!("session={session}");
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("sec-fetch-site", "same-origin"),
+    ];
+
+    // Add the tier label in bulk as the browser, since a token is refused on a needs:human card
+    let uri = format!("/api/boards/{board}/tasks/bulk");
+    let body = json!({"task_ids": [a], "action": "labels", "add_labels": [tier]});
+    let reply = call(&fx.app, "POST", &uri, &headers, Some(body)).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(fx.row(&a).labels, [NEEDS_HUMAN_LABEL, tier]);
+}
+
+#[tokio::test]
 async fn bulk_labels_should_refuse_a_request_without_labels() {
     let fx = Fixture::new();
     let (board, columns) = fx.board("Plans", &[TEST_TODO_COLUMN]);
