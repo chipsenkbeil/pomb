@@ -740,7 +740,7 @@
   }
 
   function selectionBlocked() {
-    return !!document.querySelector('#modal-root .task-modal, .dlg-overlay:not([hidden]), .menu-floating:not([hidden])');
+    return !!document.querySelector('#modal-root .task-modal, #modal-root .task-modal-pending, .dlg-overlay:not([hidden]), .menu-floating:not([hidden])');
   }
 
   function onSelectionKey(e) {
@@ -3151,10 +3151,55 @@
     }
   };
 
+  const cardTileTitle = (taskId) => {
+    const tile = document.querySelector('.task-card[data-task-id="' + cssEscape(taskId) + '"]');
+    return (tile && tile.dataset.taskName) || '';
+  };
+
+  const pendingModal = (taskId) => {
+    const shell = document.querySelector('#modal-root .task-modal-pending');
+    return shell && String(shell.dataset.taskId) === String(taskId) ? shell : null;
+  };
+
+  const pendingModalHtml = (taskId, title, failed) => {
+    const label = escapeHtml(title || 'Opening card');
+    const status = failed
+      ? '<div class="tm-pending-body" role="alert"><span>Could not open this card.</span>'
+        + '<button type="button" class="btn btn-sm" data-pending-retry>Retry</button></div>'
+      : '<div class="tm-pending-body" role="status"><span class="tm-pending-spinner" aria-hidden="true"></span>'
+        + '<span>Loading the card</span></div>';
+    return '<div class="modal-overlay"><div class="task-modal-wrap">'
+      + '<div class="task-modal-pending" role="dialog" aria-modal="true" aria-busy="' + !failed
+      + '" aria-label="' + label + '" data-task-id="' + escapeHtml(taskId) + '">'
+      + '<div class="task-modal-head"><h2 class="tm-pending-title">' + label + '</h2>'
+      + '<button type="button" class="modal-close" data-pending-close aria-label="Close">&times;</button></div>'
+      + status + '</div></div></div>';
+  };
+
+  const showPendingModal = (taskId, failed, keepDirty, commentId) => {
+    const root = document.getElementById('modal-root');
+    root.innerHTML = pendingModalHtml(taskId, cardTileTitle(taskId), failed);
+    modalSubviewOpen = false;
+    document.body.classList.add('modal-open');
+    root.querySelector('[data-pending-close]').addEventListener('click', () => closeModal());
+    root.querySelector('.modal-overlay').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    const retry = root.querySelector('[data-pending-retry]');
+    if (retry) retry.addEventListener('click', () => { openModal(taskId, keepDirty, commentId); });
+  };
+
   function openModal(taskId, keepDirty, commentId) {
+    const fresh = String(modalTaskId()) !== String(taskId);
+    if (fresh) showPendingModal(taskId, false, keepDirty, commentId);
     return fetchModalHtml(taskId)
-      .then((html) => renderModal(taskId, html, keepDirty, commentId))
-      .catch(() => { /* leave the board as-is on failure */ });
+      .then((html) => {
+        if (fresh && !pendingModal(taskId)) return;
+        renderModal(taskId, html, keepDirty, commentId);
+      })
+      .catch(() => {
+        if (fresh && pendingModal(taskId)) showPendingModal(taskId, true, keepDirty, commentId);
+      });
   }
 
   function refreshModal() {
@@ -12052,7 +12097,7 @@
 
   function reportEscapeHref() {
     var href = reportBackHref();
-    return href && !document.querySelector('#modal-root .task-modal') ? href : null;
+    return href && !document.querySelector('#modal-root .task-modal, #modal-root .task-modal-pending') ? href : null;
   }
 
   // Unified Escape: submenus, floating menus, dialogs, time dialogs, why
@@ -24215,7 +24260,7 @@
     },
 
     busy() {
-      return this.holds > 0 || dragging || !!document.querySelector('#modal-root .task-modal, .dlg-overlay:not([hidden]), .addTask-overlay:not([hidden]), .menu-floating:not([hidden]), #finder:not([hidden])');
+      return this.holds > 0 || dragging || !!document.querySelector('#modal-root .task-modal, #modal-root .task-modal-pending, .dlg-overlay:not([hidden]), .addTask-overlay:not([hidden]), .menu-floating:not([hidden]), #finder:not([hidden])');
     },
 
     reloadWhenIdle() {

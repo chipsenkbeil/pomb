@@ -71,7 +71,7 @@ const dotElement = (el) => ({
   },
 });
 const pageWith = (nodes) => {
-  globalThis.document = { querySelector: (sel) => nodes[sel] || null };
+  globalThis.document = { querySelector: (sel) => sel.split(', ').map((part) => nodes[part]).find(Boolean) || null };
 };
 const hideChecks = (name, chart, points) => {
   chart.hoverPoint(0, points);
@@ -244,6 +244,8 @@ const hideChecks = (name, chart, points) => {
   check('Esc on a report with no modal leaves for the board', reportEscapeHref(), '/b/abc');
   pageWith({ '.bshell-report .bshell-back': backLink, '#modal-root .task-modal': {} });
   check('Esc with the task modal open stays on the report', reportEscapeHref(), null);
+  pageWith({ '.bshell-report .bshell-back': backLink, '#modal-root .task-modal-pending': {} });
+  check('Esc with the loading dialog open stays on the report', reportEscapeHref(), null);
   pageWith({});
   check('Esc on another page does not navigate', reportEscapeHref(), null);
 

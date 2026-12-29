@@ -2549,7 +2549,8 @@ body.dark .task-list::-webkit-scrollbar-thumb { background-color: #777777; }
   overflow: hidden; /* The modal scrolls internally; the backdrop never scrolls */
 }
 
-.task-modal {
+.task-modal,
+.task-modal-pending {
   --tm-surface: var(--surface-white);
   --tm-side: color-mix(in srgb, var(--ink) 4%, var(--tm-surface));
   --tm-soft: color-mix(in srgb, var(--ink) 8%, var(--tm-surface));
@@ -2642,6 +2643,29 @@ body.modal-open { overflow: hidden; }
 }
 
 .modal-close:hover { color: var(--ink); }
+
+.task-modal-pending { min-height: 0; }
+.task-modal-pending .task-modal-head { justify-content: space-between; padding-bottom: 12px; }
+.tm-pending-title { margin: 0; font-size: 24px; line-height: 30px; overflow-wrap: anywhere; }
+.tm-pending-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 28px 28px;
+  color: var(--muted);
+}
+.tm-pending-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--card-border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tm-pending-spin 0.9s linear infinite;
+}
+@keyframes tm-pending-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .tm-pending-spinner { animation: none; }
+}
 
 .task-modal-wrap {
   position: relative;
@@ -6344,7 +6368,8 @@ body.dark .task-modal.tm-scrolled .tm-tabs { box-shadow: 0 4px 6px -4px rgba(0, 
 .task-modal .tm-menu-sub button:disabled:hover { background: none; }
 .task-modal .tm-menu button.tm-menu-split { border-top: 1px solid var(--tm-line); }
 
-body.dark .task-modal {
+body.dark .task-modal,
+body.dark .task-modal-pending {
   --tm-surface: #2d2d2d;
   --ink: #ececec;
   --muted: #b4b4b4;
