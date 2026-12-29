@@ -76,5 +76,15 @@
     </div>
   </div>
 </div>
+<div id="confirm-dialog" class="dlg-overlay" hidden>
+  <div class="dlg dlg-light" role="dialog" aria-label="Confirm">
+    <div class="dlg-title" id="confirm-title">Confirm</div>
+    <p class="dlg-text" id="confirm-message"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn" data-close-dialog>Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-ok">Delete</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 {% block shell_scripts %}<div hidden data-page-init="ExportPage" data-board-id="{{ board_id }}"></div>{% endblock %}

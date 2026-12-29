@@ -50,6 +50,8 @@ const document = {
   querySelectorAll: () => formatButtons,
   body: { appendChild: (node) => node },
 };
+const confirms = [];
+const showConfirmDialog = (title, message, okLabel, onConfirm) => { confirms.push({ title, message, okLabel, onConfirm }); };
 const escapeHtml = (s) => String(s);
 const csvCell = (v) => {
   const s = String(v);
@@ -699,6 +701,19 @@ const title = () => el('ex-title').textContent;
   check('export_wizard_should_confirm_a_rename_in_the_dialog: the dialog note reads the rename message',
     el('ex-template-note').textContent, 'Renamed template Monthly.');
   await press('ex-template-delete');
+  check('export_wizard_should_ask_before_deleting_a_template: the shared confirm names the template and no DELETE is sent',
+    [confirms.length, confirms[0].title, confirms[0].message, confirms[0].okLabel, templateCalls.filter((c) => c.method === 'DELETE').length],
+    [1, 'Delete template', 'Delete the template "Monthly"? This cannot be undone.', 'Delete', 0]);
+  check('export_wizard_should_ask_before_deleting_a_template: dropping the confirm keeps the template listed and chosen',
+    [options()[2], el('ex-template').value, el('ex-template-delete').hidden], [['tpl2', 'Monthly'], 'tpl2', false]);
+  await press('ex-template-delete');
+  el('ex-template').value = 'old';
+  el('ex-template').handlers.change();
+  confirms[1].onConfirm();
+  await settle();
+  check('export_wizard_should_delete_the_named_template_once_confirmed: one DELETE on the id the confirm named',
+    [confirms[1].message, templateCalls.filter((c) => c.method === 'DELETE').map((c) => c.path)],
+    ['Delete the template "Monthly"? This cannot be undone.', ['/api/boards/b1/export-templates/tpl2']]);
   check('export_wizard_should_confirm_a_delete_in_the_dialog: the note replaces the rename message and the status line says the same',
     [el('ex-template-note').textContent, el('export-status').textContent], ['Deleted template Monthly.', 'Deleted template Monthly.']);
   check('Delete removes the chosen template and clears the choice',
@@ -708,7 +723,9 @@ const title = () => el('ex-title').textContent;
   el('ex-template').value = 'old';
   el('ex-template').handlers.change();
   await press('ex-template-delete');
-  check('a failed delete keeps the template and shows its message',
+  confirms[confirms.length - 1].onConfirm();
+  await settle();
+  check('export_wizard_should_keep_a_refused_template_after_the_confirm: the template stays and the message shows',
     [options().length, el('export-status').textContent, el('ex-error').textContent, el('ex-error').hidden],
     [2, 'Template failed: Not yours', 'Not yours', false]);
   templateFailure = null;
@@ -762,6 +779,8 @@ const title = () => el('ex-title').textContent;
   el('ex-template-name').value = 'Spaced 2';
   await press('ex-template-rename');
   await press('ex-template-delete');
+  confirms[confirms.length - 1].onConfirm();
+  await settle();
   check('rename and delete encode the template id in the path',
     templateCalls.slice(-2).map((c) => [c.method, c.path]),
     [['PATCH', '/api/boards/b1/export-templates/x%20y%2Fz'], ['DELETE', '/api/boards/b1/export-templates/x%20y%2Fz']]);

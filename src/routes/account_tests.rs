@@ -576,6 +576,31 @@ async fn bulk_relation_dialog_should_use_the_link_kind_phrases() {
 }
 
 #[tokio::test]
+async fn export_page_should_carry_the_confirm_dialog_after_the_wizard() {
+    // Fetch the export page
+    let fx = Fixture::new();
+    let page = fx.page(&format!("/b/{}/export", fx.board)).await;
+
+    // The confirm sits after the wizard and starts hidden
+    let wizard = page.find(r#"id="ex-wizard""#).expect("ex-wizard");
+    let confirm = page.find(r#"id="confirm-dialog""#).expect("confirm-dialog");
+    assert!(wizard < confirm);
+    let (_, dialog) = page.split_at(confirm);
+    let (opening, _) = dialog.split_once('>').expect("opening tag end");
+    assert!(opening.contains("hidden"), "{opening}");
+
+    // The confirm carries its title, message, ok and close hooks
+    for needle in [
+        r#"id="confirm-title""#,
+        r#"id="confirm-message""#,
+        r#"id="confirm-ok""#,
+        "data-close-dialog",
+    ] {
+        assert!(dialog.contains(needle), "{needle}");
+    }
+}
+
+#[tokio::test]
 async fn shell_pages_should_carry_the_dark_class_when_dark_is_on() {
     let fx = Fixture::new();
     let pages = [

@@ -13938,11 +13938,13 @@
       const deleteChosen = () => {
         const picked = chosenTemplate();
         if (!picked) return;
-        deleteTemplate(boardId, picked.id).then(() => {
-          templates = templates.filter((t) => t.id !== picked.id);
-          showTemplates('');
-          templateDone('Deleted template ' + picked.name + '.');
-        }).catch(templateFailure);
+        showConfirmDialog('Delete template', 'Delete the template "' + picked.name + '"? This cannot be undone.', 'Delete', () => {
+          deleteTemplate(boardId, picked.id).then(() => {
+            templates = templates.filter((t) => t.id !== picked.id);
+            showTemplates('');
+            templateDone('Deleted template ' + picked.name + '.');
+          }).catch(templateFailure);
+        });
       };
 
       const loadChosen = () => {
