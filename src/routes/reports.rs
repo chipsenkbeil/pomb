@@ -24,9 +24,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{
     DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat,
-    TimeZone, Utc,
+    Timelike, Utc,
 };
-use chrono_tz::Tz;
+use jiff::civil;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -438,40 +439,72 @@ struct Span {
 }
 
 /// The days of one time zone, which have 23, 24 or 25 hours across a change of clocks.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocalCalendar {
     /// The zone whose midnights the days run between.
-    zone: Tz,
+    zone: TimeZone,
 }
 
 impl LocalCalendar {
     /// Returns the calendar of `zone`.
     #[must_use]
-    pub(crate) fn new(zone: Tz) -> Self {
+    pub(crate) fn new(zone: TimeZone) -> Self {
         Self { zone }
     }
 
-    /// Returns the day of `at` in the zone.
+    /// Returns the day of `at` in the zone, or its day in UTC when jiff cannot place it.
     #[must_use]
-    pub(crate) fn day_of(self, at: DateTime<Utc>) -> NaiveDate {
-        at.with_timezone(&self.zone).date_naive()
+    pub(crate) fn day_of(&self, at: DateTime<Utc>) -> NaiveDate {
+        jiff::Timestamp::from_millisecond(at.timestamp_millis())
+            .ok()
+            .map(|instant| self.zone.to_datetime(instant).date())
+            .and_then(|date| {
+                NaiveDate::from_ymd_opt(
+                    i32::from(date.year()),
+                    u32::try_from(date.month()).ok()?,
+                    u32::try_from(date.day()).ok()?,
+                )
+            })
+            .unwrap_or_else(|| at.date_naive())
     }
 
     /// Returns the first instant of `day`: its midnight, or the first local time after it when a
     /// change of clocks skips midnight.
     #[must_use]
-    pub(crate) fn day_start(self, day: NaiveDate) -> DateTime<Utc> {
+    pub(crate) fn day_start(&self, day: NaiveDate) -> DateTime<Utc> {
         let midnight = day.and_time(NaiveTime::MIN);
         std::iter::successors(Some(midnight), |local: &NaiveDateTime| {
             local.checked_add_signed(Duration::minutes(GAP_STEP_MINUTES))
         })
-        .find_map(|local| self.zone.from_local_datetime(&local).earliest())
-        .map_or_else(|| midnight.and_utc(), |at| at.to_utc())
+        .find_map(|local| self.earliest(local))
+        .unwrap_or_else(|| midnight.and_utc())
+    }
+
+    /// Returns the first instant at which the zone clock reads `local`, or [`None`] when a change
+    /// of clocks skips it.
+    #[must_use]
+    fn earliest(&self, local: NaiveDateTime) -> Option<DateTime<Utc>> {
+        let clock = civil::DateTime::new(
+            i16::try_from(local.year()).ok()?,
+            i8::try_from(local.month()).ok()?,
+            i8::try_from(local.day()).ok()?,
+            i8::try_from(local.hour()).ok()?,
+            i8::try_from(local.minute()).ok()?,
+            i8::try_from(local.second()).ok()?,
+            0,
+        )
+        .ok()?;
+        let ambiguous = self.zone.to_ambiguous_timestamp(clock);
+        if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+            return None;
+        }
+        let instant = ambiguous.compatible().ok()?;
+        DateTime::from_timestamp_millis(instant.as_millisecond())
     }
 
     /// Returns the first instant after `day`, which is the start of the next day.
     #[must_use]
-    pub(crate) fn day_end(self, day: NaiveDate) -> DateTime<Utc> {
+    pub(crate) fn day_end(&self, day: NaiveDate) -> DateTime<Utc> {
         self.day_start(day.succ_opt().unwrap_or(day))
     }
 
@@ -480,7 +513,7 @@ impl LocalCalendar {
     /// # Errors
     ///
     /// Returns [`QueryError`] when the days last more than 3 years.
-    fn range(self, first: NaiveDate, last: NaiveDate) -> Result<DayRange, QueryError> {
+    fn range(&self, first: NaiveDate, last: NaiveDate) -> Result<DayRange, QueryError> {
         let elapsed = (self.day_start(last) - self.day_start(first)).num_milliseconds();
         if elapsed as f64 / MS_PER_DAY > MAX_SPAN_DAYS {
             return Err(QueryError(
@@ -543,7 +576,7 @@ impl ReportQuery {
     /// Returns the instants the period spans.
     #[must_use]
     fn span(&self) -> Span {
-        let calendar = self.calendar;
+        let calendar = &self.calendar;
         let today = calendar.day_of(self.now);
         let (first, last) = match self.period {
             Period::Days(days) => (
@@ -570,11 +603,10 @@ impl ReportQuery {
 }
 
 /// Returns the time zone the parameters name, `UTC` for none.
-fn parse_zone(params: &ReportParams) -> Result<Tz, QueryError> {
+fn parse_zone(params: &ReportParams) -> Result<TimeZone, QueryError> {
     match params.tz.as_deref() {
-        None | Some("") => Ok(Tz::UTC),
-        Some(name) => name
-            .parse::<Tz>()
+        None | Some("") => Ok(TimeZone::UTC),
+        Some(name) => TimeZone::get(name)
             .map_err(|_| QueryError(format!("tz must be an IANA time zone, not {name}"))),
     }
 }

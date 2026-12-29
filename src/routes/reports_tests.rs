@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc, Weekday};
-use chrono_tz::America::{Chicago, Sao_Paulo};
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -345,10 +345,23 @@ fn task_count_and_time_estimate_should_ignore_a_user_filter() {
     assert_eq!(hours(json!({"user": "u1"})), (json!([9.0]), json!(3)));
 }
 
+fn bundled_zone(name: &str) -> TimeZone {
+    TimeZoneDatabase::bundled().get(name).expect("bundled zone")
+}
+
+#[test]
+fn local_day_should_follow_british_columbia_permanent_time() {
+    let at = |text: &str| DateTime::parse_from_rfc3339(text).expect("time").to_utc();
+    let vancouver = LocalCalendar::new(bundled_zone("America/Vancouver"));
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).expect("day");
+    assert_eq!(vancouver.day_start(day), at("2026-12-01T07:00:00Z"));
+    assert_eq!(vancouver.day_end(day), at("2026-12-02T07:00:00Z"));
+}
+
 #[test]
 fn local_day_should_end_at_midnight_across_dst() {
     let at = |text: &str| DateTime::parse_from_rfc3339(text).expect("time").to_utc();
-    let chicago = LocalCalendar::new(Chicago);
+    let chicago = LocalCalendar::new(bundled_zone("America/Chicago"));
     let fall = NaiveDate::from_ymd_opt(2026, 11, 1).expect("day");
     assert_eq!(chicago.day_start(fall), at("2026-11-01T05:00:00Z"));
     assert_eq!(chicago.day_end(fall), at("2026-11-02T06:00:00Z"));
@@ -358,7 +371,7 @@ fn local_day_should_end_at_midnight_across_dst() {
     assert_eq!(chicago.day_of(at("2026-11-02T05:59:59Z")), fall);
     let skipped = NaiveDate::from_ymd_opt(2018, 11, 4).expect("day");
     assert_eq!(
-        LocalCalendar::new(Sao_Paulo).day_start(skipped),
+        LocalCalendar::new(bundled_zone("America/Sao_Paulo")).day_start(skipped),
         at("2018-11-04T03:00:00Z")
     );
 }
@@ -2974,10 +2987,10 @@ fn custom_end_after_today_should_reach_only_the_due_date_report() {
     assert!(DueDateQuery::new(&params, now).is_ok());
 
     // Name each window's last day on a Wednesday, 4 November, with weeks that start on Monday
-    let calendar = LocalCalendar::new(chrono_tz::UTC);
+    let calendar = LocalCalendar::new(TimeZone::UTC);
     let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("day");
-    let due = |window: Window| window.due_range(calendar, now, WeekStart::Monday);
-    let flow = |window: Window| window.range(calendar, now, WeekStart::Monday);
+    let due = |window: Window| window.due_range(&calendar, now, WeekStart::Monday);
+    let flow = |window: Window| window.range(&calendar, now, WeekStart::Monday);
     let custom = |from: &str, to: &str| Window::Custom(day(from), day(to));
     assert_eq!(
         due(Window::Weeks(1)),

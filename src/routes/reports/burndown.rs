@@ -210,7 +210,7 @@ fn project(left: f64, rate: f64) -> Vec<f64> {
 #[must_use]
 pub(crate) fn build(rows: &ReportRows, query: &BurndownQuery) -> Burndown {
     // List the days, each ending a millisecond before the next begins
-    let calendar = query.calendar;
+    let calendar = &query.calendar;
     let today = calendar.day_of(query.now);
     let mut days: Vec<NaiveDate> = query
         .start

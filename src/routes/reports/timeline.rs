@@ -17,7 +17,7 @@ const TRAIL_DAYS: u64 = 14;
 const MIN_DAYS: u64 = 45;
 
 /// What a timeline request asks for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TimelineQuery {
     /// The zone whose days the bars and due dates fall on.
     calendar: LocalCalendar,

@@ -47,7 +47,7 @@ impl DueDateQuery {
         // Refuse a period no first day of the week can make valid
         query
             .window
-            .due_range(query.calendar, now, WeekStart::default())?;
+            .due_range(&query.calendar, now, WeekStart::default())?;
         Ok(query)
     }
 }
@@ -222,8 +222,8 @@ pub(crate) fn build(
     // Work out the days covered and the bucket each one falls in
     let range = query
         .window
-        .due_range(query.calendar, query.now, week_start)?;
-    let calendar = query.calendar;
+        .due_range(&query.calendar, query.now, week_start)?;
+    let calendar = &query.calendar;
     let starts = bucket_starts(query.bucket, range, week_start);
     let start_at: Vec<i64> = starts
         .iter()

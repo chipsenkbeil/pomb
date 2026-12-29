@@ -161,7 +161,7 @@ impl CycleQuery {
         // Refuse a period no first day of the week can make valid
         query
             .window
-            .range(query.calendar, now, WeekStart::default())?;
+            .range(&query.calendar, now, WeekStart::default())?;
         Ok(query)
     }
 }
@@ -335,8 +335,8 @@ pub(crate) fn build(
     week_start: WeekStart,
 ) -> Result<CycleLead, QueryError> {
     // Work out the days covered and the week each one falls in
-    let range = query.window.range(query.calendar, query.now, week_start)?;
-    let calendar = query.calendar;
+    let range = query.window.range(&query.calendar, query.now, week_start)?;
+    let calendar = &query.calendar;
     let starts = bucket_starts(Bucket::Week, range, week_start);
     let start_at: Vec<i64> = starts
         .iter()

@@ -145,7 +145,7 @@ impl Window {
     /// Returns [`QueryError`] when the period reaches back more than 3 years or starts after today.
     pub(crate) fn range(
         self,
-        calendar: LocalCalendar,
+        calendar: &LocalCalendar,
         now: DateTime<Utc>,
         week_start: WeekStart,
     ) -> Result<DayRange, QueryError> {
@@ -161,7 +161,7 @@ impl Window {
     /// Returns [`QueryError`] when the period lasts more than 3 years or starts after today.
     pub(crate) fn due_range(
         self,
-        calendar: LocalCalendar,
+        calendar: &LocalCalendar,
         now: DateTime<Utc>,
         week_start: WeekStart,
     ) -> Result<DayRange, QueryError> {
@@ -171,7 +171,7 @@ impl Window {
     /// Returns the days the window covers, ending as `end` says.
     fn range_ending(
         self,
-        calendar: LocalCalendar,
+        calendar: &LocalCalendar,
         now: DateTime<Utc>,
         week_start: WeekStart,
         end: End,
@@ -274,7 +274,7 @@ impl ThroughputQuery {
 
     /// Returns the days the report covers.
     fn range(&self, week_start: WeekStart) -> Result<DayRange, QueryError> {
-        self.window.range(self.calendar, self.now, week_start)
+        self.window.range(&self.calendar, self.now, week_start)
     }
 
     /// Returns whether `task` passes the filters and belongs to the owner the query names.
@@ -351,7 +351,7 @@ pub(crate) fn build(
 ) -> Result<Throughput, QueryError> {
     // Work out the days covered and the bucket each one falls in
     let range = query.range(week_start)?;
-    let calendar = query.calendar;
+    let calendar = &query.calendar;
     let starts = bucket_starts(query.bucket, range, week_start);
     let start_at: Vec<i64> = starts
         .iter()
