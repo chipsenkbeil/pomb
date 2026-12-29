@@ -165,6 +165,77 @@ function M.merge_base(root: string, remote_main: string): string?
     return code == 0 and out:match("^%x+") or nil
 end
 
+---Name the commit that holds the change under test.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@return sha full commit id, the git HEAD or the jj working-copy commit, nil when unreadable
+function M.tip(root: string): string?
+    if is_jj(root) then
+        return jj_commit(root, "@")
+    end
+    return M.head(root)
+end
+
+---Find the newest common ancestor of a commit and `remote_main`.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@param rev full commit id
+---@param remote_main remote branch as `remote/main`
+---@return sha full commit id, nil when there is none
+function M.fork_point(root: string, rev: string, remote_main: string): string?
+    if is_jj(root) then
+        return jj_commit(root, `heads(::{rev} & ::{jj_revset(remote_main)})`)
+    end
+    local out, code = os.capture({ "git", "merge-base", rev, remote_main }, quiet(root))
+    return code == 0 and out:match("^%x+") or nil
+end
+
+local JJ_DIFF_ENTRY =
+    'self.source().path().display() ++ "\\n" ++ self.target().path().display() ++ "\\n"'
+
+---List every path that differs between two commits.
+---
+---A rename or a copy lists both of its paths. Git quotes an unusual path, which the caller then
+---finds on no list.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@param from full commit id of the older side
+---@param to full commit id of the newer side
+---@return paths sorted and without repeats, nil when the diff could not be read
+function M.changed_paths(root: string, from: string, to: string): { string }?
+    local argv = if is_jj(root)
+        then { "jj", "--no-pager", "diff", "--from", from, "--to", to, "-T", JJ_DIFF_ENTRY }
+        else { "git", "diff", "--name-only", "--no-renames", from, to }
+    local out, code = os.capture(argv, quiet(root))
+    if code ~= 0 then
+        return nil
+    end
+    local seen: { [string]: boolean } = {}
+    local paths = {}
+    for path in out:gmatch("[^\n]+") do
+        if not seen[path] then
+            seen[path] = true
+            table.insert(paths, path)
+        end
+    end
+    table.sort(paths)
+    return paths
+end
+
+---Name the git patch id of the change between two commits.
+---@param root absolute path of the repository, a jj one when `.jj` exists there
+---@param base full commit id the change starts from
+---@param rev full commit id the change ends at
+---@return id patch id, nil when the diff is empty or could not be read
+function M.patch_id(root: string, base: string, rev: string): string?
+    local argv = if is_jj(root)
+        then { "jj", "--no-pager", "diff", "--git", "--from", base, "--to", rev }
+        else { "git", "diff", base, rev }
+    local diff, code = os.capture(argv, quiet(root))
+    if code ~= 0 or diff == "" then
+        return nil
+    end
+    local out = os.capture_input({ "git", "patch-id", "--stable" }, diff, quiet(root))
+    return out:match("^(%x+)")
+end
+
 ---Tell whether commit `rev` is `remote_main` or one of its ancestors.
 ---@param root absolute path of the repository
 ---@param rev full commit id

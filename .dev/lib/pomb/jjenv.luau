@@ -52,6 +52,16 @@ file)
         ;;
     esac
     ;;
+diff)
+    case "$*" in
+    "diff --git --from "*) exec '@git@' diff "$4" "$6" ;;
+    "diff --from "*)
+        '@git@' diff --name-status -M "$3" "$5" | awk -F'\t' '{ print $2; print $NF }'
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
 tag)
     x=${4#'heads(::'}
     x=${x%%' & tags('*}
@@ -89,6 +99,12 @@ case "$rev" in
     x=${rev#'heads(::@- & ::'}
     x=${x%')'}
     exec '@git@' merge-base HEAD "${x#*@}/${x%@*}"
+    ;;
+'heads(::'*' & ::'*')')
+    x=${rev#*' & ::'}
+    x=${x%')'}
+    a=${rev#'heads(::'}
+    exec '@git@' merge-base "${a%%' & ::'*}" "${x#*@}/${x%@*}"
     ;;
 *' & ::'*)
     x=${rev#*' & ::'}

@@ -5,7 +5,8 @@ local jjenv = require("@lib/pomb/jjenv")
 local os = require("@dev/os")
 local testenv = require("@dev/testenv")
 local testing = require("@dev/testing")
-local test, eq = testing.test, testing.eq
+local vcs = require("@lib/pomb/vcs")
+local test, eq, ok = testing.test, testing.eq, testing.ok
 
 os.defaults.env = gitenv.env
 
@@ -122,6 +123,69 @@ test("the jj stub lists and deletes a bookmark as real jj does", function()
         jj(side, "bookmark", "delete", "nosuch")
     end
     eq(jj(stub, "bookmark", "list", "-T", template), jj(real, "bookmark", "list", "-T", template))
+end)
+
+test("the jj stub diffs two commits as real jj does", function()
+    -- Find the real jj and write the config that isolates it
+    local real_jj = os.which("jj") or error("jj is not on PATH, and this contract test needs it")
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    assert(fs.write(dir .. "/jj.toml", JJ_CONFIG))
+    local base = dir .. "/base"
+    git(dir, "init", "-q", "-b", "main", "base")
+    assert(fs.write(base .. "/.gitignore", "bin\n"))
+    local moved = table.concat({ "one", "two", "three", "four", "five", "six", "" }, "\n")
+    local files: { [string]: string } = { edited = "old\n", gone = "gone\n", ren_src = moved }
+    for name, body in pairs(files) do
+        assert(fs.write(`{base}/{name}`, body))
+    end
+    git(base, "add", "-A")
+    git(base, "commit", "-q", "-m", "first")
+    local first = git(base, "rev-parse", "HEAD")
+
+    -- Edit, add, delete and rename in a second commit
+    assert(fs.write(base .. "/edited", "new\n"))
+    assert(fs.write(base .. "/added", "added\n"))
+    assert(fs.remove(base .. "/gone"))
+    git(base, "mv", "ren_src", "ren_dst")
+    git(base, "add", "-A")
+    git(base, "commit", "-q", "-m", "second")
+    local second = git(base, "rev-parse", "HEAD")
+
+    -- Copy the repository to a real jj side and a stub side
+    local env: { [string]: string | number } = {}
+    for name, value in pairs(gitenv.env) do
+        env[name] = value
+    end
+    env.JJ_CONFIG = dir .. "/jj.toml"
+    local real: Side = { work = dir .. "/real", jj = real_jj, env = env }
+    local stub: Side = { work = dir .. "/stub", jj = dir .. "/stub/bin/jj", env = gitenv.env }
+    for _, side in ipairs({ real, stub }) do
+        assert(os.run({ "cp", "-a", base, side.work }) == 0)
+    end
+    jj(real, "git", "init", "--colocate")
+    jjenv.install(stub.work)
+
+    -- Both list the source and target path of every change
+    local want = { "added", "edited", "gone", "ren_dst", "ren_src" }
+    eq(vcs.changed_paths(real.work, first, second), want, "the paths vcs reads from real jj")
+    local seen: { [string]: boolean } = {}
+    for path in jj(stub, "diff", "--from", first, "--to", second, "-T", "x"):gmatch("[^\n]+") do
+        seen[path] = true
+    end
+    local listed = {}
+    for path in pairs(seen) do
+        table.insert(listed, path)
+    end
+    table.sort(listed)
+    eq(listed, want, "the paths the stub lists")
+
+    -- Both give a git diff that git patch-id reads, though the two ids differ in rename detail
+    for _, side in ipairs({ real, stub }) do
+        local diff = jj(side, "diff", "--git", "--from", first, "--to", second)
+        local id = os.capture_input({ "git", "patch-id", "--stable" }, diff)
+        ok(id:match("^%x+ ") ~= nil, `{side.work}: {id}`)
+    end
+    ok(vcs.patch_id(real.work, first, second) ~= nil, "the patch id vcs reads from real jj")
 end)
 
 test("the jj stub lists and snapshots the working copy as real jj does", function()
