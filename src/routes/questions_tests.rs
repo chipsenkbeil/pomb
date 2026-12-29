@@ -39,6 +39,22 @@ enum Caller<'a> {
     Header(&'a str, &'a str),
 }
 
+/// The body a refused caller gets, plain text for a cookie and JSON for a Bearer request.
+enum Refusal {
+    Text(&'static str),
+    Code(&'static str),
+}
+
+fn assert_refusal(refused: &Value, expected: &Refusal) {
+    match expected {
+        Refusal::Text(text) => {
+            let body = refused.as_str().expect("a cookie caller gets plain text");
+            assert!(body.contains(text), "{refused}");
+        }
+        Refusal::Code(code) => assert_eq!(refused["code"], *code, "{refused}"),
+    }
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     db: Db,
@@ -1778,22 +1794,23 @@ async fn only_a_token_of_the_addressed_role_should_answer_a_role_question() {
 
     // Refuse the owner, a member, a token with no role, a lead-scope token and another role
     let callers = [
-        Caller::Browser,
-        Caller::Header("cookie", &fx.bob),
-        Caller::Token,
-        Caller::Lead,
-        Caller::Header("authorization", &fx.role_reviewer),
+        (Caller::Browser, Refusal::Text("only lead answers it")),
+        (
+            Caller::Header("cookie", &fx.bob),
+            Refusal::Text("only lead answers it"),
+        ),
+        (Caller::Token, Refusal::Code("forbidden")),
+        (Caller::Lead, Refusal::Code("forbidden")),
+        (
+            Caller::Header("authorization", &fx.role_reviewer),
+            Refusal::Code("forbidden"),
+        ),
     ];
-    for (index, caller) in callers.into_iter().enumerate() {
+    for (caller, expected) in callers {
         let (status, refused) = answer(&fx, caller, &task, comment, body.clone()).await;
 
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-        if index < 2 {
-            let text = refused.as_str().expect("a cookie caller gets plain text");
-            assert!(text.contains("only lead answers it"), "{refused}");
-        } else {
-            assert_eq!(refused["code"], "forbidden", "{refused}");
-        }
+        assert_refusal(&refused, &expected);
     }
     assert_eq!(question_answer(&fx, &task, comment).await, Value::Null);
     let still = detail(&fx, &task).await;
@@ -1825,15 +1842,19 @@ async fn only_the_addressed_member_should_answer_a_member_question_in_the_browse
 
     // Refuse the owner and tokens, including a role token that quotes the member
     let callers = [
-        Caller::Browser,
-        Caller::Token,
-        Caller::Header("authorization", &fx.role_lead),
+        (Caller::Browser, Refusal::Text("only bob answers it")),
+        (Caller::Token, Refusal::Code("forbidden")),
+        (
+            Caller::Header("authorization", &fx.role_lead),
+            Refusal::Code("forbidden"),
+        ),
     ];
-    for caller in callers {
+    for (caller, expected) in callers {
         let body = json!({"choice": 1, "quote": "bob says so"});
         let (status, refused) = answer(&fx, caller, &task, comment, body).await;
 
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_refusal(&refused, &expected);
     }
     assert_eq!(question_answer(&fx, &task, comment).await, Value::Null);
 
