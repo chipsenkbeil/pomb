@@ -61,7 +61,7 @@ function M.run(opts: RunOpts): (string?, number?)
 end
 
 export type HoldOpts = {
-    ---runs ci fleet drain --json and returns its output and exit code
+    ---runs ci hub drain --json and returns its output and exit code
     run: () -> (string?, number?),
     ---prints a progress line
     say: (text: string) -> (),

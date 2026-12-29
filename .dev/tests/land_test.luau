@@ -99,7 +99,7 @@ local STUB_DEV = table.concat({
     [[if [ -e '@dir@/ci-down' ]; then echo 'ci: cannot reach the hub' >&2; exit 1; fi]],
     [[if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then]],
     [[echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"]],
-    [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi]],
+    [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci hub drain off`.'; fi]],
     "exit 1",
     "fi",
     [[if [ "$1" = lint ] && [ -e '@dir@/lock-on-lint' ]; then]],
@@ -135,7 +135,7 @@ local STUB_WS = table.concat({
 }, "\n")
 
 local STUB_CI = table.concat({
-    [[if [ "$1 $2 $3" = 'fleet drain --json' ]; then]],
+    [[if [ "$1 $2 $3" = 'hub drain --json' ]; then]],
     [[echo drain >>'@dir@/drain-asks']],
     [[[ ! -e '@dir@/drain-unreadable' ] || { echo 'not json'; exit 0; }]],
     [[n=$(cat '@dir@/hub-drain' 2>/dev/null || echo 0)]],
@@ -2411,7 +2411,7 @@ test("land should retry a gate refused by a target drain", function()
     assert(
         fs.write(
             `{fix.dir}/drain-text`,
-            "Target linux is draining since 1m ago by agent:ci: image swap. Running jobs finish and nothing new starts on it until `ci fleet drain off linux`.\n"
+            "Target linux is draining since 1m ago by agent:ci: image swap. Running jobs finish and nothing new starts on it until `ci hub drain off linux`.\n"
         )
     )
     local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
