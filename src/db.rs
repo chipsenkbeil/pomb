@@ -27127,6 +27127,77 @@ mod storage_tests {
     }
 
     #[test]
+    fn a_compacted_file_should_grow_at_most_once_under_a_steady_write_load() {
+        const TASKS: usize = 48;
+        const WRITES: usize = 300;
+        const DESCRIPTION_BYTES: usize = 64 * 1024;
+        let description = |round: usize| {
+            let letter = char::from(b'a' + u8::try_from(round % 26).expect("letter"));
+            letter.to_string().repeat(DESCRIPTION_BYTES)
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("steady.redb");
+        let path = path.to_str().expect("utf8");
+        let file_bytes = || fs::metadata(path).expect("file").len();
+
+        // Fill a file with tasks that hold long descriptions
+        let ids = {
+            let db = Db::connect(path).expect("db");
+            let member = db.create_user("bob").expect("member");
+            let board = db.create_board(&member, "Bob").expect("board");
+            let column = db.create_column(&board, "Todo", None).expect("column");
+            let ids = (0..TASKS)
+                .map(|index| {
+                    let id = db
+                        .create_task(&column, None, &format!("Task {index}"), 1, None)
+                        .expect("task");
+                    let text = description(index);
+                    assert!(
+                        db.update_task(&id, None, Some(&text), None, None)
+                            .expect("fill")
+                    );
+                    id
+                })
+                .collect::<Vec<_>>();
+            for round in 1..4 {
+                for id in &ids {
+                    let text = description(round * TASKS);
+                    assert!(
+                        db.update_task(id, None, Some(&text), None, None)
+                            .expect("churn")
+                    );
+                }
+            }
+            ids
+        };
+        let filled = file_bytes();
+
+        // Reopen so the start compaction runs
+        let db = Db::connect(path).expect("reopen");
+        let mut sizes = vec![file_bytes()];
+        assert!(
+            sizes[0] < filled,
+            "{} bytes after, {filled} before",
+            sizes[0]
+        );
+
+        // Rewrite the same descriptions at the same length
+        for write in 0..WRITES {
+            let text = description(write + TASKS);
+            let id = &ids[write % TASKS];
+            assert!(
+                db.update_task(id, None, Some(&text), None, None)
+                    .expect("rewrite")
+            );
+            sizes.push(file_bytes());
+        }
+
+        // Allow at most one growth
+        let growths = sizes.windows(2).filter(|pair| pair[1] > pair[0]).count();
+        assert!(growths <= 1, "{growths} growths, sizes {sizes:?}");
+    }
+
+    #[test]
     fn timer_stop_reason_should_be_capped() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Db::connect(dir.path().join("reason.redb").to_str().expect("utf8")).expect("db");
