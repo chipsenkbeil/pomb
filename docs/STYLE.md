@@ -66,7 +66,8 @@ Review
 
 A full-line comment that follows code at the same or a deeper indent, such as
 the last line of a method chain, gets a blank line above it. An end-of-line
-comment needs none. The lint skips a comment inside a Rust method chain or a
+comment needs none. A doc comment (`///` or `//!`) is exempt and attaches to
+the item below it. The lint skips a comment inside a Rust method chain or a
 literal, where rustfmt removes blank lines.
 
 Lint: `lint.luau` comment spacing
@@ -175,6 +176,8 @@ Bad:  src/pdf/object/pdf_circle.rs
 ### S-X8. Use a four-space indent
 
 Every language indents with four spaces, except where a format requires tabs.
+A language whose own formatter fixes another indent keeps it, and Nix keeps two
+spaces.
 
 Lint: rustfmt `tab_spaces`, whose default is 4
 
