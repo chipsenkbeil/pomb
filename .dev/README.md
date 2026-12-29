@@ -391,6 +391,11 @@ It measures only and fixes nothing.
 - `--binary PATH`: the release pomb to start (default `target/release/pomb`)
 - `--clients N`: how many clients run at once (default 40)
 - `--ops N`: how many steps each client runs (default 300)
+- `--exporters N`: how many clients read export-data at once in the export
+  scenario (default 4)
+- `--exports N`: how many export-data reads each exporter sends (default 10)
+- `--notes N`: how many notes the writing client posts in each export run
+  (default 300)
 
 It starts the binary with no sign-in, seeds 6 boards, 1500 cards in one Done
 column and one card with a 44 KB note thread, and runs the clients over show,
@@ -398,6 +403,11 @@ note, ls and move with the dev board client limits (30 seconds per request, 10
 to connect). A request over 30 seconds counts as a timeout. It prints p50, p99
 and max seconds per route, the slowest route, and whether any route's p99
 passes 15 seconds.
+
+Then the export scenario posts the notes from one client twice, alone and while
+the exporters read the export-data of the Done board. It prints note p50 and
+p99 for both runs, the time and bytes per export call, and whether the notes
+stalled behind the reads.
 
 Example:
 

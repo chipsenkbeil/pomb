@@ -18,6 +18,12 @@ type Flags = {
     clients: number,
     ---how many steps each client runs
     ops: number,
+    ---how many clients read export-data at once
+    exporters: number,
+    ---how many export-data reads each exporter sends
+    exports: number,
+    ---how many notes the one writing client posts in each export run
+    notes: number,
 }
 
 local function column_ids(client: seeder.Client, board: string): { string }
@@ -114,10 +120,12 @@ local function run_clients(base: string, dir: string, plan: { { load.Request } }
     local procs: { os.Process } = {}
     for index, requests in ipairs(plan) do
         local config = `{dir}/client-{index}.conf`
+        local out = `{dir}/client-{index}.out`
         assert(fs.write(config, load.curl_config(base, requests)))
+        fs.remove(out)
         local proc = os.spawn(
             { "curl", "-K", config },
-            { stdin = "null", stdout = `{dir}/client-{index}.out`, stderr = "null" }
+            { stdin = "null", stdout = out, stderr = "null" }
         )
         if not proc then
             return command.die("Cannot start curl.")
@@ -132,6 +140,31 @@ local function run_clients(base: string, dir: string, plan: { { load.Request } }
         end
     end
     return samples
+end
+
+local function measure_exports(flags: Flags, base: string, dir: string, corpus: load.Corpus): number
+    -- Post the notes with no export running
+    local quiet = run_clients(base, dir, { load.note_plan(corpus, flags.notes) })
+
+    -- Post them again while the exporters read the Done board
+    local plan = load.export_plan(corpus, flags.exporters, flags.exports)
+    table.insert(plan, 1, load.note_plan(corpus, flags.notes))
+    local loaded: { load.Sample } = {}
+    local exports: { load.Sample } = {}
+    local mixed = run_clients(base, dir, plan)
+    for _, sample in ipairs(mixed) do
+        local list = if sample.route == load.EXPORT_ROUTE then exports else loaded
+        list[#list + 1] = sample
+    end
+
+    -- Report the two runs side by side
+    command.say(load.render_comparison(load.compare(quiet, loaded, exports)))
+    local expected = flags.notes * 2 + flags.exporters * flags.exports
+    if #quiet + #mixed ~= expected then
+        command.note(`{expected - #quiet - #mixed} export scenario requests wrote no result line.`)
+        return 1
+    end
+    return 0
 end
 
 local function measure(flags: Flags, target: load.Target, binary: string, dir: string): number
@@ -160,11 +193,14 @@ local function measure(flags: Flags, target: load.Target, binary: string, dir: s
         if codes ~= "" then
             command.say(`failures by code: {codes}`)
         end
+        local status = 0
         if #samples ~= expected then
             command.note(`{expected - #samples} requests wrote no result line.`)
-            return 1
+            status = 1
         end
-        return 0
+
+        -- Read export-data while one client posts notes and report both runs
+        return math.max(status, measure_exports(flags, base, dir, corpus))
     end)
     server:kill()
     server:wait(POLL_SECS * POLLS)
@@ -191,9 +227,28 @@ return command({
         },
         { name = "clients", kind = "number", default = 40, help = "how many clients run at once" },
         { name = "ops", kind = "number", default = 300, help = "how many steps each client runs" },
+        {
+            name = "exporters",
+            kind = "number",
+            default = 4,
+            help = "how many clients read export-data at once",
+        },
+        {
+            name = "exports",
+            kind = "number",
+            default = 10,
+            help = "how many export-data reads each exporter sends",
+        },
+        {
+            name = "notes",
+            kind = "number",
+            default = 300,
+            help = "how many notes the writing client posts in each export run",
+        },
     },
     long = [[
 usage: dev load [--base-url URL] [--binary PATH] [--clients N] [--ops N]
+                [--exporters N] [--exports N] [--notes N]
 
 Start a release pomb on the loopback address of URL with no sign-in, seed it
 with 6 boards, 1500 cards in one Done column and one card with a 44 KB note
@@ -206,6 +261,11 @@ does for dev board. The command measures only and changes no setting.
 The routes are show (the card), show-comments (its notes), note, ls-board (the
 board), ls-page (a page of one column's cards) and move.
 
+Then the export scenario posts N notes from one client twice, once alone and
+once while the exporters each read the export-data of the Done board the given
+number of times, and prints note p50 and p99 for both runs, the time and bytes
+per export call, and whether the notes stalled behind the reads.
+
 The command refuses a URL that is not http://HOST:PORT with a loopback HOST, so
 it never touches the live service. It runs on ci as `dev --remote load`, which
 builds the release binary first.
@@ -216,8 +276,11 @@ builds the release binary first.
         if not target then
             return command.die(why or "")
         end
-        if opts.clients < 1 or opts.ops < 1 then
-            return command.die("The clients and ops options need a number from 1 up.")
+        local least = math.min(opts.clients, opts.ops, opts.exporters, opts.exports, opts.notes)
+        if least < 1 then
+            return command.die(
+                "The clients, ops, exporters, exports and notes options need a number from 1 up."
+            )
         end
 
         -- Find the binary

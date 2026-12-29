@@ -93,6 +93,11 @@ test("dev load refuses no client and no step", function()
     code, err = load_command({ "--ops", "0" })
     eq(code, 1)
     ok(err:find("number from 1 up", 1, true), err)
+    for _, flag in ipairs({ "--exporters", "--exports", "--notes" }) do
+        code, err = load_command({ flag, "0" })
+        eq(code, 1)
+        ok(err:find("number from 1 up", 1, true), `{flag}: {err}`)
+    end
 end)
 
 test("dev load refuses an address where something already answers", function()
@@ -270,6 +275,112 @@ test("parse reads the write-out lines and skips any other line", function()
     })
 end)
 
+test("parse reads the bytes after the seconds when a line has them", function()
+    local samples = load.parse("export 0 200 1.25 7900000\nshow 0 200 0.5\n")
+    eq(samples[1].bytes, 7900000)
+    eq(samples[2].bytes, nil)
+end)
+
+local function export_sample(seconds: number, bytes: number, status: number?): load.Sample
+    return {
+        route = load.EXPORT_ROUTE,
+        exit = 0,
+        status = status or 200,
+        seconds = seconds,
+        bytes = bytes,
+    }
+end
+
+test("compare of no export reports no stall and no bytes", function()
+    local notes = { sample("note", 0.1), sample("note", 0.2) }
+    local figures = load.compare(notes, notes, {})
+    eq({ figures.quiet_notes, figures.quiet_p50, figures.quiet_p99 }, { 2, 0.1, 0.2 })
+    eq({ figures.loaded_notes, figures.loaded_p50, figures.loaded_p99 }, { 2, 0.1, 0.2 })
+    eq({ figures.exports, figures.export_failures, figures.bytes_per_call }, { 0, 0, 0 })
+    eq({ figures.export_p50, figures.export_max }, { 0, 0 })
+    eq(figures.stalled, false)
+end)
+
+test("compare of one export gives its time and bytes and no stall for a small slowdown", function()
+    local figures = load.compare(
+        { sample("note", 0.1) },
+        { sample("note", 0.3) },
+        { export_sample(1.5, 7900000) }
+    )
+    eq({ figures.exports, figures.export_p50, figures.export_max }, { 1, 1.5, 1.5 })
+    eq(figures.bytes_per_call, 7900000)
+    eq(figures.stalled, false)
+end)
+
+test("compare averages the bytes of answered exports and counts a failed one apart", function()
+    local figures = load.compare({}, {}, {
+        export_sample(1, 100),
+        export_sample(3, 201),
+        export_sample(0.1, 5, 500),
+        sample(load.EXPORT_ROUTE, 30, 28, 0),
+    })
+    eq({ figures.exports, figures.export_failures }, { 2, 2 })
+    eq(figures.bytes_per_call, 151)
+    eq({ figures.export_p50, figures.export_max }, { 1, 3 })
+end)
+
+test("compare calls the notes stalled when the p99 passes the factor and the floor", function()
+    local quiet = { sample("note", 0.1) }
+    local stalled = load.compare(quiet, { sample("note", 0.1), sample("note", 20) }, {})
+    eq(stalled.stalled, true)
+    eq(stalled.loaded_p99, 20)
+    eq(load.compare(quiet, { sample("note", 0.3) }, {}).stalled, false)
+    eq(load.compare(quiet, { sample("note", 0.6) }, {}).stalled, true)
+    eq(load.compare({ sample("note", 1) }, { sample("note", 2.9) }, {}).stalled, false)
+    eq(load.compare({ sample("note", 1) }, { sample("note", 3.1) }, {}).stalled, true)
+end)
+
+test("compare leaves a 429 refusal out of the note seconds", function()
+    local figures = load.compare(
+        { sample("note", 0.1) },
+        { sample("note", 0.1), sample("note", 0.001, 0, 429) },
+        {}
+    )
+    eq(figures.loaded_notes, 1)
+    eq(figures.stalled, false)
+end)
+
+test("the comparison report names both runs and the stall verdict", function()
+    local quiet = { sample("note", 0.1) }
+    local text = load.render_comparison(
+        load.compare(quiet, { sample("note", 0.1) }, { export_sample(1.5, 7900000) })
+    )
+    ok(text:find("no export      1  0.100  0.100", 1, true), text)
+    ok(text:find("with export    1  0.100  0.100", 1, true), text)
+    ok(text:find("1 answered, 0 failed, p50 1.500 s, max 1.500 s, 7900000 bytes", 1, true), text)
+    ok(text:find("Notes do not stall behind export-data.", 1, true), text)
+    local slow = load.render_comparison(load.compare(quiet, { sample("note", 20) }, {}))
+    ok(slow:find("Notes stall behind export-data: p99 20.000 s against 0.100 s.", 1, true), slow)
+end)
+
+test("the export plans send notes to one card and reads to the Done board", function()
+    local notes = load.note_plan(CORPUS, 3)
+    eq(#notes, 3)
+    for _, request in ipairs(notes) do
+        eq(
+            { request.route, request.method, request.path },
+            { "note", "POST", "/api/tasks/t4/comments" }
+        )
+        ok(request.body ~= nil, "a note has no body")
+    end
+    local plan = load.export_plan(CORPUS, 2, 3)
+    eq(#plan, 2)
+    for _, requests in ipairs(plan) do
+        eq(#requests, 3)
+        for _, request in ipairs(requests) do
+            eq(
+                { request.route, request.method, request.path, request.body },
+                { load.EXPORT_ROUTE, "GET", "/api/boards/b1/export-data", nil }
+            )
+        end
+    end
+end)
+
 test("the action roll follows the weights of the mix", function()
     eq(load.action_for(0), "show")
     eq(load.action_for(0.399), "show")
@@ -380,4 +491,5 @@ test("curl runs the config and prints one line per request that parse reads", fu
     eq(#samples, 2)
     eq({ samples[1].route, samples[1].exit, samples[1].status }, { "show", 7, 0 })
     eq({ samples[2].route, samples[2].exit, samples[2].status }, { "move", 7, 0 })
+    eq({ samples[1].bytes, samples[2].bytes }, { 0, 0 })
 end)
