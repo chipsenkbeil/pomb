@@ -10652,19 +10652,40 @@
   function addModalComment() {
     var id = modalTaskId();
     var ta = document.getElementById('modal-comment-input');
-    if (!id || !ta) return;
+    if (!id || !ta || ta.disabled) return;
     var body = ta.value.trim();
     if (!body) { ta.focus(); return; }
-    api('/api/tasks/' + encodeURIComponent(id) + '/comments', 'POST', { body: body })
-      .then(function (res) { if (!res.ok) throw new Error('add failed'); return res.json(); })
-      .then(function () {
-        if (modalWatchedState()) return null;
-        return api('/api/tasks/' + encodeURIComponent(id) + '/watch', 'POST', { watched: true })
-          .then(function (resp) { if (resp.ok) setModalWatchUI(true); })
-          .catch(function () {});
+    const setSending = (on) => {
+      ta.disabled = on;
+      ta.classList.toggle('tm-comment-sending', on);
+      ta.setAttribute('aria-busy', on ? 'true' : 'false');
+    };
+    const showAdded = (commentId) => fetchModalHtml(id).then((html) => {
+      if (String(modalTaskId()) === String(id)) renderModal(id, html, modalDirty, commentId);
+      toast('Comment added.');
+    }, () => {
+      ta.value = '';
+      setSending(false);
+      toast('Comment added.', 'The dialog could not refresh. Reload to see it.');
+    });
+    setSending(true);
+    return api('/api/tasks/' + encodeURIComponent(id) + '/comments', 'POST', { body: body })
+      .then((res) => {
+        if (res.ok) return res.json();
+        return res.text().then((text) => { throw new Error(errorMessage(text)); });
       })
-      .then(function () { refreshModal(); toast('Comment added.'); })
-      .catch(function () { toast('Could not add the comment.'); });
+      .then((comment) => {
+        const watched = modalWatchedState()
+          ? Promise.resolve()
+          : api('/api/tasks/' + encodeURIComponent(id) + '/watch', 'POST', { watched: true })
+            .then((resp) => { if (resp.ok) setModalWatchUI(true); })
+            .catch(() => {});
+        return watched.then(() => showAdded(comment && comment.id));
+      }, (err) => {
+        setSending(false);
+        ta.focus();
+        toast('Could not add the comment.', err.message);
+      });
   }
 
   function closeCommentEditors() {

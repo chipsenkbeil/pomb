@@ -6134,6 +6134,7 @@ button.tm-label-chip { cursor: pointer; }
   resize: none; overflow-y: auto; display: block;
 }
 .tm-comment-input::placeholder { color: var(--placeholder-ink); }
+.tm-comment-input.tm-comment-sending { opacity: 0.6; cursor: progress; }
 .tm-comment-edit-input {
   width: 100%; box-sizing: border-box; resize: vertical;
   border: 1px solid var(--reaction-border); border-radius: 3px; background: var(--surface-white);

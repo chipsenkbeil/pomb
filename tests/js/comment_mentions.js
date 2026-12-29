@@ -86,14 +86,16 @@ Promise.resolve().then(function () { return Promise.resolve(); }).then(function 
     posts.push([method, path]);
     return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
   }
-  var ta = { value: ' note ', focus: function () {} };
+  const ta = { value: ' note ', focus: () => {}, classList: { toggle: () => {} }, setAttribute: () => {} };
   var documentWatch = { getElementById: function (id) { return id === 'modal-comment-input' ? ta : null; } };
   var watchUI = [];
   var refreshed = 0;
   function modalTaskId() { return 't1'; }
   function modalWatchedState() { return task.watched; }
   function setModalWatchUI(v) { watchUI.push(v); }
-  function refreshModal() { refreshed++; }
+  const modalDirty = false;
+  const fetchModalHtml = () => Promise.resolve('<html>');
+  const renderModal = () => { refreshed++; };
   function toast() {}
   var addSrc = slice('  function addModalComment() {', '  function closeCommentEditors');
   (function (api, document) { eval(addSrc); addModalComment(); })(api2, documentWatch);
@@ -102,6 +104,7 @@ Promise.resolve().then(function () { return Promise.resolve(); }).then(function 
     check('the watch button follows', watchUI, [true]);
     check('the modal refreshes', refreshed, 1);
     task.watched = true;
+    ta.disabled = false;
     posts.length = 0;
     (function (api, document) { eval(addSrc); addModalComment(); })(api2, documentWatch);
     return new Promise(function (r) { setTimeout(r, SETTLE_MS); });
