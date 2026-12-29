@@ -431,6 +431,27 @@ export function onlyFilter(onlyArg, entries) {
   return (id) => wanted.some((want) => matches(id, want));
 }
 
+// Why the shots a baseline run kept cannot serve a candidate run that replays
+// `ids`, or null. The baseline run lists the entry ids it replayed and the ones
+// that failed in its baseline.json.
+export function baselineEntryProblem(meta, ids) {
+  if (meta.failed?.length) {
+    return `The baseline shots hold failed entries: ${meta.failed.map((f) => f.id).join(', ')}.`;
+  }
+  if (JSON.stringify(meta.entries) !== JSON.stringify(ids)) {
+    return `The baseline shots were made for another entry list (${(meta.entries ?? []).length} entries, this run replays ${ids.length}).`;
+  }
+  return null;
+}
+
+// Why shots made by another Chromium cannot serve this run, or null.
+export function baselineChromiumProblem(meta, chromium) {
+  if (meta.chromium !== chromium) {
+    return `The baseline shots were made by Chromium ${meta.chromium}, this run uses ${chromium}.`;
+  }
+  return null;
+}
+
 // The "ran:" and "skipped:" lines for a filtered run, or none for a full one.
 export function selectionLines(onlyArg, entries, selected) {
   if (!onlyArg) return [];

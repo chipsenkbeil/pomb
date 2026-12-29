@@ -34,17 +34,24 @@ server clock is frozen with libfaketime: the Golden Master board is seeded on
 browser clock is pinned to the same instant.
 
 `dev regress [REV]` runs this on a ci browser runner against REV (default
-`main` on the remote of record). To run it by hand, start two servers (two
-ports, two workdirs) from the candidate and baseline binaries, then:
+`main` on the remote of record). The two sides run apart: the `regress-baseline` ci job
+screenshots every entry on the baseline build and keeps the shots, which ci reuses for a later
+run on the same tree, and the `regress` job screenshots the candidate and compares with them.
+To run it by hand, start a server from each binary (two ports, two workdirs), then:
 
 ```bash
 export PW_NODE_MODULES=/path/to/node_modules
 dev shots startserver target/release/pomb 3421 /tmp/shots-3421
 dev shots startserver /path/to/baseline/pomb 3420 /tmp/shots-3420
+dev shots regress --baseline /tmp/shots-3420/state.json --out /tmp/baseline
 dev shots regress --candidate /tmp/shots-3421/state.json \
-  --baseline /tmp/shots-3420/state.json --out /tmp/regress [--only id,id] [--max-diff N]
+  --baseline-dir /tmp/baseline --out /tmp/regress [--only id,id] [--max-diff N]
 kill $(jq -r .pid /tmp/shots-3421/state.json) $(jq -r .pid /tmp/shots-3420/state.json)
 ```
+
+The first call writes `shots/<id>.png` and `baseline.json` (the Chromium version, the entry ids
+and any entry that failed to replay) and exits 1 when an entry failed. The second call refuses
+shots made for another entry list or by another Chromium before it replays an entry.
 
 Each entry is screenshotted on both, the pixels that differ by more than
 `--fuzz` (default 1%, about 2 levels per channel, because software

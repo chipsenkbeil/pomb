@@ -8,22 +8,27 @@
 -- The load job builds the release binary, starts it on loopback with a seeded corpus and prints
 -- p50, p99 and max seconds per route under 40 parallel clients.
 --
--- The regress job builds the shipped tree and a baseline tree, serves both
--- under a frozen clock, and fails when the screenshot harness's regress.mjs finds
--- any pixel difference between them. The runner has no git history, so the
--- baseline is the source tree in .ci-baseline/. The words after `--` on
--- `ci run`, as in `--only id,id`, reach the job as ci.args and go to the
--- harness's regress step.
+-- The regress-baseline job builds a baseline tree, serves it under a frozen clock, replays every
+-- manifest entry on it with the screenshot harness and keeps regress-baseline.tgz (the shots, the
+-- entry ids, the Chromium version and the seeder logs). It sets reuse, so a later run on the same
+-- tree, image and dev reuses the shots at no machine time, and it fails when an entry fails to
+-- replay, so a bad baseline is never reused.
 --
--- `dev regress [REV] [--only IDS]` exports REV (default main on the remote of record) into
--- .ci-baseline/ of a staged copy of the working copy, runs the job on that copy and removes it
--- again. A copy with no uncommitted change also passes `--source-tree` with its commit's tree,
--- so the run's tree is the one a board check expects.
+-- The regress job builds the shipped tree, serves it under a frozen clock, replays every entry
+-- and fails when the screenshot harness's regress.mjs finds any pixel difference with the baseline
+-- shots in .ci-baseline-shots/. The words after `--` on `ci run`, as in `--only id,id`, reach
+-- either job as ci.args and go to the harness's regress step.
 --
--- The job prints the copy's .ci-shipped first and fails when it is missing, and it prints a
--- `phase NAME: N s` line after each of its eight phases, so its log holds the seconds each took.
+-- A staged baseline tree runs the baseline job, its shots are pulled into .ci-baseline-shots/ of a
+-- staged copy of the working copy, and the regress job runs on that copy. A copy with no
+-- uncommitted change is named for its commit's tree, so the run's tree is the one a board check
+-- expects.
 --
--- The job keeps regress-report.tgz (report.json plus candidate, baseline and
+-- The regress job prints the copy's .ci-shipped first and fails when it is missing. Each job
+-- prints a `phase NAME: N s` line after each of its phases, so its log holds the seconds each
+-- took.
+--
+-- The regress job keeps regress-report.tgz (report.json plus candidate, baseline and
 -- diff screenshots). `ci ps RUN` lists the files and `ci cp RUN:PATH DST`
 -- fetches one.
 
@@ -69,40 +74,87 @@ local SHIPPED_SCRIPT = [=[
 cat .ci-shipped
 ]=]
 
-local function regress_script(words)
-    local quoted = {}
-    for _, word in ipairs(words) do
-        quoted[#quoted + 1] = shell_quote(word)
-    end
-    return [=[
+local REGRESS_PRELUDE = [=[
 set -euo pipefail
 export PATH=$HOME/.cargo/bin:$PATH
 export PW_NODE_MODULES=/opt/playwright/node_modules
 export PLAYWRIGHT_BROWSERS_PATH=/opt/playwright/browsers
 export FAKETIME_LIB=/usr/lib/faketime/libfaketime.so.1
 root=$PWD
-out=$root/regress-out
-rm -rf "$out" && mkdir -p "$out"
-
-[ -d .ci-baseline ] || { echo "no .ci-baseline/ in the shipped tree" >&2; exit 1; }
 SECONDS=0
 mark=0
 phase() { echo "phase $1: $((SECONDS - mark)) s"; mark=$SECONDS; }
+]=]
+
+local COPY_SEEDERS = [=[
+for pair in $pairs; do
+  src=${pair%%:*}
+  dst=$seeders/${pair##*:}
+  mkdir -p "$dst"
+  for f in "$out/$src"/seed-*.err; do
+    [ -f "$f" ] && cp "$f" "$dst/" || true
+  done
+done
+]=]
+
+local function quoted_words(words)
+    local quoted = {}
+    for _, word in ipairs(words) do
+        quoted[#quoted + 1] = shell_quote(word)
+    end
+    return table.concat(quoted, " ")
+end
+
+local function regress_baseline_script(words)
+    return REGRESS_PRELUDE
+        .. [=[
+out=$root/regress-baseline-out
+rm -rf "$out" && mkdir -p "$out"
+
+CARGO_TARGET_DIR=$root/target dev build
+phase "baseline build"
+
+trap 'for s in "$out"/base/state.json; do
+  [ -f "$s" ] && kill "$(jq -r .pid "$s")" 2>/dev/null || true; done' EXIT
+dev shots startserver "$root/target/release/pomb" 3420 "$out/base" >/dev/null
+phase "server start"
+
+dev shots regress --baseline "$out/base/state.json" --out "$out/kept" ]=]
+        .. quoted_words(words)
+        .. [=[
+
+phase "case replay"
+seeders=$out/kept
+pairs=base:seeders
+]=]
+        .. COPY_SEEDERS
+        .. [=[
+tar czf "$root/regress-baseline.tgz" -C "$out/kept" shots baseline.json seeders
+]=]
+end
+
+local function regress_script(words)
+    return REGRESS_PRELUDE
+        .. [=[
+out=$root/regress-out
+rm -rf "$out" && mkdir -p "$out"
+
+[ -d .ci-baseline-shots ] || { echo "The shipped tree has no .ci-baseline-shots/ folder." >&2; exit 1; }
 
 CARGO_TARGET_DIR=$root/target dev build
 phase "candidate build"
-CARGO_TARGET_DIR=$root/target-baseline dev build -- --manifest-path .ci-baseline/Cargo.toml
-phase "baseline build"
 
-trap 'for s in "$out"/cand/state.json "$out"/base/state.json; do
+trap 'for s in "$out"/cand/state.json; do
   [ -f "$s" ] && kill "$(jq -r .pid "$s")" 2>/dev/null || true; done' EXIT
 dev shots startserver "$root/target/release/pomb" 3421 "$out/cand" >/dev/null
-dev shots startserver "$root/target-baseline/release/pomb" 3420 "$out/base" >/dev/null
 phase "server start"
 
 rc=0
 dev shots regress --candidate "$out/cand/state.json" \
-  --baseline "$out/base/state.json" --out "$out/report" ]=] .. table.concat(quoted, " ") .. [=[ || rc=$?
+  --baseline-dir "$root/.ci-baseline-shots" --out "$out/report" ]=]
+        .. quoted_words(words)
+        .. [=[
+ || rc=$?
 phase "case replay"
 dev shots overflow "$out/cand/state.json" 390 || rc=$?
 phase "overflow"
@@ -114,14 +166,12 @@ dev shots chartexport --candidate "$out/cand/state.json" || rc=$?
 phase "chartexport"
 echo "$rc" >"$out/rc"
 seeders=$out/seeders
-for pair in cand:candidate base:baseline; do
-  src=${pair%%:*}
-  dst=$seeders/${pair##*:}
-  mkdir -p "$dst"
-  for f in "$out/$src"/seed-*.err; do
-    [ -f "$f" ] && cp "$f" "$dst/" || true
-  done
-done
+pairs=cand:candidate
+]=]
+        .. COPY_SEEDERS
+        .. [=[
+mkdir -p "$seeders/baseline"
+cp -a "$root/.ci-baseline-shots/seeders/." "$seeders/baseline/"
 tar czf "$root/regress-report.tgz" -C "$out" report -C "$seeders" candidate baseline
 ]=]
 end
@@ -130,7 +180,7 @@ return {
     name = "jobs",
     on = { change = true },
     jobs = {
-        -- Set reuse on pass or fail jobs only (the rest return an artifact or a build)
+        -- Set reuse on pass or fail jobs and on the baseline job, whose artifact is its result
         lint = {
             title = "Lint Rust",
             fail_fast = true,
@@ -202,6 +252,16 @@ return {
                     command = command .. " " .. table.concat(args, " ")
                 end
                 run("Run load", command)
+            end,
+        },
+        ["regress-baseline"] = {
+            title = "Regress baseline browser",
+            reuse = true,
+            matrix = { BROWSER_RUNNER },
+            run = function()
+                check_rust()
+                ci.sh(regress_baseline_script(ci.args), { title = "Run regress baseline" })
+                ci.artifact("regress-baseline.tgz")
             end,
         },
         regress = {

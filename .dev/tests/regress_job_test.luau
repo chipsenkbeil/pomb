@@ -31,6 +31,61 @@ end
 
 local LOGS = collect_logs(SERVER)
 
+type Recorded = {
+    ---the jobs table the pipeline file returns
+    jobs: { jobs: { [string]: { reuse: boolean?, run: () -> () } } },
+    ---the step titles in the order the job ran them
+    titles: { string },
+    ---the script of each step by title
+    scripts: { [string]: string },
+    ---the files the job kept as artifacts
+    artifacts: { string },
+}
+
+-- Record the steps the job would run instead of sending them to ci
+local function record(job: string, words: { string }): Recorded
+    local titles: { string } = {}
+    local scripts: { [string]: string } = {}
+    local artifacts: { string } = {}
+    local env = {
+        ci = {
+            args = words,
+            group = function(_: string, body: () -> ())
+                body()
+            end,
+            sh = function(script: string, opts: { title: string })
+                table.insert(titles, opts.title)
+                scripts[opts.title] = script
+            end,
+            artifact = function(path: string)
+                table.insert(artifacts, path)
+            end,
+        },
+        ipairs = ipairs,
+        table = table,
+    }
+    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
+    jobs.jobs[job].run()
+    return { jobs = jobs, titles = titles, scripts = scripts, artifacts = artifacts }
+end
+
+-- Run a recorded script under bash with logging stubs first on PATH
+local function stubbed(dir: string, script: string, dev: string): (string, number)
+    assert(fs.mkdir(`{dir}/bin`))
+    testkit.stub(`{dir}/bin/dev`, dev)
+    testkit.stub(`{dir}/bin/tar`, `touch '{dir}/tar-ran'`)
+    local path = `{dir}/bin:{os.getenv("PATH") or ""}`
+    return os.capture({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
+end
+
+local function phases_of(out: string): { string }
+    local phases: { string } = {}
+    for name in out:gmatch("phase ([%a ]-): %d+ s") do
+        table.insert(phases, name)
+    end
+    return phases
+end
+
 test("the regress job names no seeder log", function()
     for _, log in ipairs(LOGS) do
         ok(not JOBS:find(log, 1, true), `jobs.lua still names {log}`)
@@ -42,36 +97,14 @@ test("the regress job copies seed-*.err by glob", function()
 end)
 
 test("regress job runs its quoted words", function()
-    -- Record the script the job would run instead of sending it to ci
-    local scripts: { [string]: string } = {}
-    local env = {
-        ci = {
-            args = { "--only", "it's a b", "plain" },
-            group = function(_: string, body: () -> ())
-                body()
-            end,
-            sh = function(script: string, opts: { title: string })
-                scripts[opts.title] = script
-            end,
-            artifact = function(_: string) end,
-        },
-        ipairs = ipairs,
-        table = table,
-    }
-    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
-    jobs.jobs.regress.run()
-    local script = assert(scripts["Run regress"], "the job ran no Run regress script")
+    -- Record the script the job would run
+    local script =
+        assert(record("regress", { "--only", "it's a b", "plain" }).scripts["Run regress"])
 
     -- Put logging stubs first on PATH so the script reaches no real dev or tar
     local dir = assert(fs.realpath(testenv.tempdir()))
-    assert(fs.mkdir(`{dir}/bin`))
-    assert(fs.mkdir(`{dir}/.ci-baseline`))
-    testkit.stub(`{dir}/bin/dev`, `IFS='|'; echo "$*" >>'{dir}/dev.log'`)
-    testkit.stub(`{dir}/bin/tar`, "exit 0")
-
-    -- Run the recorded script under bash, where a badly quoted word fails
-    local path = `{dir}/bin:{os.getenv("PATH") or ""}`
-    local code = os.run({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
+    assert(fs.mkdir(`{dir}/.ci-baseline-shots/seeders`, { parents = true }))
+    local _, code = stubbed(dir, script, `IFS='|'; echo "$*" >>'{dir}/dev.log'`)
     eq(code, 0)
 
     -- Find the shots regress call among the dev calls the script made
@@ -89,47 +122,23 @@ test("regress job runs its quoted words", function()
         (call :: string):sub(-#tail) == tail,
         `the shots regress call does not end with the quoted words: {call}`
     )
+    ok(
+        (call :: string):find(`|--baseline-dir|{dir}/.ci-baseline-shots|`, 1, true) ~= nil,
+        `the shots regress call names no baseline shots folder: {call}`
+    )
 end)
 
 test("the regress job prints a timing line per phase and keeps a failing rc", function()
-    -- Record the script the job would run instead of sending it to ci
-    local scripts: { [string]: string } = {}
-    local env = {
-        ci = {
-            args = {},
-            group = function(_: string, body: () -> ())
-                body()
-            end,
-            sh = function(script: string, opts: { title: string })
-                scripts[opts.title] = script
-            end,
-            artifact = function(_: string) end,
-        },
-        ipairs = ipairs,
-        table = table,
-    }
-    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
-    jobs.jobs.regress.run()
-    local script = assert(scripts["Run regress"], "the job ran no Run regress script")
+    -- Record the script the job would run
+    local script = assert(record("regress", {}).scripts["Run regress"])
 
     -- Stub dev so the finder step fails and tar leaves a marker
     local dir = assert(fs.realpath(testenv.tempdir()))
-    assert(fs.mkdir(`{dir}/bin`))
-    assert(fs.mkdir(`{dir}/.ci-baseline`))
-    testkit.stub(`{dir}/bin/dev`, '[ "$2" = finder ] && exit 3; exit 0')
-    testkit.stub(`{dir}/bin/tar`, `touch '{dir}/tar-ran'`)
-    local path = `{dir}/bin:{os.getenv("PATH") or ""}`
-    local out, code = os.capture({ "bash", "-c", script }, { cwd = dir, env = { PATH = path } })
+    assert(fs.mkdir(`{dir}/.ci-baseline-shots/seeders`, { parents = true }))
+    local out, code = stubbed(dir, script, '[ "$2" = finder ] && exit 3; exit 0')
     eq(code, 0)
-
-    -- Read the phase names in the order the script printed them
-    local phases: { string } = {}
-    for name in out:gmatch("phase ([%a ]-): %d+ s") do
-        table.insert(phases, name)
-    end
-    eq(phases, {
+    eq(phases_of(out), {
         "candidate build",
-        "baseline build",
         "server start",
         "case replay",
         "overflow",
@@ -143,30 +152,19 @@ test("the regress job prints a timing line per phase and keeps a failing rc", fu
     ok(fs.exists(`{dir}/tar-ran`), "the script never reached the report archive")
 end)
 
+test("the regress job fails when the shipped tree has no baseline shots", function()
+    local script = assert(record("regress", {}).scripts["Run regress"])
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    local _, code = stubbed(dir, script, "exit 0")
+    ok(code ~= 0, "the job passed with no .ci-baseline-shots")
+    ok(not fs.exists(`{dir}/tar-ran`))
+end)
+
 test("the regress job prints the shipped file before the toolchain checks", function()
-    -- Record the steps in the order the job runs them
-    local titles: { string } = {}
-    local scripts: { [string]: string } = {}
-    local env = {
-        ci = {
-            args = {},
-            group = function(_: string, body: () -> ())
-                body()
-            end,
-            sh = function(script: string, opts: { title: string })
-                table.insert(titles, opts.title)
-                scripts[opts.title] = script
-            end,
-            artifact = function(_: string) end,
-        },
-        ipairs = ipairs,
-        table = table,
-    }
-    local jobs = assert(runtime.load(JOBS, "@jobs.lua", env))()
-    jobs.jobs.regress.run()
-    eq(titles[1], "Print shipped tree")
-    eq(titles[2], "Check toolchain")
-    local script = assert(scripts["Print shipped tree"])
+    local recorded = record("regress", {})
+    eq(recorded.titles[1], "Print shipped tree")
+    eq(recorded.titles[2], "Check toolchain")
+    local script = assert(recorded.scripts["Print shipped tree"])
 
     -- Run the step where the file exists and where it is missing
     local dir = assert(fs.realpath(testenv.tempdir()))
@@ -182,6 +180,49 @@ test("the regress job prints the shipped file before the toolchain checks", func
     )
     ok(missing ~= 0, "the step passed with no .ci-shipped")
     ok(said:find("has no .ci-shipped file", 1, true) ~= nil, said)
+end)
+
+test("regress job has no baseline build and regress-baseline reuses", function()
+    local regress = record("regress", {})
+    local script = assert(regress.scripts["Run regress"])
+    local _, builds = script:gsub("dev build", "")
+    eq(builds, 1)
+    for _, gone in ipairs({ ".ci-baseline/", "target-baseline", "--manifest-path", "--baseline " }) do
+        ok(not script:find(gone, 1, true), `the regress script still holds {gone}`)
+    end
+    ok(regress.jobs.jobs.regress.reuse ~= true, "the regress job sets reuse")
+
+    local baseline = record("regress-baseline", {})
+    ok(baseline.jobs.jobs["regress-baseline"].reuse == true, "regress-baseline sets no reuse")
+    eq(baseline.artifacts, { "regress-baseline.tgz" })
+    local replay = assert(baseline.scripts["Run regress baseline"])
+    ok(replay:find("dev shots regress --baseline ", 1, true) ~= nil, replay)
+    ok(not replay:find("--candidate", 1, true), "the baseline script replays the candidate")
+end)
+
+test("the regress-baseline job replays the baseline and keeps its shots and seeder logs", function()
+    local script =
+        assert(record("regress-baseline", { "--only", "it's" }).scripts["Run regress baseline"])
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    local out, code = stubbed(dir, script, `IFS='|'; echo "$*" >>'{dir}/dev.log'`)
+    eq(code, 0)
+    eq(phases_of(out), { "baseline build", "server start", "case replay" })
+    local calls = fs.read(`{dir}/dev.log`) or ""
+    ok(calls:find("^build\n") ~= nil, calls)
+    ok(calls:find("shots|startserver|", 1, true) ~= nil, calls)
+    local tail =
+        `|--baseline|{dir}/regress-baseline-out/base/state.json|--out|{dir}/regress-baseline-out/kept|--only|it's\n`
+    ok(calls:sub(-#tail) == tail, calls)
+    ok(fs.exists(`{dir}/tar-ran`), "the script never reached the baseline archive")
+    ok(fs.is_dir(`{dir}/regress-baseline-out/kept/seeders`), "the archive has no seeders folder")
+end)
+
+test("the regress-baseline job fails and keeps no archive when an entry fails to replay", function()
+    local script = assert(record("regress-baseline", {}).scripts["Run regress baseline"])
+    local dir = assert(fs.realpath(testenv.tempdir()))
+    local _, code = stubbed(dir, script, '[ "$2" = regress ] && exit 1; exit 0')
+    ok(code ~= 0, "the job passed with a failed entry")
+    ok(not fs.exists(`{dir}/tar-ran`), "the job made an archive after a failed entry")
 end)
 
 test("seeder logs are read from start-server", function()

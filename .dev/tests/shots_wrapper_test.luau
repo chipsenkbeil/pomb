@@ -11,7 +11,7 @@ local WORDS: { [string]: { string } } = {
     chartexport = { "--candidate", "alpha" },
     finder = { "--candidate", "alpha" },
     overflow = { "alpha", "beta" },
-    regress = { "--candidate", "alpha", "--baseline", "beta", "--out", "gamma" },
+    regress = { "--candidate", "alpha", "--baseline-dir", "beta", "--out", "gamma" },
 }
 
 local OUT_TEXT = "node-stdout-marker\n"

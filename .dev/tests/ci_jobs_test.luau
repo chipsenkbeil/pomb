@@ -12,7 +12,7 @@ local function reuse_by_job(text: string): { [string]: boolean }
     local found: { [string]: boolean } = {}
     local current: string? = nil
     for line in text:gmatch("[^\n]*") do
-        local key = line:match("^        (%w+) = {$")
+        local key = line:match("^        (%w+) = {$") or line:match('^        %["([%w%-]+)"%] = {$')
         if key then
             current = key
             found[key] = false
@@ -57,11 +57,11 @@ end
 
 local FOUND = reuse_by_job(JOBS)
 
-test("only the lint, test and nix check jobs set reuse", function()
-    eq(names(FOUND, true), { "lint", "nixcheck", "test" })
+test("only the lint, test, nix check and regress baseline jobs set reuse", function()
+    eq(names(FOUND, true), { "lint", "nixcheck", "regress-baseline", "test" })
 end)
 
-test("the jobs that return an artifact or a build leave reuse off", function()
+test("the build, load, lock and regress jobs leave reuse off", function()
     eq(names(FOUND, false), { "build", "load", "lock", "regress" })
 end)
 
@@ -116,7 +116,10 @@ test("a job block with reuse is told from one without in sample text", function(
         "        b = {",
         "            matrix = { X },",
         "        },",
+        '        ["c-d"] = {',
+        "            reuse = true,",
+        "        },",
         "    },",
     }, "\n")
-    eq(reuse_by_job(sample), { a = true, b = false })
+    eq(reuse_by_job(sample), { a = true, b = false, ["c-d"] = true })
 end)

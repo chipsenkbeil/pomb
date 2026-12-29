@@ -11,7 +11,7 @@ local function fail_fast_by_job(text: string): { [string]: boolean }
     local found: { [string]: boolean } = {}
     local current: string? = nil
     for line in text:gmatch("[^\n]*") do
-        local key = line:match("^        (%w+) = {$")
+        local key = line:match("^        (%w+) = {$") or line:match('^        %["([%w%-]+)"%] = {$')
         if key then
             current = key
             found[key] = false
@@ -40,7 +40,10 @@ test("only the lint job sets fail_fast", function()
 end)
 
 test("every job but lint leaves fail_fast off", function()
-    eq(names(FOUND, false), { "build", "load", "lock", "nixcheck", "regress", "test" })
+    eq(
+        names(FOUND, false),
+        { "build", "load", "lock", "nixcheck", "regress", "regress-baseline", "test" }
+    )
 end)
 
 test("a job block with fail_fast is told from one without in sample text", function()
