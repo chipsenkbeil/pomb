@@ -547,14 +547,24 @@ local function land_spawn(fix: Fixture, commit: string, env: { [string]: string 
     }))
 end
 
-local function land_waiting(fix: Fixture, proc: os.Process, marker: string)
-    local seen = wait_until(function(): boolean
-        return land_output(fix):find(marker, 1, true) ~= nil
-    end, MARKER_WAIT_SECS)
+local function wait_or_kill(fix: Fixture, proc: os.Process, ready: () -> boolean)
+    local seen = wait_until(ready, MARKER_WAIT_SECS)
     if not seen then
         proc:kill()
     end
     ok(seen, land_output(fix))
+end
+
+local function remover(path: string): () -> ()
+    return function()
+        fs.remove(path)
+    end
+end
+
+local function land_waiting(fix: Fixture, proc: os.Process, marker: string)
+    wait_or_kill(fix, proc, function(): boolean
+        return land_output(fix):find(marker, 1, true) ~= nil
+    end)
 end
 
 local function land_released(
@@ -1695,9 +1705,7 @@ test("land should wait for the release lock before applying", function()
         cand,
         WAIT_ENV,
         "Waiting for the release of batch 9",
-        function()
-            fs.remove(lock_path(fix))
-        end
+        remover(lock_path(fix))
     )
     ok(code == 0, err)
     ok(out:find("Waiting for the release of batch 9", 1, true), out)
@@ -1740,9 +1748,7 @@ test("land should apply again when a release takes the lock during its gates", f
         cand,
         WAIT_ENV,
         "Waiting for the release of batch 9",
-        function()
-            fs.remove(lock_path(fix))
-        end
+        remover(lock_path(fix))
     )
     ok(code == 0, err)
     ok(out:find("A release took the land lock while the gates ran", 1, true), out)
@@ -1859,14 +1865,10 @@ test("land should remove its own ticket when it lands and when a TERM ends its w
 end)
 
 local function land_in_gates(fix: Fixture, proc: os.Process)
-    local held = wait_until(function(): boolean
+    wait_or_kill(fix, proc, function(): boolean
         local text = fs.read(land_lock_path(fix)) or ""
         return text:find(`card={fix.card}`, 1, true) ~= nil and fs.exists(`{fix.dir}/calls`)
-    end, MARKER_WAIT_SECS)
-    if not held then
-        proc:kill()
-    end
-    ok(held, land_output(fix))
+    end)
 end
 
 test("land should keep its place in line when a release took the lock", function()
@@ -2054,9 +2056,7 @@ test("land should name the holders gate while waiting", function()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d gate=lint\n"):format(os.getpid())))
     local marker = `{land_lock_marker()}, now in the lint gate, to finish before landing.`
-    local out, code, err = land_released(fix, cand, WAIT_ENV, marker, function()
-        fs.remove(land_lock_path(fix))
-    end)
+    local out, code, err = land_released(fix, cand, WAIT_ENV, marker, remover(land_lock_path(fix)))
     ok(code == 0, err)
     ok(out:find(marker, 1, true), out)
     done(fix)
@@ -2084,9 +2084,8 @@ test("land notes the land lock wait", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     assert(fs.write(land_lock_path(fix), ("card=other pid=%d\n"):format(os.getpid())))
-    local _, code, err = land_released(fix, cand, WAIT_ENV, land_lock_marker(), function()
-        fs.remove(land_lock_path(fix))
-    end)
+    local _, code, err =
+        land_released(fix, cand, WAIT_ENV, land_lock_marker(), remover(land_lock_path(fix)))
     ok(code == 0, err)
     local prefix = `board note {fix.card} landed {remote_main(fix)} on origin/main, waited `
     local note = lines(fix, "notes")[1]
@@ -2230,14 +2229,10 @@ test("land should drop the land lock when terminated", function()
     assert(fs.write(`{fix.dir}/gate-sleep`, "3"))
     local before = remote_main(fix)
     local proc = land_spawn(fix, cand)
-    local held = wait_until(function(): boolean
+    wait_or_kill(fix, proc, function(): boolean
         local text = fs.read(land_lock_path(fix)) or ""
         return text:find(`card={fix.card}`, 1, true) ~= nil and fs.exists(`{fix.dir}/calls`)
-    end, MARKER_WAIT_SECS)
-    if not held then
-        proc:kill()
-    end
-    ok(held, land_output(fix))
+    end)
     proc:kill()
     eq(proc:wait(TERM_WAIT_SECS), TERM_EXIT)
     ok(not fs.exists(land_lock_path(fix)))
