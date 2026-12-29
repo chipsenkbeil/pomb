@@ -1,12 +1,15 @@
-use std::fs;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, HttpBody, to_bytes};
 use axum::http::{Method, Request, StatusCode};
+use http_body::Frame;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -181,7 +184,11 @@ impl Fixture {
         if !body.is_empty() {
             builder = builder.header("content-type", "application/gzip");
         }
-        let request = builder.body(Body::from(body)).expect("request");
+        self.answer(builder, Body::from(body)).await
+    }
+
+    async fn answer(&self, builder: axum::http::request::Builder, body: Body) -> Answer {
+        let request = builder.body(body).expect("request");
         let response = self.app.clone().oneshot(request).await.expect("oneshot");
         let status = response.status();
         let error_code = response
@@ -435,6 +442,63 @@ async fn import_should_refuse_what_is_not_a_board_archive_and_write_nothing() {
     let empty = fx.import(&fx.member_provision, Vec::new()).await;
     assert_eq!(empty.status, StatusCode::BAD_REQUEST);
     assert_eq!(fx.member_state(), before);
+    assert_eq!(fx.spools(), 0);
+}
+
+/// A request body that sends its bytes as one data frame and then fails with an io error.
+struct BrokenOff(Option<Bytes>);
+
+impl HttpBody for BrokenOff {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Poll::Ready(Some(match self.0.take() {
+            Some(chunk) => Ok(Frame::data(chunk)),
+            None => Err(io::Error::new(io::ErrorKind::ConnectionReset, "reset")),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn import_should_refuse_an_interrupted_body() {
+    let fx = Fixture::new();
+    let before = fx.member_state();
+    let archive = fx.archive().await;
+
+    // Import the whole archive once to show it is valid
+    assert!(
+        fx.run(&archive, false).is_ok(),
+        "the whole archive must import"
+    );
+    let imported = fx.member_state();
+    assert_ne!(imported, before);
+
+    // Send the same archive as a body that breaks off after it
+    let builder = Request::builder()
+        .method("POST")
+        .uri("/api/boards/import")
+        .header("authorization", format!("Bearer {}", fx.member_provision))
+        .header("content-type", "application/gzip");
+    let body = Body::new(BrokenOff(Some(Bytes::from(archive))));
+    let refused = fx.answer(builder, body).await;
+
+    // Refuse it and leave the boards and the spool alone
+    assert_eq!(
+        refused.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        refused.text()
+    );
+    assert!(
+        refused.message().contains("interrupted"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(fx.member_state(), imported);
     assert_eq!(fx.spools(), 0);
 }
 
@@ -841,6 +905,7 @@ async fn archive_should_round_trip_a_300_mib_file_byte_identical() {
         .expect("attach")
         .expect("task");
     let archive = fx.archive().await;
+    assert!(archive.len() > MAX_ARCHIVE_BYTES, "{}", archive.len());
 
     // Import the archive as a new board
     let made = fx.import(&fx.member_provision, archive).await;
