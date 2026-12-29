@@ -73,7 +73,8 @@ local STUB_DEV = table.concat({
     [[case "$1" in -l) exec '@dev@' "$@";; esac]],
     [[if [ "$1" = sync ]; then [ -z "$SYNC_DRIFT" ] || { echo "$SYNC_DRIFT"; exit 1; }; echo 'up to date'; exit 0; fi]],
     [[case "$1" in lint|test|nixcheck|build) echo "dev: the gate $1 needs --remote before it" >&2; exit 64;; esac]],
-    [[[ "$1" != --remote ] || shift]],
+    [[flags=""]],
+    [[if [ "$1" = --remote ]; then shift; while [ "$1" = --priority ] || [ "$1" = --job-timeout ]; do if [ "$1" = --job-timeout ]; then flags="$flags $1 $2"; shift 2; else flags="$flags $1"; shift; fi; done; fi]],
     [[[ "$1" != ws ] || exec '@dir@/bin/ws-stub' "$@"]],
     [[if [ "$1" = board ] && [ "$2" = ls ]; then [ -e '@dir@/fail-show' ] && exit 1; case ",$(cat '@dir@/labels' 2>/dev/null)," in *,standalone-ok,*) printf '@card@  Ready  1 Pomodoro  name\n';; *) echo 'No cards.';; esac; exit 0; fi]],
     [[if [ "$1" = board ] && [ "$2" = show ] && [ -e '@dir@/move-on-show' ]; then]],
@@ -94,7 +95,8 @@ local STUB_DEV = table.concat({
     [[touch '@dir@/runs.jsonl']],
     [[echo "$1" >>'@dir@/calls']],
     [[echo "$1 $(cat '@dir@/work/.dev/land.lock' 2>/dev/null)" >>'@dir@/gate-locks']],
-    [[echo "$1 ${DEV_CI_PRIORITY:-unset}" >>'@dir@/priority']],
+    [[echo "$1$flags" >>'@dir@/gate-flags']],
+    [[if [ -e '@dir@/ci-down' ]; then echo 'ci: cannot reach the hub' >&2; exit 1; fi]],
     [[if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then]],
     [[echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"]],
     [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci fleet drain off`.'; fi]],
@@ -114,6 +116,7 @@ local STUB_DEV = table.concat({
     "status=passed",
     "code=0",
     [[if [ -e '@dir@/fail-'"$1" ]; then status=failed; code=1; fi]],
+    [[if [ -e '@dir@/interrupt-'"$1" ]; then status=interrupted; code=1; fi]],
     [[printf '{"run":"r%s","repo":"%s-0123456789abcdef","source":"local@%s","created_by":"%s","status":"%s"}\n' "$(wc -l <'@dir@/runs.jsonl' | tr -d ' ')" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$status" >>'@dir@/runs.jsonl']],
     "exit $code",
     "",
@@ -755,7 +758,38 @@ test("land skips the gates when the card's check passed on the landed commit", f
     done(fix)
 end)
 
-test("land skips the gates on a moved main when the patch-id matches", function()
+test("land skips the gates when the check ran on the same main", function()
+    local fix = fixture()
+    local checked = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature again")
+    ok(cand ~= checked)
+    check_note(fix, checked, PASSED)
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    eq(#lines(fix, "calls"), 0)
+    ok(out:find("the main this land applies onto", 1, true), out)
+    ok(out:find(`on commit {checked}`, 1, true), out)
+    done(fix)
+end)
+
+test("land runs the gates when main moved since the check", function()
+    local fix = fixture()
+    local checked = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    check_note(fix, checked, PASSED)
+    advance_remote_main(fix, "other.txt")
+    local moved = remote_main(fix)
+    local out, code, err = land(fix, checked)
+    ok(code == 0, err)
+    eq_list(lines(fix, "calls"), { "lint", "test" })
+    ok(out:find("The gates run because main moved since its latest dev-check", 1, true), out)
+    ok(out:find(`this land applies onto {moved}`, 1, true), out)
+    eq(show(fix, "refs/heads/main:other.txt"), "x")
+    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
+    eq(#lines(fix, "pushes"), 1)
+    done(fix)
+end)
+
+test("land runs the gates when main moved and the checked patch was rebased", function()
     local fix = fixture()
     local checked = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     advance_remote_main(fix, "other.txt")
@@ -765,23 +799,21 @@ test("land skips the gates on a moved main when the patch-id matches", function(
     check_note(fix, checked, PASSED)
     local out, code, err = land(fix, cand)
     ok(code == 0, err)
-    eq(#lines(fix, "calls"), 0)
-    eq(show(fix, "refs/heads/main:other.txt"), "x")
-    eq(show(fix, "refs/heads/main:feature.txt"), "feature")
-    ok(out:find("same patch-id", 1, true), out)
+    eq_list(lines(fix, "calls"), { "lint", "test" })
+    ok(out:find("main moved since its latest dev-check", 1, true), out)
     done(fix)
 end)
 
-test("land skips the gates on a race retry", function()
+test("land runs the gates on a race retry", function()
     local fix, cand = candidate_with_refused_pushes(1)
     check_note(fix, cand, PASSED)
     local out, code, err = land(fix, cand)
     ok(code == 0, err)
-    eq(#lines(fix, "calls"), 0)
+    eq_list(lines(fix, "calls"), { "lint", "test" })
     eq(#lines(fix, "pushes"), 2)
     eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     local _, skips = out:gsub("The gates are skipped because", "")
-    eq(skips, 2)
+    eq(skips, 1)
     done(fix)
 end)
 
@@ -2101,6 +2133,49 @@ test("land should drop the land lock when a gate refuses it", function()
     done(fix)
 end)
 
+test("land refuses when the gates fail after main moved", function()
+    local cases: { { string } } = { { "fail-test", "failed" }, { "interrupt-test", "interrupted" } }
+    for _, case in ipairs(cases) do
+        local marker, status = case[1], case[2]
+        local fix = fixture()
+        local checked = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+        check_note(fix, checked, PASSED)
+        advance_remote_main(fix, "other.txt")
+        mark(fix, marker)
+        local before = remote_main(fix)
+        local _, code, err = land(fix, checked)
+        ok(code ~= 0, marker)
+        ok(err:find("The dev --remote test gate did not pass on this worktree", 1, true), err)
+        ok(err:find(`and its ci run r1 is {status}`, 1, true), err)
+        eq_list(lines(fix, "calls"), { "lint", "test" })
+        eq(#lines(fix, "pushes"), 0)
+        eq(remote_main(fix), before)
+        eq(#lines(fix, "notes"), 0)
+        ok(not fs.exists(land_lock_path(fix)), marker)
+        eq(#tickets(fix), 0, marker)
+        done(fix)
+    end
+end)
+
+test("land refuses and releases the lock when ci is unreachable", function()
+    local fix = fixture()
+    local checked = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    check_note(fix, checked, PASSED)
+    advance_remote_main(fix, "other.txt")
+    mark(fix, "ci-down")
+    local before = remote_main(fix)
+    local _, code, err = land(fix, checked)
+    ok(code ~= 0)
+    ok(err:find("The dev --remote lint gate did not pass on this worktree", 1, true), err)
+    ok(err:find("The command dev --remote lint failed in", 1, true), err)
+    eq_list(lines(fix, "calls"), { "lint" })
+    eq(#lines(fix, "pushes"), 0)
+    eq(remote_main(fix), before)
+    ok(not fs.exists(land_lock_path(fix)))
+    eq(#tickets(fix), 0)
+    done(fix)
+end)
+
 test("land should drop the land lock when the push fails", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
@@ -2273,12 +2348,16 @@ test("land should carry one change id after a moved main retry on gerrit", funct
     done(fix)
 end)
 
-test("land should run gates with ci priority", function()
+test("land gate runs carry a job timeout and priority", function()
     local fix = fixture()
-    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local cand = candidate(fix, { ["tests/a.txt"] = "x" }, "add a test")
     local _, code, err = land(fix, cand)
     ok(code == 0, err)
-    eq_list(lines(fix, "priority"), { "lint 1", "test 1" })
+    eq_list(lines(fix, "gate-flags"), {
+        "lint --priority --job-timeout 1200",
+        "test --priority --job-timeout 1200",
+        "nixcheck --priority --job-timeout 1200",
+    })
     done(fix)
 end)
 

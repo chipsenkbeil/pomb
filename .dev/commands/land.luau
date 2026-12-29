@@ -99,6 +99,17 @@ type CarryRefusalOpts = {
     wt: string,
 }
 
+type SkipReasonOpts = {
+    ---the main checkout
+    repo: string,
+    ---the card being landed
+    card: string,
+    ---the commit being landed
+    cand: string,
+    ---the remote main the commit is applied onto
+    base: string,
+}
+
 type GatesOpts = {
     ---the project root
     root: string,
@@ -749,7 +760,8 @@ local function judged(record: CheckRecord): string
     return `judged dev-check commit {record.commit}, mode {record.mode}`
 end
 
-local function skip_reason(repo: string, card: string, cand: string): (string?, string?)
+local function skip_reason(opts: SkipReasonOpts): (string?, string?)
+    local repo, card, cand, base = opts.repo, opts.card, opts.cand, opts.base
     local out, code = os.capture({ "dev", "board", "show", card }, { cwd = repo, stderr = "null" })
     if code ~= 0 then
         return nil, "the card could not be read"
@@ -786,15 +798,22 @@ local function skip_reason(repo: string, card: string, cand: string): (string?, 
                 `its latest dev-check has no pass for {row} (row {position}, {judged(record)})`
         end
     end
-    if record.commit == cand then
-        return `its latest dev-check passed lint and test on commit {cand}, mode {record.mode}`, nil
+    local same_patch = record.commit == cand
+    if not same_patch then
+        local want = patch_id(repo, cand)
+        same_patch = want ~= nil and want == patch_id(repo, record.commit)
     end
-    local want = patch_id(repo, cand)
-    if want and want == patch_id(repo, record.commit) then
-        return `its latest dev-check passed lint and test on commit {record.commit}, mode {record.mode}, which has the same patch-id`,
-            nil
+    if not same_patch then
+        return nil,
+            `its latest dev-check commit {record.commit} is not this patch (mode {record.mode})`
     end
-    return nil, `its latest dev-check commit {record.commit} is not this patch (mode {record.mode})`
+    local parent = read_git(repo, "rev-parse", "--verify", record.commit .. "^")
+    if parent ~= base then
+        return nil,
+            `main moved since its latest dev-check: commit {record.commit} sits on {parent} and this land applies onto {base}`
+    end
+    return `its latest dev-check passed lint and test on commit {record.commit}, mode {record.mode}, which sits on {base}, the main this land applies onto`,
+        nil
 end
 
 local function gates(opts: GatesOpts)
@@ -811,9 +830,9 @@ local function gates(opts: GatesOpts)
             log = log,
             say = say,
             run = function(): (string?, number?)
-                return os.capture({ "dev", "-l", helper(root, "gate"), wt, gate, log }, {
+                return os.capture({ "dev", "-l", helper(root, "gate"), wt, gate, log, "bounded" }, {
                     cwd = wt,
-                    env = { DEV_AGENT = "pomb/land/" .. card, DEV_CI_PRIORITY = "1" },
+                    env = { DEV_AGENT = "pomb/land/" .. card },
                     stderr = err_log,
                 })
             end,
@@ -851,7 +870,7 @@ Steps, any failure aborts before the push:
 1. Fetch the remote of record. Refuse a commit that is not exactly one commit past its merge-base with <remote>/main, or that changes the package version in Cargo.toml or the pomb entry of Cargo.lock: only dev release bumps the version. Refuse a commit that adds a file under .dev/standalone unless the card has the standalone-ok label.
 2. Take the land lock .dev/land.lock, which names the card and the pid, to allow one land at a time to apply, test and push. Waiting lands are served first come, first served: a land joins the queue once with a ticket file .dev/land.lock.ticket.N.PID, N one past the highest present, and takes the lock only as the oldest live ticket, so it waits behind an earlier land even while the lock is free. A ticket whose pid is gone is removed. Wait while a live land holds the lock or stands ahead, polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying whom it waits for and how many lands are ahead of it, again when the holder, its gate or that number changes, until POMB_LAND_WAIT_BOUND seconds (default 21600) pass with none of them changing, and take over a lock whose pid is gone. Drop the lock and the ticket after the push, after a refusal and on every other exit, so a TERM or INT during a wait or later ends the land and leaves the line. A push refused because main moved, and a release that took its lock during the gates, drop only the lock and keep the ticket, so the land keeps its place. Then wait for the release lock .dev/release.lock to clear, up to POMB_LAND_WAIT_BOUND seconds (default 21600), polling every POMB_LAND_WAIT_INTERVAL seconds (default 30) and saying who holds it. A lock whose pid is gone is removed. Apply the commit onto <remote>/main in .dev/worktrees/land-<ID>, first removing a clean land worktree left by an earlier attempt, and refusing when that worktree holds uncommitted changes. On gerrit the commit gets a Change-Id trailer when it has none: the one jj derives for the change in a jj repo, otherwise one hashed from the commit.
 3. Refuse attribution trailers through the push_main helper's --check, before any gate. Then refuse, before any gate, when dev sync --check --strict exits non-zero and reports, run in the land worktree with the commit applied, that the dev commands are behind or ahead of the lint templates, naming the found .dev/sync-rev, so nothing is pushed. A dev with no sync command or no template clone refuses nothing. Then, on the first attempt only, read the card's dev-review notes from dev board show and refuse, before any gate, a commit whose code or style review is missing, is of an earlier patch without a recheck at this commit, or says needs-work, so nothing is pushed. When board.pomb.reviewer_token is set in the user config, also refuse a commit whose newest code or style review was recorded on the credential that claimed the card, read from the comment's author column and the dev-claim note.
-4. Before any gate, check read-only with dev's carry rules that the card's check and reviews can carry onto the landed commit, and refuse with nothing run and nothing pushed when they cannot, unless main moved on, which applies the commit again. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, skip the gates whether or not main moved since, and say so. Otherwise say why and run dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, write the carry of the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
+4. Before any gate, check read-only with dev's carry rules that the card's check and reviews can carry onto the landed commit, and refuse with nothing run and nothing pushed when they cannot, unless main moved on, which applies the commit again. Read the card's latest mode=run dev-check note from dev board show, and match each of its rows `N result RUNID` to the card's checks list by position. When its sum matches the card's current checks list, it has a result for every checks row, passes the rows dev --remote lint and dev --remote test, and names the landed commit or one with the same git patch-id, and that commit's parent is the <remote>/main this land applies onto, skip the gates and say so. When main moved since the check, so that parent is an older main, the gates run on the applied commit and only that tested commit is pushed, and the output says main moved. Any other mismatch also says why and runs dev --remote lint, then dev --remote test, through the gate helper, one at a time on ci, logging to a temp dir. The helper starts each gate run with --priority and a job timeout of 1200 seconds (the clock starts when the job's command starts, so a wait in the ci queue does not count), so a hung run fails and the land lock and ticket drop at once. A gate that fails, times out or cannot reach ci refuses with nothing pushed and names the gate, and a gate is never skipped because ci is down. A gate refused because the ci hub is draining is run again after POMB_DRAIN_INTERVAL seconds (default 60) until POMB_DRAIN_BOUND seconds (default 3600) have passed. Any other failing gate aborts. When the commit changes a path under tests/ or .dev/ or a Cargo file, also run dev --remote nixcheck through the gate helper after test with the same drain retry, even when the card's dev-check let lint and test skip, since that note records only lint and test. Any other change runs no nixcheck gate. Before the push, write the carry of the card's check and reviews onto the landed commit with dev's carry_proof, and refuse when it cannot, so nothing is pushed. Then hold the push while ci fleet drain --json says the hub is draining, checking again every POMB_DRAIN_INTERVAL seconds and refusing with no push after POMB_DRAIN_BOUND seconds; an answer that cannot be read warns once and lets the push go.
 5. Push to main through the push_main helper, remove the land worktree, print the landed sha, note it on the card with dev board note and move the card to Release from the main checkout with dev's move_to_release, which proves the landed commit. Each of the note and the move is tried up to 5 times, waiting POMB_LAND_RETRY_INTERVAL seconds (default 15) between tries, so about a minute in all, whatever way it failed (a 502 or a refused connection reads as a failure with no status). A note or move that still fails prints the exact dev board note command with the note text, and the exact dev board move command, and the land still exits 0 after a successful push. Then remove the card's worktree under .dev/worktrees, whose HEAD is the verified commit, and its branch, and the card's dev ws workspace, the one dev ws ls lists under the card's id, with dev ws rm. In a jj repo (.jj exists) it also forgets the jj workspace at that path and deletes the bookmark of the same name, and in a git-only repo it deletes the branch of the same name. A worktree or workspace with uncommitted changes is kept, and the command says why. A failing dev ws ls keeps the workspace, and so does a list that names more than one workspace starting with the card id, and the command says which.
 6. A push refused because main moved on (exit 3), or a carry refused because main moved on while the gates ran, removes the worktree, drops the land lock, fetches, and repeats steps 2 to 5 on the new main, 3 attempts in all. It never forces the push.
 The remote of record is forge.remote, else gerrit when that remote exists, else origin. A failed land leaves its worktree behind; the next land removes it when it is clean, and a worktree with uncommitted changes is removed by hand. A push refused a third time exits 1 with the worktree left behind, and so does any other push failure, which is not retried.
@@ -929,7 +948,6 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
         end
         local sha: string
         local state: check.State
-        local verdict: { string? }?
         local attempt = 1
         local lock_wait = 0
         local function reapply()
@@ -995,8 +1013,7 @@ The remote of record is forge.remote, else gerrit when that remote exists, else 
                 reapply()
                 continue
             end
-            local decided = verdict or { skip_reason(repo, card, cand) }
-            verdict = decided
+            local decided = { skip_reason({ repo = repo, card = card, cand = cand, base = base }) }
             local skipped = decided[1]
             if skipped then
                 say(`The gates are skipped because {skipped}.\n`)

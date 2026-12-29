@@ -39,6 +39,8 @@ type Opts = {
     narrow: { string }?,
     ---repository kind of the worktree
     kind: string?,
+    ---whether the gate is asked to start its run with priority and a job timeout
+    bounded: boolean?,
 }
 
 local function gate(opts: Opts): (string, number?, string)
@@ -77,7 +79,10 @@ exec '%s' "$@"]]):format(wt, git_head, real_git)
         root,
         dev_exit
     )
-    testkit.stub(root .. "/bin/dev", '[ "$1 $2" = "--remote lint" ] || exit 64\n' .. copy)
+    local expected = if opts.bounded
+        then "--remote --priority --job-timeout 1200 lint"
+        else "--remote lint"
+    testkit.stub(root .. "/bin/dev", `[ "$*" = "{expected}" ] || exit 64\n{copy}`)
     local words = {
         "-l",
         root .. "/.dev/helpers/gate.luau",
@@ -85,6 +90,9 @@ exec '%s' "$@"]]):format(wt, git_head, real_git)
         "lint",
         root .. "/gate.log",
     }
+    if opts.bounded then
+        words[#words + 1] = "bounded"
+    end
     local out, code, err = testenv.command(root, words, { env = { DEV_AGENT = AGENT } })
     fs.remove(root, { recursive = true })
     return out, code, err
@@ -98,6 +106,13 @@ test("gate accepts one new passed run of the worktree head", function()
     local old = row("aaaaaa", "passed")
     local out, code, err =
         gate({ before = { old }, after = { old, row("bbbbbb", "passed") }, dev_exit = 0 })
+    eq(code, 0, err)
+    eq(out, line("bbbbbb"))
+end)
+
+test("gate starts a bounded run with priority and a job timeout when asked", function()
+    local out, code, err =
+        gate({ before = {}, after = { row("bbbbbb", "passed") }, dev_exit = 0, bounded = true })
     eq(code, 0, err)
     eq(out, line("bbbbbb"))
 end)
@@ -182,6 +197,12 @@ test("gate refuses when dev fails", function()
     local _, code, err = gate({ before = {}, after = { row("aaaaaa", "passed") }, dev_exit = 1 })
     ok(code ~= 0)
     ok(err:find("The command dev --remote lint failed in", 1, true), err)
+end)
+
+test("gate names the new run when dev fails", function()
+    local _, code, err = gate({ before = {}, after = { row("aaaaaa", "failed") }, dev_exit = 1 })
+    ok(code ~= 0)
+    ok(err:find("and its ci run aaaaaa is failed.", 1, true), err)
 end)
 
 test("gate names the dev --remote command when it leaves two new runs", function()
