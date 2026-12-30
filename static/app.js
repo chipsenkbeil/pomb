@@ -19728,12 +19728,14 @@
 
   var MENU_KEEPS_OPEN = { dark: true, legend: true, 'large-names': true };
 
-  const finishRestore = (res) => {
-    if (res.ok) {
-      window.location.reload();
-      return null;
+  const finishRestore = (res, id, row) => {
+    if (!res.ok) return toastRefusal(res, 'Could not restore the task.');
+    row.remove();
+    if (!document.getElementById('bin-rows').children.length) {
+      document.getElementById('bin-table').hidden = true;
+      document.getElementById('bin-note').textContent = 'The recycle bin is empty.';
     }
-    return toastRefusal(res, 'Could not restore the task.');
+    return Promise.resolve(placeBoardCard(id)).catch(() => BoardLive.reloadWhenIdle());
   };
 
   var BoardChrome = {
@@ -21873,7 +21875,7 @@
                 'Restore anyway')
                 .then(function (res) {
                   if (!res) return null;
-                  return finishRestore(res);
+                  return finishRestore(res, item.id, tr);
                 })
                 .catch(() => { toast('Could not restore the task.'); });
             });
