@@ -503,17 +503,21 @@
   };
 
   function placeTaskCard(list, card) {
-    list.removeAttribute('hidden');
     const wrap = document.querySelector('.board-wrap');
     if (wrap && wrap.dataset.newTasksAtTop === '1') {
       list.insertBefore(card, list.querySelector('.task-card'));
     } else {
       list.appendChild(card);
     }
+    finishCardPlace(list, card);
+  }
+
+  const finishCardPlace = (list, card) => {
+    list.removeAttribute('hidden');
     if (window.htmx) window.htmx.process(card);
     if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
     refreshCardSecStates();
-  }
+  };
 
   // Shift a column header's count by `delta` tasks and its estimate total
   // by `minutes`.
@@ -823,6 +827,106 @@
       })
       .catch(function () { /* the next board load shows the total */ });
   }
+
+  const boardCardById = (id) => document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
+
+  const fragmentPlacement = (card) => ({
+    column: card.dataset.columnId,
+    lane: card.dataset.swimlaneId,
+    after: card.dataset.afterId,
+    placeable: card.dataset.placeable === '1',
+  });
+
+  const leaveBoardCard = (card) => {
+    const list = card.closest('.task-list[data-column-id]');
+    card.remove();
+    return {
+      column: list ? list.dataset.columnId : '',
+      minutes: cardEstimateMinutes(card),
+      epic: card.dataset.kind === CARD_KIND.EPIC,
+    };
+  };
+
+  const countBoardCard = (column, delta, minutes, epic) => {
+    if (epic) {
+      if (window.BoardChrome && BoardChrome.refreshMarks) BoardChrome.refreshMarks();
+      return;
+    }
+    updateColumnCount(column, delta, minutes);
+  };
+
+  // Drops the card of `id` from the page and its totals. A card in a Done list reloads the board
+  // instead, and an id that is not on the page does nothing.
+  const removeBoardCard = (id) => {
+    const card = boardCardById(id);
+    if (!card) return Promise.resolve();
+    if (card.closest('.task-list[data-done-column]')) {
+      BoardLive.reloadWhenIdle();
+      return Promise.resolve();
+    }
+    const left = leaveBoardCard(card);
+    setSelection(selectedIds.filter((other) => other !== id));
+    countBoardCard(left.column, -1, -left.minutes, left.epic);
+    refreshLaneCounts();
+    if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+    return Promise.resolve();
+  };
+
+  const putBoardCard = (id, html, given) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html;
+    const fresh = holder.querySelector('.task-card');
+    if (!fresh) throw new Error('the card fragment holds no card');
+    const at = given || fragmentPlacement(fresh);
+    const old = boardCardById(id);
+    const target = at.placeable !== false ? document.querySelector('.task-list[data-column-id="' + cssEscape(at.column) + '"][data-swimlane-id="' + cssEscape(at.lane) + '"]') : null;
+    const ids = target ? Array.from(target.querySelectorAll('.task-card'), (el) => el.dataset.taskId).filter((other) => other !== id) : [];
+    const index = target ? cardInsertIndex(ids, at.after) : -1;
+    if (index < 0 || (old && old.closest('.task-list[data-done-column]'))) {
+      BoardLive.reloadWhenIdle();
+      return;
+    }
+    const left = old ? leaveBoardCard(old) : null;
+    const rest = Array.from(target.querySelectorAll('.task-card'));
+    if (rest[index]) target.insertBefore(fresh, rest[index]);
+    else if (rest.length) rest[rest.length - 1].after(fresh);
+    else target.appendChild(fresh);
+    const epic = fresh.dataset.kind === CARD_KIND.EPIC;
+    const minutes = cardEstimateMinutes(fresh);
+    if (left && left.column === at.column) {
+      countBoardCard(at.column, 0, minutes - left.minutes, epic);
+    } else {
+      if (left) countBoardCard(left.column, -1, -left.minutes, epic);
+      countBoardCard(at.column, 1, minutes, epic);
+    }
+    refreshLaneCounts();
+    finishCardPlace(target, fresh);
+    paintSelection();
+    applyCardSecState(fresh);
+    if (window.BoardChrome && BoardChrome.refreshMarks) BoardChrome.refreshMarks();
+    if (typeof TimerUI !== 'undefined') {
+      TimerUI.updateCardIndicators();
+      TimerUI.updateCardLive();
+    }
+    if (window.BoardChrome && BoardChrome.syncEpicFunnels) BoardChrome.syncEpicFunnels();
+    if (window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) BoardChrome.applyFilter();
+  };
+
+  // Puts the card of `id` at its place in its cell, in place of any card of that id already on the
+  // page. `placement` is the column, lane and card before it that the card fragment names, and
+  // the helper reads them from the fragment when it is left out. A card that has gone is
+  // removed, and a place the page cannot patch reloads the board.
+  const placeBoardCard = (id, placement) => {
+    const url = '/api/tasks/' + encodeURIComponent(id) + '/card' + (placement ? '' : '?placement=1');
+    return fetch(url, { headers: { Accept: 'text/html' }, credentials: 'same-origin' }).then((res) => {
+      if (res.status === 404) return removeBoardCard(id);
+      if (!res.ok) throw new Error('card fetch failed: ' + res.status);
+      return res.text().then((html) => {
+        const dragged = dragging;
+        return BoardLive.idle().then(() => (dragged ? placeBoardCard(id, placement) : putBoardCard(id, html, placement)));
+      });
+    });
+  };
 
   // ---------- column drag reorder ----------
   function initColumnSortable() {
@@ -1330,6 +1434,7 @@
       var card = tpl.content.firstElementChild;
       // Insert into the column's first visible task-list (unhiding
       // when every lane is folded).
+      if (card && document.querySelector('.task-card[data-task-id="' + cssEscape(card.dataset.taskId) + '"]')) return card;
       var list = openList(colId, form.elements.swimlane_id.value);
       if (list && card) placeTaskCard(list, card);
       updateColumnCount(colId, 1, cardEstimateMinutes(card));
@@ -3430,7 +3535,7 @@
         const tpl = document.createElement('template');
         tpl.innerHTML = html.trim();
         const card = tpl.content.firstElementChild;
-        if (!card) return;
+        if (!card || document.querySelector('.task-card[data-task-id="' + cssEscape(card.dataset.taskId) + '"]')) return;
         placeTaskCard(list, card);
         updateColumnCount(list.dataset.columnId, 1, cardEstimateMinutes(card));
       })
@@ -24185,6 +24290,8 @@
     reloadHeld: false,
     reloadTimer: null,
     holds: 0,
+    held: [],
+    queue: Promise.resolve(),
 
     init() {
       if (this.started || !boardId() || typeof fetch !== 'function') return;
@@ -24253,15 +24360,45 @@
     apply(plan, events = []) {
       if (plan.reload) {
         this.reloadWhenIdle();
-        return;
+        return Promise.resolve();
       }
-      if (dragging) {
-        window.setTimeout(() => this.apply(plan, events), BOARD_LIVE_IDLE_POLL_MS);
-        return;
+      if (this.holds > 0) {
+        this.held.push({ plan: plan, events: events });
+        return Promise.resolve();
       }
-      plan.refresh.forEach((id) => refreshBoardCard(id));
-      const open = modalTaskId();
-      if (open && events.some((event) => String(event.task_id) === String(open))) refreshOpenModal(open);
+      return this.enqueue(() => this.run(plan, events));
+    },
+
+    enqueue(job) {
+      this.queue = this.queue.then(job).catch(() => this.reloadWhenIdle());
+      return this.queue;
+    },
+
+    idle() {
+      if (!dragging) return Promise.resolve();
+      return new Promise((resolve) => window.setTimeout(resolve, BOARD_LIVE_IDLE_POLL_MS)).then(() => this.idle());
+    },
+
+    run(plan, events) {
+      return this.idle().then(() => {
+        const open = modalTaskId();
+        if (open && events.some((event) => String(event.task_id) === String(open))) refreshOpenModal(open);
+        if (open && events.some((event) => event.kind === 'task_deleted' && String(event.task_id) === String(open))) this.reloadWhenIdle();
+        const deleted = events.filter((event) => event.kind === 'task_deleted').map((event) => event.task_id);
+        const gone = new Set(plan.remove.concat(deleted));
+        const placed = plan.move.concat(plan.insert).filter((id) => !gone.has(id));
+        const steps = Array.from(gone, (id) => () => removeBoardCard(id)).concat(placed.map((id) => () => placeBoardCard(id)));
+        plan.refresh.filter((id) => !gone.has(id) && !placed.includes(id)).forEach((id) => refreshBoardCard(id));
+        return steps.reduce((chain, step) => chain.then(step), Promise.resolve());
+      });
+    },
+
+    flush() {
+      const queued = this.held;
+      this.held = [];
+      if (!queued.length) return;
+      const events = queued.reduce((all, entry) => all.concat(entry.events), []);
+      this.enqueue(() => this.run(heldBoardPlan(queued.map((entry) => entry.plan), this.cardColumns()), events));
     },
 
     hold() {
@@ -24273,6 +24410,7 @@
         window.clearTimeout(limit);
         this.holds -= 1;
         if (this.reloadHeld) this.reloadIfIdle();
+        else if (this.holds === 0) this.flush();
       };
       const limit = window.setTimeout(release, BOARD_LIVE_HOLD_LIMIT_MS);
       return release;

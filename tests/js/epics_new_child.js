@@ -72,6 +72,7 @@ function reset(dataset) {
 }
 
 let epicCard = null;
+let livePlaced = null;
 let processed = [];
 let columnCounts = [];
 let boardWrap = { dataset: {} };
@@ -82,6 +83,7 @@ const document = {
   querySelector: (sel) => {
     if (sel === '#modal-root .task-modal') return modal;
     if (sel === '.task-card[data-task-id="e1"]') return epicCard;
+    if (sel === '.task-card[data-task-id="n1"]') return livePlaced;
     if (sel === '.board-wrap') return boardWrap;
     return null;
   },
@@ -128,6 +130,7 @@ eval(fn('  function linkFailure(err, fallback) {'));
 eval(fn('  function taskLinksUrl(taskId) {'));
 eval(fn('  function addTaskLink(taskId, kind, targetId) {'));
 eval(fn('  function placeTaskCard(list, card) {'));
+eval(fn('  const finishCardPlace = (list, card) => {', '\n  };\n').replace('const', 'var'));
 eval(fn('  function closeNewChild(row, open) {'));
 eval(fn('  function showNewChildCard(epicId, childId) {'));
 eval(fn('  function pickChild(targetId) {'));
@@ -301,6 +304,15 @@ eval(fn('  function wireNewChild(overlay) {'));
   await flush();
   await flush();
   check('new_child_inserts_card inserts nothing when the card fetch fails', [list.children.length, columnCounts.length], [1, 0]);
+
+  withEpicCard();
+  livePlaced = {};
+  await createChildOnBoard();
+  pending[2](response(true, '<li class="task-card" data-task-id="n1" data-estimate-minutes="90"></li>'));
+  await flush();
+  await flush();
+  livePlaced = null;
+  check('new_child_inserts_card skips a card the live board update already placed', [list.children.length, columnCounts.length], [1, 0]);
 
   reset();
   withEpicCard();

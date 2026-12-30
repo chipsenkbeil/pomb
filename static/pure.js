@@ -417,8 +417,29 @@ function boardEventPlan(events, cardColumns) {
       note(refresh, event.task_id);
     }
   });
-  const reload = insert.length + move.length + remove.length > 0;
-  return { refresh: refresh, reload: reload, insert: insert, move: move, remove: remove };
+  return { refresh: refresh, reload: false, insert: insert, move: move, remove: remove };
+}
+
+function heldBoardPlan(plans, cardColumns) {
+  const removes = [];
+  const places = [];
+  const refresh = [];
+  const note = (list, id) => {
+    if (!list.includes(id)) list.push(id);
+  };
+  plans.forEach((plan) => {
+    plan.remove.forEach((id) => note(removes, id));
+    plan.move.concat(plan.insert).forEach((id) => note(places, id));
+    plan.refresh.forEach((id) => note(refresh, id));
+  });
+  const onPage = (id) => id in cardColumns;
+  return {
+    refresh: refresh.filter((id) => onPage(id) && !places.includes(id) && !removes.includes(id)),
+    reload: false,
+    insert: places.filter((id) => !onPage(id)),
+    move: places.filter(onPage),
+    remove: removes.filter((id) => onPage(id) && !places.includes(id)),
+  };
 }
 
 const BACKGROUND_REQUEST = Object.freeze([/^\/api\/boards\/[^/?]+\/events\/wait(\?|$)/, /^\/api\/timer\/status(\?|$)/]);
@@ -983,5 +1004,5 @@ const uploadProgressText = (name, fraction) => name + ' ' + Math.round(Math.min(
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, cardInsertIndex: cardInsertIndex, isBackgroundRequest: isBackgroundRequest, requestProgress: requestProgress, trackedFetch: trackedFetch, uploadProgressText: uploadProgressText, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, heldBoardPlan: heldBoardPlan, cardInsertIndex: cardInsertIndex, isBackgroundRequest: isBackgroundRequest, requestProgress: requestProgress, trackedFetch: trackedFetch, uploadProgressText: uploadProgressText, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
 }

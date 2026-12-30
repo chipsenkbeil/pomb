@@ -1,4 +1,5 @@
 const { slice } = require('./slice.js');
+const { heldBoardPlan } = require('../../../static/pure.js');
 
 const makeModalPage = () => {
   const page = {
@@ -147,17 +148,21 @@ const loadModalRefresh = (page) => {
 };
 
 const loadBoardLiveApply = (modal) => {
-  const state = { dragging: false, boardRefreshes: [], timers: [] };
+  const state = { dragging: false, boardRefreshes: [], placed: [], removed: [], timers: [] };
   const body = 'return ({' + slice('    apply(plan, events = [])', '    busy()') + '});';
   const window = { setTimeout: (run) => { state.timers.push(run); } };
-  const live = new Function('modalTaskId', 'refreshOpenModal', 'refreshBoardCard', 'window', 'BOARD_LIVE_IDLE_POLL_MS', 'state', body.replace(/\bdragging\b/g, 'state.dragging'))(
+  const live = new Function('modalTaskId', 'refreshOpenModal', 'refreshBoardCard', 'placeBoardCard', 'removeBoardCard', 'heldBoardPlan', 'window', 'BOARD_LIVE_IDLE_POLL_MS', 'state', body.replace(/\bdragging\b/g, 'state.dragging'))(
     modal.modalTaskId,
     modal.refreshOpenModal,
     (id) => { state.boardRefreshes.push(id); },
+    (id) => { state.placed.push(id); return Promise.resolve(); },
+    (id) => { state.removed.push(id); return Promise.resolve(); },
+    heldBoardPlan,
     window,
     1000,
     state,
   );
+  Object.assign(live, { holds: 0, held: [], queue: Promise.resolve(), cardColumns: () => ({}) });
   live.reloadWhenIdle = () => { state.reloaded = true; };
   return Object.assign(state, { live });
 };

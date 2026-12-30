@@ -71,7 +71,7 @@ const run = async () => {
 
   page.fetched.length = 0;
   const reloading = [{ kind: 'task_added', task_id: 't9', column_id: 'c1' }, { kind: 'comment_added', task_id: 't1', column_id: 'c1' }];
-  board.live.apply(boardEventPlan(reloading, onPage), reloading);
+  board.live.apply({ ...boardEventPlan(reloading, onPage), reload: true }, reloading);
   await settle();
   check('a batch that reloads the board leaves the reload to the page', [board.reloaded, page.fetched], [true, []]);
 
