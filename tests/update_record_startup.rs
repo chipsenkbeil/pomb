@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::{fs, thread};
 
-const LISTENING_LINE: &str = "pomb listening on http://127.0.0.1:";
+const LISTENING_LINE: &str = "Pomb is listening on http://127.0.0.1:";
 
 const START_LIMIT: Duration = Duration::from_secs(60);
 

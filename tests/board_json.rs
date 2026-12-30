@@ -7,7 +7,7 @@ use pomb::db::Db;
 use pomb::models::AuthScope;
 use serde_json::Value;
 
-const LISTENING_LINE: &str = "pomb listening on http://127.0.0.1:";
+const LISTENING_LINE: &str = "Pomb is listening on http://127.0.0.1:";
 
 /// Serializes child spawns in this file.
 // NOTE: macOS has no `pipe2`, so a child spawned in the gap before close-on-exec

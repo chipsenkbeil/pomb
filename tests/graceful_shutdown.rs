@@ -4,7 +4,7 @@ use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const LISTENING_LINE: &str = "pomb listening on http://127.0.0.1:";
+const LISTENING_LINE: &str = "Pomb is listening on http://127.0.0.1:";
 
 /// The interim reply hyper sends once a handler reads a request that expects it.
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
@@ -184,7 +184,7 @@ fn opened_position(lines: &[String]) -> usize {
     // Check it sits between the opening line and the listening line
     let opening = lines
         .iter()
-        .position(|line| line.starts_with("pomb: opening database"))
+        .position(|line| line.starts_with("Pomb is opening the database"))
         .expect("opening line");
     assert!(opening < at, "opened after opening in {lines:?}");
     assert!(at + 1 < lines.len(), "opened before listening in {lines:?}");
@@ -320,7 +320,7 @@ fn second_signal_should_drop_open_requests_at_once() {
 
     // Wait until the drain begins
     server.signal("-TERM");
-    server.wait_for_line("pomb: shutting down");
+    server.wait_for_line("Pomb is shutting down.");
 
     // Send the second signal and time the exit
     let second = Instant::now();
@@ -348,7 +348,7 @@ fn sigterm_during_startup_should_leave_a_cleanly_closed_database() {
         port: 0,
         stdout,
     };
-    let seen = server.wait_for_line("pomb: opening database");
+    let seen = server.wait_for_line("Pomb is opening the database");
     assert!(
         !seen.iter().any(|line| line.starts_with(LISTENING_LINE)),
         "no startup marker before listening"
@@ -385,7 +385,8 @@ fn sigterm_50ms_after_launch_should_never_leave_the_database_needing_repair() {
             graceful += 1;
         } else {
             assert!(
-                !log.contains("opening database") && !std::path::Path::new(path).exists(),
+                !log.contains("Pomb is opening the database")
+                    && !std::path::Path::new(path).exists(),
                 "round {round}: {status} after the database was touched\n{log}"
             );
         }

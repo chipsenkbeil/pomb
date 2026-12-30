@@ -127,6 +127,34 @@ fn upgrade_check_should_exit_1_with_one_line_naming_both_versions_for_a_newer_st
 }
 
 #[test]
+fn serve_should_refuse_a_newer_stamp_in_one_sentence_with_one_final_period() {
+    // Close a file stamped past this build
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = closed_file_at(dir.path(), SCHEMA_VERSION + 1);
+
+    // Start the server on it
+    let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
+        .args(["serve", "--port", "0", "--database-path"])
+        .arg(&path)
+        .env_remove("POMB_AUTH")
+        .env_remove("POMB_MODE")
+        .env_remove("POMB_PUBLIC_URL")
+        .env_remove("HOST")
+        .output()
+        .expect("run pomb");
+
+    // The refusal wraps the database error and ends in a single period
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with("Pomb could not open the database: database "),
+        "{stderr}"
+    );
+    assert!(stderr.trim_end().ends_with("or upgrade pomb."), "{stderr}");
+    assert!(!stderr.contains(".."), "{stderr}");
+}
+
+#[test]
 fn upgrade_check_should_exit_1_while_a_server_holds_the_file() {
     // Start a server on the file and wait until it listens
     let dir = tempfile::tempdir().expect("tempdir");
@@ -146,7 +174,7 @@ fn upgrade_check_should_exit_1_while_a_server_holds_the_file() {
     let listening = BufReader::new(stdout)
         .lines()
         .map_while(Result::ok)
-        .any(|line| line.starts_with("pomb listening on"));
+        .any(|line| line.starts_with("Pomb is listening on"));
     assert!(listening, "the server never started");
 
     // Run the subcommand on the held file, then stop the server

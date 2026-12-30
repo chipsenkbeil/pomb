@@ -31,7 +31,7 @@ fn multi_mode_should_refuse_auth_none() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--mode multi needs --auth passkey"),
+        stderr.starts_with("Pomb refuses --mode multi without --auth passkey,"),
         "{stderr}"
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("listening"));
@@ -97,7 +97,7 @@ fn auth_none_should_refuse_to_listen_beyond_loopback() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--auth none needs a loopback --host"),
+        stderr.starts_with("Pomb refuses --auth none on the host 0.0.0.0, which is not loopback."),
         "{stderr}"
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("listening"));
@@ -108,7 +108,10 @@ fn auth_passkey_should_refuse_to_start_without_a_public_url() {
     let output = start(&["--auth", "passkey", "--host", "127.0.0.1"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("needs POMB_PUBLIC_URL"), "{stderr}");
+    assert!(
+        stderr.starts_with("Pomb needs a public URL for --auth passkey."),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -123,6 +126,30 @@ fn default_auth_should_refuse_an_all_interfaces_host_from_the_environment() {
         .expect("run pomb");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("loopback"));
+}
+
+#[test]
+fn serve_should_refuse_a_busy_port_with_a_sentence_naming_the_address() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = holder.local_addr().expect("address").port().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
+        .args(["serve", "--host", "127.0.0.1", "--port", &port])
+        .arg("--database-path")
+        .arg(dir.path().join("pomb.redb"))
+        .env_remove("POMB_AUTH")
+        .env_remove("POMB_MODE")
+        .env_remove("POMB_PUBLIC_URL")
+        .env_remove("HOST")
+        .output()
+        .expect("run pomb");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!("Pomb cannot bind 127.0.0.1:{port}: ")),
+        "{stderr}"
+    );
+    assert!(stderr.trim_end().ends_with('.'), "{stderr}");
 }
 
 #[test]
@@ -152,7 +179,10 @@ fn default_auth_should_refuse_a_public_url_beyond_loopback() {
         .expect("run pomb");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no sign-in mode was chosen"), "{stderr}");
+    assert!(
+        stderr.starts_with("No sign-in mode was chosen,"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -172,7 +202,7 @@ fn explicit_auth_none_should_serve_a_public_url_beyond_loopback() {
     let listening = BufReader::new(stdout)
         .lines()
         .map_while(Result::ok)
-        .any(|line| line.starts_with("pomb listening on"));
+        .any(|line| line.starts_with("Pomb is listening on"));
     let _ = child.kill();
     let _ = child.wait();
     assert!(listening, "the server never started");

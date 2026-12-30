@@ -82,7 +82,7 @@ use std::time::{Duration, Instant};
 
 use ai::{AiClient, AiUrlProblem};
 use anyhow::Context;
-use auth::{AuthChoice, AuthMode, SignIn};
+use auth::{AuthChoice, AuthMode, SignIn, SignInProblem};
 use board_cli::BoardArgs;
 use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -309,9 +309,7 @@ impl fmt::Display for PublicUrlProblem {
         match self {
             Self::Scheme => f.write_str("must start with http:// or https://"),
             Self::EmptyHost => f.write_str("has an empty host"),
-            Self::UnbracketedIpv6 => {
-                f.write_str("has an IPv6 host without brackets, write it like [::1]")
-            }
+            Self::UnbracketedIpv6 => f.write_str("has an IPv6 host without brackets"),
             Self::Userinfo => f.write_str("must not contain user information (user@)"),
             Self::Path => f.write_str("must not have a path, query or fragment"),
             Self::Whitespace => f.write_str("must not contain whitespace"),
@@ -461,10 +459,7 @@ fn default_database_path() -> PathBuf {
 fn run_archive(args: ArchiveArgs) {
     let database_path = args.database_path.unwrap_or_else(default_database_path);
     let Some(path) = database_path.to_str() else {
-        eprintln!(
-            "pomb: database path {} is not valid UTF-8",
-            database_path.display()
-        );
+        eprintln!("{}", database_path_refusal(&database_path));
         std::process::exit(1);
     };
     let db = match OfflineDb::open(path) {
@@ -478,7 +473,10 @@ fn run_archive(args: ArchiveArgs) {
     match archive::archive_database(&db, &args.out, chrono::Utc::now()) {
         Ok(totals) => println!("{}", archive_summary(&totals, &args.out, started.elapsed())),
         Err(err) => {
-            eprintln!("pomb: {err}");
+            eprintln!(
+                "{}",
+                failure("Pomb could not write the board archives", err)
+            );
             std::process::exit(1);
         }
     }
@@ -488,7 +486,7 @@ fn run_archive(args: ArchiveArgs) {
 /// went and how long it took.
 fn archive_summary(totals: &archive::ArchiveTotals, out: &Path, elapsed: Duration) -> String {
     format!(
-        "pomb: wrote {} ({} bytes) to {} in {:.1}s",
+        "Pomb wrote {} ({} bytes) to {} in {:.1} seconds.",
         count_noun(totals.boards as u64, "board archive"),
         totals.bytes,
         out.display(),
@@ -500,10 +498,7 @@ fn archive_summary(totals: &archive::ArchiveTotals, out: &Path, elapsed: Duratio
 /// and exits with status 1 when the copy cannot be opened or upgraded.
 fn run_upgrade_check(args: UpgradeCheckArgs) {
     let Some(path) = args.database_path.to_str() else {
-        eprintln!(
-            "pomb: database path {} is not valid UTF-8",
-            args.database_path.display()
-        );
+        eprintln!("{}", database_path_refusal(&args.database_path));
         std::process::exit(1);
     };
     match Db::upgrade_check(path) {
@@ -528,6 +523,64 @@ fn ai_url_refusal(problem: AiUrlProblem) -> &'static str {
         }
         AiUrlProblem::Query => "The AI URL in --ai-url or POMB_AI_URL must not have a query.",
         AiUrlProblem::Invalid => "The AI URL in --ai-url or POMB_AI_URL is not a valid URL.",
+    }
+}
+
+/// What the server says when it cannot write when accounts were last seen.
+const SEEN_FAILURE: &str = "Pomb could not record when accounts were last seen";
+
+/// Returns one sentence that says what failed and why, with `cause` after a colon and one period
+/// at the end even when `cause` already ends in one.
+#[must_use]
+fn failure(what: &str, cause: impl fmt::Display) -> String {
+    format!("{what}: {}.", cause.to_string().trim_end_matches('.'))
+}
+
+/// Returns the sentence that tells the owner a database path is not text.
+#[must_use]
+fn database_path_refusal(path: &Path) -> String {
+    format!("The database path {} is not valid UTF-8.", path.display())
+}
+
+/// Returns the sentences that tell the owner what is wrong with the public URL from `source`.
+#[must_use]
+fn public_url_refusal(source: PublicUrlSource, problem: &PublicUrlProblem) -> String {
+    let hint = match problem {
+        PublicUrlProblem::UnbracketedIpv6 => " Write it like [::1].",
+        _ => "",
+    };
+    format!("The public URL in {source} {problem}.{hint}")
+}
+
+/// Returns the sentences that tell the owner why the sign-in mode cannot start.
+#[must_use]
+fn sign_in_refusal(problem: &SignInProblem) -> String {
+    match problem {
+        SignInProblem::NotLoopback(host) => format!(
+            "Pomb refuses --auth none on the host {host}, which is not loopback. Use a loopback \
+             --host (127.0.0.1, ::1 or localhost), or use --auth passkey to serve other addresses."
+        ),
+        SignInProblem::MissingPublicUrl => "Pomb needs a public URL for --auth passkey. Set \
+             POMB_PUBLIC_URL or --public-url, whose host is the passkey relying party."
+            .to_string(),
+        SignInProblem::RelyingParty(why) => {
+            format!("The public URL cannot be the passkey relying party. The check said: {why}.")
+        }
+        SignInProblem::ImplicitNone(url) => format!(
+            "No sign-in mode was chosen, but the public URL is {url}, which is not loopback. Set \
+             --auth passkey (POMB_AUTH=passkey), or --auth none (POMB_AUTH=none) if everyone who \
+             can reach that URL is trusted."
+        ),
+        SignInProblem::MultiNeedsPasskey => "Pomb refuses --mode multi without --auth passkey, \
+             since each account signs in with its own passkey. Set --auth passkey \
+             (POMB_AUTH=passkey)."
+            .to_string(),
+        SignInProblem::ProxiedNone(proxy) => format!(
+            "Pomb refuses --auth none with --trust-proxy {}, since everyone the proxy serves \
+             would be the owner. Use --auth passkey (POMB_AUTH=passkey), or --trust-proxy none \
+             (POMB_TRUST_PROXY=none) on a server nothing forwards to.",
+            proxy.as_str()
+        ),
     }
 }
 
@@ -571,7 +624,7 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
     let public_url = match normalize_public_url(args.public_url.as_deref()) {
         Ok(url) => url,
         Err(problem) => {
-            eprintln!("pomb: {public_url_source} {problem}");
+            eprintln!("{}", public_url_refusal(public_url_source, &problem));
             std::process::exit(1);
         }
     };
@@ -594,7 +647,7 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
     {
         Ok(sign_in) => sign_in,
         Err(problem) => {
-            eprintln!("pomb: {problem}");
+            eprintln!("{}", sign_in_refusal(&problem));
             std::process::exit(1);
         }
     };
@@ -609,10 +662,7 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
     }
 
     let Some(path) = database_path.to_str() else {
-        eprintln!(
-            "pomb: database path {} is not valid UTF-8",
-            database_path.display()
-        );
+        eprintln!("{}", database_path_refusal(&database_path));
         std::process::exit(1);
     };
 
@@ -624,15 +674,16 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
     ))) {
         Ok(listener) => listener,
         Err(err) => {
-            eprintln!("pomb: cannot bind {}:{}: {err}", args.host, args.port);
+            let what = format!("Pomb cannot bind {}:{}", args.host, args.port);
+            eprintln!("{}", failure(&what, err));
             std::process::exit(1);
         }
     };
-    println!("pomb: opening database {path}");
+    println!("Pomb is opening the database {path}.");
     let db = match Db::connect(path) {
         Ok(db) => db,
         Err(err) => {
-            eprintln!("pomb: {err}");
+            eprintln!("{}", failure("Pomb could not open the database", err));
             std::process::exit(1);
         }
     };
@@ -640,7 +691,7 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
         Ok(ModeSwitch::Kept) => {}
         Ok(ModeSwitch::Switched { from }) => {
             println!(
-                "pomb: switched the instance from {from} mode to {} mode",
+                "Pomb switched the instance from {from} mode to {} mode.",
                 args.mode
             );
         }
@@ -652,7 +703,7 @@ fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
             std::process::exit(1);
         }
         Err(err) => {
-            eprintln!("pomb: cannot store the instance mode: {err}");
+            eprintln!("{}", failure("Pomb cannot store the instance mode", err));
             std::process::exit(1);
         }
     }
@@ -747,7 +798,7 @@ async fn serve(
     if let Some(path) = config.update_record {
         state = state.with_update_record(path);
     }
-    println!("pomb: backups go to {}", state.backups.dir().display());
+    println!("Pomb writes backups to {}.", state.backups.dir().display());
     if let Some(ai) = &state.ai {
         println!(
             "pomb: AI calls go to {} with model {}",
@@ -762,7 +813,7 @@ async fn serve(
     tokio::spawn(webhook::Dispatcher::new(db.clone(), webhook::is_public_address).run());
     let app = routes::router(state.with_public_url(config.public_url));
     println!(
-        "pomb listening on http://{} with {mode} in {} mode (database: {})",
+        "Pomb is listening on http://{} with {mode} in {} mode. The database is {}.",
         listener
             .local_addr()
             .context("Failed to read the listening address")?,
@@ -773,7 +824,7 @@ async fn serve(
     let (stops, mut stop_count) = watch::channel(0u32);
     tokio::spawn(async move {
         signals.recv().await;
-        println!("pomb: shutting down");
+        println!("Pomb is shutting down.");
         stops.send_replace(1);
         signals.recv().await;
         stops.send_replace(2);
@@ -805,12 +856,12 @@ async fn serve(
     }
     let flushed = tokio::task::spawn_blocking(move || {
         if let Err(error) = db.flush_activity() {
-            eprintln!("pomb: could not record when accounts were last seen: {error}");
+            eprintln!("{}", failure(SEEN_FAILURE, error));
         }
     })
     .await;
     if let Err(error) = flushed {
-        eprintln!("pomb: could not record when accounts were last seen: {error}");
+        eprintln!("{}", failure(SEEN_FAILURE, error));
     }
     Ok(())
 }
@@ -830,7 +881,7 @@ async fn run_upkeep(db: Db) {
         ticker.tick().await;
         let db = db.clone();
         if let Err(error) = tokio::task::spawn_blocking(move || upkeep(&db)).await {
-            eprintln!("pomb: upkeep failed: {error}");
+            eprintln!("{}", failure("The upkeep pass failed", error));
         }
     }
 }
@@ -839,50 +890,56 @@ async fn run_upkeep(db: Db) {
 /// issued tokens and requests to join and runs the cleanup of unused boards when it is due, once.
 fn upkeep(db: &Db) {
     if let Err(error) = db.flush_activity() {
-        eprintln!("pomb: could not record when accounts were last seen: {error}");
+        eprintln!("{}", failure(SEEN_FAILURE, error));
     }
     let now = chrono::Utc::now().timestamp();
     match db.prune_sessions(now) {
         Ok(0) => {}
-        Ok(ended) => println!("pomb: ended {}", count_noun(ended, "expired session")),
-        Err(error) => eprintln!("pomb: could not end expired sessions: {error}"),
+        Ok(ended) => println!("Pomb ended {}.", count_noun(ended, "expired session")),
+        Err(error) => eprintln!("{}", failure("Pomb could not end expired sessions", error)),
     }
     match db.prune_expired_issued_tokens(now) {
         Ok(0) => {}
         Ok(removed) => println!(
-            "pomb: deleted {}",
+            "Pomb deleted {}.",
             count_noun(removed, "expired issued token")
         ),
-        Err(error) => eprintln!("pomb: could not delete expired issued tokens: {error}"),
+        Err(error) => eprintln!(
+            "{}",
+            failure("Pomb could not delete expired issued tokens", error)
+        ),
     }
     let expired = db.expire_pending_requests(now, |handle| {
-        println!("pomb: deleted the expired request to join from {handle}");
+        println!("Pomb deleted the expired request to join from {handle}.");
     });
     if let Err(error) = expired {
-        eprintln!("pomb: could not delete expired requests to join: {error}");
+        eprintln!(
+            "{}",
+            failure("Pomb could not delete expired requests to join", error)
+        );
     }
     match db.purge_bin(now) {
         Ok(Some(purged)) if purged > 0 => println!(
-            "pomb: deleted {} from the recycle bin",
+            "Pomb deleted {} from the recycle bin.",
             count_noun(purged, "task")
         ),
         Ok(_) => {}
-        Err(error) => eprintln!("pomb: could not empty the recycle bin: {error}"),
+        Err(error) => eprintln!("{}", failure("Pomb could not empty the recycle bin", error)),
     }
     match db.create_repeat_copies(now) {
         Ok(0) => {}
-        Ok(1) => println!("pomb: created 1 repeat copy"),
-        Ok(made) => println!("pomb: created {made} repeat copies"),
-        Err(error) => eprintln!("pomb: could not create repeat copies: {error}"),
+        Ok(1) => println!("Pomb created 1 repeat copy."),
+        Ok(made) => println!("Pomb created {made} repeat copies."),
+        Err(error) => eprintln!("{}", failure("Pomb could not create repeat copies", error)),
     }
     match db.prune_unused_boards(now) {
         Ok(Some(status)) => println!(
-            "pomb: deleted {} and {} left without a board",
+            "Pomb deleted {} and {} left without a board.",
             count_noun(status.boards_deleted, "unused board"),
             count_noun(status.accounts_deleted, "account")
         ),
         Ok(None) => {}
-        Err(error) => eprintln!("pomb: could not delete unused boards: {error}"),
+        Err(error) => eprintln!("{}", failure("Pomb could not delete unused boards", error)),
     }
 }
 
@@ -918,8 +975,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        PublicUrlProblem, PublicUrlSource, archive_summary, database_closed_cleanly,
-        normalize_public_url,
+        PublicUrlProblem, PublicUrlSource, SignInProblem, TrustProxy, archive_summary,
+        database_closed_cleanly, database_path_refusal, failure, normalize_public_url,
+        public_url_refusal, sign_in_refusal,
     };
     use crate::archive::ArchiveTotals;
     use crate::db::Db;
@@ -932,7 +990,7 @@ mod tests {
         };
         assert_eq!(
             archive_summary(&two, Path::new("/out"), Duration::from_millis(1500)),
-            "pomb: wrote 2 board archives (1234 bytes) to /out in 1.5s"
+            "Pomb wrote 2 board archives (1234 bytes) to /out in 1.5 seconds."
         );
         let one = ArchiveTotals {
             boards: 1,
@@ -940,7 +998,7 @@ mod tests {
         };
         assert_eq!(
             archive_summary(&one, Path::new("/out"), Duration::from_millis(40)),
-            "pomb: wrote 1 board archive (10 bytes) to /out in 0.0s"
+            "Pomb wrote 1 board archive (10 bytes) to /out in 0.0 seconds."
         );
     }
 
@@ -1087,22 +1145,118 @@ mod tests {
     }
 
     #[test]
-    fn public_url_problem_should_read_as_a_sentence_after_the_source() {
+    fn public_url_refusal_should_read_as_sentences_after_the_source() {
         let message = |raw| {
             let problem = normalize_public_url(Some(raw)).expect_err(raw);
-            format!("{} {problem}", PublicUrlSource::Env)
+            public_url_refusal(PublicUrlSource::Env, &problem)
         };
         assert_eq!(
             message("https://host:notaport"),
-            "POMB_PUBLIC_URL has port `notaport`, which is not a number from 1 to 65535"
+            "The public URL in POMB_PUBLIC_URL has port `notaport`, which is not a number from 1 \
+             to 65535."
         );
         assert_eq!(
             message("https://<x>"),
-            "POMB_PUBLIC_URL has host `<x>`, which is not a valid DNS name or IP address"
+            "The public URL in POMB_PUBLIC_URL has host `<x>`, which is not a valid DNS name or \
+             IP address."
+        );
+    }
+
+    #[test]
+    fn public_url_refusal_should_name_every_problem_in_a_sentence() {
+        let refusal = |problem| public_url_refusal(PublicUrlSource::Flag, &problem);
+        assert_eq!(
+            refusal(PublicUrlProblem::Scheme),
+            "The public URL in --public-url must start with http:// or https://."
         );
         assert_eq!(
-            format!("{} {}", PublicUrlSource::Flag, PublicUrlProblem::EmptyHost),
-            "--public-url has an empty host"
+            refusal(PublicUrlProblem::EmptyHost),
+            "The public URL in --public-url has an empty host."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::UnbracketedIpv6),
+            "The public URL in --public-url has an IPv6 host without brackets. Write it like [::1]."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::Userinfo),
+            "The public URL in --public-url must not contain user information (user@)."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::Path),
+            "The public URL in --public-url must not have a path, query or fragment."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::Whitespace),
+            "The public URL in --public-url must not contain whitespace."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::BadHost("<x>".to_string())),
+            "The public URL in --public-url has host `<x>`, which is not a valid DNS name or IP \
+             address."
+        );
+        assert_eq!(
+            refusal(PublicUrlProblem::BadPort("0".to_string())),
+            "The public URL in --public-url has port `0`, which is not a number from 1 to 65535."
+        );
+    }
+
+    #[test]
+    fn sign_in_refusal_should_name_every_problem_in_sentences() {
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::NotLoopback("0.0.0.0".to_string())),
+            "Pomb refuses --auth none on the host 0.0.0.0, which is not loopback. Use a loopback \
+             --host (127.0.0.1, ::1 or localhost), or use --auth passkey to serve other addresses."
+        );
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::MissingPublicUrl),
+            "Pomb needs a public URL for --auth passkey. Set POMB_PUBLIC_URL or --public-url, \
+             whose host is the passkey relying party."
+        );
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::RelyingParty(
+                "has no DNS name, which passkeys need as their RP ID".to_string()
+            )),
+            "The public URL cannot be the passkey relying party. The check said: has no DNS \
+             name, which passkeys need as their RP ID."
+        );
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::ImplicitNone(
+                "https://pomb.example.com".to_string()
+            )),
+            "No sign-in mode was chosen, but the public URL is https://pomb.example.com, which \
+             is not loopback. Set --auth passkey (POMB_AUTH=passkey), or --auth none \
+             (POMB_AUTH=none) if everyone who can reach that URL is trusted."
+        );
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::MultiNeedsPasskey),
+            "Pomb refuses --mode multi without --auth passkey, since each account signs in with \
+             its own passkey. Set --auth passkey (POMB_AUTH=passkey)."
+        );
+        assert_eq!(
+            sign_in_refusal(&SignInProblem::ProxiedNone(TrustProxy::Cloudflare)),
+            "Pomb refuses --auth none with --trust-proxy cloudflare, since everyone the proxy \
+             serves would be the owner. Use --auth passkey (POMB_AUTH=passkey), or \
+             --trust-proxy none (POMB_TRUST_PROXY=none) on a server nothing forwards to."
+        );
+    }
+
+    #[test]
+    fn failure_should_end_in_one_period_whether_or_not_the_cause_does() {
+        assert_eq!(
+            failure("Pomb could not open the database", "disk is full"),
+            "Pomb could not open the database: disk is full."
+        );
+        assert_eq!(
+            failure("Pomb could not open the database", "upgrade pomb."),
+            "Pomb could not open the database: upgrade pomb."
+        );
+    }
+
+    #[test]
+    fn database_path_refusal_should_name_the_path_in_a_sentence() {
+        assert_eq!(
+            database_path_refusal(Path::new("/data/pomb.redb")),
+            "The database path /data/pomb.redb is not valid UTF-8."
         );
     }
 }
