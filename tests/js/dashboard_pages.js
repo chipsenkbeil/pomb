@@ -43,7 +43,15 @@ const element = (id) => {
   return elements[id];
 };
 let typePicked = '';
+const parsed = {};
 const document = {
+  createElement: () => {
+    const holder = { content: {} };
+    Object.defineProperty(holder, 'innerHTML', {
+      set: (html) => { holder.content.firstElementChild = parsed[html]; },
+    });
+    return holder;
+  },
   getElementById: (id) => (id === 'nb-copy-radio' ? null : element(id)),
   querySelector: (selector) => (selector.includes('nb-type') && typePicked ? { value: typePicked } : null),
   querySelectorAll: (selector) => (selector.includes('nb-type')
@@ -63,10 +71,12 @@ class FakeSortable {
 
   option(name, value) { this.options[name] = value; }
 }
+const drawn = [];
 const window = {
   location: { href: '', reload: () => { reloads++; } },
   WipGuard: { run: (send) => send(false), withForce: (p) => p },
   Sortable: FakeSortable,
+  DashboardBoardWidget: { draw: (tile) => { drawn.push(tile.dataset.widgetId); } },
 };
 
 const makeTile = (id, rows, cols) => {
@@ -75,6 +85,12 @@ const makeTile = (id, rows, cols) => {
     className: `dashboard-tile dashboard-tile-c${cols} dashboard-tile-r${rows}`,
     selects: {},
     querySelector: (selector) => tile.selects[selector.match(/"(\w+)"/)[1]],
+    replaceWith: (fresh) => {
+      element('dashboard-grid').children = element('dashboard-grid').children.map((kept) => (kept === tile ? fresh : kept));
+    },
+    remove: () => {
+      element('dashboard-grid').children = element('dashboard-grid').children.filter((kept) => kept !== tile);
+    },
   };
   ['rows', 'cols'].forEach((axis) => {
     const select = { dataset: { dashSize: axis }, value: '' };
@@ -89,9 +105,16 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let calls = [];
 let reply = { ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') };
+let tileReply = { ok: true, status: 200, text: () => Promise.resolve('') };
+let heldOrder = null;
 global.fetch = (url, options) => {
   calls.push({ url, method: options.method, body: options.body });
-  return Promise.resolve(reply);
+  if (heldOrder && options.method === 'PUT') return heldOrder;
+  return Promise.resolve(url.endsWith('/tile') ? tileReply : reply);
+};
+const tileHtml = (html, tile) => {
+  parsed[html] = tile;
+  tileReply = { ok: true, status: 200, text: () => Promise.resolve(html) };
 };
 const confirms = [];
 const confirmThen = (title, message, label, action) => confirms.push({ title, message, label, action });
@@ -173,43 +196,73 @@ const event = { stopPropagation: () => {}, preventDefault: () => {}, target: ele
   listeners['widget-dialog:click'](hit({ '[data-widget-tab]': { dataset: { widgetTab: 'write' } } }));
   check('Write shows the field again', [element('widget-text').hidden, element('widget-preview').hidden], [false, true]);
 
-  // Save posts a new widget, reloads, and shows the reason when refused
+  // Save posts a new widget and places its tile, and shows the reason when refused
   calls = [];
   element('widget-name').value = 'Links';
   element('widget-rows').value = '3';
   element('widget-cols').value = '4';
-  reply = { ok: true, status: 200, text: () => Promise.resolve('{}') };
+  const tileN = makeTile('w-new', 3, 4);
+  tileHtml('HTML-NEW', tileN);
+  reply = { ok: true, status: 200, json: () => Promise.resolve({ id: 'w-new' }), text: () => Promise.resolve('{}') };
   listeners['widget-form:submit'](event);
   await settle();
-  check('Save posts the new widget', calls, [{
+  check('Save posts the new widget and fetches its tile', calls, [{
     url: '/api/dashboards/d%201/widgets',
     method: 'POST',
     body: '{"name":"Links","rows":3,"cols":4,"text":"a **word** b","kind":"markdown"}',
-  }]);
-  check('Save reloads the page', reloads, 1);
-  check('Save stays disabled while the page reloads', element('widget-save').disabled, true);
+  }, { url: '/api/dashboards/d%201/widgets/w-new/tile', method: undefined, body: undefined }]);
+  check('markdown_widget_save_should_place_the_tile_without_reload',
+    [element('dashboard-grid').children.map((tile) => tile.dataset.widgetId), reloads, element('dashboard-empty').hidden],
+    [['w-a', 'w-b', 'w-new'], 0, true]);
+  check('a placed tile shows its sizes', [tileN.selects.rows.value, tileN.selects.cols.value], ['3', '4']);
+  check('markdown_widget_save_should_reset_the_dialog_and_enable_save',
+    [element('widget-dialog').hidden, element('widget-name').value, element('widget-text').value, element('widget-save').disabled],
+    [true, '', '', false]);
   reply = { ok: false, status: 409, text: () => Promise.resolve('{"message":"a dashboard holds at most 30 widgets"}') };
   listeners['widget-form:submit'](event);
   await settle();
   check('a refused save shows the reason', element('widget-error').textContent, 'Could not save the widget: a dashboard holds at most 30 widgets');
-  check('a refused save shows the error', [element('widget-error').hidden, reloads], [false, 1]);
+  check('a refused save shows the error', [element('widget-error').hidden, reloads], [false, 0]);
   check('a refused save frees the button', element('widget-save').disabled, false);
 
-  // Edit fills the form from the tile and Save patches that widget
+  // Edit fills the form from the tile and Save patches that widget, then swaps its tile
+  tileN.dataset = { widgetId: 'w-new', widgetName: 'Notes', widgetText: 'text', widgetRows: '1', widgetCols: '2' };
   listeners['dashboard-grid:click'](hit({
     '[data-dash-act="edit-widget"]': {},
-    '[data-widget-id]': { dataset: { widgetId: 'w 1', widgetName: 'Notes', widgetText: 'text', widgetRows: '1', widgetCols: '2' } },
+    '[data-widget-id]': tileN,
   }));
   check('Edit fills the form', [element('widget-name').value, element('widget-text').value, element('widget-rows').value, element('widget-cols').value, element('widget-dialog-title').textContent], ['Notes', 'text', '1', '2', 'Edit markdown widget']);
   calls = [];
+  const swapped = makeTile('w-new', 1, 2);
+  tileHtml('HTML-SWAP', swapped);
   reply = { ok: true, status: 200, text: () => Promise.resolve('{}') };
   listeners['widget-form:submit'](event);
   await settle();
   check('Save patches the edited widget', calls, [{
-    url: '/api/dashboards/d%201/widgets/w%201',
+    url: '/api/dashboards/d%201/widgets/w-new',
     method: 'PATCH',
     body: '{"name":"Notes","rows":1,"cols":2,"text":"text"}',
-  }]);
+  }, { url: '/api/dashboards/d%201/widgets/w-new/tile', method: undefined, body: undefined }]);
+  check('markdown_widget_save_should_swap_an_existing_tile_without_reload',
+    [element('dashboard-grid').children.map((tile) => tile === swapped), reloads], [[false, false, true], 0]);
+
+  // A board tile that is placed is drawn, and a tile fetch that fails after a good save reloads
+  const boardTile = makeTile('w-board', 2, 2);
+  boardTile.dataset.widgetKind = 'board';
+  tileHtml('HTML-BOARD', boardTile);
+  await window.DashboardTiles.place('w-board');
+  check('a placed board tile is drawn and shows its sizes', [drawn, boardTile.selects.rows.value], [['w-board'], '2']);
+  element('dashboard-grid').children = [];
+  element('dashboard-empty').hidden = false;
+  await window.DashboardTiles.place('w-board');
+  check('the first placed tile hides the empty note', element('dashboard-empty').hidden, true);
+  tileReply = { ok: false, status: 500, text: () => Promise.resolve('boom') };
+  reply = { ok: true, status: 200, json: () => Promise.resolve({ id: 'w-x' }), text: () => Promise.resolve('{}') };
+  listeners['widget-form:submit'](event);
+  await settle();
+  check('widget_save_should_reload_when_the_tile_fetch_fails', reloads, 1);
+  reloads = 0;
+  element('dashboard-grid').children = [tileA, tileB];
   calls = [];
 
   // Edit layout shows the tile controls, starts at the stored sizes and turns dragging on
@@ -267,10 +320,14 @@ const event = { stopPropagation: () => {}, preventDefault: () => {}, target: ele
   check('a refused size puts the choice back', [tileA.selects.rows.value, classesOf(tileA)], ['1', ['dashboard-tile', 'dashboard-tile-c4', 'dashboard-tile-r1']]);
   check('a refused size shows the reason', element('dashboard-layout-error').textContent, 'Could not resize the widget: rows must be 1 to 4');
 
-  // Remove asks first, sends no DELETE until it is accepted, then deletes and reloads
+  // Remove asks first, sends no DELETE until it is accepted, then deletes and drops the tile
+  element('dashboard-grid').children = [tileA, tileB];
+  let failOrder = null;
+  heldOrder = new Promise((resolve) => { failOrder = resolve; });
+  reply = { ok: true, status: 200, text: () => Promise.resolve('') };
+  sortables[0].options.onEnd();
   calls = [];
   confirms.length = 0;
-  reply = { ok: true, status: 200, text: () => Promise.resolve('') };
   const reloadsBefore = reloads;
   listeners['dashboard-grid:click'](hit({ '[data-dash-act="remove-widget"]': {}, '[data-widget-id]': tileB }));
   check('Remove asks before it calls the API', calls.length, 0);
@@ -279,13 +336,33 @@ const event = { stopPropagation: () => {}, preventDefault: () => {}, target: ele
   confirms[0].action();
   await settle();
   check('a confirmed Remove calls DELETE', calls, [{ url: '/api/dashboards/d%201/widgets/w-b', method: 'DELETE', body: undefined }]);
-  check('a confirmed Remove reloads the page', reloads, reloadsBefore + 1);
+  check('widget_remove_should_drop_the_tile_without_reload',
+    [element('dashboard-grid').children.map((tile) => tile.dataset.widgetId), reloads, element('dashboard-empty').hidden],
+    [['w-a'], reloadsBefore, true]);
   calls = [];
   reply = { ok: false, status: 404, text: () => Promise.resolve('{"message":"widget not found"}') };
   confirms[0].action();
   await settle();
   check('a refused Remove shows the reason', element('dashboard-layout-error').textContent, 'Could not remove the widget: widget not found');
-  check('a refused Remove stays on the page', reloads, reloadsBefore + 1);
+  check('a refused Remove stays on the page', [element('dashboard-grid').children.length, reloads], [1, reloadsBefore]);
+
+  // A failed order save that ends after a Remove restores the tiles that are left
+  failOrder({ ok: false, status: 400, text: () => Promise.resolve('{"message":"order must name each widget of the dashboard once"}') });
+  await settle();
+  heldOrder = null;
+  check('widget_remove_should_keep_the_saved_order_in_step_during_an_order_save',
+    [element('dashboard-grid').children.map((tile) => tile.dataset.widgetId), element('dashboard-layout-error').textContent],
+    [['w-a'], 'Could not save the order: order must name each widget of the dashboard once']);
+
+  // Removing the last tile shows the empty note again
+  calls = [];
+  confirms.length = 0;
+  reply = { ok: true, status: 200, text: () => Promise.resolve('') };
+  listeners['dashboard-grid:click'](hit({ '[data-dash-act="remove-widget"]': {}, '[data-widget-id]': tileA }));
+  confirms[0].action();
+  await settle();
+  check('widget_remove_should_show_the_empty_note_for_the_last_tile',
+    [element('dashboard-grid').children.length, element('dashboard-empty').hidden, reloads], [0, false, reloadsBefore]);
   confirms.length = 0;
 
   // Done turns the controls and dragging off

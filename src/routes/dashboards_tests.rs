@@ -168,7 +168,10 @@ async fn dashboard_page_should_show_the_empty_state_and_the_gear_menu() {
     let html = html_of(&page);
     assert!(html.contains("Sprint &lt;b&gt;</h1>"), "{html}");
     assert!(!html.contains("<b>"), "{html}");
-    assert!(html.contains("No widgets yet"));
+    assert!(
+        html.contains(r#"id="dashboard-empty">No widgets yet"#),
+        "{html}"
+    );
     assert!(html.contains(r#"id="dashboard-edit-layout">Edit layout</button>"#));
     assert!(html.contains(&format!(r#"<a href="/d/{id}/settings">Settings</a>"#)));
 
@@ -257,8 +260,11 @@ async fn dashboard_page_should_render_widget_tiles_with_their_html() {
         "{source}"
     );
 
-    // Drop the empty state once a widget exists, and keep the menu entry and the dialog
-    assert!(!html.contains("No widgets yet"), "{html}");
+    // Hide the empty note once a widget exists, and keep the menu entry and the dialog
+    assert!(
+        html.contains(r#"id="dashboard-empty" hidden>No widgets yet"#),
+        "{html}"
+    );
     assert!(html.contains(r#"data-dash-act="add-widget">Add widget</button>"#));
     assert!(html.contains(r#"id="widget-dialog""#));
     assert!(html.contains(r#"id="confirm-dialog""#));
@@ -1383,4 +1389,176 @@ async fn widget_routes_should_not_reach_a_widget_through_another_dashboard() {
         .send("GET", &format!("/api/dashboards/{owner}"), None)
         .await;
     assert_eq!(shown.body["widgets"][0]["name"], "Mine");
+}
+
+#[must_use]
+fn tile_of(html: &str) -> &str {
+    let start = html
+        .find(r#"<section class="dashboard-tile "#)
+        .expect("tile start");
+    let end = html[start..].find("</section>").expect("tile end") + "</section>".len();
+    &html[start..start + end]
+}
+
+#[tokio::test]
+async fn widget_tile_should_render_a_markdown_widget() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+
+    // Add a markdown widget
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{id}/widgets"),
+            Some(widget_body("Links <i>", "Say **bold** 1 < 2")),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let widget_id = made.body["id"].as_str().expect("id");
+
+    // Answer the tile alone
+    let reply = fx
+        .send(
+            "GET",
+            &format!("/api/dashboards/{id}/widgets/{widget_id}/tile"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = html_of(&reply);
+
+    // Carry its id, name, size, source and rendered body
+    assert!(html.trim_start().starts_with("<section "), "{html}");
+    assert!(html.trim_end().ends_with("</section>"), "{html}");
+    assert!(
+        html.contains(&format!(r#"data-widget-id="{widget_id}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains("dashboard-tile-c3 dashboard-tile-r2"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<h2 class="dashboard-tile-name">Links &lt;i&gt;</h2>"#),
+        "{html}"
+    );
+    assert!(html.contains("<strong>bold</strong>"), "{html}");
+    assert!(html.contains("1 &lt; 2"), "{html}");
+    let source = html
+        .split(r#"data-widget-text=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("source");
+    assert!(
+        source.contains("**bold**") && !source.contains('<'),
+        "{source}"
+    );
+    assert!(!html.contains("<html"), "{html}");
+}
+
+#[tokio::test]
+async fn widget_tile_should_refuse_a_widget_not_on_the_dashboard() {
+    let fx = Fixture::new();
+    let owner = made_dashboard(&fx, "Owner").await;
+    let other = made_dashboard(&fx, "Other").await;
+    let widget_id = made_widget(&fx, &owner, "Mine").await;
+
+    // Ask through the other dashboard, for an id found nowhere and for a missing dashboard, which
+    // all answer 404
+    for uri in [
+        format!("/api/dashboards/{other}/widgets/{widget_id}/tile"),
+        format!("/api/dashboards/{owner}/widgets/no-such-widget/tile"),
+        format!("/api/dashboards/no-such-dashboard/widgets/{widget_id}/tile"),
+    ] {
+        let reply = fx.send("GET", &uri, None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}: {}", reply.body);
+    }
+
+    // The owning dashboard still answers it
+    let reply = fx
+        .send(
+            "GET",
+            &format!("/api/dashboards/{owner}/widgets/{widget_id}/tile"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn dashboard_page_should_render_a_tile_like_the_tile_fragment() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+    let widget_id = made_widget(&fx, &id, "Links").await;
+
+    // The page holds the same tile markup the fragment answers
+    let page = fx.send("GET", &format!("/d/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let fragment = fx
+        .send(
+            "GET",
+            &format!("/api/dashboards/{id}/widgets/{widget_id}/tile"),
+            None,
+        )
+        .await;
+    assert_eq!(fragment.status, StatusCode::OK, "{}", fragment.body);
+    assert_eq!(tile_of(html_of(&page)), html_of(&fragment).trim());
+}
+
+#[tokio::test]
+async fn widget_tile_should_render_a_board_widget_with_its_data() {
+    let fx = Fixture::new();
+    let id = made_dashboard(&fx, "Sprint").await;
+
+    // Add a board widget naming two columns
+    let (board, columns) = fx.board("Work", &["To do", "Doing"]);
+    let lane = fx.lane(&board);
+    let picked = [columns[1].as_str(), columns[0].as_str()];
+    let made = fx
+        .send(
+            "POST",
+            &format!("/api/dashboards/{id}/widgets"),
+            Some(board_widget_body(&board, &picked, &lane)),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let widget_id = made.body["id"].as_str().expect("id");
+
+    // Answer the tile alone
+    let reply = fx
+        .send(
+            "GET",
+            &format!("/api/dashboards/{id}/widgets/{widget_id}/tile"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = html_of(&reply);
+
+    // Carry the board data the page script draws from, with the board menu and an empty body
+    assert!(html.contains(r#"data-widget-kind="board""#), "{html}");
+    assert!(
+        html.contains(&format!(r#"data-widget-board="{board}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            r#"data-widget-columns="{},{}""#,
+            columns[1], columns[0]
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"data-widget-swimlane="{lane}""#)),
+        "{html}"
+    );
+    assert!(html.contains("data-widget-display="), "{html}");
+    assert!(
+        html.contains(r#"data-dash-act="edit-board-widget""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"dashboard-tile-body tm-md"></div>"#),
+        "{html}"
+    );
 }

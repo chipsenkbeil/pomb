@@ -55,7 +55,7 @@ const lanes = [
   { id: 'side', name: 'Side', archived: false },
   { id: 'old', name: 'Old', archived: true },
 ];
-const replies = {};
+const replies = { '/api/dashboards/d%201/widgets': { id: 'new-w' } };
 const document = {
   getElementById: (id) => {
     nodes[id] = nodes[id] || makeNode('div');
@@ -65,7 +65,11 @@ const document = {
   querySelectorAll: (selector) => (selector.includes('data-widget-kind') ? tiles : []),
   addEventListener: () => {},
 };
-const window = { location: { reload: () => { reloads++; } } };
+const placed = [];
+const window = {
+  location: { reload: () => { reloads++; } },
+  DashboardTiles: { place: (id) => { placed.push(id); return Promise.resolve(); } },
+};
 const fetch = (url, options = {}) => {
   calls.push({ url, method: options.method || 'GET', body: options.body });
   return Promise.resolve({
@@ -287,7 +291,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   DashboardBoardWidget.init();
   await settle();
 
-  check('DashboardBoardWidget_should_expose_only_init', Object.keys(DashboardBoardWidget), ['init']);
+  check('DashboardBoardWidget_should_expose_init_and_draw', Object.keys(DashboardBoardWidget), ['init', 'draw']);
 
   const strip = tileBody.children[0];
   check('widget_shows_chosen_columns_in_order (the tile draws the columns)',
@@ -386,7 +390,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   node('bw-cols').value = '4';
   node('bw-form').listeners.submit(event);
   await settle();
-  check('widget_needs_a_column_and_a_swimlane (a full pick saves one board widget)', [calls, reloads], [[{
+  check('widget_needs_a_column_and_a_swimlane (a full pick saves one board widget)', calls, [{
     url: '/api/dashboards/d%201/widgets',
     method: 'POST',
     body: JSON.stringify({
@@ -398,9 +402,15 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
       column_ids: ['done'],
       swimlane_id: 'side',
     }),
-  }], 1]);
+  }]);
   check('widget_needs_a_column_and_a_swimlane (a full pick clears both errors)',
     [node('bw-column-error').hidden, node('bw-swimlane-error').hidden], [true, true]);
+  const freshBody = addTile(data, { column_ids: TODO_AND_DONE, swimlane_id: 'main' });
+  await DashboardBoardWidget.draw(tiles[tiles.length - 1]);
+  check('board_widget_save_should_place_and_draw_the_tile_without_reload',
+    [placed, reloads, cardNames(freshBody)], [['new-w'], 0, [['First', 'Second', 'Third'], []]]);
+  check('board_widget_save_should_reset_the_dialog_and_enable_save',
+    [node('board-widget-dialog').hidden, node('bw-save').disabled], [true, false]);
 
   calls.length = 0;
   Object.assign(tile.dataset, {
@@ -498,7 +508,8 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
   node('bw-display-rows').children[2].children[1].children[1].value = 'show';
   node('bw-form').listeners.submit(event);
   await settle();
-  check('Edit saves the name, description, size, columns, swimlane, filter and display in one patch', [calls, reloads], [[{
+  check('board_widget_save_should_swap_an_existing_tile_without_reload', [placed, reloads], [['new-w', 'w1'], 0]);
+  check('Edit saves the name, description, size, columns, swimlane, filter and display in one patch', calls, [{
     url: '/api/dashboards/d%201/widgets/w1',
     method: 'PATCH',
     body: JSON.stringify({
@@ -517,7 +528,7 @@ const texts = (parent) => parent.children.map((child) => child.textContent);
         },
       },
     }),
-  }], 2]);
+  }]);
 
   calls.length = 0;
   node('bw-columns').children.forEach((label) => { label.children[0].checked = false; });

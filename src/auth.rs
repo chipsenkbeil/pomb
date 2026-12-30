@@ -1608,6 +1608,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
         Permission::BoardsCreate,
     ),
     (
+        Method::GET,
+        "/api/dashboards/:id/widgets/:widget_id/tile",
+        Permission::BoardsRead,
+    ),
+    (
         Method::DELETE,
         "/api/templates/:id",
         Permission::TemplatesDelete,

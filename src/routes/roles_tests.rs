@@ -2387,6 +2387,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 404, 404],
     ),
     (
+        Method::GET,
+        "/api/dashboards/:id/widgets/:widget_id/tile",
+        BoardRole::Viewer,
+        [200, 404, 404],
+    ),
+    (
         Method::DELETE,
         "/api/dashboards/:id/widgets/:widget_id",
         BoardRole::Owner,

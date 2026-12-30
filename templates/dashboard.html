@@ -30,33 +30,10 @@
   <p class="form-error" id="dashboard-layout-error" role="alert" hidden></p>
   <div class="dashboard-grid" id="dashboard-grid">
 {% for widget in widgets %}
-    <section class="dashboard-tile dashboard-tile-c{{ widget.cols }} dashboard-tile-r{{ widget.rows }}" data-widget-id="{{ widget.id }}" data-widget-name="{{ widget.name }}" data-widget-rows="{{ widget.rows }}" data-widget-cols="{{ widget.cols }}" data-widget-text="{{ widget.text }}"{% if widget.is_board() %} data-widget-kind="board" data-widget-board="{{ widget.board_id() }}" data-widget-columns="{{ widget.column_ids|join(",") }}" data-widget-swimlane="{{ widget.swimlane_id() }}" data-widget-description="{{ widget.description }}" data-widget-color="{{ widget.filter_color() }}" data-widget-label="{{ widget.filter_label() }}" data-widget-display="{{ widget.display_json() }}"{% endif %}>
-      <header class="dashboard-tile-head" data-dash-handle>
-        <h2 class="dashboard-tile-name"{% if !widget.description.is_empty() %} title="{{ widget.description }}"{% endif %}>{{ widget.name }}</h2>
-{% if widget.is_markdown() %}
-        <button type="button" class="kf-btn" data-dash-act="edit-widget">Edit</button>
-{% else %}
-        <details class="dashboard-tile-menu">
-          <summary aria-label="Widget menu">&#8942;</summary>
-          <div class="menu-pop dashboard-tile-menu-pop">
-            <button type="button" data-dash-act="edit-board-widget">Edit</button>
-            <button type="button" class="menu-danger" data-dash-act="remove-widget">Delete</button>
-          </div>
-        </details>
-{% endif %}
-        <span class="dashboard-tile-controls">
-          <select data-dash-size="rows" aria-label="Rows"><option>1</option><option>2</option><option>3</option><option>4</option></select>
-          <select data-dash-size="cols" aria-label="Columns"><option>1</option><option>2</option><option>3</option><option>4</option></select>
-          <button type="button" class="kf-btn" data-dash-act="remove-widget">Remove</button>
-        </span>
-      </header>
-      <div class="dashboard-tile-body tm-md">{{ widget.html|safe }}</div>
-    </section>
+{% include "dashboard_tile.html" %}
 {% endfor %}
   </div>
-{% if widgets.is_empty() %}
-  <p class="settings-hint dashboard-empty" id="dashboard-empty">No widgets yet</p>
-{% endif %}
+  <p class="settings-hint dashboard-empty" id="dashboard-empty"{% if !widgets.is_empty() %} hidden{% endif %}>No widgets yet</p>
 </div>
 {% include "_site_footer.html" %}
 <div id="widget-type-dialog" class="dlg-overlay" hidden>

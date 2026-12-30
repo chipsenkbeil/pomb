@@ -503,6 +503,10 @@ pub fn router(state: AppState) -> Router {
             "/api/dashboards/:id/widgets/:widget_id",
             patch(update_dashboard_widget).delete(delete_dashboard_widget),
         )
+        .route(
+            "/api/dashboards/:id/widgets/:widget_id/tile",
+            get(dashboard_tile),
+        )
         .route("/b/:board_id/settings/colors", get(board_colors_page));
 
     // Board settings shell: General, Layout, Colors, Task settings, Advanced, API & Webhooks, Add
@@ -1646,6 +1650,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
             "/api/dashboards/:id/widgets/:widget_id",
             Rc::Entity,
             Wr::Exempt,
+        ),
+        (
+            Method::GET,
+            "/api/dashboards/:id/widgets/:widget_id/tile",
+            Rc::Entity,
+            Wr::No,
         ),
         (
             Method::GET,
@@ -28147,6 +28157,13 @@ struct DashboardTemplate {
     chrome: ShellChrome,
 }
 
+/// One tile of a dashboard, which the page and the tile route both render.
+#[derive(Template)]
+#[template(path = "dashboard_tile.html")]
+struct DashboardTileTemplate {
+    widget: WidgetView,
+}
+
 /// The settings page of a dashboard.
 #[derive(Template)]
 #[template(path = "dashboard_settings.html")]
@@ -28174,6 +28191,23 @@ async fn dashboard_page(
         widgets: row.widgets.into_iter().map(WidgetView::from).collect(),
         board_id: String::new(),
         chrome,
+    })
+}
+
+/// Renders one tile of a dashboard as the fragment the page script places or swaps in, and answers
+/// 404 for a widget the dashboard lacks.
+async fn dashboard_tile(
+    account: AccountDb,
+    Path((id, widget_id)): Path<(String, String)>,
+) -> Result<DashboardTileTemplate, AppError> {
+    let row = found(account.dashboard(&id), "dashboard not found")?.into_row();
+    let widget = row
+        .widgets
+        .into_iter()
+        .find(|widget| widget.id == widget_id)
+        .ok_or_else(|| AppError::not_found("widget not found"))?;
+    Ok(DashboardTileTemplate {
+        widget: widget.into(),
     })
 }
 
@@ -38059,6 +38093,7 @@ mod tests {
         // UI page and fragment routes stay out of the spec
         for path in [
             "/api/tasks/{id}/card",
+            "/api/dashboards/{id}/widgets/{widget_id}/tile",
             "/boards/new",
             "/b/{board_id}/settings",
         ] {

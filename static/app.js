@@ -17386,17 +17386,18 @@
 
     const send = (body) => {
       const base = `/api/dashboards/${encodeURIComponent(qs('dashboard-page').dataset.dashboardId)}/widgets`;
+      const adding = !editing;
       qs('bw-save').disabled = true;
       fetch(editing ? `${base}/${encodeURIComponent(editing)}` : base, {
         method: editing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       }).then((response) => {
-        if (response.ok) {
-          window.location.reload();
-          return;
-        }
-        return response.text().then((text) => { throw new Error(refusalOf(text, response.status)); });
+        if (!response.ok) return response.text().then((text) => { throw new Error(refusalOf(text, response.status)); });
+        return adding ? response.json().then((widget) => widget.id) : editing;
+      }).then((widgetId) => window.DashboardTiles.place(widgetId)).then(() => {
+        qs('board-widget-dialog').hidden = true;
+        qs('bw-save').disabled = false;
       }).catch((error) => {
         showFailure(`Could not save the widget: ${error.message}`);
         qs('bw-save').disabled = false;
@@ -17445,7 +17446,7 @@
       document.querySelectorAll(TILE).forEach(drawTile);
     };
 
-    return { init };
+    return { init, draw: drawTile };
   })();
 
   var BoardHistoryPage = (function () {

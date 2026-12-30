@@ -4041,6 +4041,7 @@
 
   const WIDGET_TAB = Object.freeze({ PREVIEW: 'preview' });
   const WIDGET_TOOL = Object.freeze({ HELP: 'help' });
+  const WIDGET_KIND = Object.freeze({ MARKDOWN: 'markdown', BOARD: 'board' });
   const TILE_SIZE = Object.freeze({
     rows: Object.freeze({ data: 'widgetRows', prefix: 'dashboard-tile-r' }),
     cols: Object.freeze({ data: 'widgetCols', prefix: 'dashboard-tile-c' }),
@@ -4108,6 +4109,16 @@
       field('widget-name').focus();
     };
 
+    const closeForm = () => {
+      widgetDialog.hidden = true;
+      editing = '';
+      field('widget-name').value = '';
+      field('widget-text').value = '';
+      field('widget-error').hidden = true;
+      showTab(false);
+      field('widget-save').disabled = false;
+    };
+
     const askKind = (event) => {
       if (!event.target.closest('[data-dash-act="add-widget"]')) return;
       setMenu(false);
@@ -4157,19 +4168,16 @@
         cols: Number(field('widget-cols').value),
         text: field('widget-text').value,
       };
-      if (adding) body.kind = 'markdown';
+      if (adding) body.kind = WIDGET_KIND.MARKDOWN;
       field('widget-save').disabled = true;
       fetch(widgetsUrl(editing), {
         method: adding ? 'POST' : 'PATCH',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       }).then((res) => {
-        if (res.ok) {
-          window.location.reload();
-          return;
-        }
-        return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
-      }).catch((ex) => {
+        if (!res.ok) return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
+        return adding ? res.json().then((widget) => widget.id) : editing;
+      }).then((widgetId) => window.DashboardTiles.place(widgetId)).then(closeForm).catch((ex) => {
         field('widget-error').textContent = `Could not save the widget: ${ex.message}`;
         field('widget-error').hidden = false;
         field('widget-save').disabled = false;
@@ -4214,7 +4222,7 @@
       'Remove', () => {
         fetch(widgetUrl, { method: 'DELETE', headers: { Accept: 'application/json' } }).then((res) => {
           if (res.ok) {
-            window.location.reload();
+            window.DashboardTiles.drop(tile);
             return;
           }
           return res.text().then((text) => { throw new Error(refusalOf(text, res.status)); });
@@ -4234,9 +4242,37 @@
       errorBox.hidden = false;
     };
     const widgetUrl = (tile) => `${dashboardUrl()}/widgets/${encodeURIComponent(tile.dataset.widgetId)}`;
+    const emptyNote = document.getElementById('dashboard-empty');
     let saved = tileIds();
     let saving = false;
     let sortable = null;
+
+    const showEmptyNote = () => {
+      emptyNote.hidden = tiles().length > 0;
+    };
+    const tileFrom = (html) => {
+      const holder = document.createElement('template');
+      holder.innerHTML = html;
+      return holder.content.firstElementChild;
+    };
+    const place = (widgetId) => fetch(`${dashboardUrl()}/widgets/${encodeURIComponent(widgetId)}/tile`, {
+      headers: { Accept: 'text/html' },
+    }).then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`)))).then((html) => {
+      const fresh = tileFrom(html);
+      const old = tiles().find((tile) => tile.dataset.widgetId === widgetId);
+      if (old) old.replaceWith(fresh);
+      else grid.appendChild(fresh);
+      dashboardTileSizesShow(fresh);
+      if (fresh.dataset.widgetKind === WIDGET_KIND.BOARD && window.DashboardBoardWidget) window.DashboardBoardWidget.draw(fresh);
+      if (!saved.includes(widgetId)) saved = saved.concat(widgetId);
+      showEmptyNote();
+    }).catch(() => { window.location.reload(); });
+    const drop = (tile) => {
+      saved = saved.filter((id) => id !== tile.dataset.widgetId);
+      tile.remove();
+      showEmptyNote();
+    };
+    window.DashboardTiles = { place, drop };
 
     const syncSortable = () => {
       if (sortable) sortable.option('disabled', bar.hidden || saving);
@@ -4245,6 +4281,10 @@
       const byId = new Map(tiles().map((tile) => [tile.dataset.widgetId, tile]));
       saved.forEach((id) => grid.appendChild(byId.get(id)));
     };
+    const keptOrder = (order) => {
+      const held = tileIds();
+      return order.filter((id) => held.includes(id)).concat(held.filter((id) => !order.includes(id)));
+    };
     const saveOrder = () => {
       const order = tileIds();
       if (order.join() === saved.join()) return;
@@ -4252,7 +4292,7 @@
       saving = true;
       syncSortable();
       dashboardSend(`${dashboardUrl()}/layout`, 'PUT', { order }).then(() => {
-        saved = order;
+        saved = keptOrder(order);
       }).catch((ex) => {
         restoreOrder();
         showError(`Could not save the order: ${ex.message}`);
