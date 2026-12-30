@@ -12,6 +12,7 @@ fn start(args: &[&str]) -> Output {
 
 fn start_on(database: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pomb"))
+        .arg("serve")
         .args(args)
         .args(["--port", "0"])
         .arg("--database-path")
@@ -114,7 +115,7 @@ fn auth_passkey_should_refuse_to_start_without_a_public_url() {
 fn default_auth_should_refuse_an_all_interfaces_host_from_the_environment() {
     let dir = tempfile::tempdir().expect("tempdir");
     let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["--port", "0", "--database-path"])
+        .args(["serve", "--port", "0", "--database-path"])
         .arg(dir.path().join("pomb.redb"))
         .env_remove("POMB_AUTH")
         .env("HOST", "0.0.0.0")
@@ -127,7 +128,7 @@ fn default_auth_should_refuse_an_all_interfaces_host_from_the_environment() {
 #[test]
 fn help_should_explain_passkey_recovery() {
     let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .arg("--help")
+        .args(["serve", "--help"])
         .output()
         .expect("run pomb");
     let help = String::from_utf8_lossy(&output.stdout);
@@ -142,7 +143,7 @@ fn help_should_explain_passkey_recovery() {
 fn default_auth_should_refuse_a_public_url_beyond_loopback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["--port", "0", "--database-path"])
+        .args(["serve", "--port", "0", "--database-path"])
         .arg(dir.path().join("pomb.redb"))
         .env_remove("POMB_AUTH")
         .env_remove("HOST")
@@ -158,7 +159,7 @@ fn default_auth_should_refuse_a_public_url_beyond_loopback() {
 fn explicit_auth_none_should_serve_a_public_url_beyond_loopback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["--port", "0", "--database-path"])
+        .args(["serve", "--port", "0", "--database-path"])
         .arg(dir.path().join("pomb.redb"))
         .env("POMB_AUTH", "none")
         .env_remove("HOST")

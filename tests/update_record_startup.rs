@@ -45,7 +45,7 @@ fn pomb_update_record_should_set_last_update_in_the_version_answer() {
 
     // Start the server with only the variable naming the record
     let mut child = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["--host", "127.0.0.1", "--port", "0"])
+        .args(["serve", "--host", "127.0.0.1", "--port", "0"])
         .arg("--database-path")
         .arg(dir.path().join("pomb.redb"))
         .env("POMB_UPDATE_RECORD", &record)

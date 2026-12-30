@@ -32,3 +32,32 @@ fn archive_command_should_print_the_board_count_bytes_and_time() {
     assert!(line.starts_with("pomb: wrote 1 board archive ("), "{line}");
     assert!(line.ends_with('s'), "{line}");
 }
+
+#[test]
+fn archive_should_read_the_database_path_from_the_environment() {
+    // Seed a database with one account, then close it
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pomb.redb");
+    let db = Db::connect(path.to_str().expect("utf8 path")).expect("connect");
+    db.create_user("chip").expect("user");
+    drop(db);
+    let out = dir.path().join("out");
+
+    // Name the file only through DATABASE_PATH
+    let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
+        .arg("archive")
+        .arg("--out")
+        .arg(&out)
+        .env("DATABASE_PATH", &path)
+        .output()
+        .expect("run pomb");
+
+    // The archive finds the file and writes its board
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("pomb: wrote 1 board archive ("),
+        "{stdout}"
+    );
+}

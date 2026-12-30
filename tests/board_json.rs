@@ -39,7 +39,7 @@ impl Server {
         let mut child = {
             let _spawning = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
             Command::new(env!("CARGO_BIN_EXE_pomb"))
-                .args(["--host", "127.0.0.1", "--port", "0"])
+                .args(["serve", "--host", "127.0.0.1", "--port", "0"])
                 .args(["--database-path", path])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

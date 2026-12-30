@@ -3524,7 +3524,7 @@ impl SchemaChange {
         }
     }
 
-    /// Returns the `pomb upgrade-check` line for the file at `path`.
+    /// Returns the `pomb upgrade check` line for the file at `path`.
     fn check_line(&self, path: &str) -> String {
         match self {
             Self::Current => format!("pomb: {path} is at schema version {SCHEMA_VERSION}"),
@@ -9118,7 +9118,7 @@ impl Db {
     /// Opens the existing database file at `path` writable and runs every start-up step of
     /// [`Db::connect`] on it, so redb repairs a file that was not closed cleanly, the schema
     /// upgrade, the table creation, the compaction, the start-up passes and the attachment check
-    /// all run. It closes the file and returns the line `pomb upgrade-check` prints, and the lines
+    /// all run. It closes the file and returns the line `pomb upgrade check` prints, and the lines
     /// the steps report are dropped. It is for a scratch copy: it changes the file and the
     /// attachments directory named after it, and no other file.
     ///

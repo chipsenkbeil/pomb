@@ -109,7 +109,7 @@ in
         Type = "simple";
         User = "pomb";
         Group = "pomb";
-        ExecStart = "${lib.getExe pombPkg}";
+        ExecStart = "${lib.getExe pombPkg} serve";
         Restart = "always";
         RestartSec = "5s";
 

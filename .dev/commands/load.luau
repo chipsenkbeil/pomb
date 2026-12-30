@@ -86,6 +86,7 @@ local function start_server(binary: string, target: load.Target, dir: string): o
     local host = target.host:gsub("^%[(.*)%]$", "%1")
     local argv = {
         binary,
+        "serve",
         "--auth",
         "none",
         "--host",

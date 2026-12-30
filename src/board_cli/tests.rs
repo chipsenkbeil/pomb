@@ -1152,7 +1152,7 @@ fn board_cli_should_parse_its_flags_and_name_the_environment_in_its_help() {
         "3+",
     ])
     .expect("parse");
-    let Some(Command::Board(board)) = args.command else {
+    let Command::Board(board) = args.command else {
         panic!("not a board command");
     };
     assert_eq!(board.board.as_deref(), Some("Pomb"));
@@ -1198,7 +1198,7 @@ fn board_cli_should_take_token_stdin_on_either_side_of_the_verb_and_name_it_in_i
         let mut all = vec!["pomb", "board"];
         all.extend_from_slice(words);
         Args::try_parse_from(all).map(|args| match args.command {
-            Some(Command::Board(board)) => board.token_stdin,
+            Command::Board(board) => board.token_stdin,
             _ => panic!("not a board command"),
         })
     };
@@ -1376,7 +1376,7 @@ async fn board_cli_should_never_print_what_it_reads_from_stdin() {
     );
 
     // The parsed arguments and the client built from stdin print without the token
-    let Some(Command::Board(args)) = Args::try_parse_from(["pomb", "board", "--token-stdin", "ls"])
+    let Command::Board(args) = Args::try_parse_from(["pomb", "board", "--token-stdin", "ls"])
         .expect("parse")
         .command
     else {
@@ -1394,8 +1394,8 @@ async fn board_cli_should_never_print_what_it_reads_from_stdin() {
 }
 
 #[test]
-fn board_cli_should_keep_database_path_on_the_server_and_archive_only() {
-    let after = Args::try_parse_from([
+fn board_cli_should_keep_database_path_on_serve_and_archive_only() {
+    let archived = Args::try_parse_from([
         "pomb",
         "archive",
         "--database-path",
@@ -1404,22 +1404,29 @@ fn board_cli_should_keep_database_path_on_the_server_and_archive_only() {
         "dir",
     ])
     .expect("parse");
-    let Some(Command::Archive(archive)) = after.command else {
+    let Command::Archive(archive) = archived.command else {
         panic!("not archive");
     };
     assert_eq!(archive.database_path, Some("a.redb".into()));
-    assert_eq!(after.database_path, None);
 
-    let before = Args::try_parse_from([
-        "pomb",
-        "--database-path",
-        "b.redb",
-        "archive",
-        "--out",
-        "dir",
-    ])
-    .expect("parse");
-    assert_eq!(before.database_path, Some("b.redb".into()));
+    let served =
+        Args::try_parse_from(["pomb", "serve", "--database-path", "b.redb"]).expect("parse");
+    let Command::Serve(serve) = served.command else {
+        panic!("not serve");
+    };
+    assert_eq!(serve.database_path, Some("b.redb".into()));
+
+    assert!(
+        Args::try_parse_from([
+            "pomb",
+            "--database-path",
+            "b.redb",
+            "archive",
+            "--out",
+            "dir"
+        ])
+        .is_err()
+    );
 
     assert!(Args::try_parse_from(["pomb", "board", "--database-path", "c.redb", "ls"]).is_err());
 }
@@ -2086,7 +2093,7 @@ async fn board_json_should_print_the_server_answer_of_each_command() {
         ["pomb", "board", "--json", "ls"],
         ["pomb", "board", "ls", "--json"],
     ] {
-        let Some(Command::Board(board)) = Args::try_parse_from(line).expect("parse").command else {
+        let Command::Board(board) = Args::try_parse_from(line).expect("parse").command else {
             panic!("not a board command");
         };
         assert!(board.json, "{line:?}");
@@ -2652,7 +2659,7 @@ fn board_fence_should_fail_at_parse_with_status_two_unless_a_write_takes_a_numbe
         "18446744073709551615",
     ])
     .expect("parse");
-    let Some(Command::Board(board)) = args.command else {
+    let Command::Board(board) = args.command else {
         panic!("not a board command");
     };
     let BoardCommand::Move(target) = board.command else {

@@ -27,6 +27,10 @@ esac
 
 base="/opt/pomb/$channel"
 unit="pomb-$channel.service"
+unit_file="/etc/systemd/system/$unit"
+saved_unit=""
+unit_saved=0
+unit_written=0
 status="/var/lib/pomb/last-update-$channel"
 failed_mark="/var/lib/pomb/last-failed-$channel"
 data="/var/lib/pomb/$channel"
@@ -219,6 +223,60 @@ swap() {
     mv -T "$base/current.new" "$base/current"
 }
 
+unit_for_binary() {
+    if [[ "$1" == 1 ]]; then
+        sed -E '/^ExecStart=/{/^ExecStart=[^[:space:]]+[[:space:]]+serve([[:space:]]|$)/!s/^(ExecStart=[^[:space:]]+)/\1 serve/}'
+    else
+        cat
+    fi
+}
+
+install_unit() {
+    printf '%s' "$1" >"$unit_file.new" && mv "$unit_file.new" "$unit_file" && systemctl daemon-reload
+}
+
+serve_unit() {
+    local has_serve=0 text
+    if [[ -f "$unit_file" ]]; then
+        saved_unit=$(
+            cat "$unit_file"
+            printf x
+        )
+        saved_unit=${saved_unit%x}
+        unit_saved=1
+    fi
+    if ((unit_saved == 0)); then
+        return 0
+    fi
+    if "$1/pomb" serve --help >/dev/null 2>&1; then
+        has_serve=1
+    fi
+    text=$(
+        printf '%s' "$saved_unit" | unit_for_binary "$has_serve"
+        printf x
+    )
+    text=${text%x}
+    if [[ "$text" != "$saved_unit" ]]; then
+        unit_written=1
+        if ! install_unit "$text"; then
+            restore_unit
+            fail "cannot put serve on the ExecStart line of $unit_file"
+        fi
+        log "$channel: put serve on the ExecStart line of $unit_file"
+    fi
+}
+
+restore_unit() {
+    if ((unit_written == 1)); then
+        unit_written=0
+        if install_unit "$saved_unit"; then
+            log "$channel: restored the saved unit text of $unit_file"
+        else
+            log "$channel: WARNING: cannot restore the saved unit text of $unit_file"
+        fi
+    fi
+}
+
 backup=""
 rolled=0
 restored=0
@@ -237,6 +295,7 @@ if ((enabled == 1)) && [[ -f "$data/pomb.redb" ]]; then
     log "$channel: backed up the database to $backup"
 fi
 
+serve_unit "$dest"
 swap "$dest"
 log "$channel: current -> $id"
 
@@ -295,6 +354,7 @@ else
                     log "$channel: cannot restore $backup, kept the failed database"
                 fi
             fi
+            restore_unit
             held=1
             stopped=0
             systemctl start "$unit" || started=0

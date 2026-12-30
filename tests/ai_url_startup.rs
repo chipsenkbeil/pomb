@@ -40,7 +40,7 @@ fn start_with(flag: Option<&str>, env: Option<&str>, database: &Path) -> Refusal
     // Build the command with every variable that could change the refusal removed
     let mut command = Command::new(env!("CARGO_BIN_EXE_pomb"));
     command
-        .args(["--host", "127.0.0.1", "--port", "0"])
+        .args(["serve", "--host", "127.0.0.1", "--port", "0"])
         .arg("--database-path")
         .arg(database)
         .env_remove("POMB_AUTH")

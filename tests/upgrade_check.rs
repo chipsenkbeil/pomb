@@ -12,7 +12,7 @@ const TASKS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("tasks");
 
 fn upgrade_check(database: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["upgrade-check", "--database-path"])
+        .args(["upgrade", "check", "--database-path"])
         .arg(database)
         .env_remove("DATABASE_PATH")
         .output()
@@ -132,7 +132,7 @@ fn upgrade_check_should_exit_1_while_a_server_holds_the_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = closed_file_at(dir.path(), SCHEMA_VERSION);
     let mut server = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .args(["--port", "0", "--database-path"])
+        .args(["serve", "--port", "0", "--database-path"])
         .arg(&path)
         .env_remove("POMB_AUTH")
         .env_remove("POMB_MODE")
@@ -253,11 +253,30 @@ fn upgrade_check_should_pass_a_copy_without_its_attachments_directory() {
 fn upgrade_check_should_exit_2_without_a_database_path() {
     // Run the subcommand with no argument
     let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
-        .arg("upgrade-check")
+        .args(["upgrade", "check"])
         .env_remove("DATABASE_PATH")
         .output()
         .expect("run pomb");
 
     // Clap refuses the missing flag
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn upgrade_check_should_refuse_the_hyphenated_verb() {
+    // Build the old verb from its two words, so no caller names it
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = closed_file_at(dir.path(), SCHEMA_VERSION);
+    let old_verb = ["upgrade", "check"].join("-");
+    let output = Command::new(env!("CARGO_BIN_EXE_pomb"))
+        .arg(old_verb)
+        .arg("--database-path")
+        .arg(&path)
+        .env_remove("DATABASE_PATH")
+        .output()
+        .expect("run pomb");
+
+    // Clap refuses the verb and prints nothing on stdout
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
 }

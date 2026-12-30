@@ -130,6 +130,7 @@ faketime package on Linux). Stop the server with
             end
             local server = {
                 bin,
+                "serve",
                 "--auth",
                 "none",
                 "--host",

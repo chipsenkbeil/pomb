@@ -397,12 +397,12 @@ It measures only and fixes nothing.
 - `--notes N`: how many notes the writing client posts in each export run
   (default 300)
 
-It starts the binary with no sign-in, seeds 6 boards, 1500 cards in one Done
-column and one card with a 44 KB note thread, and runs the clients over show,
-note, ls and move with the dev board client limits (30 seconds per request, 10
-to connect). A request over 30 seconds counts as a timeout. It prints p50, p99
-and max seconds per route, the slowest route, and whether any route's p99
-passes 15 seconds.
+It starts the binary with `serve` and no sign-in, seeds 6 boards, 1500 cards
+in one Done column and one card with a 44 KB note thread, and runs the clients
+over show, note, ls and move with the dev board client limits (30 seconds per
+request, 10 to connect). A request over 30 seconds counts as a timeout. It
+prints p50, p99 and max seconds per route, the slowest route, and whether any
+route's p99 passes 15 seconds.
 
 Then the export scenario posts the notes from one client twice, alone and while
 the exporters read the export-data of the Done board. It prints note p50 and
@@ -560,7 +560,7 @@ and drive Playwright through node, so run them where it is installed (set
 `PW_NODE_MODULES` to a directory holding playwright 1.63).
 
 - `dev shots startserver BINARY PORT WORKDIR`: start a Pomb binary with
-  `--auth none` under a frozen server clock, seed the shot boards and
+  `serve --auth none` under a frozen server clock, seed the shot boards and
   write `WORKDIR/state.json` (needs libfaketime, and `PARITY_SEED_TIME`,
   `PARITY_SERVE_TIME`, `PARITY_TZ` and `FAKETIME_LIB` tune it)
 - `dev shots regress --candidate FILE --baseline FILE --out DIR [--manifest

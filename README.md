@@ -14,7 +14,7 @@ release. Later releases go beyond KanbanFlow.
 
 ```sh
 cargo install --git https://github.com/chipsenkbeil/pomb
-pomb
+pomb serve
 ```
 
 Open http://localhost:3000. By default Pomb has no sign-in and listens on
@@ -222,8 +222,9 @@ file once to upgrade it, then stop Pomb and archive.
 
 ## Building
 
-The toolchain is pinned in `rust-toolchain.toml`. `cargo run` serves a debug
-build with `static/` read from disk. Release builds embed the web assets.
+The toolchain is pinned in `rust-toolchain.toml`. `cargo run -- serve` serves
+a debug build with `static/` read from disk. Release builds embed the web
+assets.
 
 Every check runs through `dev` (scripts in `.dev/`, details in
 `AGENTS.md`):
@@ -275,11 +276,12 @@ from the password store (`Agents/Linode/pomb.app-host` and
   safely. `dev site launch <stable|nightly>` starts a channel and its timer.
 - The update agent `.dev/standalone/pomb-update` runs from the timer. For a
   new release it downloads and checks the binary, copies the database to
-  `backups/pomb-<UTC>-before-<id>.redb`, swaps the binary and restarts, and on
-  a failed health check it restores the copy and the previous binary and does
-  not retry that release. It then archives each board of the copy beside it
-  and keeps the last 3 copies. `dev site deploy <stable|nightly> [<tag>]` runs
-  it now.
+  `backups/pomb-<UTC>-before-<id>.redb`, saves the unit text, swaps the binary,
+  puts `serve` on the unit's ExecStart line when the new binary has that
+  command and restarts, and on a failed health check it restores the copy, the
+  previous binary and the saved unit text and does not retry that release. It
+  then archives each board of the copy beside it and keeps the last 3 copies.
+  `dev site deploy <stable|nightly> [<tag>]` runs it now.
 - The `verify` job in `.github/workflows/publish.yml` runs after each push to
   `main` (for `nightly.pomb.app`) and each `v*` tag (for `pomb.app`), with no
   ssh key. `.dev/standalone/__verify_site.sh <stable|nightly> <sha>` polls

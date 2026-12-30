@@ -1,7 +1,8 @@
 //! Pomb: a small self-hosted kanban board with pomodoro time tracking.
 //!
-//! Configuration: command-line flags, or the matching environment variables.
-//! Everything has a sane default, so `pomb` with no arguments just works.
+//! `pomb serve` starts the server and `pomb` with no command prints this help and exits 2.
+//! Its configuration is command-line flags, or the matching environment variables. Everything has a
+//! sane default, so `pomb serve` with no further arguments just works.
 //!
 //! - `--auth` / `POMB_AUTH`: browser sign-in, `none` (default, loopback only) or `passkey`
 //! - `--mode` / `POMB_MODE`: `single` (default, one account) or `multi` (the admin plus the
@@ -33,7 +34,7 @@
 //! untied time beside them for each account. It opens the file read-only and needs no server,
 //! and it stops with an error while a server holds the file.
 //!
-//! `pomb upgrade-check --database-path FILE` opens a scratch copy of a database file writable, as a
+//! `pomb upgrade check --database-path FILE` opens a scratch copy of a database file writable, as a
 //! start does, so redb repairs a file that was not closed cleanly, then runs every start-up step
 //! of `Db::connect` on it: the schema upgrade, the compaction, the start-up passes and the
 //! attachment check. It prints `pomb: FILE upgrades from schema version N to M` (or `is at schema
@@ -42,10 +43,10 @@
 //! directory named after it and no other file, and stops with an error while a server holds the
 //! file, so run it only on a copy.
 //!
-//! Without `--auth`, a public URL whose host is not loopback stops the start, since a proxy in
-//! front would open the board to everyone it serves, and `--auth none` with a `--trust-proxy` other
-//! than `none` stops it for the same reason. Under `--auth passkey` the owner registers the first
-//! passkey on the /setup page with the setup code the server prints.
+//! Under `pomb serve`, without `--auth`, a public URL whose host is not loopback stops the start,
+//! since a proxy in front would open the board to everyone it serves, and `--auth none` with a
+//! `--trust-proxy` other than `none` stops it for the same reason. Under `--auth passkey` the owner
+//! registers the first passkey on the /setup page with the setup code the server prints.
 
 mod ai;
 mod api_error;
@@ -138,9 +139,17 @@ Lost every passkey:
     name = "pomb",
     version,
     about = "Pomb: a self-hosted kanban board with pomodoro time tracking",
-    after_long_help = AFTER_LONG_HELP
+    arg_required_else_help = true
 )]
 struct Args {
+    /// The command to run.
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// What `pomb serve` starts the server with.
+#[derive(clap::Args)]
+struct ServeArgs {
     /// How browsers sign in: `none` (no sign-in, loopback only) or `passkey`. API tokens work in
     /// both.
     #[arg(long, env = "POMB_AUTH", value_enum, default_value = "none")]
@@ -201,15 +210,18 @@ struct Args {
     /// for, up to 10 minutes, instead of evicting.
     #[arg(long, env = "POMB_AI_BUSY_MODELS", value_delimiter = ',')]
     ai_busy_models: Vec<String>,
-
-    /// A command to run instead of the server.
-    #[command(subcommand)]
-    command: Option<Command>,
 }
 
-/// The commands that run instead of the server.
+/// The commands of `pomb`.
 #[derive(Subcommand)]
 enum Command {
+    /// Starts the server.
+    ///
+    /// Every option has an environment variable, and the defaults serve one account on loopback
+    /// port 3000.
+    #[command(after_long_help = AFTER_LONG_HELP)]
+    Serve(Box<ServeArgs>),
+
     /// Writes every board of every account in a database file as a `.tar.gz` of `board.json` and
     /// the board's attachment files, without a server.
     Archive(ArchiveArgs),
@@ -222,6 +234,21 @@ enum Command {
     #[command(after_long_help = board_cli::AFTER_LONG_HELP)]
     Board(BoardArgs),
 
+    /// Checks a database file against this build before an upgrade.
+    Upgrade(UpgradeArgs),
+}
+
+/// What `pomb upgrade` runs.
+#[derive(clap::Args)]
+struct UpgradeArgs {
+    /// The upgrade step to run.
+    #[command(subcommand)]
+    command: UpgradeCommand,
+}
+
+/// The steps of `pomb upgrade`.
+#[derive(Subcommand)]
+enum UpgradeCommand {
     /// Opens a scratch copy of a database file writable, as a start does, and runs every start-up
     /// step of the database on it.
     ///
@@ -231,10 +258,10 @@ enum Command {
     /// copy, never on the live file. It prints one line and exits 0 when the file passes, and
     /// prints one line and exits 1 when it cannot, for example on a file from a newer schema
     /// version or a task row this build cannot decode.
-    UpgradeCheck(UpgradeCheckArgs),
+    Check(UpgradeCheckArgs),
 }
 
-/// What `pomb upgrade-check` opens.
+/// What `pomb upgrade check` opens.
 #[derive(clap::Args)]
 struct UpgradeCheckArgs {
     /// Path to the copy of the database file to upgrade. There is no default, so a bare run never
@@ -247,7 +274,7 @@ struct UpgradeCheckArgs {
 #[derive(clap::Args)]
 struct ArchiveArgs {
     /// Path to the database file to read.
-    #[arg(long)]
+    #[arg(long, env = "DATABASE_PATH")]
     database_path: Option<PathBuf>,
 
     /// Directory the archives go to, as `<account handle>/<board name>-<board id>.tar.gz` and
@@ -431,11 +458,8 @@ fn default_database_path() -> PathBuf {
 
 /// Writes every board in the database file `args` names to the directory it names, and exits with
 /// status 1 and a message when the file cannot be read or an archive cannot be written.
-fn run_archive(top_level_path: Option<PathBuf>, args: ArchiveArgs) {
-    let database_path = args
-        .database_path
-        .or(top_level_path)
-        .unwrap_or_else(default_database_path);
+fn run_archive(args: ArchiveArgs) {
+    let database_path = args.database_path.unwrap_or_else(default_database_path);
     let Some(path) = database_path.to_str() else {
         eprintln!(
             "pomb: database path {} is not valid UTF-8",
@@ -509,20 +533,32 @@ fn ai_url_refusal(problem: AiUrlProblem) -> &'static str {
 
 fn main() -> anyhow::Result<()> {
     let matches = Args::command().get_matches();
-    let public_url_source = PublicUrlSource::of(&matches);
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
     match args.command {
-        Some(Command::Archive(archive)) => {
-            run_archive(args.database_path, archive);
-            return Ok(());
+        Command::Serve(serve) => {
+            let serve_matches = matches
+                .subcommand_matches("serve")
+                .context("The serve command has no matches")?;
+            run_serve(*serve, serve_matches)
         }
-        Some(Command::Board(board)) => std::process::exit(board_cli::execute(&board)),
-        Some(Command::UpgradeCheck(check)) => {
+        Command::Archive(archive) => {
+            run_archive(archive);
+            Ok(())
+        }
+        Command::Board(board) => std::process::exit(board_cli::execute(&board)),
+        Command::Upgrade(UpgradeArgs {
+            command: UpgradeCommand::Check(check),
+        }) => {
             run_upgrade_check(check);
-            return Ok(());
+            Ok(())
         }
-        None => {}
     }
+}
+
+/// Starts the server `args` describes and runs it until SIGTERM or SIGINT, with `matches` telling
+/// which flags came from the environment or a default.
+fn run_serve(args: ServeArgs, matches: &ArgMatches) -> anyhow::Result<()> {
+    let public_url_source = PublicUrlSource::of(matches);
 
     // Catch SIGTERM and SIGINT first, before the database opens, so a stop during startup still
     // closes the file cleanly.

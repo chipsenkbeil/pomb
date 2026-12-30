@@ -27,7 +27,7 @@ fn spawn(command: &mut Command) -> Child {
 fn spawn_server(db_path: &str) -> Child {
     spawn(
         Command::new(env!("CARGO_BIN_EXE_pomb"))
-            .args(["--host", "127.0.0.1", "--port", "0"])
+            .args(["serve", "--host", "127.0.0.1", "--port", "0"])
             .args(["--database-path", db_path])
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
