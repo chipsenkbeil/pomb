@@ -319,7 +319,10 @@
             var tmp = document.createElement('div');
             tmp.innerHTML = html;
             var fresh = tmp.firstElementChild;
-            if (fresh) card.replaceWith(fresh);
+            if (fresh) {
+              card.replaceWith(fresh);
+              applyCardSecState(fresh);
+            }
             if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
             paintSelection();
             // the server-rendered card carries no client-side timer
