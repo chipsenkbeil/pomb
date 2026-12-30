@@ -239,12 +239,10 @@ Every check runs through `dev` (scripts in `.dev/`, details in
 Put `--remote` before the command, as in `dev --remote lint`, to run lint, test
 or build on the homelab ci instead of the local machine.
 
-htmx and SortableJS are vendored in `static/vendor/` as the published
-minified files:
+SortableJS is vendored in `static/vendor/` as the published minified file:
 
 | File | Version | SHA-256 |
 |---|---|---|
-| `static/vendor/htmx-1.9.12.min.js` | htmx 1.9.12 | `449317ade7881e949510db614991e195c3a099c4c791c24dacec55f9f4a2a452` |
 | `static/vendor/sortable-1.15.2.min.js` | SortableJS 1.15.2 | `ca68430703c4f5960e90735867c6e94d29b5a3de37107d8100e5a301007e9e6e` |
 
 ## Releasing and deploying

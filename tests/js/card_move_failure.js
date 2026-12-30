@@ -20,7 +20,7 @@ const document = { createElement: () => ({ firstElementChild: {} }) };
 
 eval(block('  function refusalMessage(res) {'));
 eval(block('  function toastRefusal(res, title) {'));
-const { finishCardMove } = eval('(function () {' + slice('  const putCardBack', '  // Note: htmx inserts') + '\n return { finishCardMove }; })()');
+const { finishCardMove } = eval('(function () {' + slice('  const putCardBack', '  // where the pointer was last seen') + '\n return { finishCardMove }; })()');
 
 const makeList = (columnId, cards) => {
   const list = {

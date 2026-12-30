@@ -2,7 +2,7 @@ const { CARD_KIND } = require('../../static/pure.js');
 const { slice } = require('./support/slice.js');
 const { check, finish } = require('./support/check.js');
 
-const moveText = slice('  const putCardBack', '  // Note: htmx inserts');
+const moveText = slice('  const putCardBack', '  // where the pointer was last seen');
 const secText = slice('var CARD_SEC_DEFAULTS', 'function refreshCardSecStates');
 
 const names = [

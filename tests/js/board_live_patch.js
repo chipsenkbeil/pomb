@@ -115,7 +115,6 @@ const makeWorld = () => {
     laneRuns: [],
     refreshed: [],
     modalRefreshes: [],
-    processed: [],
     secStates: [],
     timer: [],
     selected: [],
@@ -165,7 +164,6 @@ const makeWorld = () => {
     setInterval: (...args) => world.clock.setInterval(...args),
     clearInterval: (id) => world.clock.clearInterval(id),
     location: { reload: () => { world.reloads += 1; } },
-    htmx: { process: (el) => { world.processed.push(el.dataset.taskId); } },
     BoardChrome: {
       refold: () => { world.refolds += 1; },
       refreshMarks: () => { world.marks += 1; },
@@ -282,7 +280,6 @@ const run = async () => {
   check('apply_should_restore_the_page_state_of_a_placed_card',
     {
       unhidden: w.list('c2', 's1').hidden === false,
-      processed: w.processed,
       refolds: w.refolds,
       secRefreshes: w.secRefreshes,
       secStates: w.secStates,
@@ -292,7 +289,7 @@ const run = async () => {
       marks: w.marks,
       filters: w.filters,
     },
-    { unhidden: true, processed: ['t9'], refolds: 1, secRefreshes: 1, secStates: ['t9'], painted: 1, timer: ['indicators', 'live'], funnels: 1, marks: 1, filters: 1 });
+    { unhidden: true, refolds: 1, secRefreshes: 1, secStates: ['t9'], painted: 1, timer: ['indicators', 'live'], funnels: 1, marks: 1, filters: 1 });
 
   w = freshPage();
   w.replies.a = fragment('a', 'c1', 's1', 't1');

@@ -57,7 +57,7 @@ const window = {};
 let refolds = 0;
 window.BoardChrome = { refold: () => { refolds++; } };
 const BoardChrome = window.BoardChrome;
-const refuse = eval('(function () {' + slice('  const putCardBack', '  // Note: htmx inserts') + '\n return refuseMove; })()');
+const refuse = eval('(function () {' + slice('  const putCardBack', '  // where the pointer was last seen') + '\n return refuseMove; })()');
 
 const chromeSrc = block('  var BoardChrome = {', '\n  };');
 const toastsShown = [];

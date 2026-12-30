@@ -1,6 +1,6 @@
 /* Pomb frontend glue: KanbanFlow-style board (drag-and-drop, column and
  * swimlane menus, task modal), plus the global timer.
- * No framework — plain JS plus SortableJS (drag-and-drop) and htmx.
+ * No framework — plain JS plus SortableJS (drag-and-drop).
  *
  * The timer is server-side: one active session, so it survives page
  * reloads. This file polls it, renders the header pill + popup, and
@@ -33,11 +33,6 @@
   if (typeof window.fetch === 'function') {
     const pageFetch = window.fetch.bind(window);
     window.fetch = trackedFetch(() => pageFetch, pageProgress);
-  }
-
-  if (window.htmx) {
-    window.htmx.config.allowEval = false;
-    window.htmx.config.includeIndicatorStyles = false;
   }
 
   var dragGroup = null;
@@ -432,9 +427,6 @@
     }).catch(() => failMove(card, fromList, index, accepted));
   };
 
-  // Note: htmx inserts new cards inside the existing .task-list containers,
-  // which already have Sortable attached, so no re-init is needed.
-
   // where the pointer was last seen during a card drag.
   var lastDragPoint = null;
   ['dragover', 'pointermove', 'mousemove'].forEach(function (type) {
@@ -530,7 +522,6 @@
 
   const finishCardPlace = (list, card) => {
     list.removeAttribute('hidden');
-    if (window.htmx) window.htmx.process(card);
     if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
     refreshCardSecStates();
   };
@@ -886,7 +877,6 @@
     document.addEventListener('mousedown', function (e) {
       if (e.shiftKey && e.target.closest && e.target.closest('.task-card')) e.preventDefault();
     });
-    document.addEventListener('htmx:afterSwap', paintSelection);
   }
 
   // once a session logs its time, the card shows the server's new
@@ -22691,8 +22681,6 @@
     initAccountMenu();
     initNotificationsPanel();
     refreshCardSecStates(); // apply persisted card section state
-    // Cards inserted later via htmx swaps need the same treatment.
-    document.addEventListener('htmx:afterSwap', function () { refreshCardSecStates(); });
 
     // Icon clicks: buttons/inputs never reach the card-click opener below,
     // so no stopPropagation dance is needed.

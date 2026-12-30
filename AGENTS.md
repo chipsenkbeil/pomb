@@ -3,7 +3,7 @@
 ## What this is
 
 Pomb: a self-hosted kanban board with pomodoro timer and time tracking.
-Single Rust binary (axum + Askama + htmx + SortableJS), pure-Rust `redb`
+Single Rust binary (axum + Askama + SortableJS), pure-Rust `redb`
 storage with an additive schema guarded by `SCHEMA_VERSION`, no SQL, no
 Docker required.
 

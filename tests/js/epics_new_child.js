@@ -73,7 +73,6 @@ function reset(dataset) {
 
 let epicCard = null;
 let livePlaced = null;
-let processed = [];
 let columnCounts = [];
 let boardWrap = { dataset: {} };
 let refolds = 0;
@@ -101,7 +100,7 @@ const document = {
 };
 const cssEscape = (value) => value;
 const BoardChrome = { refold: () => refolds++ };
-const window = { htmx: { process: (el) => processed.push(el) }, BoardChrome };
+const window = { BoardChrome };
 const updateColumnCount = (colId, delta, minutes) => columnCounts.push([colId, delta, minutes]);
 const cardEstimateMinutes = (card) => (card ? parseInt(card.dataset.estimateMinutes, 10) || 0 : 0);
 const modalTaskId = () => modal.dataset.taskId;
@@ -262,7 +261,6 @@ eval(fn('  function wireNewChild(overlay) {'));
     };
     epicCard = { closest: (sel) => (sel === '.task-list' ? list : null) };
     boardWrap = { dataset: {} };
-    processed = [];
     columnCounts = [];
     refolds = 0;
     secStateRefreshes = 0;
@@ -287,7 +285,6 @@ eval(fn('  function wireNewChild(overlay) {'));
   await flush();
   await flush();
   check('new_child_honors_bottom_position puts the card last', list.children.map((c) => c.dataset.taskId), ['old', 'n1']);
-  check('new_child_runs_insert_hooks processes the card with htmx', processed.length, 1);
   check('new_child_runs_insert_hooks unhides the list', list.hidden, false);
   check('new_child_runs_insert_hooks refolds and refreshes section states', [refolds, secStateRefreshes], [1, 1]);
   check('new_child_inserts_card keeps the modal refresh', refreshes, 1);
@@ -328,11 +325,10 @@ eval(fn('  function wireNewChild(overlay) {'));
   check('add_existing_swaps_card still refreshes the modal', refreshes, 1);
 
   epicCard = null;
-  processed = [];
   columnCounts = [];
   await createChildOnBoard();
   check('new_child_without_epic_card fetches no card', calls.length, 2);
-  check('new_child_without_epic_card inserts and counts nothing', [processed.length, columnCounts.length], [0, 0]);
+  check('new_child_without_epic_card inserts and counts nothing', [list.children.length, columnCounts.length], [1, 0]);
   check('new_child_without_epic_card still refreshes the modal without an error', [refreshes, toasts], [1, []]);
 
   finish();

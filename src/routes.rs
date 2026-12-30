@@ -2388,7 +2388,7 @@ async fn parse_body<T: DeserializeOwned>(headers: &HeaderMap, body: Bytes) -> Re
 }
 
 /// True when the client explicitly asked for JSON (`Accept:
-/// application/json`). Default `*/*` (curl, htmx, browsers) keeps the
+/// application/json`). Default `*/*` (curl, browsers) keeps the
 /// legacy HTML responses.
 fn accepts_json(headers: &HeaderMap) -> bool {
     headers.get_all(ACCEPT).iter().any(|value| {
@@ -10558,7 +10558,7 @@ async fn create_task(
         .ok_or_else(|| AppError::internal("task vanished after create"))?;
 
     // API callers that ask for JSON get a 201 with the task detail, and the HTML card fragment path
-    // stays for the htmx UI.
+    // stays for the board page.
     if wants_json(&headers, &user) {
         let mut detail = TaskDetail::load(db, task.into_row())?;
         detail.wip_warning = over.map(WipWarning::from);
@@ -19060,7 +19060,7 @@ fn card_place(account: &AccountDb, id: &str) -> Result<CardPlace, AppError> {
     })
 }
 
-/// Renders one task's card fragment (used by htmx refreshes). `?placement=1` adds the column, lane
+/// Renders one task's card fragment (used by fetch refreshes). `?placement=1` adds the column, lane
 /// and predecessor attributes a board page needs to insert the card.
 async fn task_card(
     account: AccountDb,
@@ -38691,7 +38691,7 @@ mod tests {
         assert_eq!(value["column_id"], fx.col_wip);
     }
 
-    /// The default POST /api/tasks response stays the HTML card fragment the htmx UI appends.
+    /// The default POST /api/tasks response stays the HTML card fragment the board page appends.
     #[tokio::test]
     async fn create_task_default_should_stay_html_fragment() {
         let (_dir, fx) = kf221_fixture();

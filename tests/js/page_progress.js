@@ -17,7 +17,7 @@ const window = {
   setTimeout: (run, ms) => { timers.push({ run, ms }); return timers.length; },
   clearTimeout: (handle) => { timers[handle - 1] = null; },
 };
-eval(slice('  const PAGE_PROGRESS_DELAY_MS', '  if (window.htmx)'));
+eval(slice('  const PAGE_PROGRESS_DELAY_MS', '  var dragGroup'));
 
 const barHidden = () => (made ? made.hidden : true);
 const fire = () => { timers.splice(0).forEach((timer) => { if (timer) timer.run(); }); };

@@ -2119,7 +2119,7 @@ pub fn is_event_wait(method: &Method, path: &str) -> bool {
 ///   endpoints additionally require the browser, except the narrower children a lead token issues.
 ///
 /// Under `--auth passkey` a browser without a session gets a plain 401 on API routes (`/api/*`), so
-/// htmx/fetch can detect it, and a redirect on page routes: to `/setup` until the first passkey is
+/// fetch can detect it, and a redirect on page routes: to `/setup` until the first passkey is
 /// registered, then to `/login`. Bearer requests are validated as usual, so the
 /// `POMB_BOOTSTRAP_TOKEN` bootstrap works before setup.
 pub async fn auth_middleware(
