@@ -929,6 +929,44 @@
   };
 
   // ---------- column drag reorder ----------
+
+  // the column ids in the order the header row shows them.
+  const columnOrder = () => Array.from(
+    document.querySelectorAll('#column-headers-row .columnHeader'), (th) => th.dataset.columnId);
+
+  // put the headers, the cells of every row, the board column options, the
+  // layout column list and the add-column positions in the given order.
+  const applyColumnOrder = (order) => {
+    const place = (parent, items, keyOf) => {
+      order.forEach((id) => {
+        const hit = items.find((item) => keyOf(item) === id);
+        if (hit) parent.appendChild(hit);
+      });
+    };
+    const byColumnId = (el) => el.dataset.columnId;
+    const headRow = document.getElementById('column-headers-row');
+    if (headRow) place(headRow, Array.from(headRow.querySelectorAll('.columnHeader')), byColumnId);
+    document.querySelectorAll('.board-table tbody tr').forEach((tr) => {
+      place(tr, Array.from(tr.querySelectorAll('td.board-cell')), byColumnId);
+    });
+    ['board-column-options', 'layout-columns-list'].forEach((listId) => {
+      const list = document.getElementById(listId);
+      if (list) place(list, Array.from(list.querySelectorAll('[data-column-id]')), byColumnId);
+    });
+    const positions = document.getElementById('ac-position');
+    if (positions) {
+      const after = Array.from(positions.options).filter((opt) => opt.value.startsWith('after:'));
+      place(positions, after, (opt) => opt.value.slice('after:'.length));
+    }
+  };
+
+  // show a saved column order, or reload when a limit-group band row is on
+  // the page, since the server builds its spans.
+  const showColumnOrder = (order) => {
+    if (document.querySelector('.columnHeader-bandRow')) window.location.reload();
+    else applyColumnOrder(order);
+  };
+
   function initColumnSortable() {
     if (typeof Sortable === 'undefined') return;
     var row = document.getElementById('column-headers-row');
@@ -945,17 +983,9 @@
       preventOnFilter: false,
       onEnd: function (evt) {
         var headers = Array.prototype.slice.call(row.querySelectorAll('.columnHeader'));
-        var order = headers.map(function (h) { return h.dataset.columnId; });
+        const order = headers.map((h) => h.dataset.columnId);
         var newIndex = order.indexOf(evt.item.dataset.columnId);
-        // Reorder every body row's cells to match the new header order.
-        document.querySelectorAll('.board-table tbody tr').forEach(function (tr) {
-          var tds = Array.prototype.slice.call(tr.querySelectorAll('td.board-cell'));
-          order.forEach(function (id) {
-            for (var i = 0; i < tds.length; i++) {
-              if (tds[i].dataset.columnId === id) { tr.appendChild(tds[i]); break; }
-            }
-          });
-        });
+        applyColumnOrder(order);
         api('/api/columns/' + encodeURIComponent(evt.item.dataset.columnId) + '/move',
             'POST', { position: newIndex })
           .then(drained)
@@ -983,10 +1013,15 @@
         onEnd: function (evt) {
           var items = Array.prototype.slice.call(colList.querySelectorAll('[data-column-id]'));
           var newIndex = items.findIndex(function (li) { return li.dataset.columnId === evt.item.dataset.columnId; });
+          const order = items.map((li) => li.dataset.columnId);
+          const before = columnOrder();
+          const refused = () => {
+            applyColumnOrder(before);
+            toast('Could not reorder columns.');
+          };
           api('/api/columns/' + encodeURIComponent(evt.item.dataset.columnId) + '/move', 'POST', { position: newIndex })
             .then(drained)
-            .then(function (res) { if (res.ok) window.location.reload(); else toast('Could not reorder columns.'); })
-            .catch(function () { toast('Could not reorder columns.'); });
+            .then((res) => { if (res.ok) showColumnOrder(order); else refused(); }, refused);
         },
       });
     }
@@ -1100,6 +1135,33 @@
     th.querySelectorAll('.columnHeader-marks').forEach((marks) => chrome.bindColumnMarks(marks));
     chrome.refreshMarks();
     chrome.refreshFilteredCounts();
+  }
+
+  // mark a column watched or not, with the eye icon the server renders in
+  // the header and in the other form of it parked in its template.
+  function setColumnWatched(id, watched) {
+    const th = document.querySelector('.columnHeader[data-column-id="' + cssEscape(id) + '"]');
+    if (!th) return;
+    th.dataset.watched = watched ? '1' : '0';
+    const alt = Array.from(th.children).find((child) => child.tagName === 'TEMPLATE');
+    [th, alt && alt.content].forEach((form) => {
+      const titleRow = form && form.querySelector('.columnHeader-titleRow');
+      if (!titleRow) return;
+      const icon = titleRow.querySelector('.columnHeader-watch');
+      if (!watched) {
+        if (icon) icon.remove();
+        return;
+      }
+      if (icon) return;
+      const name = titleRow.querySelector('.columnHeader-name');
+      const anchor = name || titleRow.querySelector('.columnHeader-countBadge');
+      const size = name ? 14 : 12;
+      const holder = document.createElement('template');
+      holder.innerHTML = '<svg class="columnHeader-watch" width="' + size + '" height="' + size
+        + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Watched">'
+        + '<title>Watched</title><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+      titleRow.insertBefore(holder.content.firstChild, anchor ? anchor.nextSibling : null);
+    });
   }
 
   // clamp a fixed-position popup so it always opens fully in view.
@@ -1762,22 +1824,12 @@
       else if (act === 'watch') toggleColumnWatched(id);
     });
 
-    function patchColumn(id, body) {
-      api('/api/columns/' + encodeURIComponent(id), 'PATCH', body)
-        .then((res) => {
-          // Drain the body first so the reload does not abort it.
-          return res.text().then(() => {
-            if (res.ok) window.location.reload();
-            else toast('Could not update the column.');
-          });
-        })
-        .catch(() => { toast('Could not update the column.'); });
-    }
-
     function toggleColumnWatched(id) {
-      var th = document.querySelector('.columnHeader[data-column-id="' + id + '"]');
+      var th = document.querySelector('.columnHeader[data-column-id="' + cssEscape(id) + '"]');
       var watch = !(th && th.dataset.watched === '1');
-      patchColumn(id, { watched: watch });
+      foldAndSave((state) => setColumnWatched(id, state), watch,
+        api('/api/columns/' + encodeURIComponent(id), 'PATCH', { watched: watch }),
+        'Could not update the column.');
     }
 
     // flip a column's collapsed state at once and persist it per board
@@ -2165,9 +2217,13 @@
     if (index < 0) return;
     var target = index + dir;
     if (target < 0 || target >= headers.length) return;
+    const order = headers.map((h) => h.dataset.columnId);
+    order.splice(index, 1);
+    order.splice(target, 0, id);
+    const refused = () => toast('Could not move column.');
     api('/api/columns/' + encodeURIComponent(id) + '/move', 'POST', { position: target })
       .then(drained)
-      .then(function (res) { if (res.ok) window.location.reload(); else toast('Could not move column.'); });
+      .then((res) => { if (res.ok) showColumnOrder(order); else refused(); }, refused);
   }
 
   // styled confirmation dialog replacing window.confirm().
