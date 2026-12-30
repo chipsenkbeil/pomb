@@ -30,8 +30,12 @@ function node(tag) {
   return el;
 }
 
-var els, calls, toasts, replies, finishes, reloads, stored;
+var els, calls, toasts, replies, finishes, reloads;
+let refreshed, placed;
 var window = {};
+const BoardLive = { reloadWhenIdle: () => { reloads++; } };
+const refreshBoardCard = (id) => { refreshed.push(id); return Promise.resolve(); };
+const placeBoardCard = (id) => { placed.push(id); return Promise.resolve(); };
 
 function reset() {
   els = {};
@@ -46,11 +50,9 @@ function reset() {
   replies = [];
   finishes = [];
   reloads = 0;
-  stored = {};
-  window = {
-    sessionStorage: { setItem: function (k, v) { stored[k] = v; } },
-    location: { reload: function () { reloads++; } },
-  };
+  refreshed = [];
+  placed = [];
+  window = { location: { reload: () => { reloads++; } } };
 }
 
 var document = {
@@ -84,7 +86,6 @@ eval(fn('  function makeEpicProblems(problems) {'));
 eval(fn('  function makeEpic(id, picked, finish) {'));
 eval(fn('  function startMakeEpic(id, name, finish) {'));
 eval(fn('  function makeModalEpic(id) {'));
-eval(fn('  function reloadWithToast(message) {'));
 eval(fn('  function makeCardEpic(task) {'));
 
 var JSON_HEADERS = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
@@ -118,7 +119,7 @@ function dialogBoxes() {
     { path: '/api/tasks/c1', method: 'PATCH', headers: JSON_HEADERS, body: '{"kind":"epic"}' },
   ]);
   check('the dialog closes on confirm', els['make-epic-dialog'].hidden, true);
-  check('success reloads the board with no toast waiting', [reloads, stored], [1, {}]);
+  check('success patches the card in place with no reload and no toast', [reloads, refreshed, placed, toasts], [0, ['c1'], [], []]);
 
   reset();
   replies.push(response(true, JSON.stringify({ id: 'c1', subtasks: SUBS })));
@@ -141,7 +142,7 @@ function dialogBoxes() {
     { path: '/api/tasks/c1/subtasks/s3/convert', method: 'POST', headers: JSON_HEADERS, body: '{"relation":"none"}' },
     { path: '/api/tasks/c1/links', method: 'POST', headers: JSON_HEADERS, body: '{"kind":"child","target_id":"n3"}' },
   ]);
-  check('a clean run reloads once and toasts nothing', [reloads, stored, toasts], [1, {}, []]);
+  check('a clean run refreshes the epic, places both children in order and toasts nothing', [reloads, refreshed, placed, toasts], [0, ['c1'], ['n1', 'n3'], []]);
 
   reset();
   replies.push(response(true, JSON.stringify({ id: 'c1', subtasks: [] })));
@@ -149,7 +150,7 @@ function dialogBoxes() {
   makeCardEpic({ id: 'c1', name: 'Column limits' });
   await settle();
   check('a card with no subtasks converts straight away without a dialog', [calls.map(function (c) { return c.method + ' ' + c.path; }), els['make-epic-dialog'].hidden, reloads],
-    [['GET /api/tasks/c1', 'PATCH /api/tasks/c1'], true, 1]);
+    [['GET /api/tasks/c1', 'PATCH /api/tasks/c1'], true, 0]);
   check('the straight conversion sends the epic kind', calls[1].body, '{"kind":"epic"}');
   check('the empty dialog was never filled', els['make-epic-list'].children.length, 0);
 
@@ -194,9 +195,14 @@ function dialogBoxes() {
     'POST /api/tasks/c1/links',
   ]);
   check('the failed link of a converted card is not retried', calls.filter(function (c) { return c.path.endsWith('/links'); }).length, 2);
-  check('partial failure reloads with a pending toast naming both groups', [reloads, stored['pomb.pendingToast']], [1,
-    'These subtasks could not become cards and stay subtasks: "Write docs" (the column refuses the card). ' +
-    'These became cards in the same column but are not in the epic: "Add tests".']);
+  check('partial failure toasts both groups without a reload', [reloads, toasts], [
+    0,
+    [
+      'These subtasks could not become cards and stay subtasks: "Write docs" (the column refuses the card). ' +
+      'These became cards in the same column but are not in the epic: "Add tests".',
+    ],
+  ]);
+  check('partial failure places every created card, the unlinked one too', [refreshed, placed], [['c1'], ['n2', 'n3']]);
 
   reset();
   fetch = function () { return Promise.reject(new Error('offline')); };

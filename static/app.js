@@ -6142,14 +6142,17 @@
 
   function turnSubtaskIntoChild(epicId, sub) {
     var base = '/api/tasks/' + encodeURIComponent(epicId);
+    let created = null;
     return epicRequest(base + '/subtasks/' + encodeURIComponent(sub.id) + '/convert', 'POST', { relation: 'none' }, 'Convert anyway')
       .then(function (text) {
         return Promise.resolve()
           .then(function () {
-            return epicRequest(base + '/links', 'POST', { kind: 'child', target_id: JSON.parse(text).id });
+            created = JSON.parse(text).id;
+            return epicRequest(base + '/links', 'POST', { kind: 'child', target_id: created });
           })
-          .then(function () { return null; }, function (err) { return subtaskProblem(sub, true, err); });
-      }, function (err) { return subtaskProblem(sub, false, err); });
+          .then(() => ({ id: created, problem: null }),
+            (err) => ({ id: created, problem: subtaskProblem(sub, true, err) }));
+      }, (err) => ({ id: null, problem: subtaskProblem(sub, false, err) }));
   }
 
   function makeEpicProblems(problems) {
@@ -6168,11 +6171,15 @@
     epicRequest('/api/tasks/' + encodeURIComponent(id), 'PATCH', { kind: 'epic' })
       .then(function () {
         var problems = [];
+        const created = [];
         return picked.reduce(function (chain, sub) {
           return chain
             .then(function () { return turnSubtaskIntoChild(id, sub); })
-            .then(function (problem) { if (problem) problems.push(problem); });
-        }, Promise.resolve()).then(function () { finish(makeEpicProblems(problems)); });
+            .then((turned) => {
+              if (turned.problem) problems.push(turned.problem);
+              if (turned.id) created.push(turned.id);
+            });
+        }, Promise.resolve()).then(() => { finish(makeEpicProblems(problems), created); });
       }, function (err) { toast(linkFailure(err, 'Could not make the card an epic.')); });
   }
 
@@ -6194,8 +6201,14 @@
 
   function makeCardEpic(task) {
     if (!task) return;
-    startMakeEpic(task.id, task.name, function (problems) {
-      reloadWithToast(problems);
+    startMakeEpic(task.id, task.name, (problems, created) => {
+      let shown = refreshBoardCard(task.id);
+      created.forEach((childId) => {
+        shown = shown.then(() => placeBoardCard(childId));
+      });
+      shown.catch(() => BoardLive.reloadWhenIdle());
+      if (window.BoardChrome && BoardChrome.epicsLoaded) BoardChrome.loadEpics();
+      if (problems) toast(problems);
     });
   }
 

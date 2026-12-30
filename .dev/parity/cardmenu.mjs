@@ -243,7 +243,10 @@ try {
   await page.keyboard.press('Escape');
 
   await openMenu(cards.epic.id);
-  await reloading(act('make-epic'));
+  await markDocument();
+  await page.click(act('make-epic'));
+  const madeEpic = await until(() => page.$eval(cardSel(cards.epic.id), (c) => c.dataset.kind === 'epic').catch(() => false));
+  check(Boolean(madeEpic) && (await page.evaluate(() => window.cardmenuMarker === true)), 'Make it an epic shows the card as an epic in place, with no reload');
   check((await task(cards.epic.id)).kind === 'epic', 'Make it an epic turns the card into an epic');
 
   await openMenu(cards.member.id);
