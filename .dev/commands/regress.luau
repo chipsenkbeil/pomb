@@ -150,8 +150,8 @@ local function carries(root: string, checked_rev: string): number
         return 1
     end
 
-    -- Compare what main changed between the two bases
-    local moved = changed(root, old_base, new_base)
+    -- Compare what main changed from the checked fork point to main now
+    local moved = changed(root, old_base, resolve_sha(root, remote_main))
     local read = regress_paths.read_paths(moved)
     if #read > 0 then
         command.say("no carry: main moved in paths the job reads")
@@ -334,7 +334,7 @@ Two questions start no ci run, take no REV, --only or --expect and work in a git
 
 --touches asks whether the change since the fork point with main touches a path the regress job reads. The job reads every path except the ones listed in .dev/lib/pomb/regress_paths.luau, each with the reason it cannot, so a new file or folder counts as read until someone lists it. A rename lists both of its paths. A card whose change touches only listed paths needs no regress row.
 
---carries COMMIT asks whether a regress row checked on COMMIT holds for this commit after a rebase. It answers yes only when both commits carry the same git patch id over their own fork points with main and every path main changed between those fork points is not read by the job. A change in Cargo.toml, such as a version bump, is read, so it never carries.
+--carries COMMIT asks whether a regress row checked on COMMIT holds for this commit after a rebase. It answers yes only when both commits carry the same git patch id over their own fork points with main and every path main changed from the fork point of COMMIT to main now is not read by the job, whether or not this commit was rebased onto it. A change in Cargo.toml, such as a version bump, is read, so it never carries.
 
 IDS is a comma-separated list of manifest entry ids, and an id also matches every entry that starts with it and a dash. The job runs only those entries and its report lists the entries it ran and the ones it skipped. An id that matches no entry fails the run.
 

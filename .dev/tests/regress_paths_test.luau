@@ -98,11 +98,15 @@ local function start_card(fix: Fixture, files: { [string]: string }): string
     return commit(fix.work, files, "card")
 end
 
-local function move_main(fix: Fixture, files: { [string]: string })
+local function move_main_without_rebase(fix: Fixture, files: { [string]: string })
     git(fix.work, "checkout", "-q", "main")
     commit(fix.work, files, "main moved")
     git(fix.work, "push", "-q", "gerrit", "main")
     git(fix.work, "checkout", "-q", "card")
+end
+
+local function move_main(fix: Fixture, files: { [string]: string })
+    move_main_without_rebase(fix, files)
     git(fix.work, "rebase", "-q", "main")
 end
 
@@ -271,6 +275,46 @@ test("regress refuses the two questions together and a REV beside one", function
     ok(empty ~= 0)
     ok(empty_err:find("needs a commit", 1, true), empty_err)
 end)
+
+case(
+    "regress carries a row only for the same patch over not read paths and refuses a stale base",
+    function(kind: jjenv.Kind)
+        local fix = fixture(kind)
+        local checked = start_card(fix, { ["src/card.rs"] = "card\n" })
+        move_main_without_rebase(fix, { ["src/lib.rs"] = "moved\n" })
+        local out, code = ask(fix, "--carries", checked)
+        eq(code, 1)
+        ok(out:find("no carry: main moved in paths the job reads", 1, true), out)
+        ok(out:find("read: src/lib.rs\n", 1, true), out)
+    end
+)
+
+case(
+    "regress carries a row only for the same patch over not read paths for an unrebased card",
+    function(kind: jjenv.Kind)
+        local fix = fixture(kind)
+        local checked = start_card(fix, { ["src/card.rs"] = "card\n" })
+        move_main_without_rebase(fix, { ["AGENTS.md"] = "moved\n" })
+        local out, code, err = ask(fix, "--carries", checked)
+        eq(code, 0, err)
+        ok(out:find("carry: the patch is the same and main moved in 1 paths", 1, true), out)
+        ok(out:find("not read: AGENTS.md (", 1, true), out)
+    end
+)
+
+case(
+    "regress carries a row only for the same patch over not read paths and refuses a late path",
+    function(kind: jjenv.Kind)
+        local fix = fixture(kind)
+        local checked = start_card(fix, { ["src/card.rs"] = "card\n" })
+        move_main(fix, { ["AGENTS.md"] = "moved\n" })
+        move_main_without_rebase(fix, { ["src/lib.rs"] = "moved\n" })
+        local out, code = ask(fix, "--carries", checked)
+        eq(code, 1)
+        ok(out:find("read: src/lib.rs\n", 1, true), out)
+        ok(not out:find("AGENTS.md", 1, true), out)
+    end
+)
 
 case(
     "regress says whether the change touches a read path measured from the fork point",
