@@ -1643,7 +1643,8 @@ impl Seat {
 
     /// Returns whether another taker may sit in the seat at `now` without taking over: it has no
     /// holder, or its holder is at work and the lease has lapsed. A holder that answered, or that
-    /// waits after an ask again, keeps the seat.
+    /// waits after an ask again, keeps the seat. Only the credential holding it takes it again,
+    /// whatever agent name the request sends.
     #[must_use]
     pub fn is_takeable(&self, now: DateTime<Utc>) -> bool {
         self.holder.is_none() || (!self.idle && !lease_holds(self.lease_expires_at.as_deref(), now))

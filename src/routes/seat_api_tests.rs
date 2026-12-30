@@ -158,9 +158,22 @@ impl Fixture {
         verdict: &str,
         revision: Option<&str>,
     ) -> Reply {
+        self.answer_as(who, task, seat, "reviewer", verdict, revision)
+            .await
+    }
+
+    async fn answer_as(
+        &self,
+        who: usize,
+        task: &str,
+        seat: &str,
+        name: &str,
+        verdict: &str,
+        revision: Option<&str>,
+    ) -> Reply {
         let body = json!({
             "seat": seat,
-            "name": "reviewer",
+            "name": name,
             "verdict": verdict,
             "revision": revision,
         });
@@ -780,6 +793,114 @@ async fn take_task_seat_should_let_an_owner_whose_lease_lapsed_take_a_seat() {
 
     let taken = fx.take(OWNER, &task, "code", "builder").await;
     assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+}
+
+#[tokio::test]
+async fn take_task_seat_should_let_the_holding_token_take_its_waiting_seat_under_another_name() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let owned = fx.grab(OWNER, &task, "builder").await;
+    assert_eq!(owned.status, StatusCode::OK, "{}", owned.body);
+
+    // Answer both seats, then ask again so one waits after a verdict and one after ask again
+    for (seat, verdict) in [("code", "approved"), ("verify", "changes_needed")] {
+        let taken = fx.take(REVIEWER, &task, seat, "reviewer").await;
+        assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+        let answered = fx.answer(REVIEWER, &task, seat, verdict, Some("old")).await;
+        assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    }
+    let asked = fx.ask_again(OWNER, &task, "builder").await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let code = fx.seat(&task, "code");
+    assert_eq!(code.verdict, Some(SeatVerdict::Approved));
+    assert_eq!(code.revision.as_deref(), Some("old"));
+    let verify = fx.seat(&task, "verify");
+    assert!(verify.idle);
+    assert_eq!(verify.verdict, None);
+    assert_eq!(verify.revision, None);
+
+    // The same token takes each waiting seat under a new name and answers there
+    for seat in ["code", "verify"] {
+        let retaken = fx.take(REVIEWER, &task, seat, "recheck").await;
+        assert_eq!(retaken.status, StatusCode::OK, "{}", retaken.body);
+        let sitting = fx.seat(&task, seat);
+        assert!(!sitting.idle);
+        assert_eq!(sitting.verdict, None);
+        assert_eq!(sitting.revision, None);
+        let verdict = fx
+            .answer_as(REVIEWER, &task, seat, "recheck", "approved", Some("new"))
+            .await;
+        assert_eq!(verdict.status, StatusCode::OK, "{}", verdict.body);
+        let done = fx.seat(&task, seat);
+        assert_eq!(done.verdict, Some(SeatVerdict::Approved));
+        assert_eq!(done.revision.as_deref(), Some("new"));
+        assert_eq!(done.holder.expect("holder").label(), "recheck");
+    }
+}
+
+#[tokio::test]
+async fn take_task_seat_should_refuse_a_waiting_seat_to_another_credential() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+
+    // One waiting seat held by a token and one by a holder with no token id
+    let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let answered = fx
+        .answer(REVIEWER, &task, "code", "approved", Some("abc123"))
+        .await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let tokenless = OwnerHolder::Agent {
+        token_id: None,
+        name: "reviewer".to_string(),
+    };
+    fx.seat_answered(&task, "verify", tokenless);
+
+    // Another token and a member get seat_held on the token seat
+    let code = fx.seat(&task, "code");
+    let other = fx.take(OWNER, &task, "code", "reviewer").await;
+    assert_refused(&other, StatusCode::CONFLICT, "seat_held");
+    let member = fx
+        .browse("POST", &seat_uri(&task, "take"), json!({"seat": "code"}))
+        .await;
+    assert_refused(&member, StatusCode::CONFLICT, "seat_held");
+    assert_eq!(fx.seat(&task, "code"), code);
+
+    // Every token gets seat_held on the tokenless seat, sending the holder name
+    let verify = fx.seat(&task, "verify");
+    for who in [REVIEWER, OWNER] {
+        let refused = fx.take(who, &task, "verify", "reviewer").await;
+        assert_refused(&refused, StatusCode::CONFLICT, "seat_held");
+    }
+    assert_eq!(fx.seat(&task, "verify"), verify);
+}
+
+#[tokio::test]
+async fn seats_should_refuse_a_busy_seat_to_another_agent_of_the_same_token() {
+    let fx = Fixture::new();
+    let task = fx.task().await;
+    let taken = fx.take(REVIEWER, &task, "code", "reviewer").await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let busy = fx.seat(&task, "code");
+
+    // A second agent of the token gets neither a take nor a verdict
+    let other = fx.take(REVIEWER, &task, "code", "recheck").await;
+    assert_refused(&other, StatusCode::CONFLICT, "seat_held");
+    let verdict = fx
+        .answer_as(REVIEWER, &task, "code", "recheck", "approved", Some("new"))
+        .await;
+    assert_refused(&verdict, StatusCode::CONFLICT, "seat_not_held");
+    assert_eq!(fx.seat(&task, "code"), busy);
+
+    // The working agent keeps the seat and answers
+    let own = fx
+        .answer(REVIEWER, &task, "code", "approved", Some("abc123"))
+        .await;
+    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+    assert_eq!(
+        fx.seat(&task, "code").holder.expect("holder").label(),
+        "reviewer"
+    );
 }
 
 #[test]

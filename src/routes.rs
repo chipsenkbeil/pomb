@@ -26154,10 +26154,13 @@ async fn seat_change<I: DeserializeOwned + SeatRequest, P>(
 /// holder's lease lapsed while at work, goes to the first taker, and the holder that lapsed keeps
 /// no claim on it. A seat whose holder is a token that was revoked or has expired goes to the
 /// first taker too, even after a verdict, and the new holder starts with no verdict or revision. A
-/// member holder is never freed this way. A holder that takes its own seat again starts a new
-/// review and loses its verdict. Taking a seat sets no owner and moves no card. Needs
-/// `seats.take`, which the work, lead and admin presets and the reviewer, verifier and lead roles
-/// hold. The task's live owner cannot take a seat on it.
+/// member holder is never freed this way. A seat that waits after a verdict or an ask again stays
+/// with its holder: only the credential that holds it, the same token or the same member, takes it
+/// again, under whatever agent name the request sends, and no other caller takes it without a take
+/// over. A holder that takes its own seat again starts a new review and loses its verdict. Taking
+/// a seat sets no owner and moves no card. Needs `seats.take`, which the work, lead and admin
+/// presets and the reviewer, verifier and lead roles hold. The task's live owner cannot take a
+/// seat on it.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/seats/take",
@@ -26170,7 +26173,7 @@ async fn seat_change<I: DeserializeOwned + SeatRequest, P>(
         (status = 400, description = "No `seat`, a missing name for a token, or `ttl_seconds` outside 1..86400"),
         (status = 403, description = "`take_over` sent with a token. `card_locked`: the task carries a locking label"),
         (status = 404, description = "Task not found, or it has no seat of that name"),
-        (status = 409, description = "`seat_held`: another holder works the seat with a live lease, or holds its verdict, and the request does not take over. A holder token that was revoked or has expired does not hold the seat. `owner_seat`: the caller is the task's live owner, the same token or the same member"),
+        (status = 409, description = "`seat_held`: another holder works the seat with a live lease, or holds its verdict, and the request does not take over. A seat that waits after a verdict or an ask again stays with its holder, and only the credential holding it takes it again, whatever agent name the request sends. A holder token that was revoked or has expired does not hold the seat. `owner_seat`: the caller is the task's live owner, the same token or the same member"),
         (status = 401, description = "Missing or invalid credentials"),
     ),
 )]
@@ -26211,7 +26214,12 @@ async fn take_task_seat(
             let Some(seat) = find_seat(&mut row.seats, &name) else {
                 return (Err(AppError::not_found("the task has no such seat")), false);
             };
-            let own = seat.holder.as_ref() == Some(&holder);
+            let own = seat.holder.as_ref() == Some(&holder)
+                || (seat.idle
+                    && seat
+                        .holder
+                        .as_ref()
+                        .is_some_and(|held| held.is_same_credential(&holder)));
             let holder_dead = seat
                 .holder
                 .as_ref()
