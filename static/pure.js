@@ -387,21 +387,38 @@ const labelSuggestionsMatching = (suggestions, text) => {
   return suggestions.filter((s) => s.toLowerCase().includes(needle));
 };
 
+const cardInsertIndex = (ids, afterId) => {
+  if (afterId === '') return 0;
+  const at = ids.indexOf(afterId);
+  return at < 0 ? -1 : at + 1;
+};
+
 function boardEventPlan(events, cardColumns) {
   const refresh = [];
-  let reload = false;
+  const insert = [];
+  const move = [];
+  const remove = [];
+  const note = (list, id) => {
+    if (!list.includes(id)) list.push(id);
+  };
   events.forEach((event) => {
+    const onPage = event.task_id in cardColumns;
     if (event.kind === 'task_added') {
-      reload = true;
+      if (!onPage) note(insert, event.task_id);
     } else if (event.kind === 'task_deleted') {
-      if (event.task_id in cardColumns) reload = true;
+      const added = insert.indexOf(event.task_id);
+      if (added >= 0) insert.splice(added, 1);
+      else if (onPage) note(remove, event.task_id);
     } else if (event.kind === 'task_moved') {
-      if (cardColumns[event.task_id] !== event.column_id) reload = true;
-    } else if (event.task_id in cardColumns && !refresh.includes(event.task_id)) {
-      refresh.push(event.task_id);
+      if (!event.column_id) note(remove, event.task_id);
+      else if (cardColumns[event.task_id] === event.column_id) return;
+      else note(onPage ? move : insert, event.task_id);
+    } else if (onPage) {
+      note(refresh, event.task_id);
     }
   });
-  return { refresh: refresh, reload: reload };
+  const reload = insert.length + move.length + remove.length > 0;
+  return { refresh: refresh, reload: reload, insert: insert, move: move, remove: remove };
 }
 
 const BACKGROUND_REQUEST = Object.freeze([/^\/api\/boards\/[^/?]+\/events\/wait(\?|$)/, /^\/api\/timer\/status(\?|$)/]);
@@ -966,5 +983,5 @@ const uploadProgressText = (name, fraction) => name + ' ' + Math.round(Math.min(
   })();
 
 if (typeof module !== 'undefined') {
-  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, isBackgroundRequest: isBackgroundRequest, requestProgress: requestProgress, trackedFetch: trackedFetch, uploadProgressText: uploadProgressText, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
+  module.exports = { LocalTime: LocalTime, isoDate: isoDate, ReportRange: ReportRange, ReportValue: ReportValue, ColumnHistory: ColumnHistory, ReportFile: ReportFile, ReportChart: ReportChart, ReportLanes: ReportLanes, escapeHtml: escapeHtml, markdownToolbarEdit: markdownToolbarEdit, markdownLineStart: markdownLineStart, previewCell: previewCell, CARD_KIND: CARD_KIND, BULK_ACT: BULK_ACT, BULK_SUB: BULK_SUB, boardEventPlan: boardEventPlan, cardInsertIndex: cardInsertIndex, isBackgroundRequest: isBackgroundRequest, requestProgress: requestProgress, trackedFetch: trackedFetch, uploadProgressText: uploadProgressText, labelSuggestionsMatching: labelSuggestionsMatching, parseCsv: parseCsv, parseExcelTable: parseExcelTable, importRowsFromTable: importRowsFromTable, IMPORT_KEY: IMPORT_KEY, IMPORT_IGNORED: IMPORT_IGNORED, IMPORT_FIELDS: IMPORT_FIELDS, needsImportMapping: needsImportMapping, autoMatchHeaders: autoMatchHeaders, rowsFromMapping: rowsFromMapping, IMPORT_FIRST_ROW: IMPORT_FIRST_ROW, splitFirstRow: splitFirstRow };
 }

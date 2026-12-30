@@ -24224,7 +24224,7 @@
         .then((res) => {
           if (res.status === 410) {
             this.cursor = null;
-            this.apply({ refresh: [], reload: true });
+            this.apply({ refresh: [], reload: true, insert: [], move: [], remove: [] });
             return null;
           }
           if (!res.ok) throw new Error('wait failed: ' + res.status);

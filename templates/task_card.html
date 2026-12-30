@@ -7,7 +7,7 @@
    modal. #}
 {% import "circle.html" as c %}{% import "flag.html" as f %}
 <article class="task-card{% if task.is_epic() %} task-card-epic{% else %} taskColor-{{ task.color_value }} taskBorderColor-{{ task.color_value }} taskColorVars-{{ task.color_value }}{% endif %}{% if task.children_total > 0 && !task.is_epic() %} task-card-umbrella{% endif %}{% if task.stripe.is_some() %} task-card-hl{% endif %}"{% if let Some(color) = task.stripe %} style="--hl-stripe: {{ color }}"{% endif %}
-         data-task-id="{{ task.id }}"{% if task.is_epic() %} data-kind="epic"{% endif %} data-color-value="{{ task.color_value }}"
+         data-task-id="{{ task.id }}"{% if let Some(place) = task.place %} data-column-id="{{ place.column_id }}" data-swimlane-id="{{ place.swimlane_id }}" data-after-id="{{ place.after_id }}" data-placeable="{% if place.placeable %}1{% else %}0{% endif %}"{% endif %}{% if task.is_epic() %} data-kind="epic"{% endif %} data-color-value="{{ task.color_value }}"
          data-task-name="{{ task.name }}" data-grouping-date="{{ task.grouping_date.as_deref().unwrap_or("") }}" data-group-day="{{ task.group_day() }}"
          data-total-minutes="{{ task.total_minutes }}" data-due-at="{{ task.due_at.as_deref().unwrap_or("") }}"
          data-labels="{{ task.labels_json }}" data-filter-fields="{{ task.filter_fields_json }}" data-owner="{{ task.owner_key }}"

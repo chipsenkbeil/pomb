@@ -3076,6 +3076,9 @@ struct TaskView {
     column_entered_at: Option<String>,
     /// Whether the card sits past an archiving column's first page.
     archive: ArchivePlacement,
+    /// Where the card sits in its cell, which only the card fragment asked with `placement=1`
+    /// fills in.
+    place: Option<CardPlace>,
     /// Whether a `blocked_by` target keeps the card from being ready.
     readiness: Readiness,
     /// Watch flag: task More menu "Watch" (KanbanFlow parity).
@@ -4744,6 +4747,7 @@ impl TaskView {
             grouping_date: row.grouping_date.clone(),
             column_entered_at: row.column_entered_at.clone(),
             archive: ArchivePlacement::Shown,
+            place: None,
             readiness: Readiness::Ready,
             watched: row.watched,
             due_full: row
@@ -18962,14 +18966,103 @@ async fn list_members(
     Ok(Json(member_details(&settings, users)))
 }
 
-/// Renders one task's card fragment (used by htmx refreshes).
+/// Query of a card fragment.
+#[derive(Deserialize)]
+struct CardQuery {
+    /// 1 adds the placement attributes that say where the card sits in its cell.
+    placement: Option<u8>,
+}
+
+/// Where a card sits on the board page, as the card fragment states it.
+#[derive(Clone, Debug)]
+struct CardPlace {
+    /// The id of the column that holds the card.
+    column_id: String,
+    /// The id of the lane that holds the card, empty for a card in no lane.
+    swimlane_id: String,
+    /// The id of the card before it in its cell, empty for the first.
+    after_id: String,
+    /// Whether a page can insert the card by its predecessor, which a sorted or archiving column
+    /// and a card in no lane rule out.
+    placeable: bool,
+}
+
+/// What the placement reads of each task on the board.
+#[derive(Deserialize)]
+struct PlaceTask {
+    /// The task's id.
+    id: String,
+    /// The column the task sits in.
+    column_id: String,
+    /// The lane the task sits in, or none.
+    swimlane_id: Option<String>,
+    /// The task's sort position in its cell.
+    position: f64,
+}
+
+/// Works out where task `id` sits in its cell in the order the board page draws it, position then
+/// id.
+fn card_place(account: &AccountDb, id: &str) -> Result<CardPlace, AppError> {
+    let owned = account
+        .task_with_minutes(id)
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("task not found"))?;
+    let row = owned.row();
+    let board_id = owned.board_id();
+    let columns = account.list_columns(board_id).map_err(AppError::from)?;
+    let settings = columns
+        .iter()
+        .find(|column| column.id == row.column_id)
+        .map(ColumnSettings::from_column);
+    let lane = row.swimlane_id.clone().unwrap_or_default();
+    let placeable = !lane.is_empty()
+        && settings
+            .is_some_and(|settings| !settings.archiving && settings.sorting == TaskSorting::None);
+    let mut after_id = String::new();
+    if placeable {
+        let mut cell: Vec<PlaceTask> = Vec::new();
+        account
+            .visit_board_tasks(board_id, |task: PlaceTask| {
+                if task.column_id == row.column_id && task.swimlane_id.as_deref() == Some(&lane) {
+                    cell.push(task);
+                }
+                Ok(())
+            })
+            .map_err(AppError::from)?;
+        cell.sort_by(|a, b| {
+            a.position
+                .total_cmp(&b.position)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let before = cell
+            .iter()
+            .position(|task| task.id == id)
+            .and_then(|at| at.checked_sub(1));
+        if let Some(before) = before {
+            after_id = cell[before].id.clone();
+        }
+    }
+    Ok(CardPlace {
+        column_id: row.column_id.clone(),
+        swimlane_id: lane,
+        after_id,
+        placeable,
+    })
+}
+
+/// Renders one task's card fragment (used by htmx refreshes). `?placement=1` adds the column, lane
+/// and predecessor attributes a board page needs to insert the card.
 async fn task_card(
     account: AccountDb,
     Extension(user): Extension<AuthUser>,
     Path(id): Path<String>,
+    Query(query): Query<CardQuery>,
 ) -> Result<TaskCardTemplate, AppError> {
-    let task = fetch_task_view(&account, &id, &user.handle)?
+    let mut task = fetch_task_view(&account, &id, &user.handle)?
         .ok_or_else(|| AppError::not_found("task not found"))?;
+    if query.placement == Some(1) {
+        task.place = Some(card_place(&account, &id)?);
+    }
     Ok(TaskCardTemplate { task })
 }
 
@@ -44046,6 +44139,158 @@ mod tests {
             "-term",
         ] {
             assert!(page.contains(term), "{term}");
+        }
+    }
+
+    /// Creates a lane named `name` on the fixture's board and returns its id.
+    async fn lane_on_fixture(fx: &Kf221Fixture, name: &str) -> String {
+        let lane = serde_json::json!({"board_id": fx.board_id, "name": name});
+        let (status, body) = send(fx, "POST", "/api/swimlanes", Some(lane)).await;
+        assert!(status.is_success(), "{body}");
+        let lane: serde_json::Value = serde_json::from_str(&body).expect("json");
+        lane["id"].as_str().expect("lane id").to_string()
+    }
+
+    /// Creates a card named `name` in `column` and `lane` and returns its id.
+    async fn card_in(fx: &Kf221Fixture, column: &str, lane: &str, name: &str) -> String {
+        let body = serde_json::json!({ "column_id": column, "swimlane_id": lane, "name": name });
+        let (status, task) = create_task_json(fx, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{task}");
+        task["id"].as_str().expect("id").to_string()
+    }
+
+    /// Returns the fragment of card `id` asked with `placement=1`.
+    async fn placed_card(fx: &Kf221Fixture, id: &str) -> String {
+        let (status, html) = send(
+            fx,
+            "GET",
+            &format!("/api/tasks/{id}/card?placement=1"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        html
+    }
+
+    /// Saves `config` as the column config of `column`.
+    async fn configure_column(fx: &Kf221Fixture, column: &str, config: serde_json::Value) {
+        let body = serde_json::json!({ "config_json": config.to_string() });
+        let (status, _) = send(fx, "PATCH", &format!("/api/columns/{column}"), Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A card fragment asked with `placement=1` names its column, its lane and the card before it
+    /// in its own cell, and no card of another lane or column.
+    #[tokio::test]
+    async fn card_placement_should_name_the_card_before_it() {
+        let (_dir, fx) = kf221_fixture();
+        let lane = lane_on_fixture(&fx, "Lane").await;
+        let other = lane_on_fixture(&fx, "Other").await;
+
+        // Cards of other cells, made first so their ids sort ahead of the cell's own
+        for name in ["Aside", "Beside", "Inside"] {
+            card_in(&fx, &fx.col_wip, &other, name).await;
+            card_in(&fx, &fx.col_done, &lane, name).await;
+        }
+        let first = card_in(&fx, &fx.col_wip, &lane, "First").await;
+        let second = card_in(&fx, &fx.col_wip, &lane, "Second").await;
+        let third = card_in(&fx, &fx.col_wip, &lane, "Third").await;
+
+        // The first card of the cell has no predecessor
+        let head = placed_card(&fx, &first).await;
+        assert!(head.contains("data-after-id=\"\""), "{head}");
+        assert!(
+            head.contains(&format!("data-column-id=\"{}\"", fx.col_wip)),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("data-swimlane-id=\"{lane}\"")),
+            "{head}"
+        );
+        assert!(head.contains("data-placeable=\"1\""), "{head}");
+
+        // A middle and a last card follow the card right before them
+        let middle = placed_card(&fx, &second).await;
+        assert!(
+            middle.contains(&format!("data-after-id=\"{first}\"")),
+            "{middle}"
+        );
+        let last = placed_card(&fx, &third).await;
+        assert!(
+            last.contains(&format!("data-after-id=\"{second}\"")),
+            "{last}"
+        );
+    }
+
+    /// A card in a sorted column is marked as not placeable, and in an unsorted one as placeable.
+    #[tokio::test]
+    async fn card_placement_should_mark_a_sorted_column_not_placeable() {
+        let (_dir, fx) = kf221_fixture();
+        let lane = lane_on_fixture(&fx, "Lane").await;
+        let card = card_in(&fx, &fx.col_wip, &lane, "Card").await;
+
+        // Sort the column by name
+        configure_column(&fx, &fx.col_wip, serde_json::json!({"sorting": "name"})).await;
+        let sorted = placed_card(&fx, &card).await;
+        assert!(sorted.contains("data-placeable=\"0\""), "{sorted}");
+
+        // Sort it by nothing again
+        configure_column(&fx, &fx.col_wip, serde_json::json!({"sorting": "none"})).await;
+        let plain = placed_card(&fx, &card).await;
+        assert!(plain.contains("data-placeable=\"1\""), "{plain}");
+    }
+
+    /// A card in an archiving column that is not the Done column is marked as not placeable.
+    #[tokio::test]
+    async fn card_placement_should_mark_an_archiving_column_not_placeable() {
+        let (_dir, fx) = kf221_fixture();
+        let lane = lane_on_fixture(&fx, "Lane").await;
+        let card = card_in(&fx, &fx.col_wip, &lane, "Card").await;
+
+        // Group the column under date headers
+        configure_column(&fx, &fx.col_wip, serde_json::json!({"group_by_date": true})).await;
+        let html = placed_card(&fx, &card).await;
+        assert!(html.contains("data-placeable=\"0\""), "{html}");
+    }
+
+    /// A card in the Done column is marked as not placeable.
+    #[tokio::test]
+    async fn card_placement_should_mark_a_done_column_not_placeable() {
+        let (_dir, fx) = kf221_fixture();
+        let lane = lane_on_fixture(&fx, "Lane").await;
+        let card = card_in(&fx, &fx.col_done, &lane, "Card").await;
+
+        let html = placed_card(&fx, &card).await;
+        assert!(html.contains("data-placeable=\"0\""), "{html}");
+    }
+
+    /// A card that sits in no lane is marked as not placeable and names no lane.
+    #[tokio::test]
+    async fn card_placement_should_mark_a_card_in_no_lane_not_placeable() {
+        let (_dir, fx) = kf221_fixture();
+        let (_, task) = create_task_json(&fx, serde_json::json!({ "name": "Card" })).await;
+        let card = task["id"].as_str().expect("id").to_string();
+
+        let html = placed_card(&fx, &card).await;
+        assert!(html.contains("data-swimlane-id=\"\""), "{html}");
+        assert!(html.contains("data-placeable=\"0\""), "{html}");
+    }
+
+    /// Without `placement=1` the fragment carries none of the placement attributes.
+    #[tokio::test]
+    async fn card_without_placement_should_omit_the_attributes() {
+        let (_dir, fx) = kf221_fixture();
+        let lane = lane_on_fixture(&fx, "Lane").await;
+        let first = card_in(&fx, &fx.col_wip, &lane, "First").await;
+
+        let (_, html) = send(&fx, "GET", &format!("/api/tasks/{first}/card"), None).await;
+        for name in [
+            "data-column-id",
+            "data-swimlane-id",
+            "data-after-id",
+            "data-placeable",
+        ] {
+            assert!(!html.contains(name), "{name}: {html}");
         }
     }
 

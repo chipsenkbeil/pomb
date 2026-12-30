@@ -42,7 +42,7 @@ const run = async () => {
   const events = [{ kind: 'comment_added', task_id: 't1', column_id: 'c1' }];
 
   const plan = boardEventPlan(events, onPage);
-  check('the plan drops a card the filter hides', plan, { refresh: [], reload: false });
+  check('the plan drops a card the filter hides', plan, { refresh: [], reload: false, insert: [], move: [], remove: [] });
 
   board.live.apply(plan, events);
   await settle();
