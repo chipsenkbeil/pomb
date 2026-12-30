@@ -54,7 +54,7 @@ function M.run(opts: RunOpts): (string?, number?)
 end
 
 export type HoldOpts = {
-    ---runs ci hub drain --json and returns its output and exit code
+    ---runs ci host ls --json and returns its output and exit code
     run: () -> (string?, number?),
     ---prints a progress line
     say: (text: string) -> (),
@@ -62,36 +62,38 @@ export type HoldOpts = {
     warn: (text: string) -> (),
 }
 
-local function hub_draining(opts: HoldOpts): boolean
+local function hub_closed(opts: HoldOpts): boolean
     local out, code = opts.run()
     local doc = code == 0 and out and json.decode(out) or nil
-    if type(doc) ~= "table" or type(doc.hub) ~= "table" then
-        opts.warn("The ci hub drain answer could not be read, so the push is not held.\n")
+    local state = type(doc) == "table" and doc.hub or nil
+    if type(state) ~= "table" then
+        opts.warn("The ci hub state could not be read, so the push is not held.\n")
         return false
     end
-    return doc.hub.draining == true
+    return state.draining == true
 end
 
----Hold a push while the ci hub drains, checking again after each wait.
+---Hold a push while the ci hub is closed, checking again after each wait.
 ---POMB_DRAIN_INTERVAL sets the seconds between checks.
----POMB_DRAIN_BOUND sets the seconds a drain may last.
+---POMB_DRAIN_BOUND sets the seconds a close may last.
 ---@param opts the run, say and warn callbacks
----@return ok nil when the drain outlasted the bound
+---@return ok nil when the close outlasted the bound
 ---@return bound the bound in seconds when ok is nil
 function M.hold(opts: HoldOpts): (boolean?, number?)
     local interval = positive_env("POMB_DRAIN_INTERVAL", INTERVAL_SECS)
     local bound = positive_env("POMB_DRAIN_BOUND", BOUND_SECS)
     local waited = 0
     local said = false
-    while hub_draining(opts) do
+    while hub_closed(opts) do
         if waited >= bound then
             return nil, bound
         end
         if not said then
             opts.say(
-                ("The push is held for the drain: the ci hub is draining, so it checks again every %s seconds.\n"):format(
-                    tostring(interval)
-                )
+                (
+                    "The push is held for the close: the ci hub is closed, "
+                    .. "so it checks again every %s seconds.\n"
+                ):format(tostring(interval))
             )
             said = true
         end

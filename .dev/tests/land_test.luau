@@ -135,15 +135,15 @@ local STUB_WS = table.concat({
 }, "\n")
 
 local STUB_CI = table.concat({
-    [[if [ "$1 $2 $3" = 'hub drain --json' ]; then]],
-    [[echo drain >>'@dir@/drain-asks']],
+    [[if [ "$*" = 'host ls --json' ]; then]],
+    [[echo "$*" >>'@dir@/drain-asks']],
     [[[ ! -e '@dir@/drain-unreadable' ] || { echo 'not json'; exit 0; }]],
-    [[n=$(cat '@dir@/hub-drain' 2>/dev/null || echo 0)]],
+    [[n=$(cat '@dir@/hub-closed' 2>/dev/null || echo 0)]],
     [[if [ "$n" -gt 0 ]; then]],
-    [[echo $((n - 1)) >'@dir@/hub-drain']],
-    [[echo '{"hub":{"draining":true},"targets":[]}']],
+    [[echo $((n - 1)) >'@dir@/hub-closed']],
+    [[echo '{"protocol":146,"machines":[],"hub":{"draining":true,"by":"agent:ci","reason":"deploy","since":1761200000,"left":2,"lifts_in":7200}}']],
     "else",
-    [[echo '{"hub":{"draining":false},"targets":[]}']],
+    [[echo '{"protocol":146,"machines":[],"hub":{"draining":false,"by":null,"reason":null,"since":null,"left":null,"lifts_in":null}}']],
     "fi",
     "exit 0",
     "fi",
@@ -2381,7 +2381,7 @@ test("land should not prioritise other remote runs", function()
     done(fix)
 end)
 
-test("land should retry a gate refused by a drain", function()
+test("land should retry a gate refused by a closed hub", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     stub(fix, "sleep", STUB_SLEEP)
@@ -2403,6 +2403,21 @@ test("land should retry a gate refused by a drain", function()
     done(fix)
 end)
 
+test("land should retry a gate the hub refused with exit 12 and no drain text", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix, "sleep", STUB_SLEEP)
+    assert(fs.write(`{fix.dir}/drain-lint`, "1"))
+    assert(fs.write(`{fix.dir}/drain-text`, "ci: the hub refused the run\n"))
+    local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
+    local out, code, err = land(fix, cand, env)
+    ok(code == 0, err)
+    ok(out:find("The dev --remote lint run waits 1 seconds", 1, true), out)
+    eq_list(lines(fix, "calls"), { "lint", "lint", "test" })
+    eq(#lines(fix, "pushes"), 1)
+    done(fix)
+end)
+
 test("land should retry a gate refused by a target drain", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
@@ -2411,7 +2426,7 @@ test("land should retry a gate refused by a target drain", function()
     assert(
         fs.write(
             `{fix.dir}/drain-text`,
-            "Target linux is draining since 1m ago by agent:ci: image swap. Running jobs finish and nothing new starts on it until `ci hub drain off linux`.\n"
+            "Target linux is draining since 1m ago by agent:ci: image swap. Running jobs finish and nothing new starts on it until `ci target open linux`.\n"
         )
     )
     local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
@@ -2464,45 +2479,57 @@ test("land should abort naming the drain when it outlasts the bound", function()
     done(fix)
 end)
 
-test("land should hold its push while the hub drains", function()
+test("land should hold its push while the hub is closed", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     stub(fix, "sleep", STUB_SLEEP)
-    assert(fs.write(`{fix.dir}/hub-drain`, "2"))
+    assert(fs.write(`{fix.dir}/hub-closed`, "2"))
     local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
     local out, code, err = land(fix, cand, env)
     ok(code == 0, err)
-    local _, held = out:gsub("held for the drain", "")
+    local _, held = out:gsub("held for the close", "")
     eq(held, 1)
-    eq(#lines(fix, "drain-asks"), 3)
+    eq_list(lines(fix, "drain-asks"), { "host ls --json", "host ls --json", "host ls --json" })
     eq(#lines(fix, "sleeps"), 2)
     eq(#lines(fix, "pushes"), 1)
     eq(show(fix, "refs/heads/main:feature.txt"), "feature")
     done(fix)
 end)
 
-test("land should refuse without a push when the drain outlasts the bound", function()
+test("land should push after one ask when the hub is open", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    local out, code, err = land(fix, cand)
+    ok(code == 0, err)
+    ok(not out:find("held for the close", 1, true), out)
+    ok(not err:find("could not be read", 1, true), err)
+    eq_list(lines(fix, "drain-asks"), { "host ls --json" })
+    eq(#lines(fix, "pushes"), 1)
+    done(fix)
+end)
+
+test("land should refuse without a push when the close outlasts the bound", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     stub(fix, "sleep", STUB_SLEEP)
-    assert(fs.write(`{fix.dir}/hub-drain`, "99"))
+    assert(fs.write(`{fix.dir}/hub-closed`, "99"))
     local before = remote_main(fix)
     local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "2" }
     local _, code, err = land(fix, cand, env)
     ok(code ~= 0)
-    ok(err:find("still draining after 2 seconds, so the push was held", 1, true), err)
+    ok(err:find("still closed after 2 seconds, so the push was held", 1, true), err)
     eq(#lines(fix, "pushes"), 0)
     eq(remote_main(fix), before)
     done(fix)
 end)
 
-test("land should warn once and push when the drain answer is unreadable", function()
+test("land should warn once and push when the hub answer is unreadable", function()
     local fix = fixture()
     local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
     assert(fs.write(`{fix.dir}/drain-unreadable`, ""))
     local _, code, err = land(fix, cand)
     ok(code == 0, err)
-    local _, warned = err:gsub("drain answer could not be read", "")
+    local _, warned = err:gsub("hub state could not be read", "")
     eq(warned, 1)
     eq(#lines(fix, "pushes"), 1)
     done(fix)
