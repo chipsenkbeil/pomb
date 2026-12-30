@@ -25,6 +25,7 @@ function reset(dataset, name) {
   closes = 0;
   replies = [];
   modalDirty = false;
+  marked = [];
   timerRefreshes = 0;
   window = { TimerUI: { refresh: function () { timerRefreshes++; }, broadcastTimer: function () {} } };
 }
@@ -44,6 +45,10 @@ function showConfirmDialog(title, message, okLabel, onConfirm) {
 }
 function refreshAfterLinkChange() { refreshes++; }
 function closeModal() { closes++; }
+const { slice: sliceSource } = require('./support/slice.js');
+const MODAL_EDIT = eval('(() => {' + sliceSource('  const MODAL_EDIT', '  const modalEdits') + 'return MODAL_EDIT;})()');
+let marked = [];
+const markModalEdit = (id, edit) => { marked.push([id, edit]); };
 eval(fn('  function linkError(message) {'));
 eval(fn('  function linkFailure(err, fallback) {'));
 eval(fn('  function epicModalFacts() {'));
@@ -156,6 +161,7 @@ var JSON_HEADERS = { 'Content-Type': 'application/json', 'Accept': 'application/
     { path: '/api/tasks/e1', method: 'DELETE', headers: JSON_HEADERS, body: undefined },
   ]);
   check('success closes the modal, marks it dirty and refreshes the timer', [closes, modalDirty, timerRefreshes], [1, true, 1]);
+  check('success marks the epic for removal when the modal closes', marked, [['e1', MODAL_EDIT.REMOVE]]);
 
   reset({ childrenDone: '0', childrenTotal: '1' }, 'Solo');
   deleteModalTask();

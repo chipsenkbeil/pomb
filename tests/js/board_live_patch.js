@@ -57,6 +57,7 @@ const makeCard = (spec, owner) => {
       swimlaneId: spec.lane,
       afterId: spec.after,
       placeable: spec.placeable,
+      ...(spec.overdue ? { overdue: '1' } : {}),
     },
     closest(selector) {
       if (!card.list) return null;
@@ -110,6 +111,7 @@ const makeWorld = () => {
     fetched: [],
     log: [],
     counts: [],
+    overdue: [],
     laneRuns: [],
     refreshed: [],
     modalRefreshes: [],
@@ -205,6 +207,11 @@ const makeWorld = () => {
       world.counts.push([column, delta, minutes]);
       world.log.push('count:' + column);
     },
+    applyColumnTotals: (column, delta) => {
+      world.counts.push([column, delta.count, delta.minutes]);
+      world.overdue.push([column, delta.overdue]);
+      world.log.push('count:' + column);
+    },
     refreshLaneCounts: () => { world.laneRuns.push(world.snapshot()); },
     modalTaskId: () => world.modalId,
     refreshOpenModal: (id) => { world.modalRefreshes.push(id); },
@@ -251,6 +258,13 @@ const run = async () => {
   check('apply_should_move_the_card_and_count_both_columns',
     [w.order('c1', 's1'), w.order('c2', 's1'), w.counts, w.reloads, w.laneRuns.at(-1)],
     [['t2'], ['t1'], [['c1', -1, -60], ['c2', 1, 45]], 0, w.snapshot()]);
+
+  w = freshPage();
+  w.list('c1', 's1').cards[0].dataset.overdue = '1';
+  w.replies.t1 = fragment('t1', 'c2', 's1', '', 45, { overdue: true });
+  w.BoardLive.apply(plan({ move: ['t1'] }));
+  await settle();
+  check('apply_should_move_the_overdue_mark_between_the_columns', [w.overdue, w.reloads], [[['c1', -1], ['c2', 1]], 0]);
 
   w = freshPage();
   w.select(['t1', 't2']);

@@ -123,7 +123,10 @@ function fetch(path, init) {
   });
 }
 function toast(message) { toasts.push(message); }
-function refreshAfterLinkChange() { refreshes++; }
+const refreshAfterLinkChange = (otherId) => {
+  refreshes++;
+  if (otherId) refreshedCards.push(otherId);
+};
 var newChildBusy = false;
 eval(fn('  function linkError(message) {'));
 eval(fn('  function linkFailure(err, fallback) {'));
@@ -321,7 +324,7 @@ eval(fn('  function wireNewChild(overlay) {'));
   pending[0](response(true, ''));
   await flush();
   await flush();
-  check('add_existing_swaps_card refreshes the linked card', refreshedCards, ['k1']);
+  check('add_existing_swaps_card marks the linked card for refresh on close', refreshedCards, ['k1']);
   check('add_existing_swaps_card still refreshes the modal', refreshes, 1);
 
   epicCard = null;

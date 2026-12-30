@@ -3,6 +3,8 @@ const { block: fn, slice } = require('./support/slice.js');
 let log = [];
 let modalTask = 'T1';
 let modalDirty = false;
+const modalEdits = new Map();
+const markModalEdit = (id, edit) => { log.push(['markModalEdit', id, edit]); };
 let modalTab = 'relations';
 let draft = 'unsaved words';
 let reopenAs = null;
@@ -240,6 +242,7 @@ initRelationPick();
     log: [
       ['addTaskLink', 'T1', 'blocks', 'C9'],
       ['toast', 'Relation added.'],
+      ['markModalEdit', 'C9', undefined],
       ['openModal', 'T1', true],
       ...restored,
     ],
@@ -282,12 +285,21 @@ initRelationPick();
     log: [
       ['addTaskLink', 'T1', 'blocks', 'C9'],
       ['toast', 'Relation added.'],
+      ['markModalEdit', 'C9', undefined],
       ['openModal', 'T1', true],
       ...restored,
     ],
     active: false,
     bannerHidden: true,
   });
+
+  reset();
+  modalEdits.set('B2', 1);
+  selectButton.handlers.click();
+  check('select_on_board_keeps_the_edits_of_other_cards_for_the_reopen', [relationPick.edits, modalEdits.size], [[['B2', 1]], 0]);
+  log = [];
+  await cancelRelationPick();
+  check('a_cancel_restores_the_edits_of_other_cards', log[0], ['markModalEdit', 'B2', 1]);
 
   reset();
   const idle = pressCapture(keyEvent('Enter', cardTarget('C9')));

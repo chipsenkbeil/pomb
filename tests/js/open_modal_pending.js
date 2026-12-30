@@ -63,7 +63,8 @@ const makePage = () => {
 const load = (page) => {
   const body = [
     'let modalSubviewOpen = true;',
-    'const modalTaskId = () => (document.querySelector("#modal-root .task-modal") || { dataset: {} }).dataset.taskId || null;',
+    'let modalDirty = false;',
+    slice('  function modalTaskId() {', '  var TASK_HASH'),
     slice('  const cardTileTitle', '  function refreshModal'),
     'return { openModal, subview: () => modalSubviewOpen };',
   ].join('\n');

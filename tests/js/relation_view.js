@@ -39,6 +39,8 @@ const document = {
   querySelectorAll: (sel) => (dom && sel === '[data-relation-view]' ? dom.buttons : []),
 };
 const clearTaskHash = () => {};
+const takeModalEdits = () => [];
+const applyModalEdits = () => {};
 const closeAllTmMenus = () => {};
 const deleteRelation = () => {};
 const changeRelationType = () => {};

@@ -57,6 +57,8 @@ function modalBoardId() { return 'b1'; }
 function cssEscape(s) { return s; }
 function toast(m) { toasts.push(m); }
 function closeModal() {}
+const MODAL_EDIT = { PLACE: 2 };
+const markModalEdit = () => {};
 function drained(res) { return Promise.resolve(res); }
 function toastRefusal(res, title) { toasts.push(title); }
 var slow = false;

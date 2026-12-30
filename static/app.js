@@ -570,6 +570,64 @@
     }
   }
 
+  // Adds `delta` ({ count, minutes, overdue }) to a column header and recounts the lane badges. The
+  // header is never summed from the cards: a Done column keeps its cards past the first 20 hidden
+  // in the page, and the delta stays exact there. A strip the column never rendered reloads.
+  const applyColumnTotals = (columnId, delta) => {
+    const th = document.querySelector('.columnHeader[data-column-id="' + cssEscape(columnId) + '"]');
+    if (!th || !(delta.count || delta.minutes || delta.overdue)) return;
+    const count = (parseInt(th.dataset.taskCount, 10) || 0) + delta.count;
+    const estimate = (parseInt(th.dataset.estimateMinutes, 10) || 0) + delta.minutes;
+    const overdue = Math.max(0, (parseInt(th.dataset.overdueCount, 10) || 0) + delta.overdue);
+    th.dataset.taskCount = String(count);
+    th.dataset.estimateMinutes = String(estimate);
+    th.dataset.overdueCount = String(overdue);
+    const strips = document.querySelectorAll('.board-cell[data-column-id="' + cssEscape(columnId) + '"] .columnOverdue');
+    if (overdue > 0 && !strips.length) {
+      BoardLive.reloadWhenIdle();
+      return;
+    }
+    if (window.BoardChrome && BoardChrome.refreshMarks) BoardChrome.refreshMarks();
+    refreshGroupCounts();
+    refreshLaneCounts();
+    if (window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) {
+      BoardChrome.refreshFilteredCounts();
+      return;
+    }
+    const limit = wipLimitState(th, count, estimate);
+    const label = th.querySelector('.columnHeader-count');
+    if (label) label.textContent = limit.label;
+    setSumBadge(th, count, estimate);
+    const badge = th.querySelector('.columnHeader-countBadge');
+    if (badge) badge.classList.toggle('columnHeader-countBadge--over', limit.warn);
+    th.classList.toggle('columnHeader--warning', limit.warn);
+    th.classList.toggle('columnHeader--limitWarning', limit.warn);
+    syncWarningLine(th, limit.warn, overdue);
+    const title = 'Overdue tasks: ' + overdue + ' / Total tasks: ' + count;
+    if (th.dataset.collapsed === '1') th.title = (overdue > 0 ? title : 'Task count: ' + count) + ' / Click to expand';
+    strips.forEach((strip) => {
+      if (overdue === 0) {
+        strip.remove();
+        return;
+      }
+      strip.title = title;
+      const text = strip.querySelector('.columnOverdue-text');
+      if (text) text.textContent = overdue + ' overdue task' + (overdue === 1 ? '' : 's');
+    });
+  };
+
+  // Applies what the closed modal edited to the page: a card it moved is placed, a card it deleted
+  // is removed, and any other card it edited is refreshed.
+  const applyModalEdits = (edits) => {
+    edits.forEach(([id, edit]) => {
+      let done;
+      if (edit === MODAL_EDIT.REMOVE) done = removeBoardCard(id);
+      else if (edit === MODAL_EDIT.PLACE) done = placeBoardCard(id);
+      else done = refreshBoardCard(id);
+      Promise.resolve(done).catch(() => BoardLive.reloadWhenIdle());
+    });
+  };
+
   var selectedIds = [];
   var selectionAnchor = null;
 
@@ -805,8 +863,8 @@
   // once a session logs its time, the card shows the server's new
   // total (only a discard reverts to the old one).
   function refreshBoardCard(taskId) {
-    if (!taskId) return;
-    fetch('/api/tasks/' + encodeURIComponent(taskId) + '/card', { headers: { 'Accept': 'text/html' }, credentials: 'same-origin' })
+    if (!taskId) return Promise.resolve();
+    return fetch('/api/tasks/' + encodeURIComponent(taskId) + '/card', { headers: { 'Accept': 'text/html' }, credentials: 'same-origin' })
       .then(function (res) { return res.ok ? res.text() : null; })
       .then(function (html) {
         var card = document.querySelector('.task-card[data-task-id="' + cssEscape(taskId) + '"]');
@@ -815,6 +873,8 @@
         holder.innerHTML = html;
         var fresh = holder.querySelector('.task-card');
         if (!fresh) return;
+        const before = cardTotals(card);
+        const list = card.closest('.task-list[data-column-id]');
         card.replaceWith(fresh);
         paintSelection();
         applyCardSecState(fresh);
@@ -824,11 +884,27 @@
           TimerUI.updateCardLive();
         }
         if (window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) BoardChrome.applyFilter();
+        const after = cardTotals(fresh);
+        if (list) {
+          applyColumnTotals(list.dataset.columnId, {
+            count: after.count - before.count,
+            minutes: after.minutes - before.minutes,
+            overdue: after.overdue - before.overdue,
+          });
+        }
       })
       .catch(function () { /* the next board load shows the total */ });
   }
 
   const boardCardById = (id) => document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
+
+  // What a card adds to its column header: its count, estimate minutes and overdue mark. An epic adds none.
+  const cardTotals = (card) => {
+    if (!card || card.dataset.kind === CARD_KIND.EPIC) return { count: 0, minutes: 0, overdue: 0 };
+    return { count: 1, minutes: cardEstimateMinutes(card), overdue: card.dataset.overdue === '1' ? 1 : 0 };
+  };
+
+  const negateTotals = (totals) => ({ count: 0 - totals.count, minutes: 0 - totals.minutes, overdue: 0 - totals.overdue });
 
   const fragmentPlacement = (card) => ({
     column: card.dataset.columnId,
@@ -843,6 +919,7 @@
     return {
       column: list ? list.dataset.columnId : '',
       minutes: cardEstimateMinutes(card),
+      totals: cardTotals(card),
       epic: card.dataset.kind === CARD_KIND.EPIC,
     };
   };
@@ -866,7 +943,8 @@
     }
     const left = leaveBoardCard(card);
     setSelection(selectedIds.filter((other) => other !== id));
-    countBoardCard(left.column, -1, -left.minutes, left.epic);
+    if (left.epic) countBoardCard(left.column, -1, -left.minutes, true);
+    else applyColumnTotals(left.column, negateTotals(left.totals));
     refreshLaneCounts();
     if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
     return Promise.resolve();
@@ -892,12 +970,20 @@
     else if (rest.length) rest[rest.length - 1].after(fresh);
     else target.appendChild(fresh);
     const epic = fresh.dataset.kind === CARD_KIND.EPIC;
-    const minutes = cardEstimateMinutes(fresh);
+    const now = cardTotals(fresh);
+    const shift = (column, totals) => {
+      if (epic) countBoardCard(column, 0, 0, true);
+      else applyColumnTotals(column, totals);
+    };
     if (left && left.column === at.column) {
-      countBoardCard(at.column, 0, minutes - left.minutes, epic);
+      shift(at.column, {
+        count: now.count - left.totals.count,
+        minutes: now.minutes - left.totals.minutes,
+        overdue: now.overdue - left.totals.overdue,
+      });
     } else {
-      if (left) countBoardCard(left.column, -1, -left.minutes, epic);
-      countBoardCard(at.column, 1, minutes, epic);
+      if (left) shift(left.column, negateTotals(left.totals));
+      shift(at.column, now);
     }
     refreshLaneCounts();
     finishCardPlace(target, fresh);
@@ -3254,6 +3340,33 @@
     return modal ? modal.dataset.taskId : null;
   }
 
+  // What closing the modal does for a card the modal edited: a later level replaces an earlier one.
+  const MODAL_EDIT = Object.freeze({ REFRESH: 1, PLACE: 2, REMOVE: 3 });
+  const modalEdits = new Map();
+
+  const markModalEdit = (id, edit = MODAL_EDIT.REFRESH) => {
+    if (!id) return;
+    const key = String(id);
+    if ((modalEdits.get(key) || 0) < edit) modalEdits.set(key, edit);
+  };
+
+  const carryModalDirt = () => {
+    const open = modalTaskId();
+    if (!open) return false;
+    if (modalDirty) markModalEdit(open);
+    modalDirty = false;
+    return true;
+  };
+
+  const takeModalEdits = () => {
+    const open = modalTaskId();
+    if (open && modalDirty) markModalEdit(open);
+    modalDirty = false;
+    const edits = Array.from(modalEdits);
+    modalEdits.clear();
+    return edits;
+  };
+
   var TASK_HASH = '#task-';
   const COMMENT_HASH = '/comment-';
   const COMMENT_LOCATED_MS = 2400;
@@ -3355,6 +3468,7 @@
 
   function openModal(taskId, keepDirty, commentId) {
     const fresh = String(modalTaskId()) !== String(taskId);
+    if (fresh && carryModalDirt()) keepDirty = false;
     if (fresh) showPendingModal(taskId, false, keepDirty, commentId);
     return fetchModalHtml(taskId)
       .then((html) => {
@@ -3575,8 +3689,9 @@
       });
   }
 
-  function refreshAfterLinkChange() {
+  function refreshAfterLinkChange(otherId) {
     modalDirty = true;
+    markModalEdit(otherId);
     refreshModal();
   }
 
@@ -3606,7 +3721,7 @@
         if (!link) throw new Error('missing');
         return deleteTaskLink(id, link);
       })
-      .then(refreshAfterLinkChange)
+      .then(() => refreshAfterLinkChange(childId))
       .catch(function () { toast('Could not unlink the child.'); });
   }
 
@@ -3616,10 +3731,10 @@
     findTaskLink(id, LinkKind.PARENT)
       .then(function (link) {
         if (!link) throw new Error('missing');
-        return deleteTaskLink(id, link);
+        return deleteTaskLink(id, link).then(() => link.target_id);
       })
-      .then(function () {
-        refreshAfterLinkChange();
+      .then((umbrellaId) => {
+        refreshAfterLinkChange(umbrellaId);
         toast('Removed from the umbrella.');
       })
       .catch(function () { toast('Could not remove the task from its umbrella.'); });
@@ -3631,8 +3746,7 @@
     addTaskLink(id, LinkKind.CHILD, targetId)
       .then(function () {
         modalTab = 'children';
-        refreshBoardCard(targetId);
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
       })
       .catch(function (err) { toast(linkFailure(err, 'Could not link the child.')); });
   }
@@ -3720,11 +3834,11 @@
         });
       })
       .then(function () {
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
         toast('Umbrella changed.');
       })
       .catch(function (err) {
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
         toast(linkFailure(err, 'Could not change the umbrella.'));
       });
   }
@@ -3934,11 +4048,11 @@
         });
       })
       .then(function () {
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
         toast('Relation changed.');
       })
       .catch(function (err) {
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
         toast(linkFailure(err, 'Could not change the relation.'));
       });
   }
@@ -4312,7 +4426,7 @@
     addTaskLink(id, document.getElementById('rel-kind').value, targetId)
       .then(function () {
         document.getElementById('relation-dialog').hidden = true;
-        refreshAfterLinkChange();
+        refreshAfterLinkChange(targetId);
         toast('Relation added.');
       })
       .catch(function (err) { toast(linkFailure(err, 'Could not add the relation.')); });
@@ -4333,11 +4447,13 @@
       taskId: id,
       kind: document.getElementById('rel-kind').value,
       dirty: modalDirty,
+      edits: Array.from(modalEdits),
       tab: modalTab,
       draft: descEditorDraft(),
     };
     document.getElementById('relation-dialog').hidden = true;
     modalDirty = false;
+    modalEdits.clear();
     closeModal();
     setRelationPickBanner(true);
   }
@@ -4350,6 +4466,7 @@
   }
 
   function reopenPickedTask(picked, dirty) {
+    (picked.edits || []).forEach(([id, edit]) => markModalEdit(id, edit));
     return openModal(picked.taskId, dirty).then(() => {
       if (modalTaskId() !== picked.taskId) return false;
       descEditorRestore(picked.draft);
@@ -4374,6 +4491,7 @@
     return addTaskLink(picked.taskId, picked.kind, cardId)
       .then(() => {
         toast('Relation added.');
+        markModalEdit(cardId);
         return true;
       }, (err) => {
         toast(linkFailure(err, 'Could not add the relation.'));
@@ -4762,13 +4880,14 @@
   function closeModal() {
     var root = document.getElementById('modal-root');
     if (!root) return;
+    const edits = takeModalEdits();
     root.innerHTML = '';
     modalSubviewOpen = false;
     modalTab = 'description';
     relationView = RELATION_VIEW.LIST;
     document.body.classList.remove('modal-open'); // release the board scroll lock.
     clearTaskHash();
-    if (modalDirty) window.location.reload();
+    applyModalEdits(edits);
   }
 
   function saveModalName() {
@@ -5815,7 +5934,7 @@
 
   function setEpicClosed(id, closed) {
     epicRequest('/api/tasks/' + encodeURIComponent(id) + (closed ? '/close' : '/reopen'), 'POST')
-      .then(refreshAfterLinkChange)
+      .then(() => refreshAfterLinkChange())
       .catch(function (err) {
         toast(linkFailure(err, closed ? 'Could not close the epic.' : 'Could not reopen the epic.'));
       });
@@ -5845,7 +5964,7 @@
     if (epic.total > 0) message += ' ' + epicCardsPhrase(epic.total);
     showConfirmDialog('Make it a card', message, 'Make it a card', function () {
       epicRequest('/api/tasks/' + encodeURIComponent(id), 'PATCH', { kind: 'task', unlink_children: true })
-        .then(refreshAfterLinkChange)
+        .then(() => refreshAfterLinkChange())
         .catch(function (err) { toast(linkFailure(err, 'Could not make the epic a card.')); });
     });
   }
@@ -6104,7 +6223,7 @@
         const hasParent = !!document.querySelector('#modal-root .tm-umbrella-line');
         closeAllTmMenus();
         createEpicThen(name, (epicId) => {
-          addToEpic(id, epicId, hasParent, refreshAfterLinkChange);
+          addToEpic(id, epicId, hasParent, () => refreshAfterLinkChange(epicId));
         });
       };
       appendEpicChoices(list, choices, function (label, epicId) {
@@ -6114,7 +6233,7 @@
         button.addEventListener('click', function () {
           var hasParent = !!document.querySelector('#modal-root .tm-umbrella-line');
           closeAllTmMenus();
-          addToEpic(id, epicId, hasParent, refreshAfterLinkChange);
+          addToEpic(id, epicId, hasParent, () => refreshAfterLinkChange(epicId));
         });
         return button;
       }, parentName && parentName.getAttribute('data-open-task'), onNew);
@@ -6132,6 +6251,7 @@
       epicRequest('/api/tasks/' + encodeURIComponent(id), 'DELETE')
         .then(function () {
           modalDirty = true;
+          markModalEdit(id, MODAL_EDIT.REMOVE);
           closeModal();
           if (window.TimerUI) { window.TimerUI.refresh(); window.TimerUI.broadcastTimer(); }
         })
@@ -6152,6 +6272,7 @@
         .then(function (res) {
           if (res.ok) {
             modalDirty = true;
+            markModalEdit(id, MODAL_EDIT.REMOVE);
             closeModal();
             if (window.TimerUI) { window.TimerUI.refresh(); window.TimerUI.broadcastTimer(); }
           }
@@ -6550,7 +6671,7 @@
         document.getElementById('move-task-dialog').hidden = true;
         if (!res) return;
         if (!res.ok) { toastRefusal(res, 'Could not move task.'); return; }
-        if (modalTaskId() === id) { modalDirty = true; closeModal(); }
+        if (modalTaskId() === id) { modalDirty = true; markModalEdit(id, MODAL_EDIT.PLACE); closeModal(); }
         else window.location.reload();
       });
   }
@@ -9768,7 +9889,7 @@
       }).then(function (res) {
         if (res.ok) {
           self.close();
-          if (modalTaskId()) { modalDirty = true; refreshModalLog(); }
+          if (modalTaskId()) { markModalEdit(taskId); refreshModalLog(); }
           else window.location.reload();
         } else {
           res.text().then(function (t) {
@@ -9894,7 +10015,7 @@
         if (res.ok) {
           self.close();
           var logOverlay = document.getElementById('timer-log-overlay');
-          if (modalTaskId()) { modalDirty = true; refreshModalLog(); }
+          if (modalTaskId()) { modalDirty = true; markModalEdit(taskId); refreshModalLog(); }
           else if (logOverlay && !logOverlay.hidden) TimerLogPage.reload();
           else window.location.reload();
         } else {
