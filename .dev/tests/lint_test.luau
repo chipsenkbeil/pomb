@@ -1,10 +1,13 @@
 --!strict
 local fs = require("@dev/fs")
+local os = require("@dev/os")
 local testenv = require("@dev/testenv")
 local testing = require("@dev/testing")
 local testkit = require("@lib/pomb/testkit")
 local wasmstamp = require("@lib/pomb/wasmstamp")
 local test, eq, ok = testing.test, testing.eq, testing.ok
+
+os.defaults.unset = { "DEV_AGENT" }
 
 local NIGHTLY = testkit.nightly()
 
@@ -39,11 +42,11 @@ local function lint(
     local root = root_dir or testkit.project()
     assert(fs.mkdir(`{root}/bin`, { parents = true }))
     testkit.stub(`{root}/bin/cargo`, cargo_body or "exit 0")
-    local argv = { "lint" }
+    local argv = { "--local", "lint" }
     for _, word in ipairs(words) do
         argv[#argv + 1] = word
     end
-    return testenv.command(root, argv, { env = { CI = "", DEV_REMOTE = "0" } })
+    return testenv.command(root, argv, { env = { CI = "" } })
 end
 
 test("lint refuses a stray argument that is a flag", function()
