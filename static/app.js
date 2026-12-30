@@ -1166,12 +1166,16 @@
         preventOnFilter: false,
         ghostClass: 'sortable-placeholder',
         onEnd: function (evt) {
-          var items = Array.prototype.slice.call(laneList.querySelectorAll('[data-swimlane-id]'));
-          var newIndex = items.findIndex(function (li) { return li.dataset.swimlaneId === evt.item.dataset.swimlaneId; });
-          api('/api/swimlanes/' + encodeURIComponent(evt.item.dataset.swimlaneId) + '/move', 'POST', { position: newIndex })
+          const items = layoutLaneItems(laneList);
+          const order = items.map((li) => li.dataset.swimlaneId);
+          const refused = () => {
+            restoreLayoutLane(laneList, evt.item, evt.oldIndex);
+            toast('Could not reorder swimlanes.');
+          };
+          api('/api/swimlanes/' + encodeURIComponent(evt.item.dataset.swimlaneId) + '/move', 'POST',
+            { position: order.indexOf(evt.item.dataset.swimlaneId) })
             .then(drained)
-            .then(function (res) { if (res.ok) window.location.reload(); else toast('Could not reorder swimlanes.'); })
-            .catch(function () { toast('Could not reorder swimlanes.'); });
+            .then((res) => { if (res.ok) showLaneOrder(order); else refused(); }, refused);
         },
       });
     }
@@ -1205,7 +1209,7 @@
   // toast when the save fails.
   function foldAndSave(apply, collapsed, request, failure) {
     apply(collapsed);
-    request.then(drained).then((res) => {
+    return request.then(drained).then((res) => {
       if (res.ok) return null;
       apply(!collapsed);
       return toastRefusal(res, failure);
@@ -1905,9 +1909,7 @@
         return;
       }
       if (e.target.closest('[data-lane-names-toggle]')) {
-        var folded = e.target.closest('[data-lane-names-toggle]').getAttribute('aria-pressed') === 'true';
-        reloadAfter(api('/api/boards/' + encodeURIComponent(boardId()) + '/config', 'PUT', { lane_names_folded: !folded }),
-          'Could not update the board.');
+        toggleLaneNames(e.target.closest('[data-lane-names-toggle]'));
         return;
       }
       // Click-away closes floating menus and task-modal submenus.
@@ -2954,8 +2956,88 @@
     if (index < 0) return;
     var target = index + dir;
     if (target < 0 || target >= lanes.length) return;
-    reloadAfter(api('/api/swimlanes/' + encodeURIComponent(id) + '/move', 'POST', { position: target }),
-      'Could not move swimlane.');
+    const order = lanes.map((l) => l.id);
+    order.splice(index, 1);
+    order.splice(target, 0, id);
+    const failure = 'Could not move swimlane.';
+    api('/api/swimlanes/' + encodeURIComponent(id) + '/move', 'POST', { position: target })
+      .then(drained)
+      .then((res) => (res.ok ? showLaneOrder(order) : toastRefusal(res, failure)), () => toast(failure));
+  }
+
+  // the lanes of the layout list: the inline name forms and the hidden
+  // first lane are no lanes of the order.
+  function layoutLaneItems(list) {
+    return Array.from(list.querySelectorAll('[data-swimlane-id]'))
+      .filter((li) => !li.hidden && !li.classList.contains('layout-list-inline'));
+  }
+
+  // put a dragged layout lane back at the index it was lifted from, which
+  // counts every child of the list, the inline forms included.
+  function restoreLayoutLane(list, item, oldIndex) {
+    const rest = Array.from(list.children).filter((child) => child !== item);
+    list.insertBefore(item, rest[oldIndex] || null);
+  }
+
+  // put the lane rows before the filler row, the lane order spans and the
+  // layout list lanes in the given order.
+  function applyLaneOrder(order) {
+    const rows = order
+      .map((id) => document.querySelector('td.board-cell[data-swimlane-id="' + cssEscape(id) + '"]'))
+      .filter(Boolean)
+      .map((td) => td.closest('tr'));
+    if (rows.length) {
+      const filler = document.querySelector('.swimlane-filler');
+      rows.forEach((row) => row.parentNode.insertBefore(row, filler));
+    }
+    const place = (items, keyOf) => {
+      if (!items.length) return;
+      const parent = items[0].parentNode;
+      const end = items[items.length - 1].nextSibling;
+      order.forEach((id) => {
+        const hit = items.find((item) => keyOf(item) === id);
+        if (hit) parent.insertBefore(hit, end);
+      });
+    };
+    place(Array.from(document.querySelectorAll('#lane-order [data-lane-id]')), (el) => el.dataset.laneId);
+    const list = document.getElementById('layout-swimlanes-list');
+    if (list) place(layoutLaneItems(list), (li) => li.dataset.swimlaneId);
+  }
+
+  // show a saved lane order, or reload when the page cannot show it: the
+  // server clamps the position against the archived lanes, and the overdue
+  // strips sit in the first open lane's row.
+  function showLaneOrder(order) {
+    if (document.querySelector('#archived-lanes [data-lane-id]')) {
+      window.location.reload();
+      return;
+    }
+    const first = firstOpenLaneId();
+    clearInlineLaneForms();
+    applyLaneOrder(order);
+    if (firstOpenLaneId() !== first) window.location.reload();
+  }
+
+  function setLaneNamesFolded(button, folded) {
+    const table = document.querySelector('.board-table');
+    if (table) table.classList.toggle('board-table--names-folded', folded);
+    button.setAttribute('aria-pressed', folded ? 'true' : 'false');
+    button.textContent = folded ? '+' : '−';
+    button.title = folded ? 'Unfold the swimlane names' : 'Fold the swimlane names';
+  }
+
+  let laneNamesSaving = false;
+
+  // flip the lane names fold at once, save it, and put it back on a refusal.
+  // A click while a save is pending does nothing.
+  function toggleLaneNames(button) {
+    if (laneNamesSaving) return;
+    laneNamesSaving = true;
+    const folded = button.getAttribute('aria-pressed') !== 'true';
+    const release = () => { laneNamesSaving = false; };
+    foldAndSave((state) => setLaneNamesFolded(button, state), folded,
+      api('/api/boards/' + encodeURIComponent(boardId()) + '/config', 'PUT', { lane_names_folded: folded }),
+      'Could not update the board.').then(release, release);
   }
 
   function confirmMergeAll() {
@@ -2993,6 +3075,13 @@
       })
       .catch(() => toast(failure));
   };
+
+  // the first lane whose row is open, where the overdue strips of the columns sit.
+  function firstOpenLaneId() {
+    const open = Array.from(document.querySelectorAll('#lane-order [data-lane-id]'))
+      .find((el) => el.dataset.laneCollapsed !== '1');
+    return open ? open.dataset.laneId : null;
+  }
 
   const cardCount = (count) => (count === 1 ? '1 card' : count + ' cards');
 
