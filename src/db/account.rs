@@ -14,17 +14,17 @@ use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use super::{
-    AccountDeleteOutcome, AccountImport, Addressee, AppState, BIN, BOARDS, BOARDS_BY_OWNER,
-    BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd, BookmarkPatch, BulkDeleted,
-    BulkMove, BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change, ChangeOutcome, ChildLinks,
-    ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome, ColumnKind, ColumnMove,
-    ColumnPatch, CommentEditor, CommentWrite, Commit, CopiedBoard, CopyTasks, Db, DbContext,
-    DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead, ExportTemplateAdd,
-    ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome, GrabRequest,
-    GroupWrite, INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound, IssuedRootRefusal,
-    LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome, LinkEdit,
-    LinkRefusal, LinkRetype, LinkRetypeOutcome, LinkedChange, MemberSet, MoveGuards, MoveOutcome,
-    NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
+    AccountDeleteOutcome, AccountImport, Addressee, AnswerOwner, AppState, BIN, BOARDS,
+    BOARDS_BY_OWNER, BoardCopy, BoardImport, BoardMember, BoardSnapshot, BookmarkAdd,
+    BookmarkPatch, BulkDeleted, BulkMove, BulkMoved, BulkWrite, COLUMNS, COLUMNS_BY_BOARD, Change,
+    ChangeOutcome, ChildLinks, ChildTokenRefusal, ColorDeleteOutcome, ColumnDeleteOutcome,
+    ColumnKind, ColumnMove, ColumnPatch, CommentEditor, CommentWrite, Commit, CopiedBoard,
+    CopyTasks, Db, DbContext, DbResult, DeviceGrant, EntryEdit, EpicCloseOutcome, EventRead,
+    ExportTemplateAdd, ExportTemplatePatch, FIELD_DEFS, FeedAdd, FencedWrite, FieldCreateOutcome,
+    GrabRequest, GroupWrite, INBOUND_ADDRESSES, InboundPresets, Incoming, IssuedInbound,
+    IssuedRootRefusal, LINKS_BY_TARGET, LabelAdd, LabelRename, LinkAddOutcome, LinkDeleteOutcome,
+    LinkEdit, LinkRefusal, LinkRetype, LinkRetypeOutcome, LinkedChange, MemberSet, MoveGuards,
+    MoveOutcome, NewComment, NewInbound, NewTaskPlacement, NewTimeEntry, NewWebhook, NewWidget,
     NotificationPage, OpenQuestion, OwnerChange, OwnerOutcome, PasskeyAddOutcome,
     PasskeyDeleteOutcome, ProposalClaim, PurgeOutcome, QuestionGuard, QuestionMove, QuestionReader,
     QuestionWrite, Reads, RestoreOutcome, RoleTokenRefusal, Rows, SWIMLANES, SavedTemplate,
@@ -2810,7 +2810,9 @@ impl AccountDb {
 
     /// Records the answer to a question comment, removes `needs:human` when `for_owner` says it
     /// closes a question for the owner and moves the task to the destination of the choice, all in
-    /// one write, unless another question for the owner on the task is open.
+    /// one write, unless another question for the owner on the task is open. A question whose
+    /// addressee resolves to the owner or to nothing counts for the owner, and those addressees are
+    /// resolved just before the write, so a role revoked after it is not seen.
     pub fn answer_question(
         &self,
         task: &OwnedTask,
@@ -2820,14 +2822,45 @@ impl AccountDb {
         for_owner: bool,
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
-        self.db.answer_question(
-            &task.row().id,
-            comment_id,
-            answer,
-            position,
+        // Read the board the addressees resolve against
+        let Some(board) = self
+            .board(task.board_id())
+            .context("Failed to read the board of the task")?
+        else {
+            return Ok(QuestionWrite::NotFound);
+        };
+
+        // Collect the open questions that still wait on the owner
+        let mut waiting_ids = Vec::new();
+        for comment in &task.row().comments {
+            let Some(question) = comment.question.as_ref() else {
+                continue;
+            };
+            if question.answer.is_some() || comment.id == comment_id {
+                continue;
+            }
+            let Some(name) = question
+                .addressee
+                .as_deref()
+                .filter(|_| !question.for_owner())
+            else {
+                continue;
+            };
+            let addressee = self
+                .resolve_addressee(&board, name)
+                .context("Failed to resolve the addressee")?;
+            if matches!(addressee, Some(Addressee::Owner) | None) {
+                waiting_ids.push(comment.id.clone());
+            }
+        }
+
+        // Write the answer with the resolved ids
+        let owner = AnswerOwner {
             for_owner,
-            actor,
-        )
+            waiting_ids: &waiting_ids,
+        };
+        self.db
+            .answer_question(&task.row().id, comment_id, answer, position, owner, actor)
     }
 
     /// Stores `resolution` on the proposal of comment `comment_id` in one write, unless the

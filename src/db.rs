@@ -1096,6 +1096,16 @@ pub struct QuestionGuard {
     pub single_mode: bool,
 }
 
+/// Which open questions [`Db::answer_question`] counts as waiting on the owner.
+#[derive(Copy, Clone, Debug)]
+pub struct AnswerOwner<'a> {
+    /// Whether the answer closes a question for the owner.
+    pub for_owner: bool,
+    /// Ids of the open questions that name an addressee and still wait on the owner, because the
+    /// addressee resolves to the owner or to nothing.
+    pub waiting_ids: &'a [String],
+}
+
 /// Typed outcome for [`Db::post_question`] and [`Db::answer_question`].
 #[derive(Clone, Debug)]
 pub enum QuestionWrite {
@@ -14102,18 +14112,20 @@ impl Db {
     }
 
     /// Records the answer to question comment `comment_id`, removes the [`NEEDS_HUMAN_LABEL`]
-    /// label when `for_owner` says the answer closes a question for the owner and moves the task
-    /// to the column of the choice `answer` names, if it names one, with the answer, label and
-    /// move events, in one write. While another question for the owner on the task is still
-    /// open, the answer is recorded and the label and the task's column stay as they are. Only an
-    /// open question takes an answer, and a refused move writes nothing.
+    /// label when `owner.for_owner` says the answer closes a question for the owner and moves the
+    /// task to the column of the choice `answer` names, if it names one, with the answer, label
+    /// and move events, in one write. While another question for the owner on the task is still
+    /// open, the answer is recorded and the label and the task's column stay as they are. An open
+    /// question counts for the owner when its addressee is the owner or null, or when its id is in
+    /// `owner.waiting_ids`, which the caller resolves just before the write. Only an open question
+    /// takes an answer, and a refused move writes nothing.
     pub fn answer_question(
         &self,
         task_id: &str,
         comment_id: &str,
         answer: QuestionAnswer,
         position: f64,
-        for_owner: bool,
+        owner: AnswerOwner<'_>,
         actor: Actor<'_>,
     ) -> DbResult<QuestionWrite> {
         let choice = answer.choice;
@@ -14155,13 +14167,13 @@ impl Db {
             question.answer = Some(answer);
             answered = comment.clone();
             let others_open = task.comments.iter().any(|c| {
-                c.question
-                    .as_ref()
-                    .is_some_and(|q| q.answer.is_none() && q.for_owner())
+                c.question.as_ref().is_some_and(|q| {
+                    q.answer.is_none() && (q.for_owner() || owner.waiting_ids.contains(&c.id))
+                })
             });
             destination = if others_open { None } else { picked };
             push_event(&mut task, HistoryKind::CommentAdded, detail, actor);
-            if for_owner && !others_open {
+            if owner.for_owner && !others_open {
                 remove_needs_human(&mut task, actor);
             }
             task.updated_at = Some(Utc::now().to_rfc3339());

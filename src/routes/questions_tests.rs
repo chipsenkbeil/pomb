@@ -2016,6 +2016,99 @@ async fn answering_an_owner_question_should_free_the_card_while_a_role_question_
     assert_eq!(open, Value::Null);
 }
 
+const LEAD_ROLE: &str = "lead";
+
+#[tokio::test]
+async fn an_owner_answer_should_keep_the_card_blocked_while_a_free_text_question_is_open() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+
+    // Store a free-text addressee on the first question, then ask the owner
+    let (_, free_text) = ask(&fx, &task, question(&fx)).await;
+    store_addressee(&fx, &task, "pomb/gone");
+    let for_owner = ask_as_browser(&fx, &task, question(&fx)).await;
+
+    // Answer the owner's question while the free-text one waits
+    let comment = for_owner["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let blocked = detail(&fx, &task).await;
+    assert_eq!(blocked["column_id"], json!(fx.blocked), "{blocked}");
+    assert_eq!(blocked["labels"], json!([NEEDS_HUMAN_LABEL]), "{blocked}");
+
+    // Answer the free-text question, which frees the card
+    let comment = free_text["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let freed = detail(&fx, &task).await;
+    assert_eq!(freed["column_id"], json!(fx.review), "{freed}");
+    assert_eq!(freed["labels"], json!([]), "{freed}");
+}
+
+#[tokio::test]
+async fn an_owner_answer_should_keep_the_card_blocked_while_a_revoked_role_question_is_open() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+    let (_, for_lead) = ask(&fx, &task, question_to(&fx, Some(LEAD_ROLE))).await;
+    let (_, for_owner) = ask(&fx, &task, question(&fx)).await;
+    let lead = fx
+        .db
+        .list_agent_roles(fx.user_id.as_str())
+        .expect("roles")
+        .into_iter()
+        .find(|role| role.name == LEAD_ROLE)
+        .expect("lead role");
+    fx.db
+        .revoke_agent_role(fx.user_id.as_str(), &lead.id, &fx.board_id)
+        .expect("revoke")
+        .expect("grant");
+
+    // Answer the owner's question while the revoked role's waits
+    let comment = for_owner["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let blocked = detail(&fx, &task).await;
+    assert_eq!(blocked["column_id"], json!(fx.blocked), "{blocked}");
+    assert_eq!(blocked["labels"], json!([NEEDS_HUMAN_LABEL]), "{blocked}");
+
+    // Answer the revoked role's question in the browser, which frees the card
+    let comment = for_lead["id"].as_str().expect("id");
+    let (status, answered) =
+        answer(&fx, Caller::Browser, &task, comment, json!({"choice": 2})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let freed = detail(&fx, &task).await;
+    assert_eq!(freed["column_id"], json!(fx.review), "{freed}");
+    assert_eq!(freed["labels"], json!([]), "{freed}");
+}
+
+#[tokio::test]
+async fn a_role_answer_should_keep_the_card_blocked_while_a_free_text_question_is_open() {
+    let fx = fixture();
+    mark_blocked(&fx).await;
+    let task = card(&fx, json!({})).await;
+
+    // Store a free-text addressee on the first question, then ask the role
+    ask(&fx, &task, question(&fx)).await;
+    store_addressee(&fx, &task, "pomb/gone");
+    let (_, for_lead) = ask(&fx, &task, question_to(&fx, Some(LEAD_ROLE))).await;
+
+    // Answer as the role while the free-text question waits
+    let lead = Caller::Header("authorization", &fx.role_lead);
+    let comment = for_lead["id"].as_str().expect("id");
+    let (status, answered) = answer(&fx, lead, &task, comment, json!({"choice": 1})).await;
+
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let blocked = detail(&fx, &task).await;
+    assert_eq!(blocked["column_id"], json!(fx.blocked), "{blocked}");
+    assert_eq!(blocked["labels"], json!([NEEDS_HUMAN_LABEL]), "{blocked}");
+    assert_ne!(question_answer(&fx, &task, comment).await, Value::Null);
+}
+
 #[tokio::test]
 async fn a_role_question_on_a_locked_card_should_pass_and_leave_the_card_alone() {
     let fx = fixture();
