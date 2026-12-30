@@ -2,17 +2,14 @@ const { CARD_KIND } = require('../../static/pure.js');
 const { slice } = require('./support/slice.js');
 const { check, finish } = require('./support/check.js');
 
-const onEndStart = 'onEnd: function (evt) {';
-const onEndEnd = '}).catch(function () { window.location.reload(); });';
-const onEndText = slice(onEndStart, onEndEnd) + onEndEnd + '\n}';
+const moveText = slice('  const putCardBack', '  // Note: htmx inserts');
 const secText = slice('var CARD_SEC_DEFAULTS', 'function refreshCardSecStates');
 
 const names = [
-  'window', 'document', 'localStorage', 'CARD_KIND', 'moveWithWip', 'markDoneTarget',
-  'foldUnderPointer', 'droppedOnCollapsedStrip', 'cardEstimateMinutes', 'declineMove', 'refuseMove',
-  'reloadWithRefusal', 'paintSelection', 'updateColumnCount', 'refreshLaneCounts', 'dragging', 'dragGroup',
+  'window', 'document', 'localStorage', 'CARD_KIND', 'cardEstimateMinutes', 'toast', 'toastRefusal',
+  'refreshBoardCard', 'paintSelection', 'updateColumnCount', 'refreshLaneCounts',
 ];
-const build = new Function(...names, secText + '\nreturn ({ ' + onEndText + ' });');
+const build = new Function(...names, secText + '\n' + moveText + '\nreturn finishCardMove;');
 
 const DEFAULT_HIDDEN = { description: true, duedates: false, subtasks: false };
 const SECTIONS = Object.keys(DEFAULT_HIDDEN);
@@ -43,13 +40,12 @@ async function drag({ stored = {}, html = 'fresh', fresh = null, doneTarget = fa
     dataset: { taskId: 't1', kind: '' },
     replaceWith: (f) => { state.replacedWith = f; },
   };
-  const list = (columnId, done) => ({
+  const list = (columnId) => ({
     dataset: { columnId },
-    closest: () => (done ? {} : null),
     querySelectorAll: () => [card],
   });
-  const fromList = list('c1', false);
-  const toList = list(toColumn, doneTarget);
+  const fromList = list('c1');
+  card.parentNode = list(toColumn);
   const window = {
     setTimeout: () => 0,
     location: { reload: () => { state.reloads++; } },
@@ -69,11 +65,9 @@ async function drag({ stored = {}, html = 'fresh', fresh = null, doneTarget = fa
     return Promise.resolve({ ok: true, text: () => Promise.resolve(html) });
   };
   const noop = () => {};
-  const handler = build(window, document, localStorage, CARD_KIND, moveWithWip, noop,
-    () => null, () => false, () => 0, noop, noop, noop, noop,
-    (col, n) => { state.counts.push([col, n]); }, noop, false, null);
-  const result = handler.onEnd({ item: card, from: fromList, to: toList, oldDraggableIndex: 0, newDraggableIndex: 0 });
-  await new Promise((r) => setImmediate(r));
+  const finishCardMove = build(window, document, localStorage, CARD_KIND, () => 0, noop, noop, noop, noop,
+    (col, n) => { state.counts.push([col, n]); }, noop);
+  const result = await finishCardMove(moveWithWip(), card, fromList, 0, doneTarget);
   return { state, card, result };
 }
 
@@ -93,7 +87,7 @@ const key = (id) => 'pomb.cardsec.' + id;
       hiddenOf(fresh), { description: false, duedates: false, subtasks: false });
     check('drag_swap_should_keep_an_opened_section_open: the fresh card replaced the old one', state.replacedWith === fresh, true);
     check('drag_swap_should_keep_an_opened_section_open: no reload', state.reloads, 0);
-    check('drag_swap_should_keep_an_opened_section_open: onEnd returns nothing', result, undefined);
+    check('drag_swap_should_keep_an_opened_section_open: the move settles with nothing', result, undefined);
   }
   {
     const fresh = freshCard('t1');

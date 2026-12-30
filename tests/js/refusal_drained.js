@@ -2,7 +2,7 @@ const { slice } = require('./support/slice.js');
 const { check, finish } = require('./support/check.js');
 
 const helpers = slice('  function drained(res)', '  var toastTimer');
-const refusal = slice('  function refusalMessage', '  function reloadWithRefusal');
+const refusal = slice('  function refusalMessage', '  function timerJson');
 
 const toasts = [];
 const toast = (title, message) => { toasts.push([title, message]); };

@@ -12,7 +12,7 @@ const cssEscape = (value) => value;
 const document = { querySelector: () => header };
 const window = { location: { reload: () => { events.push(['reload']); } } };
 eval(slice('  function drained(', '\n  var toastTimer'));
-eval(slice('  function refusalMessage(', '\n  function reloadWithRefusal'));
+eval(slice('  function refusalMessage(', '\n  function timerJson'));
 eval(slice('  // swap a column header or a lane label', '\n  // clamp a fixed-position popup'));
 eval(slice('    function toggleColumnWatched(', '\n    // flip a column'));
 

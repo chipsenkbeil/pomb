@@ -124,7 +124,7 @@ const api = (url, method, body) => {
 };
 eval([
   slice('  function drained(', '\n  var toastTimer'),
-  slice('  function refusalMessage(', '\n  function reloadWithRefusal'),
+  slice('  function refusalMessage(', '\n  function timerJson'),
   slice('  // ---------- column drag reorder ----------', '\n  // Collapsed columns render a narrow header'),
   slice('  // swap a column header or a lane label', '\n  // clamp a fixed-position popup'),
   slice('    function toggleColumnWatched(', '\n    // flip a column'),
@@ -172,8 +172,10 @@ const moveCall = ['api', '/api/columns/c%2F1/move', 'POST', { position: 1 }];
 
 const dragHeader = () => {
   const [, c1, , c3] = headRow.childNodes;
+  const { options } = sortables.find((s) => s.node === headRow);
+  options.onStart();
   headRow.insertBefore(c1, c3);
-  sortables.find((s) => s.node === headRow).options.onEnd({ item: c1 });
+  options.onEnd({ item: c1 });
 };
 const dragLayoutItem = () => {
   const [c1, , c3] = layoutList.childNodes;
@@ -277,8 +279,9 @@ const toggleWatch = async (th, replyFn) => {
     [[oldSnapshot, 0, [['toast', toastText.layout, undefined]]], [oldSnapshot, 0, [['toast', toastText.layout, undefined]]]]);
 
   const dragFailed = [await play('drag', refusal, false), await play('drag', rejected, false)];
-  check('column_drag_should_reload_when_the_save_fails',
-    dragFailed.map((run) => [run.reloads, run.calls.length]), [[1, 1], [1, 1]]);
+  check('column_drag_should_restore_the_order_when_the_save_fails',
+    dragFailed.map((run) => [run.shown, run.reloads, run.calls.length, run.toasts]),
+    [[oldSnapshot, 0, 1, [['toast', toastText.layout, undefined]]], [oldSnapshot, 0, 1, [['toast', toastText.layout, undefined]]]]);
 
   check('column_reorder_should_keep_the_column_lists_in_step',
     Object.keys(actions).map((action) => [action, patched[action].shown.options, patched[action].shown.layout, patched[action].shown.positions]),

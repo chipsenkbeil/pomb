@@ -159,7 +159,7 @@ const laneById = (id) => {
   return span ? { id, name: span.dataset.laneName, collapsed: span.dataset.laneCollapsed === '1' } : null;
 };
 eval(slice('  function drained(', '\n  var toastTimer'));
-eval(slice('  function refusalMessage(', '\n  function reloadWithRefusal'));
+eval(slice('  function refusalMessage(', '\n  function timerJson'));
 eval(slice('  // swap a column header or a lane label', '\n  // clamp a fixed-position popup'));
 eval(slice('    function toggleColumnCollapsed(', '\n    // "Show details"'));
 eval(slice('  // fold or unfold a lane the way', '\n  function moveSwimlane'));

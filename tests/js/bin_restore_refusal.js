@@ -1,5 +1,5 @@
 const { slice: sliceTo } = require('./support/slice.js');
-const refusalSrc = sliceTo('  function refusalMessage(res) {', '  function reloadWithRefusal');
+const refusalSrc = sliceTo('  function refusalMessage(res) {', '  function timerJson');
 const finishSrc = sliceTo('  const finishRestore = (res) => {', '\n  };\n') + '\n  };\n';
 const openBinSrc = sliceTo('    openBin: function () {', '\n    },\n') + '\n    }';
 

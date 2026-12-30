@@ -8,14 +8,13 @@ var confirms = [];
 var focused = [];
 var blocked = null;
 var cards = [];
-var apiOk = true;
 function toast(msg) { toasts.push(msg); }
 function cssEscape(s) { return s; }
 function boardId() { return 'b1'; }
 function drained(res) { return Promise.resolve(res); }
 function api(path, method, data) {
   requests.push([method, path, data]);
-  return Promise.resolve({ ok: apiOk });
+  return Promise.resolve({ ok: true });
 }
 const withWip = (send) => send(false);
 const withForce = (body) => body;
@@ -33,12 +32,10 @@ var document = {
   getElementById: () => null,
   addEventListener: function () {},
 };
-let stored = {};
 const window = {
   innerWidth: 1000,
   innerHeight: 800,
   location: { reload: () => { requests.push(['reload']); } },
-  sessionStorage: { setItem: (k, v) => { stored[k] = v; } },
 };
 eval(slice('  function reloadWithToast(', '  var taskDialogsInitialized'));
 eval(slice('  var selectedIds = [];', '  function initSelection'));
@@ -171,42 +168,17 @@ check('no other function shares the reload helper name', src.split('function rel
 check('the selection is wired to the board', /initTaskSortable\(\);\n\s+initSelection\(\);/.test(src), true);
 check('a drop of a selected card posts the group', /var group = dragGroup;/.test(src), true);
 
-var pending = [];
 function flush() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
 
 requests.length = 0;
-pending.push(bulkColor(['a1', 'b1'], 'c-red').then(function () {
+bulkColor(['a1', 'b1'], 'c-red').then(function () {
   check('bulk color posts one request for the selection', requests.filter(function (r) { return r[0] !== 'reload'; }), [['POST', '/api/boards/b1/tasks/bulk',
     { task_ids: ['a1', 'b1'], action: 'color', color_id: 'c-red' }]]);
   check('bulk color refreshes every card', refreshed, ['a1', 'b1']);
-}));
+});
 
-pending.push(flush().then(function () {
+flush().then(function () {
   check('no bulk helper assigns members', [typeof bulkUnassign, typeof openBulkMembersDialog, typeof toggleBulkMember], ['undefined', 'undefined', 'undefined']);
-}));
-
-Promise.all(pending).then(function () {
-  apiOk = false;
-  stored = {};
-  requests.length = 0;
-  moveSelectionTo(['d1', 'a2'], { dataset: { columnId: 'c9' } }, 0);
-  setTimeout(() => {
-    const reloads = () => requests.filter((r) => r[0] === 'reload').length;
-    check('bulk_move_toast_survives_reload reloads once', reloads(), 1);
-    check('bulk_move_toast_survives_reload keeps the message', stored['pomb.pendingToast'], 'Could not move the selected tasks.');
-    stored = {};
-    requests.length = 0;
-    setSelection(['a1'], 'a1');
-    confirms.length = 0;
-    key('Delete');
-    confirms[0][2]();
-    setTimeout(() => {
-      check('bulk_delete_toast_survives_reload reloads once', reloads(), 1);
-      check('bulk_delete_toast_survives_reload keeps the message', stored['pomb.pendingToast'], 'Could not delete 1 task.');
-      finish();
-      process.exit(0);
-    }, 0);
-  }, 0);
 });
 
 setTimeout(function () {

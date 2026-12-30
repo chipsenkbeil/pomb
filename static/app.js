@@ -285,62 +285,22 @@
           if (group) {
             var others = cards.filter(function (el) { return el === card || !isSelected(el); });
             clearSelection();
-            moveSelectionTo(group, toList, others.indexOf(card));
+            moveSelectionTo(group, toList, others.indexOf(card), () => {
+              declineMove(card, fromList, evt.oldDraggableIndex);
+            });
             return;
           }
-          var estimate = cardEstimateMinutes(card);
-          var fromCol = fromList.dataset.columnId;
-          var toCol = toList.dataset.columnId;
           // Done-column date grouping can't be fixed by swapping one card;
           // reload the board when the move crosses the Done boundary.
           // a drop into a sorted column reloads to its sorted place.
           var crossesDone = (toList.closest('[data-done-column="true"]') != null) ||
                             (fromList.closest('[data-done-column="true"]') != null) ||
                             toList.dataset.sorted === '1';
-          moveWithWip(card.dataset.taskId, {
-            column_id: toCol,
+          finishCardMove(moveWithWip(card.dataset.taskId, {
+            column_id: toList.dataset.columnId,
             swimlane_id: toList.dataset.swimlaneId || null,
             position: position,
-          }).then(function (res) {
-            if (res === null) return declineMove(card, fromList, evt.oldDraggableIndex);
-            if (!res.ok) {
-              if (res.status === 409) return refuseMove(res, card, fromList, evt.oldDraggableIndex);
-              if (res.status === 403 || res.status === 422) {
-                return reloadWithRefusal(res, 'Could not move task.');
-              }
-              window.location.reload();
-              return null;
-            }
-            return res.text();
-          }).then(function (html) {
-            if (html == null) return;
-            if (crossesDone) { window.location.reload(); return; }
-            // Swap in the refreshed card (Done stamp, totals) in place.
-            var tmp = document.createElement('div');
-            tmp.innerHTML = html;
-            var fresh = tmp.firstElementChild;
-            if (fresh) {
-              card.replaceWith(fresh);
-              applyCardSecState(fresh);
-            }
-            if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
-            paintSelection();
-            // the server-rendered card carries no client-side timer
-            // state — re-apply the timer outline and live badge immediately
-            // so a move while the timer runs re-renders at once instead of
-            // waiting for the next 15s status poll.
-            if (typeof TimerUI !== 'undefined') {
-              if (TimerUI.updateCardIndicators) TimerUI.updateCardIndicators();
-              if (TimerUI.updateCardLive) TimerUI.updateCardLive();
-            }
-            if (window.BoardChrome && BoardChrome.syncEpicFunnels) BoardChrome.syncEpicFunnels();
-            if (card.dataset.kind === CARD_KIND.EPIC && window.BoardChrome) BoardChrome.refreshMarks();
-            if (fromCol !== toCol && card.dataset.kind !== CARD_KIND.EPIC) {
-              updateColumnCount(fromCol, -1, -estimate);
-              updateColumnCount(toCol, 1, estimate);
-            }
-            refreshLaneCounts();
-          }).catch(function () { window.location.reload(); });
+          }), card, fromList, evt.oldDraggableIndex, crossesDone);
         },
       });
     });
@@ -415,6 +375,62 @@
 
   const refuseMove = (res, card, list, index) => toastRefusal(res, 'Could not move task.')
     .then(() => declineMove(card, list, index));
+
+  // An error before the server accepted the move puts the card back, and one after it shows the
+  // place the server holds, so neither reloads the page.
+  const failMove = (card, list, index, accepted) => {
+    if (accepted) {
+      toast('Could not show the moved task. Refreshing it.');
+      refreshBoardCard(card.dataset.taskId);
+      return null;
+    }
+    declineMove(card, list, index);
+    toast('Could not move task.');
+    return null;
+  };
+
+  // Settles a dragged card on the answer of its move request. Both column counts move right after
+  // the server accepted, before the swap, so an error in the swap never skips or repeats them.
+  const finishCardMove = (move, card, fromList, index, crossesDone) => {
+    const estimate = cardEstimateMinutes(card);
+    const fromCol = fromList.dataset.columnId;
+    const toCol = card.parentNode.dataset.columnId;
+    let accepted = false;
+    return move.then((res) => {
+      if (res === null) return declineMove(card, fromList, index);
+      if (!res.ok) return refuseMove(res, card, fromList, index);
+      accepted = true;
+      if (crossesDone) { window.location.reload(); return null; }
+      if (fromCol !== toCol && card.dataset.kind !== CARD_KIND.EPIC) {
+        updateColumnCount(fromCol, -1, -estimate);
+        updateColumnCount(toCol, 1, estimate);
+      }
+      return res.text().then((html) => {
+        // Swap in the refreshed card (Done stamp, totals) in place.
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        const fresh = tmp.firstElementChild;
+        if (fresh) {
+          card.replaceWith(fresh);
+          applyCardSecState(fresh);
+        }
+        if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+        paintSelection();
+
+        // the server-rendered card carries no client-side timer
+        // state — re-apply the timer outline and live badge immediately
+        // so a move while the timer runs re-renders at once instead of
+        // waiting for the next 15s status poll.
+        if (typeof TimerUI !== 'undefined') {
+          if (TimerUI.updateCardIndicators) TimerUI.updateCardIndicators();
+          if (TimerUI.updateCardLive) TimerUI.updateCardLive();
+        }
+        if (window.BoardChrome && BoardChrome.syncEpicFunnels) BoardChrome.syncEpicFunnels();
+        if (card.dataset.kind === CARD_KIND.EPIC && window.BoardChrome) BoardChrome.refreshMarks();
+        refreshLaneCounts();
+      });
+    }).catch(() => failMove(card, fromList, index, accepted));
+  };
 
   // Note: htmx inserts new cards inside the existing .task-list containers,
   // which already have Sortable attached, so no re-init is needed.
@@ -725,11 +741,11 @@
     if (today) today.classList.add('done-group-label--target');
   }
 
-  function reloadSelectionSoon(message) {
-    reloadWithToast(message);
+  function reloadSelectionSoon() {
+    reloadWithToast();
   }
 
-  function moveSelectionTo(ids, toList, position) {
+  function moveSelectionTo(ids, toList, position, undo) {
     var body = {
       task_ids: ids,
       action: 'move',
@@ -737,14 +753,15 @@
       swimlane_id: toList.dataset.swimlaneId || null,
       position: position,
     };
-    postBulk(body, body.column_id)
-      .then(function (res) {
-        if (res === null) { reloadSelectionSoon(); return; }
-        reloadSelectionSoon(res.ok ? undefined : 'Could not move the selected tasks.');
-      })
-      .catch(function () {
-        reloadSelectionSoon('Could not move the selected tasks.');
-      });
+    const fail = () => {
+      undo();
+      toast('Could not move the selected tasks.');
+    };
+    return postBulk(body, body.column_id)
+      .then((res) => {
+        if (res === null || !res.ok) fail();
+        else reloadSelectionSoon();
+      }, fail);
   }
 
   function deleteSelection() {
@@ -754,17 +771,29 @@
     var message = cards.length === 1
       ? 'Delete "' + (cards[0].dataset.taskName || '') + '"?'
       : 'Delete ' + cards.length + ' tasks?';
-    showConfirmDialog(title, message, 'Delete', function () {
-      Promise.all(cards.map(function (card) {
-        return api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'DELETE').then(drained);
-      })).then(function (results) {
-        var failed = results.filter(function (res) { return !res.ok; }).length;
-        reloadSelectionSoon(failed ? 'Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.') : undefined);
-      }).catch(function () {
-        reloadSelectionSoon('Could not delete tasks.');
-      });
-    });
+    showConfirmDialog(title, message, 'Delete', () => deleteCards(cards));
   }
+
+  // Deletes each card, then reloads when every delete worked. Otherwise the cards whose delete
+  // worked leave the page and a toast names how many failed. A deleted card in a Done list makes
+  // the page reload, so the toast goes through the reload then.
+  const deleteCards = (cards) => Promise.all(cards.map((card) => api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'DELETE')
+    .then(drained)
+    .catch(() => ({ ok: false })))).then((results) => {
+    const failed = results.filter((res) => !res.ok).length;
+    if (!failed) {
+      reloadSelectionSoon();
+      return;
+    }
+    const message = 'Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.');
+    const deleted = cards.filter((card, i) => results[i].ok);
+    if (deleted.some((card) => card.closest('.task-list[data-done-column]'))) {
+      reloadWithToast(message);
+      return;
+    }
+    deleted.forEach((card) => removeBoardCard(card.dataset.taskId));
+    toast(message);
+  });
 
   function postBulk(body, columnId) {
     return withWip(
@@ -1053,10 +1082,29 @@
     else applyColumnOrder(order);
   };
 
+  // Shows a dragged column header in its new place and saves it. A refused or errored save puts
+  // the headers and cells back in the order `previous` holds and says so.
+  const saveColumnMove = (row, evt, previous) => {
+    const order = Array.from(row.querySelectorAll('.columnHeader'), (h) => h.dataset.columnId);
+    const columnId = evt.item.dataset.columnId;
+    const restore = () => {
+      applyColumnOrder(previous);
+      toast('Could not reorder columns.');
+    };
+    applyColumnOrder(order);
+    return api('/api/columns/' + encodeURIComponent(columnId) + '/move', 'POST', { position: order.indexOf(columnId) })
+      .then(drained)
+      .then((res) => {
+        if (!res.ok) restore();
+        else if (document.querySelector('.columnHeader-bandRow')) window.location.reload();
+      }, restore);
+  };
+
   function initColumnSortable() {
     if (typeof Sortable === 'undefined') return;
     var row = document.getElementById('column-headers-row');
     if (!row || row._sortable) return;
+    let previous = [];
     row._sortable = new Sortable(row, {
       animation: 150,
       draggable: '.columnHeader',
@@ -1067,17 +1115,8 @@
       // Let the header buttons work normally instead of starting a drag.
       filter: 'button',
       preventOnFilter: false,
-      onEnd: function (evt) {
-        var headers = Array.prototype.slice.call(row.querySelectorAll('.columnHeader'));
-        const order = headers.map((h) => h.dataset.columnId);
-        var newIndex = order.indexOf(evt.item.dataset.columnId);
-        applyColumnOrder(order);
-        api('/api/columns/' + encodeURIComponent(evt.item.dataset.columnId) + '/move',
-            'POST', { position: newIndex })
-          .then(drained)
-          .then((res) => { if (!res.ok || document.querySelector('.columnHeader-bandRow')) window.location.reload(); })
-          .catch(function () { window.location.reload(); });
-      },
+      onStart: () => { previous = columnOrder(); },
+      onEnd: (evt) => { saveColumnMove(row, evt, previous); },
     });
   }
 
@@ -8115,14 +8154,6 @@
   function toastRefusal(res, title) {
     return refusalMessage(res).then((message) => {
       toast(title, message);
-      return null;
-    });
-  }
-
-  function reloadWithRefusal(res, title) {
-    return refusalMessage(res).then((message) => {
-      try { window.sessionStorage.setItem('pomb.pendingToast', title + ' ' + message); } catch (e) {}
-      window.location.reload();
       return null;
     });
   }
