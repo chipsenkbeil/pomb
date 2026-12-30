@@ -34,6 +34,26 @@ test("shots wrappers call node with their script", function()
     end
 end)
 
+test("shots regress hands the expect list to node", function()
+    local root = testkit.project()
+    testenv.fake(root, "node", { code = 0, out = OUT_TEXT, err = ERR_TEXT })
+    local words = {
+        "--candidate",
+        "alpha",
+        "--baseline-dir",
+        "beta",
+        "--out",
+        "gamma",
+        "--expect",
+        "board-01,modal-02",
+    }
+    local _, status, err = testenv.command(root, { "shots", "regress", table.unpack(words) })
+    eq(status, 0, err)
+    local calls = testenv.calls(root, "node")
+    eq(#calls, 1, err)
+    eq(calls[1], `{root}/.dev/parity/regress.mjs {table.concat(words, " ")}`)
+end)
+
 test("shots wrappers return the node exit code", function()
     for _, name in ipairs(WRAPPERS) do
         local _, failed, failed_err = wrapper(name, 4)

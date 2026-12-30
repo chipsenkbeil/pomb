@@ -6,7 +6,7 @@
 //       --baseline BASE_STATE.json --out DIR [--manifest manifest.json] [--only id,id]
 //   PW_NODE_MODULES=<dir with playwright 1.63> node regress.mjs \
 //       --candidate CAND_STATE.json --baseline-dir DIR --out DIR \
-//       [--manifest manifest.json] [--only id,id] [--max-diff N] [--fuzz 1%]
+//       [--manifest manifest.json] [--only id,id] [--expect id,id] [--max-diff N] [--fuzz 1%]
 //
 // Start each server with dev shots startserver, so both have the same seed and
 // frozen clock. The baseline side writes DIR/shots/<id>.png and DIR/baseline.json
@@ -16,8 +16,12 @@
 // their entry ids differ from the manifest's or another Chromium made them. It
 // writes DIR/candidate/<id>.png, DIR/baseline/<id>.png, DIR/diff/<id>.png
 // (differing pixels in red) and DIR/report.json, and exits 1 when any entry
-// differs by more than --max-diff pixels (default 0) or fails to replay. No
-// golden data is used.
+// differs by more than --max-diff pixels (default 0) or fails to replay. An
+// entry that --expect lists by its exact id must differ or change size instead,
+// and fails the run when it comes back the same, skipped or in error. The
+// report marks it expected and the output ends with an expected: line. An id
+// that names no entry or that --only leaves out exits 2 before a browser
+// starts. No golden data is used.
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -25,11 +29,15 @@ import { fileURLToPath } from 'node:url';
 import {
   baselineChromiumProblem,
   baselineEntryProblem,
+  entryFails,
+  expectedLines,
+  expectProblem,
   loadManifest,
   loadPlaywright,
   onlyFilter,
   playEntry,
   readJson,
+  reportSummary,
   selectionLines,
 } from './lib.mjs';
 
@@ -39,14 +47,23 @@ const args = Object.fromEntries(
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baselineSide = args.baseline && !args.candidate && !args['baseline-dir'];
 const candidateSide = args.candidate && args['baseline-dir'] && !args.baseline;
-if (!args.out || (!baselineSide && !candidateSide)) {
+if (!args.out || (!baselineSide && !candidateSide) || (baselineSide && args.expect !== undefined)) {
   console.error('usage: node regress.mjs --baseline STATE.json --out DIR [--only id,id]');
-  console.error('       node regress.mjs --candidate STATE.json --baseline-dir DIR --out DIR [--only id,id] [--max-diff N]');
+  console.error(
+    '       node regress.mjs --candidate STATE.json --baseline-dir DIR --out DIR [--only id,id] [--expect id,id] [--max-diff N]',
+  );
   process.exit(2);
 }
 const manifest = loadManifest(args.manifest || path.join(here, 'manifest.json'));
 const selected = onlyFilter(args.only, manifest.entries);
 const ids = manifest.entries.filter((entry) => selected(entry.id)).map((entry) => entry.id);
+const expectArg = args.expect ?? '';
+const expectProblemText = args.expect === undefined ? null : expectProblem(expectArg, manifest.entries, selected);
+if (expectProblemText) {
+  console.error(expectProblemText);
+  process.exit(2);
+}
+const expected = new Set(args.expect === undefined ? [] : expectArg.split(','));
 const started = Date.now();
 
 // Raster on one thread and in full: threaded partial raster flips a few shadow pixels between loads
@@ -125,6 +142,7 @@ const report = { candidate: cand.base, baseline: meta.base, chromium: browser.ve
 for (const entry of manifest.entries) {
   if (!selected(entry.id)) continue;
   const rec = { id: entry.id, status: 'same', diffPixels: null };
+  if (expected.has(entry.id)) rec.expected = true;
   report.entries.push(rec);
   if (entry.skip) {
     rec.status = 'skipped';
@@ -162,12 +180,13 @@ await browser.close();
 console.log(`${'ENTRY'.padEnd(34)} ${'STATUS'.padEnd(8)} DIFF PIXELS`);
 let bad = 0;
 for (const r of report.entries) {
-  if (!['same', 'skipped'].includes(r.status)) bad++;
+  if (entryFails(r.status, r.expected === true)) bad++;
   console.log(`${r.id.padEnd(34)} ${r.status.padEnd(8)} ${r.diffPixels ?? ''}${r.error ? ' ' + r.error : ''}${r.sizes ? ' ' + r.sizes.join(' vs ') : ''}`);
 }
 for (const line of selectionLines(args.only, manifest.entries, selected)) console.log(line);
 console.log(`\n${report.entries.length} entries, ${bad} differ or failed; ${((Date.now() - started) / 1000).toFixed(1)}s`);
 console.log(`replay seconds: candidate ${(replayMs / 1000).toFixed(1)}`);
-report.summary = { entries: report.entries.length, differing: bad, maxDiff };
+for (const line of expectedLines(report.entries)) console.log(line);
+report.summary = reportSummary(report.entries, maxDiff);
 writeFileSync(path.join(args.out, 'report.json'), JSON.stringify(report, null, 1) + '\n');
 process.exit(bad ? 1 : 0);

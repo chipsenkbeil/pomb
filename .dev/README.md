@@ -493,6 +493,10 @@ runner.
 
 - `[REV]`: positional, the baseline revision (default: the merge-base of
   `HEAD` and main on the remote of record)
+- `--expect IDS`: exact entry ids, separated by commas, that the change is
+  meant to alter. A listed entry passes when it differs and fails the run when
+  it comes back the same, and only the regress job gets the list, so the
+  cached baseline shots are still reused
 
 The baseline sha prints to stderr before the run, and a `shipped:` line then
 names the tree the run vouches for and the commit of the staged copy, or says the
@@ -564,9 +568,11 @@ and drive Playwright through node, so run them where it is installed (set
   write `WORKDIR/state.json` (needs libfaketime, and `PARITY_SEED_TIME`,
   `PARITY_SERVE_TIME`, `PARITY_TZ` and `FAKETIME_LIB` tune it)
 - `dev shots regress --candidate FILE --baseline FILE --out DIR [--manifest
-  FILE] [--only ID,ID] [--max-diff N] [--fuzz PCT%]`: diff the screenshots of
-  two running builds entry by entry (`--max-diff`: differing pixels allowed,
-  default 0, and `--fuzz`: per-channel tolerance, default 1%)
+  FILE] [--only ID,ID] [--expect ID,ID] [--max-diff N] [--fuzz PCT%]`: diff
+  the screenshots of two running builds entry by entry (`--max-diff`:
+  differing pixels allowed, default 0, `--fuzz`: per-channel tolerance,
+  default 1%, and `--expect`: exact entry ids that must differ, which fail the
+  run when they come back the same, on the candidate side only)
 - `dev shots finder --candidate FILE`: check the task finder of a candidate
   server against its state file
 - `dev shots cardmenu --candidate FILE`: check every action and case of the

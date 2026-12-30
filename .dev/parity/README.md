@@ -45,7 +45,7 @@ dev shots startserver target/release/pomb 3421 /tmp/shots-3421
 dev shots startserver /path/to/baseline/pomb 3420 /tmp/shots-3420
 dev shots regress --baseline /tmp/shots-3420/state.json --out /tmp/baseline
 dev shots regress --candidate /tmp/shots-3421/state.json \
-  --baseline-dir /tmp/baseline --out /tmp/regress [--only id,id] [--max-diff N]
+  --baseline-dir /tmp/baseline --out /tmp/regress [--only id,id] [--expect id,id] [--max-diff N]
 kill $(jq -r .pid /tmp/shots-3421/state.json) $(jq -r .pid /tmp/shots-3420/state.json)
 ```
 
@@ -60,7 +60,13 @@ are counted, and `diff/<id>.png` marks them in red. Exit status is 1 when any
 entry exceeds `--max-diff` (default 0). Prove the two builds differ (binary
 hash plus a string unique to the change) before trusting a zero. `--only id,id`
 selects entries by id (an id also selects entries named `<id>-...`, and an id
-that selects nothing exits 2).
+that selects nothing exits 2). `--expect id,id` lists the entries a change is
+meant to alter, by exact id with no prefix match, and only on the second call. A
+listed entry passes when it differs or changes size and fails the run when it
+comes back the same, skipped or in error, and an id that names no entry or that
+`--only` leaves out exits 2 before a browser starts. `report.json` marks each
+listed entry `expected` and counts them in its summary, and the output ends with
+an `expected:` line that names each with its status.
 
 The same server can be replayed repeatedly: entries that change server data
 declare a `teardown`, and timer entries reset the timer and today's time

@@ -19,6 +19,9 @@
 -- shots in .ci-baseline-shots/. The words after `--` on `ci run`, as in `--only id,id`, reach
 -- either job as ci.args and go to the harness's regress step.
 --
+-- The `--expect id,id` words list the entries that must differ, and dev regress hands them to the
+-- regress job only, so the baseline job keeps its reuse.
+--
 -- A staged baseline tree runs the baseline job, its shots are pulled into .ci-baseline-shots/ of a
 -- staged copy of the working copy, and the regress job runs on that copy. A copy with no
 -- uncommitted change is named for its commit's tree, so the run's tree is the one a board check

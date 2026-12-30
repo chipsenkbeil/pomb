@@ -20,6 +20,8 @@ type Args = {
 type Flags = {
     ---the entry ids to run, all entries when nil
     only: string?,
+    ---the entry ids that must differ from the baseline, none when nil
+    expect: string?,
     ---tell whether the change touches a path the job reads, when set
     touches: boolean?,
     ---the commit a regress row was checked on, when asking whether it carries
@@ -187,6 +189,8 @@ type JobOpts = {
     source_tree: string?,
     ---the entry ids to replay, nil for every entry
     only: string?,
+    ---the entry ids that must differ from the baseline, nil for none
+    expect: string?,
     ---the text each printed line starts with, empty for none
     prefix: string,
 }
@@ -208,10 +212,16 @@ local function run_job(opts: JobOpts): number
         table.insert(argv, "--source-tree")
         table.insert(argv, opts.source_tree)
     end
-    if opts.only then
+    if opts.only or opts.expect then
         table.insert(argv, "--")
+    end
+    if opts.only then
         table.insert(argv, "--only")
         table.insert(argv, opts.only)
+    end
+    if opts.expect then
+        table.insert(argv, "--expect")
+        table.insert(argv, opts.expect)
     end
     return os.run(argv, { cwd = opts.root, env = { DEV_AGENT = "pomb/regress" } }) or 1
 end
@@ -297,6 +307,12 @@ return command({
             help = "entry ids to run, separated by commas, every entry by default",
         },
         {
+            name = "expect",
+            kind = "string",
+            help = "entry ids that must differ from the baseline, "
+                .. "separated by commas, none by default",
+        },
+        {
             name = "touches",
             kind = "boolean",
             help = "tell whether the change since main touches a path the job reads, and run nothing",
@@ -311,16 +327,18 @@ return command({
         { name = "rev", help = "the baseline revision, the merge-base with main by default" },
     },
     long = [[
-usage: dev regress [REV] [--only IDS]
+usage: dev regress [REV] [--only IDS] [--expect IDS]
        dev regress --touches
        dev regress --carries COMMIT
-Two questions start no ci run, take no REV or --only and work in a git and a jj checkout. Both compare against main on the remote of record, fetched first, and the tip of this checkout (the git HEAD, or the jj working-copy commit). Exit 0 answers no regress or a carry, exit 1 answers regress or no carry. The first line on stdout starts with one of the labels `regress needed`, `no regress needed`, `carry` or `no carry`, and the lines after it name the paths (`read:` or `not read:`) or the reason.
+Two questions start no ci run, take no REV, --only or --expect and work in a git and a jj checkout. Both compare against main on the remote of record, fetched first, and the tip of this checkout (the git HEAD, or the jj working-copy commit). Exit 0 answers no regress or a carry, exit 1 answers regress or no carry. The first line on stdout starts with one of the labels `regress needed`, `no regress needed`, `carry` or `no carry`, and the lines after it name the paths (`read:` or `not read:`) or the reason.
 
 --touches asks whether the change since the fork point with main touches a path the regress job reads. The job reads every path except the ones listed in .dev/lib/pomb/regress_paths.luau, each with the reason it cannot, so a new file or folder counts as read until someone lists it. A rename lists both of its paths. A card whose change touches only listed paths needs no regress row.
 
 --carries COMMIT asks whether a regress row checked on COMMIT holds for this commit after a rebase. It answers yes only when both commits carry the same git patch id over their own fork points with main and every path main changed between those fork points is not read by the job. A change in Cargo.toml, such as a version bump, is read, so it never carries.
 
 IDS is a comma-separated list of manifest entry ids, and an id also matches every entry that starts with it and a dash. The job runs only those entries and its report lists the entries it ran and the ones it skipped. An id that matches no entry fails the run.
+
+--expect IDS lists entries, by exact id with no prefix match, that the change is meant to alter, so a card that changes how a screen looks can still carry a regress row. A listed entry passes when it comes back as `differs` or `size` and fails the run when it comes back as `same`, `skipped` or `error`, and every other entry keeps the rule that any difference fails. An id that names no manifest entry, or that --only leaves out, exits 2 before a browser starts. report.json marks each listed entry expected and counts them in its summary, and the output ends with an expected: line that names each with its status. Only the regress job gets the list, so the regress-baseline job is still reused when no --only is given. An empty list is refused before any job starts.
 
 The baseline side runs first as its own ci job, regress-baseline, which replays every entry on REV and keeps its shots as regress-baseline.tgz. ci reuses that job when its key matches an earlier passed run. The key is the tree the job runs on, the image and the dev digest. The tree is REV exported at its root with the candidate's own copy of .ci/jobs.lua, .dev/parity, .dev/lib, .dev/golden-master-board.json, rust-toolchain.toml, the dev build and shots commands and tools/seedgoldenmaster (the paths listed in .dev/lib/pomb/regress_baseline.luau), so a change to src, static, templates or Cargo files never changes the key and a change to a listed path does. The tree is staged in a folder named for its tree id under ~/.cache/pomb/regress-baseline, because ci names a local run's project from the folder path, and the folder is removed on every exit. A hit costs no machine time and its log says reused from run. The first run after a main landing is a miss, which costs the baseline build and replay as before, and a run is kept 30 days and then swept, so a hit needs a run of the same key from the last 30 days. With --only the words reach the baseline job too, so ci never reuses it and the run costs what it did before. The command stops with the baseline run id and starts no regress job when the baseline job fails, which includes an entry that fails to replay, or when its artifact cannot be pulled, and a failed job is never reused. The regress job refuses shots made by another Chromium or for another entry list before it replays an entry.
 
@@ -330,12 +348,16 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
         -- Check the arguments
         local root = ctx.root
         local only = opts.only
+        local expect = opts.expect
         if opts.touches or opts.carries then
             if opts.touches and opts.carries then
                 return command.die("Give --touches or --carries, not both.")
             end
             if only or (args.rev and args.rev ~= "") then
                 return command.die("The --touches and --carries questions take no REV or --only.")
+            end
+            if expect then
+                return command.die("The --touches and --carries questions take no --expect.")
             end
             if opts.carries == "" then
                 return command.die("The --carries option needs a commit.")
@@ -348,8 +370,14 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
         if only == "" then
             return command.die("The --only option needs at least one entry id.")
         end
+        if expect == "" then
+            return command.die("The --expect option needs at least one entry id.")
+        end
         if only then
             command.note(`only: {only}`)
+        end
+        if expect then
+            command.note(`expect: {expect}`)
         end
 
         -- Resolve the baseline revision
@@ -412,6 +440,7 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
                 job = "regress-baseline",
                 source_tree = nil,
                 only = only,
+                expect = nil,
                 prefix = "baseline: ",
             })
             local baseline_run = run_id(baseline_log)
@@ -442,6 +471,7 @@ REV defaults to the merge-base of HEAD and main on the remote of record, so a ca
                 job = "regress",
                 source_tree = source_tree,
                 only = only,
+                expect = expect,
                 prefix = "",
             })
             if status ~= INTERRUPTED then

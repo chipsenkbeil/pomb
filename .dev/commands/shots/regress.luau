@@ -32,6 +32,11 @@ return command({
         { name = "manifest", kind = "string", help = "Manifest file to replay" },
         { name = "only", kind = "string", help = "Entry ids to run, separated by commas" },
         {
+            name = "expect",
+            kind = "string",
+            help = "Exact entry ids that must differ from the baseline, separated by commas",
+        },
+        {
             name = "max-diff",
             kind = "number",
             help = "Pixels that may differ before an entry fails",

@@ -452,6 +452,47 @@ export function baselineChromiumProblem(meta, chromium) {
   return null;
 }
 
+// Why the `--expect id,id` list cannot serve a run, or null. Each id must be
+// the exact id of a manifest entry that `selected` keeps.
+export function expectProblem(expectArg, entries, selected) {
+  const wanted = expectArg.split(',');
+  const unknown = wanted.filter((want) => !entries.some((entry) => entry.id === want));
+  if (unknown.length) {
+    return `The --expect list names no manifest entry: ${unknown.join(', ')}.`;
+  }
+  const left = wanted.filter((want) => !selected(want));
+  if (left.length) {
+    return `The --expect list names entries that --only leaves out: ${left.join(', ')}.`;
+  }
+  return null;
+}
+
+// Whether an entry that came back `status` fails the run. A listed entry must
+// differ, an unlisted one must not.
+export function entryFails(status, listed) {
+  const differs = ['differs', 'size'].includes(status);
+  return listed ? !differs : !['same', 'skipped'].includes(status);
+}
+
+// The `summary` of report.json: the entries run, the listed ones and the ones
+// that fail the run.
+export function reportSummary(entries, maxDiff) {
+  return {
+    entries: entries.length,
+    expected: entries.filter((rec) => rec.expected).length,
+    differing: entries.filter((rec) => entryFails(rec.status, rec.expected === true)).length,
+    maxDiff,
+  };
+}
+
+// The closing "expected:" line that names each listed entry with its status,
+// or none when the list is empty.
+export function expectedLines(entries) {
+  const listed = entries.filter((rec) => rec.expected);
+  if (!listed.length) return [];
+  return [`expected: ${listed.map((rec) => `${rec.id} ${rec.status}`).join(', ')}`];
+}
+
 // The "ran:" and "skipped:" lines for a filtered run, or none for a full one.
 export function selectionLines(onlyArg, entries, selected) {
   if (!onlyArg) return [];
