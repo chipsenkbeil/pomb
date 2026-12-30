@@ -2958,10 +2958,6 @@
     }).catch(function () { toast(failure); });
   }
 
-  function patchLane(id, body, failure) {
-    reloadAfter(api('/api/swimlanes/' + encodeURIComponent(id), 'PATCH', body), failure);
-  }
-
   function createLaneAt(name, position) {
     reloadAfter(api('/api/swimlanes', 'POST', { board_id: boardId(), name: name, position: position }),
       'Could not add swimlane.');
@@ -3428,10 +3424,15 @@
     var name = document.getElementById('le-name').value.trim();
     if (!name) { toast('Swimlane name is required.'); return; }
     document.getElementById('lane-edit-dialog').hidden = true;
-    var description = document.getElementById('le-description').value;
-    var patch = { name: name, limits: editLaneLimits };
+    const id = editLaneId;
+    const description = document.getElementById('le-description').value;
+    const limits = editLaneLimits.map((l) => ({ column_id: l.column_id, max: l.max }));
+    const patch = { name: name, limits: limits };
     if (description !== editLaneDescription) patch.description = description.trim();
-    patchLane(editLaneId, patch, 'Could not save the swimlane.');
+    const failure = 'Could not save the swimlane.';
+    api('/api/swimlanes/' + encodeURIComponent(id), 'PATCH', patch)
+      .then(drained)
+      .then((res) => (res.ok ? applyLaneEdit(id, patch) : toastRefusal(res, failure)), () => toast(failure));
   }
 
 
@@ -3453,6 +3454,79 @@
       el.classList.toggle('lane-cellCount--over', over);
       if (over) el.title = '*LIMIT EXCEEDED*'; else el.removeAttribute('title');
     });
+  }
+
+  // a lane chevron says Collapse while it is open and Expand while it is folded.
+  function setLaneChevronName(chevron, name) {
+    const verb = chevron.getAttribute('aria-expanded') === 'true' ? 'Collapse' : 'Expand';
+    chevron.title = verb + ' ' + name;
+    chevron.setAttribute('aria-label', verb + ' swimlane ' + name);
+  }
+
+  // add, update or drop the info mark after the lane name. The folded owner
+  // markup has no name, so it holds no mark either.
+  function setLaneInfo(root, description) {
+    const name = root.querySelector('.swimlane-name');
+    if (!name) return;
+    const info = root.querySelector('.swimlane-info');
+    if (!description) {
+      if (info) info.remove();
+      return;
+    }
+    const mark = info || document.createElement('span');
+    if (!info) {
+      mark.className = 'swimlane-info';
+      mark.textContent = 'i';
+      name.after(mark);
+    }
+    mark.title = description;
+    mark.setAttribute('aria-label', description);
+  }
+
+  // write an edit into one copy of the lane label markup: the live label or
+  // the content of its fold-alt template.
+  function writeLaneLabel(root, patch) {
+    const name = root.querySelector('.swimlane-name');
+    if (name) name.textContent = patch.name;
+    root.querySelectorAll('button[data-lane-fold-toggle]').forEach((chevron) => setLaneChevronName(chevron, patch.name));
+    if (patch.description !== undefined) setLaneInfo(root, patch.description);
+  }
+
+  // show a saved lane edit everywhere the page holds the lane name, the
+  // description and the limits.
+  function applyLaneEdit(id, patch) {
+    const key = cssEscape(id);
+    const label = document.querySelector('th.swimlane-label[data-swimlane-id="' + key + '"]');
+    if (label) {
+      label.dataset.swimlaneName = patch.name;
+      writeLaneLabel(label, patch);
+      const alt = label.querySelector('template.fold-alt');
+      if (alt) writeLaneLabel(alt.content, patch);
+    }
+    const order = document.querySelector('#lane-order [data-lane-id="' + key + '"]');
+    if (order) {
+      order.dataset.laneName = patch.name;
+      order.dataset.laneLimits = JSON.stringify(patch.limits);
+      if (patch.description !== undefined) order.dataset.laneDescription = patch.description;
+    }
+    const item = document.querySelector('#layout-swimlanes-list [data-swimlane-id="' + key + '"]');
+    if (item) {
+      const itemName = item.querySelector('.layout-list-name');
+      if (itemName) itemName.textContent = patch.name;
+      const kebab = item.querySelector('.layout-list-menu');
+      if (kebab) kebab.setAttribute('aria-label', 'Menu for swimlane ' + patch.name);
+    }
+    document.querySelectorAll('td.board-cell[data-swimlane-id="' + key + '"]').forEach((td) => {
+      const chevron = td.querySelector('.lane-chevron--cell');
+      if (chevron) setLaneChevronName(chevron, patch.name);
+      const column = boardColumns().find((c) => c.id === td.dataset.columnId);
+      const add = td.querySelector('.lane-cellAdd');
+      if (add && column) add.setAttribute('aria-label', 'Add task to ' + column.name + ' in ' + patch.name);
+      const badge = td.querySelector('[data-lane-count]');
+      const limit = patch.limits.find((l) => l.column_id === td.dataset.columnId);
+      if (badge) badge.dataset.limit = limit ? String(limit.max) : '';
+    });
+    refreshLaneCounts();
   }
 
   function initLaneResize() {
