@@ -2020,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "pomb"
-version = "0.5.250"
+version = "0.5.251"
 dependencies = [
  "ammonia",
  "anyhow",
