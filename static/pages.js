@@ -2583,14 +2583,18 @@
     var error = document.getElementById('estimate-unit-error');
     var boardId = document.querySelector('.board-settings-page').dataset.boardId;
     button.addEventListener('click', function () {
+      const toPoints = button.dataset.points === '1';
+      error.hidden = true;
       fetch('/api/boards/' + encodeURIComponent(boardId) + '/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ estimate_in_points: button.dataset.points === '1' }),
+        body: JSON.stringify({ estimate_in_points: toPoints }),
       }).then(function (res) {
         if (!res.ok) throw new Error('save failed');
-        window.location.reload();
+        document.getElementById('estimate-unit-value').textContent = toPoints ? 'Points' : 'Hours';
+        button.textContent = toPoints ? 'Switch to hours' : 'Switch to points';
+        button.dataset.points = toPoints ? '0' : '1';
       }).catch(function () {
         error.textContent = 'Could not switch the estimation unit.';
         error.hidden = false;
@@ -3426,6 +3430,7 @@
     });
     document.getElementById('ntp-save').addEventListener('click', function () {
       var top = overlay.querySelector('input[name="ntp"]:checked').value === 'top';
+      document.getElementById('ntp-error').hidden = true;
       fetch('/api/boards/' + encodeURIComponent(boardId) + '/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -3433,7 +3438,8 @@
         body: JSON.stringify({ new_tasks_at_top: top }),
       }).then(function (res) {
         if (!res.ok) throw new Error('save failed');
-        window.location.reload();
+        document.getElementById('ntp-value').textContent = top ? 'Top of column' : 'Bottom of column';
+        overlay.hidden = true;
       }).catch(function () {
         var err = document.getElementById('ntp-error');
         err.textContent = 'Could not save the position of new tasks.';
