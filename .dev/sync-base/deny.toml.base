@@ -50,3 +50,11 @@ reason = "wraps aws-lc-sys, which is C code"
 [[licenses.exceptions]]
 crate = "xxhash-rust"
 allow = ["BSL-1.0"]
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained but holds no zone data, has no known vulnerability and still ships releases. Revisit on a chrono vulnerability advisory or a planned move of the date code to jiff"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0555"
+reason = "chrono-tz is a dev-dependency only, for the due-date tests that drive the chrono-generic code through fixed zones"

@@ -1,5 +1,5 @@
 [dev]
-min_version = "0.1.24"
+min_version = "0.1.88"
 
 [board]
 backend = "pomb"
