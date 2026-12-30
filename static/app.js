@@ -925,6 +925,23 @@
       .catch(function () { /* the next board load shows the total */ });
   }
 
+  // A saved entry changes the time of its old and new task only,
+  // and a page that lists entries reloads
+  function afterTimeEntrySaved(taskIds, logShown) {
+    const log = document.getElementById('timer-log-overlay');
+    if (modalTaskId()) {
+      modalDirty = true;
+      taskIds.forEach((id) => markModalEdit(id));
+      refreshModalLog();
+    } else if (logShown || (log && !log.hidden)) {
+      TimerLogPage.reload();
+    } else if (document.querySelector('.board-wrap')) {
+      Array.from(new Set(taskIds.map(String))).forEach(refreshBoardCard);
+    } else {
+      window.location.reload();
+    }
+  }
+
   const boardCardById = (id) => document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
 
   // What a card adds to its column header: its count, estimate minutes and overdue mark. An epic adds none.
@@ -9920,8 +9937,7 @@
       }).then(function (res) {
         if (res.ok) {
           self.close();
-          if (modalTaskId()) { markModalEdit(taskId); refreshModalLog(); }
-          else window.location.reload();
+          afterTimeEntrySaved([taskId], false);
         } else {
           res.text().then(function (t) {
             if (/future/i.test(t || '')) {
@@ -10046,9 +10062,7 @@
         if (res.ok) {
           self.close();
           var logOverlay = document.getElementById('timer-log-overlay');
-          if (modalTaskId()) { modalDirty = true; markModalEdit(taskId); refreshModalLog(); }
-          else if (logOverlay && !logOverlay.hidden) TimerLogPage.reload();
-          else window.location.reload();
+          afterTimeEntrySaved([self.taskId, taskId], !!(logOverlay && !logOverlay.hidden));
         } else {
           res.text().then(function (t) {
             if (/future/i.test(t || '')) {
