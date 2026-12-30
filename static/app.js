@@ -628,8 +628,8 @@
   const applyModalEdits = (edits) => {
     edits.forEach(([id, edit]) => {
       let done;
-      if (edit === MODAL_EDIT.REMOVE) done = removeBoardCard(id);
-      else if (edit === MODAL_EDIT.PLACE) done = placeBoardCard(id);
+      if (edit === MODAL_EDIT.REMOVE) done = BoardLive.enqueue(() => removeBoardCard(id));
+      else if (edit === MODAL_EDIT.PLACE) done = BoardLive.enqueue(() => placeBoardCard(id));
       else done = refreshBoardCard(id);
       Promise.resolve(done).catch(() => BoardLive.reloadWhenIdle());
     });
@@ -949,11 +949,15 @@
     placeable: card.dataset.placeable === '1',
   });
 
+  // Takes the card off the page and returns what it held: its column, totals and, for a list whose
+  // date groups or order the server draws (a Done or sorted list), the cell to swap afterwards.
   const leaveBoardCard = (card) => {
     const list = card.closest('.task-list[data-column-id]');
     card.remove();
+    const drawn = list && (list.dataset.doneColumn || list.dataset.sorted);
     return {
       column: list ? list.dataset.columnId : '',
+      cell: drawn ? { column: list.dataset.columnId, lane: list.dataset.swimlaneId } : null,
       minutes: cardEstimateMinutes(card),
       totals: cardTotals(card),
       epic: card.dataset.kind === CARD_KIND.EPIC,
@@ -968,24 +972,25 @@
     updateColumnCount(column, delta, minutes);
   };
 
-  // Drops the card of `id` from the page and its totals. A card in a Done list reloads the board
-  // instead, and an id that is not on the page does nothing.
+  // Drops the card of `id` from the page and its totals. A card that leaves a Done or sorted list
+  // also swaps that cell, and an id that is not on the page does nothing.
   const removeBoardCard = (id) => {
     const card = boardCardById(id);
     if (!card) return Promise.resolve();
-    if (card.closest('.task-list[data-done-column]')) {
-      BoardLive.reloadWhenIdle();
-      return Promise.resolve();
-    }
     const left = leaveBoardCard(card);
     setSelection(selectedIds.filter((other) => other !== id));
     if (left.epic) countBoardCard(left.column, -1, -left.minutes, true);
     else applyColumnTotals(left.column, negateTotals(left.totals));
     refreshLaneCounts();
     if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
-    return Promise.resolve();
+    return left.cell ? swapCell(left.cell.column, left.cell.lane) : Promise.resolve();
   };
 
+  const cellList = (column, lane) => document.querySelector('.task-list[data-column-id="' + cssEscape(column) + '"][data-swimlane-id="' + cssEscape(lane) + '"]');
+
+  // Puts a fetched card on the page and returns a promise that settles once every cell it swaps
+  // has. A placeable card goes in beside its predecessor, and any other card swaps its whole
+  // cell. A cell the card left swaps too when the server draws its order or date groups.
   const putBoardCard = (id, html, given) => {
     const holder = document.createElement('div');
     holder.innerHTML = html;
@@ -993,18 +998,21 @@
     if (!fresh) throw new Error('the card fragment holds no card');
     const at = given || fragmentPlacement(fresh);
     const old = boardCardById(id);
-    const target = at.placeable !== false ? document.querySelector('.task-list[data-column-id="' + cssEscape(at.column) + '"][data-swimlane-id="' + cssEscape(at.lane) + '"]') : null;
-    const ids = target ? Array.from(target.querySelectorAll('.task-card'), (el) => el.dataset.taskId).filter((other) => other !== id) : [];
-    const index = target ? cardInsertIndex(ids, at.after) : -1;
-    if (index < 0 || (old && old.closest('.task-list[data-done-column]'))) {
+    const placeable = at.placeable !== false;
+    const target = cellList(at.column, at.lane);
+    const ids = target && placeable ? Array.from(target.querySelectorAll('.task-card'), (el) => el.dataset.taskId).filter((other) => other !== id) : [];
+    const index = target && placeable ? cardInsertIndex(ids, at.after) : -1;
+    if (!target || (placeable && index < 0)) {
       BoardLive.reloadWhenIdle();
-      return;
+      return Promise.resolve();
     }
     const left = old ? leaveBoardCard(old) : null;
-    const rest = Array.from(target.querySelectorAll('.task-card'));
-    if (rest[index]) target.insertBefore(fresh, rest[index]);
-    else if (rest.length) rest[rest.length - 1].after(fresh);
-    else target.appendChild(fresh);
+    if (placeable) {
+      const rest = Array.from(target.querySelectorAll('.task-card'));
+      if (rest[index]) target.insertBefore(fresh, rest[index]);
+      else if (rest.length) rest[rest.length - 1].after(fresh);
+      else target.appendChild(fresh);
+    }
     const epic = fresh.dataset.kind === CARD_KIND.EPIC;
     const now = cardTotals(fresh);
     const shift = (column, totals) => {
@@ -1022,9 +1030,21 @@
       shift(at.column, now);
     }
     refreshLaneCounts();
-    finishCardPlace(target, fresh);
+    if (placeable) {
+      finishCardPlace(target, fresh);
+      applyCardSecState(fresh);
+    }
+    finishBoardPatch();
+    const swaps = [];
+    if (!placeable) swaps.push(at);
+    if (left && left.cell && !(!placeable && left.cell.column === at.column && left.cell.lane === at.lane)) swaps.push(left.cell);
+    return swaps.reduce((chain, cell) => chain.then(() => swapCell(cell.column, cell.lane)), Promise.resolve());
+  };
+
+  // What a patched board repaints once its cards are in place: the selection, the label marks, the
+  // timer chips, the epic funnels and the filter.
+  const finishBoardPatch = () => {
     paintSelection();
-    applyCardSecState(fresh);
     if (window.BoardChrome && BoardChrome.refreshMarks) BoardChrome.refreshMarks();
     if (typeof TimerUI !== 'undefined') {
       TimerUI.updateCardIndicators();
@@ -1032,6 +1052,40 @@
     }
     if (window.BoardChrome && BoardChrome.syncEpicFunnels) BoardChrome.syncEpicFunnels();
     if (window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) BoardChrome.applyFilter();
+  };
+
+  // Replaces the children of the live task-list of one cell with the cell the server draws, so a
+  // Done list keeps its date groups and a sorted list its order. The list element stays, because
+  // Sortable binds per list and the lane fold sets its hidden state. A failed fetch rejects, which
+  // reloads the board when idle.
+  const swapCell = (column, lane) => {
+    const url = '/api/boards/' + encodeURIComponent(boardId()) + '/cells/' + encodeURIComponent(column) + '/' + encodeURIComponent(lane);
+    return fetch(url, { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
+      .then((res) => {
+        if (!res.ok) throw new Error('cell fetch failed: ' + res.status);
+        return res.text();
+      })
+      .then((html) => {
+        const dragged = dragging;
+        return BoardLive.idle().then(() => {
+          if (dragged) return swapCell(column, lane);
+          const list = cellList(column, lane);
+          if (!list) {
+            BoardLive.reloadWhenIdle();
+            return undefined;
+          }
+          list.innerHTML = html;
+          refreshLaneCounts();
+          refreshCardSecStates();
+          if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+          finishBoardPatch();
+          if (list.dataset.doneColumn && window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) {
+            BoardChrome.pageArchive(list, false);
+            if (BoardChrome.refold) BoardChrome.refold();
+          }
+          return undefined;
+        });
+      });
   };
 
   // Puts the card of `id` at its place in its cell, in place of any card of that id already on the

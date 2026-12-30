@@ -138,7 +138,14 @@ const makeWorld = () => {
     document,
     window,
     BoardChrome: new Proxy({}, { get: (target, name) => window.BoardChrome[name] }),
-    BoardLive: { reloadWhenIdle: () => { world.idleReloads += 1; } },
+    BoardLive: {
+      queue: Promise.resolve(),
+      reloadWhenIdle: () => { world.idleReloads += 1; },
+      enqueue(job) {
+        this.queue = this.queue.then(job).catch(() => this.reloadWhenIdle());
+        return this.queue;
+      },
+    },
     cssEscape: (value) => value,
     CARD_KIND: { EPIC: 'epic' },
     clearTaskHash: () => {},
@@ -198,6 +205,7 @@ const makeWorld = () => {
   ].join('\n');
   Object.assign(world, new Function(...Object.keys(stubs), body)(...Object.values(stubs)));
   world.window = window;
+  world.live = stubs.BoardLive;
   return world;
 };
 
@@ -370,6 +378,18 @@ const run = async () => {
   w.closeModal();
   await settle();
   check('closing reloads when idle if the card cannot be placed', [w.placed, w.idleReloads, w.reloads], [[['A']], 1, 0]);
+
+  w = makeWorld();
+  let release;
+  w.live.enqueue(() => new Promise((resolve) => { release = resolve; }));
+  openWith(w, 'A', false);
+  w.markModalEdit('A', w.MODAL_EDIT.PLACE);
+  w.closeModal();
+  await settle();
+  const waiting = w.placed.length;
+  release();
+  await settle();
+  check('closing should place a card after the live plans queued before it', [waiting, w.placed], [0, [['A']]]);
 
   w = makeWorld();
   w.headers.c1 = makeHeader({ count: 3, minutes: 100, overdue: 0 });

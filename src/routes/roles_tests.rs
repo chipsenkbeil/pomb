@@ -2140,6 +2140,12 @@ const ROLE_TABLE: &[(Method, &str, BoardRole, [u16; 3])] = &[
         [200, 200, 200],
     ),
     (
+        Method::GET,
+        "/api/boards/:id/cells/:column_id/:swimlane_id",
+        BoardRole::Viewer,
+        [200, 200, 200],
+    ),
+    (
         Method::POST,
         "/api/boards/:id/fields",
         BoardRole::Owner,

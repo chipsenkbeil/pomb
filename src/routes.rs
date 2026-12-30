@@ -389,6 +389,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/boards/:id/tasks", get(list_board_tasks))
         .route("/api/boards/:id/epics", get(list_board_epics))
         .route(
+            "/api/boards/:id/cells/:column_id/:swimlane_id",
+            get(board_cell),
+        )
+        .route(
             "/api/boards/:id/fields",
             post(create_board_field).get(list_board_fields),
         )
@@ -1460,6 +1464,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (Method::POST, "/api/bin/:id/restore", Rc::Entity, Wr::Grows),
         (Method::GET, "/api/boards/:id/tasks", Rc::Board, Wr::No),
         (Method::GET, "/api/boards/:id/epics", Rc::Board, Wr::No),
+        (
+            Method::GET,
+            "/api/boards/:id/cells/:column_id/:swimlane_id",
+            Rc::Board,
+            Wr::No,
+        ),
         (Method::POST, "/api/boards/:id/fields", Rc::Board, Wr::Grows),
         (Method::GET, "/api/boards/:id/fields", Rc::Board, Wr::No),
         (Method::PATCH, "/api/fields/:id", Rc::Entity, Wr::Grows),
@@ -5457,6 +5467,156 @@ impl CellView {
     }
 }
 
+/// What the cells of one board are drawn from, read once for the board page or for one cell
+/// fragment.
+struct CellContext {
+    /// The board the cells belong to.
+    board_id: String,
+    /// The fields a person must fill in on a card.
+    required: Vec<FieldDefRow>,
+    /// The keys of the dropdown fields a card keeps.
+    select_keys: HashSet<String>,
+    /// How the board marks and colors labels.
+    label_settings: LabelSettings,
+    /// What the board estimates in.
+    unit: EstimateUnit,
+    /// The palette position of each color id, for Task sorting by color.
+    color_rank: HashMap<String, i64>,
+    /// The linked tasks read so far, so a board reads each once.
+    reads: LinkReads,
+    /// The keys the Owner filter matches.
+    keys: OwnerKeys,
+    /// The members, settings and token roles the card circles are drawn from.
+    circles: CircleContext,
+}
+
+impl CellContext {
+    /// Reads what the cells of `board` are drawn from.
+    fn load(db: &AccountDb, board: &OwnedBoard) -> Result<Self, AppError> {
+        let board_id = board.row().id.clone();
+        let color_rank = db
+            .list_colors(&board_id)
+            .map_err(AppError::from)?
+            .into_iter()
+            .map(|color| (color.id, color.sort_order))
+            .collect();
+        Ok(Self {
+            required: required_fields(db, &board_id)?,
+            select_keys: select_field_keys(db, &board_id)?,
+            label_settings: LabelSettings::from_config(&board.row().config_json),
+            unit: EstimateUnit::of(board.row()),
+            color_rank,
+            reads: db.link_reads().map_err(AppError::from)?,
+            keys: OwnerKeys::load(db, board)?,
+            circles: CircleContext::load(db)?,
+            board_id,
+        })
+    }
+
+    /// Reads every task of the board as a card in the board order, position then id, with each
+    /// card keeping no field the page does not render, and returns them with the ids of the cards
+    /// that miss a required field.
+    fn read_cards(&self, db: &AccountDb) -> Result<(Vec<TaskCard>, HashSet<String>), AppError> {
+        let mut incomplete = HashSet::new();
+        let mut tasks = Vec::new();
+        db.visit_board_cards(&self.board_id, |mut card| {
+            if fields_incomplete(&self.required, &card.fields) {
+                incomplete.insert(card.id.clone());
+            }
+            card.fields.retain(|key, _| self.select_keys.contains(key));
+            tasks.push(card);
+            Ok(())
+        })
+        .map_err(AppError::from)?;
+        tasks.sort_by(|a, b| {
+            a.position
+                .total_cmp(&b.position)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok((tasks, incomplete))
+    }
+
+    /// Builds the cell of `col` in `lane` from the cards of `tasks`.
+    fn cell(
+        &mut self,
+        db: &AccountDb,
+        col: &ColumnRow,
+        lane: &SwimlaneRow,
+        tasks: &[TaskCard],
+        incomplete: &HashSet<String>,
+    ) -> Result<CellView, AppError> {
+        let settings = ColumnSettings::from_column(col);
+        let mut rows: Vec<&TaskCard> = tasks
+            .iter()
+            .filter(|t| t.column_id == col.id && t.swimlane_id.as_deref() == Some(lane.id.as_str()))
+            .collect();
+        sort_cell_tasks(&mut rows, settings.sorting, &self.color_rank);
+        let cell_count = work_tasks(&rows).count();
+        let owners = CardOwners {
+            keys: &self.keys,
+            circles: &self.circles,
+        };
+        let cell_tasks: Vec<TaskView> = rows
+            .into_iter()
+            .map(|task| {
+                let is_incomplete = incomplete.contains(&task.id);
+                TaskView::from_card_in_board(
+                    db,
+                    &mut self.reads,
+                    owners,
+                    &self.board_id,
+                    task,
+                    is_incomplete,
+                    self.unit,
+                )
+                .map(|mut view| {
+                    view.mark_labels(&self.label_settings);
+                    view
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // An archiving column (the Done column unless changed) groups its tasks under date
+        // headers.
+        let done_groups = if settings.archiving {
+            group_done_tasks(&cell_tasks, Local::now().date_naive())
+        } else {
+            Vec::new()
+        };
+
+        Ok(CellView {
+            column_id: col.id.clone(),
+            swimlane_id: lane.id.clone(),
+            archiving: settings.archiving,
+            sorted: settings.sorting != TaskSorting::None,
+            archive_more: done_groups
+                .iter()
+                .flat_map(|group| &group.tasks)
+                .filter(|task| task.archive_hidden())
+                .count(),
+            collapsed: col.collapsed,
+            column_name: col.name.clone(),
+            count: cell_count,
+            limit: lane.limit_for(&col.id),
+            tasks: if settings.archiving {
+                Vec::new()
+            } else {
+                cell_tasks
+            },
+            done_groups,
+            overdue_count: 0,
+            column_task_count: 0,
+        })
+    }
+}
+
+/// The task list of one cell, as `GET /api/boards/:id/cells/:column_id/:swimlane_id` renders it.
+#[derive(Template)]
+#[template(path = "board_task_list.html")]
+struct CellListTemplate {
+    cell: CellView,
+}
+
 #[derive(Clone, Debug)]
 struct DoneGroup {
     label: String,
@@ -6718,6 +6878,27 @@ async fn board_page(
     slotted_page(&page, slot)
 }
 
+/// Renders the task list of one column and lane of board `id` as the board page draws it: the
+/// cards of a plain column, the date groups and "Load more tasks" button of a Done column, and the
+/// order of a sorted column. A column or lane of another board, one that does not exist and an
+/// archived lane answer the same 404. It reads the whole board, as the page does.
+async fn board_cell(
+    account: AccountDb,
+    Path((board_id, column_id, swimlane_id)): Path<(String, String, String)>,
+) -> Result<CellListTemplate, AppError> {
+    let db = &account;
+    let board = found(db.board(&board_id), "cell not found")?;
+    let column = found(db.column(&column_id), "cell not found")?;
+    let lane = found(db.swimlane(&swimlane_id), "cell not found")?;
+    if column.row().board_id != board_id || lane.row().board_id != board_id || lane.row().archived {
+        return Err(AppError::not_found("cell not found"));
+    }
+    let mut ctx = CellContext::load(db, &board)?;
+    let (tasks, incomplete) = ctx.read_cards(db)?;
+    let cell = ctx.cell(db, column.row(), lane.row(), &tasks, &incomplete)?;
+    Ok(CellListTemplate { cell })
+}
+
 /// Renders `page` as an HTML response whose body holds `slot` until it is sent.
 fn slotted_page(page: &impl Template, slot: SlotGuard) -> Result<Response, AppError> {
     let html = page
@@ -6747,21 +6928,8 @@ fn board_template(
     let swimlanes = db.list_swimlanes(&board_id).map_err(AppError::from)?;
     let main_lane_id = board.row().main_swimlane(&swimlanes);
 
-    // Every task is read as a card, one at a time, and keeps no field the page does not render.
-    // Cards sort by position within their cell, the board order.
-    let required = required_fields(db, &board_id)?;
-    let select_keys = select_field_keys(db, &board_id)?;
-    let mut incomplete: HashSet<String> = HashSet::new();
-    let mut tasks: Vec<TaskCard> = Vec::new();
-    db.visit_board_cards(&board_id, |mut card| {
-        if fields_incomplete(&required, &card.fields) {
-            incomplete.insert(card.id.clone());
-        }
-        card.fields.retain(|key, _| select_keys.contains(key));
-        tasks.push(card);
-        Ok(())
-    })
-    .map_err(AppError::from)?;
+    let mut ctx = CellContext::load(db, &board)?;
+    let (mut tasks, incomplete) = ctx.read_cards(db)?;
 
     // Collect the archived lanes with their card counts
     let archived_lanes: Vec<ArchivedLaneView> = swimlanes
@@ -6776,14 +6944,8 @@ fn board_template(
                 .count(),
         })
         .collect();
-    tasks.sort_by(|a, b| {
-        a.position
-            .total_cmp(&b.position)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let label_settings = LabelSettings::from_config(&board.row().config_json);
-    let unit = EstimateUnit::of(board.row());
+    let label_settings = &ctx.label_settings;
+    let unit = ctx.unit;
     let show_card_counts = board.row().config_bool(SHOW_CARD_COUNTS_KEY);
     let groups = limit_groups::LimitGroupView::all(db, &board.row().limit_groups)?;
     tasks.retain(|t| {
@@ -6899,86 +7061,12 @@ fn board_template(
         })
         .collect();
 
-    // Palette positions for Task sorting by color
-    let color_rank: HashMap<String, i64> = db
-        .list_colors(&board_id)
-        .map_err(AppError::from)?
-        .into_iter()
-        .map(|color| (color.id, color.sort_order))
-        .collect();
-
-    let mut reads = db.link_reads().map_err(AppError::from)?;
-    let keys = OwnerKeys::load(db, &board)?;
-    let circles = CircleContext::load(db)?;
-    let owners = CardOwners {
-        keys: &keys,
-        circles: &circles,
-    };
     let mut bands = Vec::new();
     for lane in swimlanes.iter().filter(|lane| !lane.archived) {
-        let mut cells = Vec::new();
-        for col in &columns {
-            let settings = ColumnSettings::from_column(col);
-            let mut rows: Vec<&TaskCard> = tasks
-                .iter()
-                .filter(|t| {
-                    t.column_id == col.id && t.swimlane_id.as_deref() == Some(lane.id.as_str())
-                })
-                .collect();
-            sort_cell_tasks(&mut rows, settings.sorting, &color_rank);
-            let cell_count = work_tasks(&rows).count();
-            let cell_tasks: Vec<TaskView> = rows
-                .into_iter()
-                .map(|task| {
-                    let is_incomplete = incomplete.contains(&task.id);
-                    TaskView::from_card_in_board(
-                        db,
-                        &mut reads,
-                        owners,
-                        &board_id,
-                        task,
-                        is_incomplete,
-                        unit,
-                    )
-                    .map(|mut view| {
-                        view.mark_labels(&label_settings);
-                        view
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-
-            // An archiving column (the Done column unless changed) groups its tasks under date
-            // headers.
-            let done_groups = if settings.archiving {
-                group_done_tasks(&cell_tasks, Local::now().date_naive())
-            } else {
-                Vec::new()
-            };
-
-            cells.push(CellView {
-                column_id: col.id.clone(),
-                swimlane_id: lane.id.clone(),
-                archiving: settings.archiving,
-                sorted: settings.sorting != TaskSorting::None,
-                archive_more: done_groups
-                    .iter()
-                    .flat_map(|group| &group.tasks)
-                    .filter(|task| task.archive_hidden())
-                    .count(),
-                collapsed: col.collapsed,
-                column_name: col.name.clone(),
-                count: cell_count,
-                limit: lane.limit_for(&col.id),
-                tasks: if settings.archiving {
-                    Vec::new()
-                } else {
-                    cell_tasks
-                },
-                done_groups,
-                overdue_count: 0,
-                column_task_count: 0,
-            });
-        }
+        let cells = columns
+            .iter()
+            .map(|col| ctx.cell(db, col, lane, &tasks, &incomplete))
+            .collect::<Result<Vec<_>, _>>()?;
         let lane_task_count = tasks
             .iter()
             .filter(|t| t.is_work() && t.swimlane_id.as_deref() == Some(lane.id.as_str()))
@@ -36748,6 +36836,9 @@ mod bin_tests;
 mod board_counts_tests;
 
 #[cfg(test)]
+mod cell_tests;
+
+#[cfg(test)]
 mod board_history_tests;
 
 #[cfg(test)]
@@ -38093,6 +38184,7 @@ mod tests {
         // UI page and fragment routes stay out of the spec
         for path in [
             "/api/tasks/{id}/card",
+            "/api/boards/{id}/cells/{column_id}/{swimlane_id}",
             "/api/dashboards/{id}/widgets/{widget_id}/tile",
             "/boards/new",
             "/b/{board_id}/settings",

@@ -48,6 +48,8 @@ const SUB_ID_PARAMS: &[&str] = &[
     "group_id",
     "webhook_id",
     "widget_id",
+    "column_id",
+    "swimlane_id",
 ];
 
 /// Builds the two accounts on a fresh database.

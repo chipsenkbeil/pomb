@@ -81,6 +81,7 @@ const makeCard = (spec, owner) => {
 const makeList = (column, lane, extra) => {
   const list = {
     hidden: true,
+    innerHTML: '',
     cards: [],
     dataset: { columnId: column, swimlaneId: lane, ...extra },
     querySelectorAll: (selector) => {
@@ -109,6 +110,9 @@ const makeWorld = () => {
     replies: {},
     gates: {},
     fetched: [],
+    cellReplies: {},
+    cellFetched: [],
+    paged: [],
     log: [],
     counts: [],
     overdue: [],
@@ -170,9 +174,20 @@ const makeWorld = () => {
       syncEpicFunnels: () => { world.funnels += 1; },
       isFiltering: () => world.filtering,
       applyFilter: () => { world.filters += 1; },
+      pageArchive: (list, more) => { world.paged.push([list.dataset.columnId, more]); },
     },
   };
   const fetch = (url) => {
+    const cell = /\/api\/boards\/b1\/cells\/([^/]+)\/([^/]+)$/.exec(url);
+    if (cell) {
+      const key = cell[1] + '|' + cell[2];
+      world.cellFetched.push(key);
+      world.log.push('cell:' + key);
+      if (world.onCell) world.onCell(key);
+      const reply = world.cellReplies[key];
+      if (typeof reply === 'number') return Promise.resolve({ ok: false, status: reply, text: () => Promise.resolve('') });
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(reply) });
+    }
     const id = /\/api\/tasks\/([^/]+)\/card/.exec(url)[1];
     world.fetched.push(url);
     world.log.push('fetch:' + id);
@@ -191,6 +206,7 @@ const makeWorld = () => {
     document,
     fetch,
     cssEscape: (value) => value,
+    boardId: () => 'b1',
     CARD_KIND: { EPIC: 'epic' },
     cardInsertIndex,
     heldBoardPlan,
@@ -327,24 +343,6 @@ const run = async () => {
   await settle();
   check('apply_should_remove_the_card_when_a_batch_moves_then_deletes_it',
     [w.order('c1', 's1'), w.order('c2', 's1'), w.fetched, w.counts], [['t2'], [], [], [['c1', -1, -60]]]);
-
-  w = freshPage();
-  w.replies.d1 = fragment('d1', 'c1', 's1', '', 10);
-  w.BoardLive.apply(plan({ move: ['d1'] }));
-  await settle();
-  const leaving = [w.reloads, w.order('c3', 's1'), w.order('c1', 's1'), w.counts];
-  w = freshPage();
-  w.BoardLive.apply(plan({ remove: ['d1'] }));
-  await settle();
-  check('apply_should_reload_for_a_card_leaving_a_done_list',
-    [leaving, [w.reloads, w.order('c3', 's1'), w.counts]],
-    [[1, ['d1'], ['t1', 't2'], []], [1, ['d1'], []]]);
-
-  w = freshPage();
-  w.replies.t1 = fragment('t1', 'c2', 's1', '', 60, { placeable: '0' });
-  w.BoardLive.apply(plan({ move: ['t1'] }));
-  await settle();
-  check('apply_should_reload_for_a_placement_that_is_not_placeable', [w.reloads, w.order('c1', 's1'), w.order('c2', 's1')], [1, ['t1', 't2'], []]);
 
   const strays = [];
   for (const reply of [fragment('t1', 'c9', 's1', '', 60), fragment('t1', 'c2', 's9', '', 60)]) {
@@ -527,4 +525,6 @@ const run = async () => {
   finish();
 };
 
-run();
+module.exports = { fragment, freshPage, plan, settle };
+
+if (require.main === module) run();

@@ -1,0 +1,11 @@
+{% if cell.archiving %}
+  {% for group in cell.done_groups %}
+  <div class="done-group-label"{% if group.is_today %} data-done-today{% endif %}{% if group.hidden %} hidden{% endif %}>{{ group.label }}</div>
+  {% for task in group.tasks %}{% include "task_card.html" %}{% endfor %}
+  {% endfor %}
+  {% if cell.archive_more > 0 %}
+  <button type="button" class="archive-load-more" data-load-more>Load more tasks</button>
+  {% endif %}
+{% else %}
+  {% for task in cell.tasks %}{% include "task_card.html" %}{% endfor %}
+{% endif %}

@@ -1834,6 +1834,8 @@ fn param<'a>(class: RouteClass, path: &str, name: &str, main: &'a Ids, sub: &'a 
         "group_id" => &sub.limit_group,
         "webhook_id" => &sub.webhook,
         "widget_id" => &sub.widget,
+        "column_id" => &sub.column,
+        "swimlane_id" => &sub.lane,
         "index" => "0",
         "label" => SEEDED_LABEL,
         "report" => "task-count",

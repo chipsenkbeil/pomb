@@ -1265,6 +1265,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     (Method::GET, "/api/boards/:id/epics", Permission::TasksRead),
     (
         Method::GET,
+        "/api/boards/:id/cells/:column_id/:swimlane_id",
+        Permission::TasksRead,
+    ),
+    (
+        Method::GET,
         "/api/boards/:id/export-data",
         Permission::BoardsRead,
     ),
