@@ -76,7 +76,10 @@
             if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); });
             var row = btn.closest('.archived-board-row');
             if (row) row.remove();
-            if (!document.querySelector('.archived-board-row')) location.reload();
+            if (!document.querySelector('.archived-board-row')) {
+              document.getElementById('archived-table').hidden = true;
+              document.getElementById('archived-empty').hidden = false;
+            }
           })
           .catch(function (ex) {
             btn.disabled = false;
@@ -557,6 +560,7 @@
   pages['new-board-templates'] = function () {
     'use strict';
     var pendingTemplateId = null;
+    let pendingButton = null;
 
     // This page keeps its own copy of the error helper.
     function showError(msg) {
@@ -567,7 +571,36 @@
     function closeTplDialog() {
       document.getElementById('tpl-confirm-dialog').hidden = true;
       pendingTemplateId = null;
+      pendingButton = null;
     }
+
+    // Drop the deleted card, fall back to Simple and tidy an emptied panel.
+    const removeTemplateCard = (btn) => {
+      const card = btn.closest('.nb-card');
+      const panel = card.closest('.nb-panel');
+      const radio = card.querySelector('input[type="radio"]');
+      const wasSelected = radio && radio.checked;
+      card.remove();
+      document.getElementById('nb-error').hidden = true;
+      if (wasSelected) {
+        const simple = document.getElementById('nb-simple-radio');
+        simple.checked = true;
+        simple.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (panel.querySelector('.nb-card')) return;
+      const label = panel.getAttribute('data-nb-panel');
+      let chip = null;
+      let all = null;
+      document.querySelectorAll('[data-nb-chip]').forEach((c) => {
+        const name = c.getAttribute('data-nb-chip');
+        if (name === label) chip = c;
+        if (name === '') all = c;
+      });
+      const wasOn = chip && chip.classList.contains('nb-chip-on');
+      panel.remove();
+      if (chip) chip.remove();
+      if (wasOn && all) all.click();
+    };
     document.querySelectorAll('[data-close-tpl-dialog]').forEach(function (btn) {
       btn.addEventListener('click', closeTplDialog);
     });
@@ -576,11 +609,12 @@
     });
     document.getElementById('tpl-confirm-ok').addEventListener('click', function () {
       var id = pendingTemplateId;
+      const btn = pendingButton;
       closeTplDialog();
       if (!id) return;
       fetch('/api/templates/' + encodeURIComponent(id), { method: 'DELETE' })
         .then(function (res) {
-          if (res.ok) window.location.reload();
+          if (res.ok) removeTemplateCard(btn);
           else showError('Could not delete the template.');
         })
         .catch(function () { showError('Could not delete the template.'); });
@@ -592,6 +626,7 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         pendingTemplateId = btn.getAttribute('data-delete-template');
+        pendingButton = btn;
         document.getElementById('tpl-confirm-dialog').hidden = false;
         document.getElementById('tpl-confirm-ok').focus();
       }, true);

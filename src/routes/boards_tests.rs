@@ -546,6 +546,46 @@ async fn the_board_settings_form_post_should_answer_405() {
 }
 
 #[tokio::test]
+async fn archived_boards_should_render_the_empty_line_hidden_while_rows_exist() {
+    let (_dir, fx) = fixture();
+    let table = "id=\"archived-table\"";
+    let empty = "id=\"archived-empty\"";
+
+    // No archived board hides the table and shows the empty line
+    let (status, none) = send(&fx, "GET", "/boards/archived", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    let none = none.as_str().expect("html");
+    assert_eq!(none.matches(table).count(), 1, "{none}");
+    assert_eq!(none.matches(empty).count(), 1, "{none}");
+    assert!(none.contains(&format!("{table} hidden")), "{none}");
+    assert!(!none.contains(&format!("{empty} hidden")), "{none}");
+
+    // An archived board shows the table and hides the empty line
+    let uri = format!("/api/boards/{}/config", fx.board_id);
+    let (status, archived) = send(&fx, "PUT", &uri, json!({"archived": true})).await;
+    assert_eq!(status, StatusCode::OK, "{archived}");
+    let (status, rows) = send(&fx, "GET", "/boards/archived", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let rows = rows.as_str().expect("html");
+    assert_eq!(rows.matches(table).count(), 1, "{rows}");
+    assert_eq!(rows.matches(empty).count(), 1, "{rows}");
+    assert!(!rows.contains(&format!("{table} hidden")), "{rows}");
+    assert!(rows.contains(&format!("{empty} hidden")), "{rows}");
+}
+
+#[tokio::test]
+async fn new_board_page_should_give_the_checked_simple_radio_its_id() {
+    let (_dir, fx) = fixture();
+    let (status, page) = send(&fx, "GET", "/boards/new", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let page = page.as_str().expect("html");
+    let simple =
+        "<input type=\"radio\" name=\"template_id\" value=\"\" id=\"nb-simple-radio\" checked>";
+    assert_eq!(page.matches(simple).count(), 1, "{page}");
+    assert_eq!(page.matches("id=\"nb-simple-radio\"").count(), 1, "{page}");
+}
+
+#[tokio::test]
 async fn list_templates_should_report_category_and_columns() {
     let (_dir, fx) = fixture();
     let (status, listed) = send(&fx, "GET", "/api/templates", json!({})).await;

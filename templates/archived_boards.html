@@ -4,16 +4,13 @@
 {% block shell_class %} bshell-nonav{% endblock %}
 {% block shell_title %}Archived boards{% endblock %}
 {% block shell_body %}
-{% if archived_boards.is_empty() %}
-<p class="settings-hint">No archived boards.</p>
-{% else %}
-<div class="bshell-scroll"><table class="bshell-table">
+<p class="settings-hint" id="archived-empty"{% if !archived_boards.is_empty() %} hidden{% endif %}>No archived boards.</p>
+<div class="bshell-scroll" id="archived-table"{% if archived_boards.is_empty() %} hidden{% endif %}><table class="bshell-table">
 <thead><tr><th>Board</th><th class="num"></th></tr></thead>
 <tbody>{% for b in archived_boards %}
 <tr class="archived-board-row" data-board-id="{{ b.id }}"><td><a href="/b/{{ b.id }}">{{ b.name }}</a></td>
 <td class="num">{% if b.role.is_owner() %}<button type="button" class="kf-btn unarchive-btn" data-unarchive="{{ b.id }}">Unarchive</button>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
-{% endif %}
 <p class="form-error" id="archived-error" hidden></p>
 {% endblock %}
 {% block shell_scripts %}
