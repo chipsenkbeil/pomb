@@ -1,0 +1,14 @@
+<td class="board-cell{% if cell.collapsed %} board-cell--collapsed{% endif %}" data-column-id="{{ cell.column_id }}" data-swimlane-id="{{ cell.swimlane_id }}"{% if cell.collapsed %} title="{{ cell.column_name }} / Click to expand"{% endif %}>
+          {% if cell.collapsed %}<span class="collapsedColumn-nameBox"><span class="collapsedColumn-name">{{ cell.column_name }}</span></span>{% endif %}
+          {% if !layout.hide_swimlane_header %}
+          <div class="lane-cellHead">
+            {% if !layout.lane_label_column && role.is_owner() %}<button type="button" class="lane-chevron lane-chevron--cell" data-lane-fold-toggle="{{ band.id }}" aria-expanded="{% if folded %}false{% else %}true{% endif %}" title="{% if folded %}Expand{% else %}Collapse{% endif %} {{ band.name }}" aria-label="{% if folded %}Expand{% else %}Collapse{% endif %} swimlane {{ band.name }}"><svg width="14" height="14" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 8l6 7 6-7"/></svg></button>{% endif %}
+            <span class="lane-cellCount{% if cell.over_limit() %} lane-cellCount--over{% endif %}" data-lane-count data-limit="{% if let Some(limit) = cell.limit %}{{ limit }}{% endif %}"{% if cell.over_limit() %} title="*LIMIT EXCEEDED*"{% endif %}>{{ cell.count_label() }}</span>
+            {% if role.writes() %}<button type="button" class="lane-cellAdd" data-add-task-for="{{ cell.column_id }}" data-add-lane="{{ cell.swimlane_id }}" title="Add task" aria-label="Add task to {{ cell.column_name }} in {{ band.name }}"><svg width="18" height="18" viewBox="0 0 22 22" fill="currentColor" aria-hidden="true" focusable="false"><rect x="9" width="4" height="22" rx="1"/><rect y="9" width="22" height="4" rx="1"/></svg></button>{% endif %}
+          </div>
+          {% endif %}
+          {% if cell.overdue_count > 0 %}<div class="columnOverdue" title="Overdue tasks: {{ cell.overdue_count }} / Total tasks: {{ cell.column_task_count }}"><span class="columnOverdue-text">{{ cell.overdue_count }} overdue task{% if cell.overdue_count > 1 %}s{% endif %}</span></div>{% endif %}
+          <div class="task-list" data-column-id="{{ cell.column_id }}" data-swimlane-id="{{ cell.swimlane_id }}"{% if cell.archiving %} data-done-column="true"{% endif %}{% if cell.sorted %} data-sorted="1"{% endif %}{% if folded %} hidden{% endif %}>
+            {% include "board_task_list.html" %}
+          </div>
+        </td>

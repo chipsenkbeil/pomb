@@ -1,0 +1,2 @@
+{% for col in columns %}{% include "board_column_header.html" %}{% endfor %}
+{% for band in bands %}{% let folded = band.collapsed && !layout.hide_swimlane_header %}{% for cell in band.cells %}{% include "board_cell.html" %}{% endfor %}{% endfor %}

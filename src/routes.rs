@@ -393,6 +393,10 @@ pub fn router(state: AppState) -> Router {
             get(board_cell),
         )
         .route(
+            "/api/boards/:id/columns/:column_id/fragment",
+            get(board_column_fragment),
+        )
+        .route(
             "/api/boards/:id/fields",
             post(create_board_field).get(list_board_fields),
         )
@@ -1466,6 +1470,12 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (
             Method::GET,
             "/api/boards/:id/cells/:column_id/:swimlane_id",
+            Rc::Board,
+            Wr::No,
+        ),
+        (
+            Method::GET,
+            "/api/boards/:id/columns/:column_id/fragment",
             Rc::Board,
             Wr::No,
         ),
@@ -6900,6 +6910,49 @@ async fn board_cell(
     Ok(CellListTemplate { cell })
 }
 
+/// Renders the header of one column of board `id` and its cell in every open swimlane, as the
+/// board page draws them. A column of another board and one that does not exist answer the same
+/// 404. It reads the whole board, as the page does, so the counts match.
+async fn board_column_fragment(
+    account: AccountDb,
+    Path((board_id, column_id)): Path<(String, String)>,
+) -> Result<ColumnFragmentTemplate, AppError> {
+    let db = &account;
+    let board = found(db.board(&board_id), "column not found")?;
+    let role = db.board_role(&board).map_err(AppError::from)?;
+    let mut ctx = CellContext::load(db, &board)?;
+    let BoardGrid {
+        columns,
+        bands,
+        layout,
+        ..
+    } = board_grid(db, &board, &mut ctx, Some(&column_id))?;
+    if columns.is_empty() {
+        return Err(AppError::not_found("column not found"));
+    }
+    Ok(ColumnFragmentTemplate {
+        columns,
+        bands,
+        layout,
+        role,
+    })
+}
+
+/// The header of one column and its cell in every open swimlane, as
+/// `GET /api/boards/:id/columns/:column_id/fragment` renders them.
+#[derive(Template)]
+#[template(path = "board_column_fragment.html")]
+struct ColumnFragmentTemplate {
+    /// The one column the fragment holds.
+    columns: Vec<ColumnHead>,
+    /// The open swimlanes, each with the cell of that column.
+    bands: Vec<BandView>,
+    /// How the board lays out its lanes and cards.
+    layout: BoardLayout,
+    /// The viewer's role on the board.
+    role: BoardRole,
+}
+
 /// Renders `page` as an HTML response whose body holds `slot` until it is sent.
 fn slotted_page(page: &impl Template, slot: SlotGuard) -> Result<Response, AppError> {
     let html = page
@@ -6923,13 +6976,38 @@ fn board_template(
 
     let (board, notice) = found(db.visit_board(&board_id), "board not found")?;
     let role = db.board_role(&board).map_err(AppError::from)?;
+    let mut ctx = CellContext::load(db, &board)?;
+    let grid = board_grid(db, &board, &mut ctx, None)?;
+    board_with_grid(state, account, user, board, notice, role, grid)
+}
 
-    let columns = db.list_columns(&board_id).map_err(AppError::from)?;
+/// The columns and swimlane bands of a board, as the page and the column fragment draw them.
+struct BoardGrid {
+    /// The column headers in board order.
+    columns: Vec<ColumnHead>,
+    /// The open swimlanes, each with one cell per column.
+    bands: Vec<BandView>,
+    /// The archived lanes, which the grid leaves out of its bands.
+    archived_lanes: Vec<ArchivedLaneView>,
+    /// How the grid lays out its swimlane rows.
+    layout: BoardLayout,
+}
+
+/// Builds the grid of `board`, limited to the column `only` names when it is set. The counts and
+/// the overdue strips come from the whole board either way.
+fn board_grid(
+    db: &AccountDb,
+    board: &OwnedBoard,
+    ctx: &mut CellContext,
+    only: Option<&str>,
+) -> Result<BoardGrid, AppError> {
+    let board_id = board.row().id.clone();
+    let mut columns = db.list_columns(&board_id).map_err(AppError::from)?;
+    columns.retain(|col| only.is_none_or(|id| col.id == id));
 
     let swimlanes = db.list_swimlanes(&board_id).map_err(AppError::from)?;
     let main_lane_id = board.row().main_swimlane(&swimlanes);
 
-    let mut ctx = CellContext::load(db, &board)?;
     let (mut tasks, incomplete) = ctx.read_cards(db)?;
 
     // Collect the archived lanes with their card counts
@@ -7091,6 +7169,38 @@ fn board_template(
     let lane_label_column = needs_lane_label_column(&bands);
     place_overdue_strips(&mut bands, &column_heads, hide_swimlane_header);
 
+    Ok(BoardGrid {
+        columns: column_heads,
+        bands,
+        archived_lanes,
+        layout: BoardLayout {
+            hide_swimlane_header,
+            lane_label_column,
+            lane_names_folded: board.row().lane_names_folded(),
+        },
+    })
+}
+
+/// Builds the board page of `board` for `user` around its `grid`.
+fn board_with_grid(
+    state: AppState,
+    account: AccountDb,
+    user: AuthUser,
+    board: OwnedBoard,
+    notice: Option<PruneNotice>,
+    role: BoardRole,
+    grid: BoardGrid,
+) -> Result<BoardTemplate, AppError> {
+    let db = &account;
+    let board_id = board.row().id.clone();
+    let unit = EstimateUnit::of(board.row());
+    let BoardGrid {
+        columns: column_heads,
+        bands,
+        archived_lanes,
+        layout,
+    } = grid;
+
     // The color legend is opt-in per board (KanbanFlow shows no legend by default), and it is read
     // before `board.name` is moved below.
     let legend_visible = board.row().config_bool("legend_visible");
@@ -7143,11 +7253,7 @@ fn board_template(
         columns: column_heads,
         bands,
         archived_lanes,
-        layout: BoardLayout {
-            hide_swimlane_header,
-            lane_label_column,
-            lane_names_folded: board.row().lane_names_folded(),
-        },
+        layout,
         new_tasks_at_top,
         legend_visible,
         due_time,
@@ -36790,6 +36896,9 @@ mod board_counts_tests;
 mod cell_tests;
 
 #[cfg(test)]
+mod column_fragment_tests;
+
+#[cfg(test)]
 mod board_history_tests;
 
 #[cfg(test)]
@@ -38136,6 +38245,7 @@ mod tests {
         for path in [
             "/api/tasks/{id}/card",
             "/api/boards/{id}/cells/{column_id}/{swimlane_id}",
+            "/api/boards/{id}/columns/{column_id}/fragment",
             "/api/dashboards/{id}/widgets/{widget_id}/tile",
             "/boards/new",
             "/b/{board_id}/settings",

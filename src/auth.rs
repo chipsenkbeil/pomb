@@ -1270,6 +1270,11 @@ pub const ROUTE_PERMISSIONS: &[(Method, &str, Permission)] = &[
     ),
     (
         Method::GET,
+        "/api/boards/:id/columns/:column_id/fragment",
+        Permission::BoardsRead,
+    ),
+    (
+        Method::GET,
         "/api/boards/:id/export-data",
         Permission::BoardsRead,
     ),

@@ -1,0 +1,24 @@
+{% import "_fold_bodies.html" as fb %}<th class="columnHeader{% if col.over_limit %} columnHeader--warning columnHeader--limitWarning{% endif %}{% if let Some(group) = col.group %} columnHeader--grouped{% if group.over %} columnHeader--groupedOver{% endif %}{% endif %}{% if col.collapsed %} columnHeader--collapsed{% endif %}"
+            scope="col"
+            data-column-id="{{ col.id }}"
+            data-column-name="{{ col.name }}"
+            data-column-description="{{ col.description }}"
+            data-task-count="{{ col.count }}"
+            data-estimate-minutes="{{ col.estimate_minutes }}"
+            data-wip-limit="{% if let Some(lim) = col.wip_limit %}{{ lim }}{% endif %}"
+            data-wip-unit="{{ col.limit_unit.as_str() }}"
+            data-stored-wip-limit="{% if let Some(lim) = col.stored_wip_limit %}{{ lim }}{% endif %}"
+            {% if let Some(group) = col.group %}data-group-id="{{ group.id }}" data-group-limit="{{ group.limit }}"{% endif %}
+            data-is-done="{% if col.is_done %}1{% else %}0{% endif %}"
+            data-clears-blockers="{% if col.clears_blockers %}1{% else %}0{% endif %}"
+            data-gate-pending="{% if col.gate_pending %}1{% else %}0{% endif %}"
+            data-is-blocked="{% if col.is_blocked %}1{% else %}0{% endif %}"
+            data-stage="{{ col.stage }}"
+            data-collapsed="{% if col.collapsed %}1{% else %}0{% endif %}"
+            data-watched="{% if col.watched %}1{% else %}0{% endif %}"
+            data-overdue-count="{{ col.overdue_count }}"
+            data-column-config="{{ col.config_json }}"
+            {% if col.collapsed %}tabindex="0" role="button" aria-expanded="false" title="{% if col.overdue_count > 0 %}Overdue tasks: {{ col.overdue_count }} / Total tasks: {{ col.count }}{% else %}Task count: {{ col.count }}{% endif %} / Click to expand"{% endif %}>
+          {% call fb::column_header(col, role, col.collapsed) %}
+          <template class="fold-alt">{% call fb::column_header(col, role, !col.collapsed) %}</template>
+        </th>

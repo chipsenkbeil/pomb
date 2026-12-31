@@ -2723,6 +2723,151 @@
     });
   }
 
+  // ---------- column patches ----------
+
+  const columnFragmentUrl = (id) => '/api/boards/' + encodeURIComponent(boardId()) + '/columns/' + encodeURIComponent(id) + '/fragment';
+
+  // Fetches the header and the cell of every open lane that the server draws for a column.
+  const fetchColumnFragment = (id) => fetch(columnFragmentUrl(id), { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
+    .then((res) => {
+      if (!res.ok) throw new Error('column fragment failed: ' + res.status);
+      return res.text();
+    })
+    .then((html) => {
+      const holder = document.createElement('template');
+      holder.innerHTML = html;
+      const head = holder.content.querySelector('th.columnHeader');
+      if (!head) throw new Error('the column fragment holds no header');
+      return { head, cells: Array.from(holder.content.querySelectorAll('td.board-cell')) };
+    });
+
+  // Whether the fragment holds one cell for each lane row of the page.
+  const columnRowsMatch = (cells) => {
+    const rows = document.querySelectorAll('.board-table tbody tr.swimlane-row');
+    return rows.length === cells.length && cells.every((cell) => !!laneRow(cell.dataset.swimlaneId));
+  };
+
+  const releaseTaskLists = (root) => root.querySelectorAll('.task-list').forEach((list) => {
+    if (list._sortable) list._sortable.destroy();
+  });
+
+  const bindColumnHead = (head) => {
+    if (!window.BoardChrome || !BoardChrome.bindColumnMarks) return;
+    head.querySelectorAll('.columnHeader-marks').forEach((marks) => BoardChrome.bindColumnMarks(marks));
+  };
+
+  const renameColumnItems = (id, name) => {
+    const span = document.querySelector('#board-column-options [data-column-id="' + cssEscape(id) + '"]');
+    if (span) span.dataset.columnName = name;
+    const item = document.querySelector('#layout-columns-list [data-column-id="' + cssEscape(id) + '"]');
+    if (item) {
+      item.querySelector('.layout-list-name').textContent = name;
+      const menu = item.querySelector('.layout-list-menu');
+      menu.dataset.layoutColumnMenu = id;
+      menu.setAttribute('aria-label', 'Menu for column ' + name);
+    }
+    const option = document.querySelector('#ac-position option[value="after:' + cssEscape(id) + '"]');
+    if (option) option.textContent = 'After "' + name + '"';
+  };
+
+  // Gives a new column its entry in the board column options, the layout list and the add-column
+  // positions, and the filler row one more cell. The entries go last until the order is applied.
+  const addColumnItems = (head) => {
+    const id = head.dataset.columnId;
+    const options = document.getElementById('board-column-options');
+    if (options) {
+      const span = document.createElement('span');
+      span.dataset.columnId = id;
+      options.appendChild(span);
+    }
+    const layout = document.getElementById('layout-columns-list');
+    const sample = layout && layout.querySelector('[data-column-id]');
+    if (sample) {
+      const item = sample.cloneNode(true);
+      item.dataset.columnId = id;
+      layout.appendChild(item);
+    }
+    const positions = document.getElementById('ac-position');
+    if (positions) {
+      const option = document.createElement('option');
+      option.value = 'after:' + id;
+      positions.appendChild(option);
+    }
+    const filler = document.querySelector('.swimlane-filler');
+    if (filler) {
+      const cell = document.createElement('td');
+      cell.className = 'swimlane-filler-cell';
+      filler.appendChild(cell);
+    }
+    renameColumnItems(id, head.dataset.columnName);
+  };
+
+  const removeColumnItems = (id) => {
+    ['#board-column-options', '#layout-columns-list'].forEach((list) => {
+      const item = document.querySelector(list + ' [data-column-id="' + cssEscape(id) + '"]');
+      if (item) item.remove();
+    });
+    const option = document.querySelector('#ac-position option[value="after:' + cssEscape(id) + '"]');
+    if (option) option.remove();
+    const fillers = document.querySelectorAll('.swimlane-filler .swimlane-filler-cell');
+    if (fillers.length) fillers[fillers.length - 1].remove();
+  };
+
+  // Puts a column the server just made at the end of the grid and then in `order`.
+  const putNewColumn = (fresh, order) => {
+    document.getElementById('column-headers-row').appendChild(fresh.head);
+    fresh.cells.forEach((cell) => laneRow(cell.dataset.swimlaneId).appendChild(cell));
+    addColumnItems(fresh.head);
+    applyColumnOrder(order);
+    bindColumnHead(fresh.head);
+  };
+
+  // Swaps the header and the cells of a column that stays on the page for the ones the server draws.
+  const replaceColumn = (fresh) => {
+    const id = fresh.head.dataset.columnId;
+    document.querySelector('.columnHeader[data-column-id="' + cssEscape(id) + '"]').replaceWith(fresh.head);
+    fresh.cells.forEach((cell) => {
+      const old = document.querySelector('td.board-cell[data-column-id="' + cssEscape(id) +
+        '"][data-swimlane-id="' + cssEscape(cell.dataset.swimlaneId) + '"]');
+      releaseTaskLists(old);
+      old.replaceWith(cell);
+    });
+    renameColumnItems(id, fresh.head.dataset.columnName);
+    bindColumnHead(fresh.head);
+  };
+
+  // Takes a column and its cards off the page.
+  const dropColumn = (id) => {
+    document.querySelectorAll('td.board-cell[data-column-id="' + cssEscape(id) + '"]').forEach((cell) => {
+      releaseTaskLists(cell);
+      cell.remove();
+    });
+    document.querySelector('.columnHeader[data-column-id="' + cssEscape(id) + '"]').remove();
+    if (window.BoardChrome) delete BoardChrome.columnLabels[id];
+    removeColumnItems(id);
+    setSelection(selectedIds.filter((other) => boardCardById(other)));
+  };
+
+  const finishColumnPatch = () => {
+    syncColumnCounts();
+    initTaskSortable();
+    refreshLaneCounts();
+    refreshCardSecStates();
+    if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+    finishBoardPatch();
+  };
+
+  // Fetches a column and `place`s it once no drag is running. A fragment that fits no lane row of
+  // the page reloads the board. Callers run it inside a live queue job.
+  const patchColumn = (id, place) => fetchColumnFragment(id).then((fresh) => BoardLive.idle().then(() => {
+    if (!columnRowsMatch(fresh.cells)) {
+      BoardLive.reloadWhenIdle();
+      return;
+    }
+    place(fresh);
+    finishColumnPatch();
+  }));
+
   // column-delete confirmation with verbatim KanbanFlow text and the
   // "Move the tasks to the column" move-target option. Deleting a
   // non-empty column requires choosing a move target (no "Delete anyway").
@@ -2783,20 +2928,35 @@
     }
 
     overlay.querySelector('#dc-ok').addEventListener('click', function () {
-      var doDelete = function () {
+      // Hold the live events across the moves and the delete, so their echo cannot place a card
+      // while the column is going, and take the column off the page once the server has.
+      const doDelete = (targetId, release) => {
         api('/api/columns/' + encodeURIComponent(id), 'DELETE')
-          .then(function (res) {
+          .then((res) => {
             // Drain the body first so the reload does not abort it.
-            return res.text().then(function () {
-              if (res.ok) window.location.reload();
-              else toast('Could not delete column.');
+            return res.text().then(() => {
+              if (!res.ok) {
+                toast('Could not delete column.');
+                return null;
+              }
+              if (document.querySelector('.columnHeader-bandRow')) {
+                window.location.reload();
+                return null;
+              }
+              return BoardLive.enqueue(() => {
+                dropColumn(id);
+                finishColumnPatch();
+                return targetId ? patchColumn(targetId, replaceColumn) : null;
+              });
             });
-          });
+          })
+          .catch(() => { toast('Could not delete column.'); })
+          .then(release);
       };
 
       if (count === 0) {
         cleanup();
-        doDelete();
+        doDelete('', BoardLive.hold());
         return;
       }
 
@@ -2836,7 +2996,11 @@
             .then(function (res) { if (!res || !res.ok) throw new Error('move failed'); });
         });
       });
-      chain.then(doDelete).catch(function () { toast('Could not move tasks.'); });
+      const release = BoardLive.hold();
+      chain.then(() => { doDelete(targetId, release); }, () => {
+        toast('Could not move tasks.');
+        release();
+      });
     });
 
     overlay.querySelector('#dc-ok').focus();
@@ -2886,31 +3050,42 @@
         placement = { anchor: placement.slice('after:'.length), side: 'right' };
       }
     }
+    const order = columnOrder();
+    let createdId = '';
     api('/api/columns', 'POST', { board_id: boardId(), name: name })
-      .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('create')); })
-      .then(function (data) {
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('create'))))
+      .then((data) => {
         if (!data || !data.id) return null;
+        createdId = data.id;
+        let at = order.length;
         if (placement && typeof placement === 'object') {
           // Adjacent insert: the new column lands at the end, so move it
           // next to the anchor column using the header row's DOM order.
-          var headers = Array.prototype.slice.call(
-            document.querySelectorAll('#column-headers-row .columnHeader'));
-          var anchorIdx = -1;
-          for (var i = 0; i < headers.length; i++) {
-            if (headers[i].dataset.columnId === placement.anchor) { anchorIdx = i; break; }
+          const anchorIdx = order.indexOf(placement.anchor);
+          if (anchorIdx < 0) {
+            order.push(createdId);
+            return null;
           }
-          if (anchorIdx < 0) return null;
-          var target = placement.side === 'left' ? anchorIdx : anchorIdx + 1;
-          return api('/api/columns/' + encodeURIComponent(data.id) + '/move', 'POST', { position: target });
+          at = placement.side === 'left' ? anchorIdx : anchorIdx + 1;
+        } else if (placement === 'beginning') {
+          at = 0;
+        } else {
+          order.push(createdId);
+          return null;
         }
-        if (placement === 'beginning') {
-          return api('/api/columns/' + encodeURIComponent(data.id) + '/move', 'POST', { position: 0 });
-        }
-        return null;
+        order.splice(at, 0, createdId);
+        return api('/api/columns/' + encodeURIComponent(createdId) + '/move', 'POST', { position: at });
       })
-      .then(function (res) { return res ? drained(res) : res; })
-      .then(function () { window.location.reload(); })
-      .catch(function () { toast('Could not add column.'); });
+      .then((res) => (res ? drained(res) : res))
+      .then((res) => {
+        if (!createdId || (res && !res.ok) || document.querySelector('.columnHeader-bandRow')) {
+          window.location.reload();
+          return null;
+        }
+        document.getElementById('add-column-dialog').hidden = true;
+        return BoardLive.enqueue(() => patchColumn(createdId, (fresh) => putNewColumn(fresh, order)));
+      })
+      .catch(() => { toast('Could not add column.'); });
   }
 
   var editColumnId = null;
@@ -3002,7 +3177,12 @@
       prop_created: document.getElementById('ec-prop-created').value,
       prop_added: document.getElementById('ec-prop-added').value,
     };
-    api('/api/columns/' + encodeURIComponent(editColumnId), 'PATCH', {
+    const savedId = editColumnId;
+    const savedHead = document.querySelector('.columnHeader[data-column-id="' + cssEscape(savedId) + '"]');
+    const flagChanged = !savedHead ||
+      (savedHead.dataset.isBlocked === '1') !== document.getElementById('ec-blocked').checked ||
+      (savedHead.dataset.gatePending === '1') !== document.getElementById('ec-gate-pending').checked;
+    api('/api/columns/' + encodeURIComponent(savedId), 'PATCH', {
       name: name,
       description: document.getElementById('ec-description').value.trim(),
       wip_limit: wip,
@@ -3013,8 +3193,17 @@
       stage: document.getElementById('ec-stage').value || null,
       config_json: JSON.stringify(config),
     }).then(drained).then(function (res) {
-      if (res.ok) window.location.reload();
-      else toast('Could not save column.');
+      if (!res.ok) {
+        toast('Could not save column.');
+        return null;
+      }
+      // the board marks one Blocked and one gate pending column, so a change of either flag touches another header too
+      if (flagChanged || document.querySelector('.columnHeader-bandRow')) {
+        window.location.reload();
+        return null;
+      }
+      document.getElementById('edit-column-dialog').hidden = true;
+      return BoardLive.enqueue(() => patchColumn(savedId, replaceColumn));
     });
   }
 
@@ -21375,15 +21564,17 @@
       if (marks.boundMarks) return;
       marks.boundMarks = true;
       const colId = marks.closest('.columnHeader').dataset.columnId;
+      const paint = (label) => marks.querySelectorAll('.columnHeader-mark').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.markLabel === label);
+        btn.setAttribute('aria-pressed', btn.dataset.markLabel === label ? 'true' : 'false');
+      });
       const show = (label) => {
         if (label) this.columnLabels[colId] = label; else delete this.columnLabels[colId];
-        marks.querySelectorAll('.columnHeader-mark').forEach((btn) => {
-          btn.classList.toggle('is-active', btn.dataset.markLabel === label);
-          btn.setAttribute('aria-pressed', btn.dataset.markLabel === label ? 'true' : 'false');
-        });
+        paint(label);
         this.applyFilter();
         this.refreshMarks();
       };
+      paint(this.columnLabels[colId]);
       marks.addEventListener('click', (e) => {
         const btn = e.target.closest('.columnHeader-mark');
         if (btn) show(this.columnLabels[colId] === btn.dataset.markLabel ? null : btn.dataset.markLabel);
