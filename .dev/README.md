@@ -53,13 +53,13 @@ error, `die(msg)` exits 1, `show(ctx, argv)` prints `+ <argv>` at `-v`, and
 `need(binary, install)` exits 1 when `binary` is not on `PATH`.
 
 ```lua
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
-return dev_command({
+return command({
     summary = "Search the project",
     run = function(_opts, _args, ctx)
-        dev_command.need("rg", "Install ripgrep and put it on PATH.")
-        dev_command.note("searching " .. ctx.root)
+        command.need("rg", "Install ripgrep and put it on PATH.")
+        command.note("searching " .. ctx.root)
         return 0
     end,
 })
@@ -161,11 +161,11 @@ the jj or git backend, and `remotes(root, backend)` and
 
 ```lua
 local vcs = require("@dev/vcs")
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
 local backend, err = vcs.backend(ctx.root)
 if not backend then
-    return dev_command.die(err)
+    return command.die(err)
 end
 for _, name in ipairs(vcs.branches(ctx.root, backend)) do
     print(name)
@@ -195,12 +195,12 @@ ends the run with `dev <name>: <message>` and exit 1. `summary` is the line
 `dev help` shows. This command runs as `dev greet NAME=you`.
 
 ```lua
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
-return dev_command({
+return command({
     summary = "Print a greeting",
     run = function(_opts, _args, ctx)
-        dev_command.say("hello " .. (ctx.vars.NAME or "world"))
+        command.say("hello " .. (ctx.vars.NAME or "world"))
         return 0
     end,
 })
@@ -217,12 +217,12 @@ subcommands. Saved as `.dev/commands/cache/show.luau`, this subcommand runs as
 `dev cache show` and prints `cache show`.
 
 ```lua
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
-return dev_command({
+return command({
     summary = "Print the command's state",
     run = function(_opts, _args, ctx)
-        dev_command.say(ctx.name)
+        command.say(ctx.name)
         return 0
     end,
 })
@@ -241,15 +241,15 @@ header line under the shebang, as in
 `# local` lines fail at load, and `dev help commands` has the header grammar.
 
 ```lua
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
-return dev_command({
+return command({
     summary = "Print a greeting",
     flags = {
         { name = "loud", kind = "boolean", help = "Shout the greeting" },
     },
     run = function(opts, _args, _ctx)
-        dev_command.say(opts.loud and "HELLO" or "hello")
+        command.say(opts.loud and "HELLO" or "hello")
         return 0
     end,
 })
@@ -263,14 +263,14 @@ the command out of `dev help` and `dev help -a` still lists it. Scripts in
 `helpers/` never appear in any listing.
 
 ```lua
-local dev_command = require("@dev/command")
+local command = require("@dev/command")
 
-return dev_command({
+return command({
     summary = "Print the checks this repo runs",
     group = "Check your work",
     hidden = true,
     run = function(_opts, _args, _ctx)
-        dev_command.say("lint")
+        command.say("lint")
         return 0
     end,
 })
