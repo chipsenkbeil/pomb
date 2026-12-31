@@ -35705,10 +35705,10 @@ dependent whose `blocked` value flipped gets a new `updated_at`, on any board, s
 
 Waiting. A column whose `stage` is `waiting` holds tasks that wait for an open blocker, and
 `ready=true` never lists a task in one. When the last blocker of such a task clears, the system
-moves it to the bottom of the board's first `ready` column and names the blocker in a `moved`
+moves it to the top of the board's first `ready` column and names the blocker in a `moved`
 event. A task with a locking label, a task the `ready` column's entry rule refuses and a board with
 no `ready` column leave it where it is. When a task in a `ready` column gains an open `blocked_by`
-link, the system moves it to the bottom of the board's first `waiting` column the same way, unless
+link, the system moves it to the bottom of the board's first `waiting` column, unless
 the board's `stacking_field` holds the start of the blocker's id on the task. So does a task moved
 into a `ready` column while it has an open blocker, and a task left in a `ready` column when a
 blocker reopens: the blocker leaves a done or `clears_blockers` column, a column loses

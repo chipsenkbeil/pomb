@@ -375,6 +375,7 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     let fx = Fixture::new();
     let flow = fx.flow();
     let existing = fx.task(&flow.ready, "Existing");
+    let second = fx.task(&flow.ready, "Second");
     let shipped = fx
         .db
         .create_column(&fx.board, TEST_SHIPPED_COLUMN, None)
@@ -385,7 +386,7 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     };
     fx.db.update_column(&shipped, &clears).expect("clears");
 
-    // A blocker reaching Done frees the task at the bottom of Ready
+    // A blocker reaching Done frees the task at the top of Ready
     let blocker = fx.task(&fx.column, "Done blocker");
     let holder = fx.task(&flow.waiting, "Done holder");
     fx.block(&holder, &blocker);
@@ -393,7 +394,8 @@ async fn waiting_task_should_move_to_ready_when_its_last_blocker_clears() {
     fx.finish(&blocker, &flow);
     assert_eq!(fx.column_of(&holder), flow.ready);
     let position = |id: &str| fx.db.task(id).expect("read").expect("task").position;
-    assert!(position(&holder) > position(&existing));
+    assert!(position(&holder) < position(&existing));
+    assert!(position(&holder) < position(&second));
 
     // A blocker reaching a clears-blockers column frees it too
     let blocker = fx.task(&fx.column, "Shipped blocker");

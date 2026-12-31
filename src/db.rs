@@ -5304,12 +5304,15 @@ fn blocker_names(txn: &WriteTxn<'_>, links: &[TaskLink], cleared: &[String]) -> 
     Ok(names.join(", "))
 }
 
-/// Moves `task` to the bottom of `target` as the system, with a `moved` event that says why.
+/// Moves `task` to `position` in `target` as the system, with a `moved` event that says why.
+///
+/// `f64::MAX` is the bottom and `0.0` the top of the work cards.
 fn move_as_system(
     txn: &WriteTxn<'_>,
     task: &TaskRow,
     from: &ColumnRow,
     target: &ColumnRow,
+    position: f64,
     reason: &str,
 ) -> DbResult<()> {
     let detail = format!("Moved from {} to {}: {reason}", from.name, target.name);
@@ -5323,7 +5326,7 @@ fn move_as_system(
         &task.id,
         &target.id,
         None,
-        f64::MAX,
+        position,
         guards,
         Actor::SYSTEM,
     )
@@ -5331,7 +5334,7 @@ fn move_as_system(
     Ok(())
 }
 
-/// Moves a task that waits in a Waiting-stage column and is no longer blocked to the bottom of the
+/// Moves a task that waits in a Waiting-stage column and is no longer blocked to the top of the
 /// board's first Ready-stage column. A task with a locking label, a task Ready's entry rule
 /// refuses and a board with no Ready-stage column leave it where it is, and WIP limits are
 /// ignored.
@@ -5373,7 +5376,7 @@ fn promote_waiting(txn: &WriteTxn<'_>, task_id: &str, cleared: &[String]) -> DbR
     } else {
         format!("blocker {names} cleared")
     };
-    move_as_system(txn, &task, &column, &ready, &reason)
+    move_as_system(txn, &task, &column, &ready, 0.0, &reason)
 }
 
 /// Returns whether `holder` is stacked on `blocker_id` by the board's stacking field: the field's
@@ -5476,6 +5479,7 @@ fn demote_to_waiting(txn: &WriteTxn<'_>, holder_id: &str, only: Option<&TaskLink
         &holder,
         &column,
         &waiting,
+        f64::MAX,
         &format!("blocked by {name}"),
     )
 }
