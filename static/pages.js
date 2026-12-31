@@ -1763,6 +1763,151 @@
     return { show, advance: () => (next.hidden ? create : next).click() };
   }
 
+  function presentIds(ids) {
+    return ids.filter((id) => document.getElementById(id));
+  }
+
+  function swapFromPage(url, ids, rebind) {
+    const carried = (name) => name === 'style' || name.startsWith('data-');
+    return fetch(url, { headers: { 'Accept': 'text/html' } })
+      .then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      })
+      .then((html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const pairs = ids.map((id) => {
+          const fresh = doc.getElementById(id);
+          const current = document.getElementById(id);
+          if (!fresh || !current) throw new Error('the page has no #' + id);
+          return { id, fresh, current };
+        });
+        pairs.forEach(({ id, fresh, current }) => {
+          const held = current.contains(document.activeElement);
+          current.innerHTML = fresh.innerHTML;
+          Array.from(current.attributes).forEach((attr) => {
+            if (carried(attr.name) && !fresh.hasAttribute(attr.name)) current.removeAttribute(attr.name);
+          });
+          Array.from(fresh.attributes).forEach((attr) => {
+            if (carried(attr.name)) current.setAttribute(attr.name, attr.value);
+          });
+          if (held) {
+            if (!current.hasAttribute('tabindex')) current.setAttribute('tabindex', '-1');
+            current.focus();
+          }
+          rebind(current, id);
+        });
+      });
+  }
+
+  let permissionCatalog = null;
+  function wireAgentRoles(pane, deps) {
+    const { jsonRequest, failed, refresh } = deps;
+    const rolesError = document.getElementById('roles-error');
+    const rolePickers = {};
+    const roleTabs = Array.from(pane.querySelectorAll('[data-role-tab]'));
+    const roleCards = Array.from(pane.querySelectorAll('.role-card, .role-new-card'));
+    const roleIds = roleTabs.map((tab) => tab.dataset.roleTab);
+    const freshCard = pane.querySelector('.role-new-card');
+    const madeRole = NewRoleMemo.take();
+    if (madeRole && roleIds.includes(madeRole)) RoleTabs.show(roleTabs, roleCards, madeRole);
+    roleTabs.forEach((tab) => {
+      tab.addEventListener('click', () => RoleTabs.show(roleTabs, roleCards, tab.dataset.roleTab));
+      tab.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const next = RoleTabs.step(roleIds, tab.dataset.roleTab, e.key);
+        if (next === null) return;
+        e.preventDefault();
+        RoleTabs.show(roleTabs, roleCards, next);
+        roleTabs[roleIds.indexOf(next)].focus();
+      });
+    });
+    const shownRole = () => {
+      const tab = roleTabs.find((each) => each.getAttribute('aria-selected') === 'true');
+      return tab ? tab.dataset.roleTab : null;
+    };
+    const changeRole = (method, url, body, undo, select) => {
+      rolesError.hidden = true;
+      return jsonRequest(method, url, body)
+        .then((made) => {
+          const keep = select ? made.id : shownRole();
+          if (keep) NewRoleMemo.keep(keep);
+          return refresh().catch(failed(rolesError, 'The role changed but the lists did not refresh: '));
+        }, (ex) => {
+          if (undo) undo();
+          failed(rolesError, 'Could not change the role: ')(ex);
+        });
+    };
+    const roleUrl = (card) => `/api/v1/agent-roles/${encodeURIComponent(card.dataset.roleId)}`;
+    if (!permissionCatalog) {
+      permissionCatalog = loadJson('/api/v1/auth/permissions').catch((ex) => {
+        permissionCatalog = null;
+        throw ex;
+      });
+    }
+    permissionCatalog.then((catalog) => {
+      pane.querySelectorAll('.role-card').forEach((card) => {
+        const picker = mountPermissionPicker(card.querySelector('.role-picker'), catalog, [], { actAs: false });
+        picker.start(card.dataset.permissions.split(','));
+        rolePickers[card.dataset.roleId] = { catalog, picker };
+      });
+      const freshPicker = mountPermissionPicker(freshCard.querySelector('.role-picker'), catalog, [], { actAs: false });
+      freshPicker.start([]);
+      rolePickers.new = { catalog, picker: freshPicker };
+    }).catch(failed(rolesError, 'Could not load permissions: '));
+    document.getElementById('roles-standard').addEventListener('click', () => {
+      changeRole('POST', '/api/v1/agent-roles/standard', { boards: [] });
+    });
+    freshCard.querySelector('.role-create').addEventListener('click', () => {
+      const loaded = rolePickers.new;
+      if (!loaded) return;
+      changeRole('POST', '/api/v1/agent-roles', RoleForm.body(
+        freshCard.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
+        freshCard.querySelector('.role-all-input').checked), undefined, true);
+    });
+    pane.querySelectorAll('.role-card').forEach((card) => {
+      const name = card.dataset.name;
+      card.querySelector('.role-save').addEventListener('click', () => {
+        const loaded = rolePickers[card.dataset.roleId];
+        if (!loaded) return;
+        changeRole('PATCH', roleUrl(card), RoleForm.body(
+          card.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
+          card.querySelector('.role-all-input').checked));
+      });
+      const addMissing = card.querySelector('.role-add-missing');
+      if (addMissing) {
+        addMissing.addEventListener('click', () => {
+          const loaded = rolePickers[card.dataset.roleId];
+          if (!loaded) return;
+          const held = RoleForm.withMissing(card.dataset.permissions.split(','), addMissing.dataset.missing.split(','));
+          changeRole('PATCH', roleUrl(card), RoleForm.body(name, loaded.catalog, held));
+        });
+      }
+      card.querySelector('.role-revoke-all').addEventListener('click', () => {
+        confirmThen('Revoke all tokens',
+          `Revoke every live token issued as "${name}"? Anything using them will stop working.`,
+          'Revoke', () => changeRole('POST', `${roleUrl(card)}/revoke-tokens`));
+      });
+      card.querySelector('.role-delete').addEventListener('click', () => {
+        confirmThen('Delete role',
+          `Delete the role "${name}" and revoke every token issued as it? This cannot be undone.`,
+          'Delete', () => changeRole('DELETE', roleUrl(card)));
+      });
+      card.querySelectorAll('.role-board input').forEach((box) => {
+        const boardUrl = `${roleUrl(card)}/boards/${encodeURIComponent(box.dataset.boardId)}`;
+        box.addEventListener('change', () => {
+          if (box.checked) { changeRole('PUT', boardUrl, undefined, () => { box.checked = false; }); return; }
+          box.checked = true;
+          const tokenBoards = Array.from(card.querySelectorAll('.role-token-table tbody tr'), (row) => row.dataset.boards);
+          const count = TokenForm.reachingTokens(tokenBoards, box.dataset.boardId);
+          confirmThen('Remove board',
+            TokenForm.removeBoardMessage(name, box.dataset.boardName, count),
+            'Remove', () => changeRole('DELETE', boardUrl));
+        });
+      });
+    });
+  }
+
   function wireTokenCreatedDialog() {
     const overlay = document.getElementById('token-created-dialog');
     const value = document.getElementById('token-created-value');
@@ -2106,12 +2251,13 @@
         .then((boards) => boardPicker.setBoards(boards))
         .catch((ex) => TokenForm.showLoadFailure(document, boardsStatus, 'boards', ex, loadBoards));
     };
-    TokenForm.loadRoles(() => loadJson('/api/v1/agent-roles'))
+    const loadTokenRoles = () => TokenForm.loadRoles(() => loadJson('/api/v1/agent-roles'))
       .then((found) => {
         roles = found.roles;
         if (found.error) showError(found.error);
-        return loadCatalog();
       });
+    const reloadTokenRoles = () => loadTokenRoles().then(() => { if (picker) renderCatalog(catalog); });
+    loadTokenRoles().then(loadCatalog);
     loadBoards();
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -2182,22 +2328,21 @@
 
     // Re-fetch the server-rendered token list and swap it in, so the
     // new token appears immediately without losing the one-time secret.
+    const rolesDeps = { jsonRequest, failed, refresh: swapSettingsLists };
+    function swapSettingsLists() {
+      const rebind = (element, id) => {
+        bindTokenRevokeButtons(element);
+        if (id === 'agent-roles') {
+          wireAgentRoles(element, rolesDeps);
+          reloadTokenRoles();
+        } else {
+          bindTokenSort(element);
+        }
+      };
+      return swapFromPage('/settings', presentIds(['token-list', 'agent-roles']), rebind);
+    }
     function refreshTokenList() {
-      fetch('/settings', { headers: { 'Accept': 'text/html' } })
-        .then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.text();
-        })
-        .then(function (html) {
-          var doc = new DOMParser().parseFromString(html, 'text/html');
-          var fresh = doc.getElementById('token-list');
-          var current = document.getElementById('token-list');
-          if (fresh && current) {
-            current.innerHTML = fresh.innerHTML;
-            bindTokenRevokeButtons(current);
-            bindTokenSort(current);
-          }
-        })
+      return swapSettingsLists()
         .catch(function (ex) { showError('Could not refresh token list: ' + ex.message); });
     }
     const confirmTokenRevoke = (title, message, url, failure) => {
@@ -2214,7 +2359,7 @@
         fetch(url, { method: 'DELETE' })
           .then((r) => {
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            location.reload();
+            return refreshTokenList();
           })
           .catch((ex) => showError(failure + ex.message));
       });
@@ -2234,7 +2379,7 @@
           })
             .then((r) => {
               if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              location.reload();
+              return refreshTokenList();
             })
             .catch((ex) => showError('Could not change the mark: ' + ex.message));
         });
@@ -2312,102 +2457,7 @@
       });
     });
     const rolesPane = document.getElementById('agent-roles');
-    if (rolesPane) {
-      const rolesError = document.getElementById('roles-error');
-      const rolePickers = {};
-      const roleTabs = Array.from(rolesPane.querySelectorAll('[data-role-tab]'));
-      const roleCards = Array.from(rolesPane.querySelectorAll('.role-card, .role-new-card'));
-      const roleIds = roleTabs.map((tab) => tab.dataset.roleTab);
-      const freshCard = rolesPane.querySelector('.role-new-card');
-      const madeRole = NewRoleMemo.take();
-      if (madeRole && roleIds.includes(madeRole)) RoleTabs.show(roleTabs, roleCards, madeRole);
-      roleTabs.forEach((tab) => {
-        tab.addEventListener('click', () => RoleTabs.show(roleTabs, roleCards, tab.dataset.roleTab));
-        tab.addEventListener('keydown', (e) => {
-          if (e.metaKey || e.ctrlKey || e.altKey) return;
-          const next = RoleTabs.step(roleIds, tab.dataset.roleTab, e.key);
-          if (next === null) return;
-          e.preventDefault();
-          RoleTabs.show(roleTabs, roleCards, next);
-          roleTabs[roleIds.indexOf(next)].focus();
-        });
-      });
-      const changeRole = (method, url, body, undo, select) => {
-        rolesError.hidden = true;
-        return jsonRequest(method, url, body)
-          .then((made) => {
-            if (select) NewRoleMemo.keep(made.id);
-            location.hash = 'agent-roles';
-            location.reload();
-          })
-          .catch((ex) => {
-            if (undo) undo();
-            failed(rolesError, 'Could not change the role: ')(ex);
-          });
-      };
-      const roleUrl = (card) => `/api/v1/agent-roles/${encodeURIComponent(card.dataset.roleId)}`;
-      loadJson('/api/v1/auth/permissions').then((catalog) => {
-        rolesPane.querySelectorAll('.role-card').forEach((card) => {
-          const picker = mountPermissionPicker(card.querySelector('.role-picker'), catalog, [], { actAs: false });
-          picker.start(card.dataset.permissions.split(','));
-          rolePickers[card.dataset.roleId] = { catalog, picker };
-        });
-        const freshPicker = mountPermissionPicker(freshCard.querySelector('.role-picker'), catalog, [], { actAs: false });
-        freshPicker.start([]);
-        rolePickers.new = { catalog, picker: freshPicker };
-      }).catch(failed(rolesError, 'Could not load permissions: '));
-      document.getElementById('roles-standard').addEventListener('click', () => {
-        changeRole('POST', '/api/v1/agent-roles/standard', { boards: [] });
-      });
-      freshCard.querySelector('.role-create').addEventListener('click', () => {
-        const loaded = rolePickers.new;
-        if (!loaded) return;
-        changeRole('POST', '/api/v1/agent-roles', RoleForm.body(
-          freshCard.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
-          freshCard.querySelector('.role-all-input').checked), undefined, true);
-      });
-      rolesPane.querySelectorAll('.role-card').forEach((card) => {
-        const name = card.dataset.name;
-        card.querySelector('.role-save').addEventListener('click', () => {
-          const loaded = rolePickers[card.dataset.roleId];
-          if (!loaded) return;
-          changeRole('PATCH', roleUrl(card), RoleForm.body(
-            card.querySelector('.role-name-input').value, loaded.catalog, loaded.picker.held(),
-            card.querySelector('.role-all-input').checked));
-        });
-        const addMissing = card.querySelector('.role-add-missing');
-        if (addMissing) {
-          addMissing.addEventListener('click', () => {
-            const loaded = rolePickers[card.dataset.roleId];
-            if (!loaded) return;
-            const held = RoleForm.withMissing(card.dataset.permissions.split(','), addMissing.dataset.missing.split(','));
-            changeRole('PATCH', roleUrl(card), RoleForm.body(name, loaded.catalog, held));
-          });
-        }
-        card.querySelector('.role-revoke-all').addEventListener('click', () => {
-          confirmThen('Revoke all tokens',
-            `Revoke every live token issued as "${name}"? Anything using them will stop working.`,
-            'Revoke', () => changeRole('POST', `${roleUrl(card)}/revoke-tokens`));
-        });
-        card.querySelector('.role-delete').addEventListener('click', () => {
-          confirmThen('Delete role',
-            `Delete the role "${name}" and revoke every token issued as it? This cannot be undone.`,
-            'Delete', () => changeRole('DELETE', roleUrl(card)));
-        });
-        card.querySelectorAll('.role-board input').forEach((box) => {
-          const boardUrl = `${roleUrl(card)}/boards/${encodeURIComponent(box.dataset.boardId)}`;
-          box.addEventListener('change', () => {
-            if (box.checked) { changeRole('PUT', boardUrl, undefined, () => { box.checked = false; }); return; }
-            box.checked = true;
-            const tokenBoards = Array.from(card.querySelectorAll('.role-token-table tbody tr'), (row) => row.dataset.boards);
-            const count = TokenForm.reachingTokens(tokenBoards, box.dataset.boardId);
-            confirmThen('Remove board',
-              TokenForm.removeBoardMessage(name, box.dataset.boardName, count),
-              'Remove', () => changeRole('DELETE', boardUrl));
-          });
-        });
-      });
-    }
+    if (rolesPane) wireAgentRoles(rolesPane, rolesDeps);
     var passkeyError = document.getElementById('passkey-error');
     function reloadPasskeys() { location.hash = 'passkeys'; location.reload(); }
     var passkeyForm = document.getElementById('passkey-add-form');
