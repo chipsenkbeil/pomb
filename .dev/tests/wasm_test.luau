@@ -88,7 +88,7 @@ case("wasm writes the three files from the ci build", function(kind: jjenv.Kind)
     eq(fs.read(`{fix.work}/static/wasm/card_menu.js`), GLUE)
     eq(fs.read(`{fix.work}/static/wasm/card_menu_bg.wasm`), WASM)
     ok(err:find("run: 9\n", 1, true), err)
-    ok((assert(fs.read(fix.dir .. "/args")):find("run wasm --local --job wasm -f", 1, true)))
+    ok((assert(fs.read(fix.dir .. "/args")):find("run wasm --tree local --job wasm -f", 1, true)))
     eq(fs.read(fix.dir .. "/agent"), "pomb/wasm\n")
 end)
 

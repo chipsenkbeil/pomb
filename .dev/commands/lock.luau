@@ -35,7 +35,7 @@ local function run_job(opts: Opts): number
         "-o",
         "pipefail",
         "-c",
-        'ci -C "$2" run --local --job lock -f -- "${@:3}" | tee "$1"',
+        'ci -C "$2" run --tree local --job lock -f -- "${@:3}" | tee "$1"',
         "bash",
         opts.log,
         opts.tree,

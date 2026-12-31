@@ -30,7 +30,7 @@ if [ "$1" = cp ]; then
   exit 0
 fi
 if [ "$1" = -C ]; then cd "$2" || exit 2; fi
-job="$6"
+job="$7"
 echo "$job" >>'@dir@/jobs'
 words=
 after=
@@ -216,7 +216,7 @@ case(
         eq(seen(fix), "base\n")
         ok(not fs.exists(`{fix.dir}/baseline_extra`))
         ok(not fs.exists(`{fix.dir}/baseline_shipped`))
-        ok(not slurp(`{fix.dir}/baseline_args`):find("--source-tree", 1, true))
+        ok(slurp(`{fix.dir}/baseline_args`):find("|run|--tree|local|--job|", 1, true) ~= nil)
     end
 )
 
@@ -323,7 +323,7 @@ case("regress vouches for the head tree of a copy with no change", function(kind
     local _, code, err = regress(fix, "--only", "a-1")
     eq(code, 0, err)
     local args = slurp(`{fix.dir}/args`)
-    ok(args:find(`|--source-tree|{tree}|--|--only|a-1|`, 1, true), args)
+    ok(args:find(`|run|--tree|{tree}|--job|regress|-f|--|--only|a-1|`, 1, true), args)
     ok(not err:find("uncommitted", 1, true), err)
     local jj = table.concat(jjenv.calls(fix.work, "jj"), "\n")
     eq(jj:find("-r @ -T", 1, true) ~= nil, kind == Kind.JJ)
@@ -341,7 +341,7 @@ test("regress vouches for the tree of the working-copy commit after a jj edit", 
     ok(snapshot ~= head_tree)
     ok(git(fix.work, "ls-tree", "--name-only", snapshot):find("fresh", 1, true) ~= nil)
     local args = slurp(`{fix.dir}/args`)
-    ok(args:find(`|--source-tree|{snapshot}|--|--only|a-1|`, 1, true), args)
+    ok(args:find(`|run|--tree|{snapshot}|--job|regress|-f|--|--only|a-1|`, 1, true), args)
     eq(fs.read(`{fix.dir}/staged_marker`), "edited\n")
     ok(not err:find("uncommitted", 1, true), err)
 end)
@@ -354,7 +354,7 @@ test("regress vouches for no tree when a tracked file is edited", function()
     eq(code, 0, err)
     eq(fs.read(`{fix.dir}/staged_marker`), "edited\n")
     local args = slurp(`{fix.dir}/args`)
-    ok(not args:find("--source-tree", 1, true), args)
+    ok(args:find("|run|--tree|local|--job|regress|", 1, true), args)
     ok(err:find("uncommitted changes", 1, true), err)
 end)
 
@@ -369,7 +369,7 @@ case("regress names the shipped tree and commit apart from the baseline", functi
     ok(err:find(`baseline: {fix.base}\n`, 1, true), err)
     eq(fs.read(`{fix.dir}/shipped`), `{line}\nbaseline: {fix.base}\n`)
     local args = slurp(`{fix.dir}/args`)
-    ok(args:find(`|--source-tree|{tree_of(fix, head)}|`, 1, true), args)
+    ok(args:find(`|run|--tree|{tree_of(fix, head)}|--job|regress|`, 1, true), args)
 end)
 
 test("regress names no shipped tree for a copy with uncommitted changes", function()
@@ -383,7 +383,7 @@ test("regress names no shipped tree for a copy with uncommitted changes", functi
     ok(not err:find("of commit", 1, true), err)
     eq(fs.read(`{fix.dir}/shipped`), `{line}\nbaseline: {fix.base}\n`)
     local args = slurp(`{fix.dir}/args`)
-    ok(not args:find("--source-tree", 1, true), args)
+    ok(args:find("|run|--tree|local|--job|regress|", 1, true), args)
 end)
 
 test("regress vouches for no tree when a new file is added", function()
@@ -393,7 +393,7 @@ test("regress vouches for no tree when a new file is added", function()
     local _, code, err = regress(fix)
     eq(code, 0, err)
     local args = slurp(`{fix.dir}/args`)
-    ok(not args:find("--source-tree", 1, true), args)
+    ok(args:find("|run|--tree|local|--job|regress|", 1, true), args)
     ok(err:find("uncommitted changes", 1, true), err)
 end)
 

@@ -1,9 +1,9 @@
 -- Run the dev commands on an Arch Linux container, one job per command
 --
---   ci run --local --job lint -f
---   ci run --local --job test -f
---   ci run --local --job build -f
---   ci run --local --job load -f
+--   ci run --tree local --job lint -f
+--   ci run --tree local --job test -f
+--   ci run --tree local --job build -f
+--   ci run --tree local --job load -f
 --
 -- The load job builds the release binary, starts it on loopback with a seeded corpus and prints
 -- p50, p99 and max seconds per route under 40 parallel clients.

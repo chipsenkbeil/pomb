@@ -86,7 +86,15 @@ case("lock writes the fetched lock file", function(kind: jjenv.Kind)
     local expected = " M Cargo.lock\n" .. before
     eq(git(fix.work, "status", "--porcelain"), expected)
     ok(err:find("run: 7\n", 1, true), err)
-    ok((assert(fs.read(fix.dir .. "/args")):find("webauthn-rs 0.6.2", 1, true)))
+    ok(
+        (
+            assert(fs.read(fix.dir .. "/args")):find(
+                "run --tree local --job lock -f -- webauthn-rs 0.6.2",
+                1,
+                true
+            )
+        )
+    )
 end)
 
 case("lock removes the temp dir after a passing run", function(kind: jjenv.Kind)

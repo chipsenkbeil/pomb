@@ -18,7 +18,7 @@ local function run_job(root: string, log: string, tree: string): number
         "-o",
         "pipefail",
         "-c",
-        'ci -C "$2" run wasm --local --job wasm -f | tee "$1"',
+        'ci -C "$2" run wasm --tree local --job wasm -f | tee "$1"',
         "bash",
         log,
         tree,

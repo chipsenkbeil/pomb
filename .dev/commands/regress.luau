@@ -201,17 +201,14 @@ local function run_job(opts: JobOpts): number
         "-o",
         "pipefail",
         "-c",
-        'ci -C "$2" run --local --job "$3" -f "${@:5}" | tee "$1" | sed "s/^/$4/"',
+        'ci -C "$2" run --tree "$5" --job "$3" -f "${@:6}" | tee "$1" | sed "s/^/$4/"',
         "bash",
         opts.log,
         opts.tree,
         opts.job,
         opts.prefix,
+        opts.source_tree or "local",
     }
-    if opts.source_tree then
-        table.insert(argv, "--source-tree")
-        table.insert(argv, opts.source_tree)
-    end
     if opts.only or opts.expect then
         table.insert(argv, "--")
     end
@@ -342,7 +339,7 @@ IDS is a comma-separated list of manifest entry ids, and an id also matches ever
 
 The baseline side runs first as its own ci job, regress-baseline, which replays every entry on REV and keeps its shots as regress-baseline.tgz. ci reuses that job when its key matches an earlier passed run. The key is the tree the job runs on, the image and the dev digest. The tree is REV exported at its root with the candidate's own copy of .ci/jobs.lua, .dev/parity, .dev/lib, .dev/golden-master-board.json, rust-toolchain.toml, the dev build and shots commands and tools/seedgoldenmaster (the paths listed in .dev/lib/pomb/regress_baseline.luau), so a change to src, static, templates or Cargo files never changes the key and a change to a listed path does. The tree is staged in a folder named for its tree id under ~/.cache/pomb/regress-baseline, because ci names a local run's project from the folder path, and the folder is removed on every exit. A hit costs no machine time and its log says reused from run. The first run after a main landing is a miss, which costs the baseline build and replay as before, and a run is kept 30 days and then swept, so a hit needs a run of the same key from the last 30 days. With --only the words reach the baseline job too, so ci never reuses it and the run costs what it did before. The command stops with the baseline run id and starts no regress job when the baseline job fails, which includes an entry that fails to replay, or when its artifact cannot be pulled, and a failed job is never reused. The regress job refuses shots made by another Chromium or for another entry list before it replays an entry.
 
-REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run, and a `shipped:` line then names the tree the run vouches for and the commit of the staged copy, or says the run vouches for no tree. The shipped line and the baseline line go to .ci-shipped in the staged copy, and the first step of the job prints that file. A temporary directory holds a copy of the working copy's tracked and unignored files, the ci regress job runs on that directory with the baseline shots unpacked into .ci-baseline-shots/, and the directory is removed on every exit, so the working tree is never written. When the copy has no uncommitted change, the run is started with `--source-tree` set to the tree of its head commit, which lets a board check hold the run to the checked commit. A copy with an uncommitted change gets no such flag and a note says so. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
+REV defaults to the merge-base of HEAD and main on the remote of record, so a candidate behind main reports only its own diffs. The baseline sha prints to stderr before the run, and a `shipped:` line then names the tree the run vouches for and the commit of the staged copy, or says the run vouches for no tree. The shipped line and the baseline line go to .ci-shipped in the staged copy, and the first step of the job prints that file. A temporary directory holds a copy of the working copy's tracked and unignored files, the ci regress job runs on that directory with the baseline shots unpacked into .ci-baseline-shots/, and the directory is removed on every exit, so the working tree is never written. When the copy has no uncommitted change, the run is started with `--tree` set to the tree id of its head commit, which lets a board check hold the run to the checked commit. A copy with an uncommitted change runs with `--tree local` and a note says so. The report, diff images included, is kept as a ci artifact, and the run id and the `ci cp` command that fetches it print at the end.
 ]],
     run = function(opts: Flags, args: Args, ctx: command.Ctx): number
         -- Check the arguments
