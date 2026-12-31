@@ -1,6 +1,8 @@
 --!strict
 ---Refuse attribution trailers, then push HEAD to main on the remote of record.
----Usage: dev -l push_main.luau <worktree> [--check]. --check stops after the attribution check. A detached release worktree has no branch for dev push, so the push goes through jj-git-guard. Exit 3 means the remote refused the push as non-fast-forward.
+---Usage: dev -l push_main.luau <worktree> [--check]. --check stops after the attribution check. A
+---detached release worktree has no branch for dev push, so the push goes through jj-git-guard. Exit
+---3 means the remote refused the push as non-fast-forward.
 local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")

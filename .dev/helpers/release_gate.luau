@@ -1,6 +1,8 @@
 --!strict
 ---Run one release gate with its own drain retry.
----Usage: dev -l release_gate.luau <worktree> <gate> <logs>. Writes <logs>/<gate>.log, <logs>/<gate>.err and <logs>/<gate>.ran. Exits 0 when the gate passed, 1 when it failed, 3 when a drain outlasted the bound, and then .ran holds the bound in seconds.
+---Usage: dev -l release_gate.luau <worktree> <gate> <logs>. Writes <logs>/<gate>.log,
+---<logs>/<gate>.err and <logs>/<gate>.ran. Exits 0 when the gate passed, 1 when it failed, 3 when a
+---drain outlasted the bound, and then .ran holds the bound in seconds.
 local command = require("@dev/command")
 local os = require("@dev/os")
 local drain = require("@lib/pomb/drain")

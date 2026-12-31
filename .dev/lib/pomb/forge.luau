@@ -65,7 +65,8 @@ function M.jj_change_id(repo: string, commit: string): string?
     return line
 end
 
----Amend HEAD with a Change-Id trailer, the given one or else one hashed from the commit as Gerrit's commit-msg hook does.
+---Amend HEAD with a Change-Id trailer, the given one or else one hashed from the commit as
+---Gerrit's commit-msg hook does.
 ---@param root absolute path of the repository
 ---@param trailer a complete Change-Id line to append in place of the hashed one
 ---@return true when the amend succeeded

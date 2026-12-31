@@ -1,6 +1,7 @@
 --!strict
 ---Tag a released commit and push the tag to the remote of record.
----Usage: dev -l push_tag.luau <tag> <sha>. Refuses a tag that already exists here or on the remote, and a commit that is not on its main, so a tag only ever names something that shipped.
+---Usage: dev -l push_tag.luau <tag> <sha>. Refuses a tag that already exists here or on the
+---remote, and a commit that is not on its main, so a tag only ever names something that shipped.
 local command = require("@dev/command")
 local os = require("@dev/os")
 local forge = require("@lib/pomb/forge")

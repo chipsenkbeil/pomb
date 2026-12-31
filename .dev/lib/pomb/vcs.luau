@@ -285,7 +285,8 @@ function M.show(root: string, rev: string, path: string): string?
     return if code == 0 then out else nil
 end
 
----Find the main checkout of the repository that holds `dir`, even from a linked worktree or workspace.
+---Find the main checkout of the repository that holds `dir`, even from a linked worktree or
+---workspace.
 ---@param dir absolute path inside the repository, a jj one when `.jj` exists there
 ---@return root absolute path of the main checkout, nil when `dir` is in no repository
 function M.repo_root(dir: string): string?

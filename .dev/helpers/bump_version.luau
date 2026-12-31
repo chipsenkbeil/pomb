@@ -1,6 +1,8 @@
 --!strict
----Raise the patch number of the pomb version in Cargo.toml and Cargo.lock and print the new version.
----Usage: dev -l bump_version.luau <dir holding Cargo.toml and Cargo.lock>. Refuses a lock without a pomb entry or a version that is not MAJOR.MINOR.PATCH before it writes either file.
+---Raise the patch number of the pomb version in Cargo.toml and Cargo.lock and print the new
+---version.
+---Usage: dev -l bump_version.luau <dir holding Cargo.toml and Cargo.lock>. Refuses a lock without a
+---pomb entry or a version that is not MAJOR.MINOR.PATCH before it writes either file.
 local command = require("@dev/command")
 local fs = require("@dev/fs")
 

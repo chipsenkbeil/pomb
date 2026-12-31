@@ -53,7 +53,8 @@ type Box = {
     err: string,
     ---the exit code of the fake ssh
     code: number,
-    ---the first line the fake pass prints, with the password store entry unset in the environment when given
+    ---the first line the fake pass prints, with the password store entry unset in the environment
+    ---when given
     entry: string?,
 }
 

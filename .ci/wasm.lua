@@ -1,4 +1,5 @@
--- Build the card menu wasm with the pinned nixpkgs, sandboxed, run only when named since there is no on table
+-- Build the card menu wasm with the pinned nixpkgs, sandboxed, run only when named since there is
+-- no on table
 
 return {
     name = "wasm",
