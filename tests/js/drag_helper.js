@@ -12,7 +12,7 @@ var document = {
 };
 function isSelected(card) { return selectedIds.indexOf(card.dataset.taskId) !== -1; }
 function selectedCards() { return selectedIds.map(function (id) { return { dataset: { taskId: id } }; }); }
-eval(slice('  function dragHelper(card) {', '  function reloadSelectionSoon'));
+eval(slice('  function dragHelper(card) {', '  function moveSelectionTo'));
 
 function label(text) {
   var l = {

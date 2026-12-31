@@ -282,7 +282,7 @@
             clearSelection();
             moveSelectionTo(group, toList, others.indexOf(card), () => {
               declineMove(card, fromList, evt.oldDraggableIndex);
-            });
+            }, { card, list: fromList });
             return;
           }
           // Done-column date grouping can't be fixed by swapping one card;
@@ -732,11 +732,7 @@
     if (today) today.classList.add('done-group-label--target');
   }
 
-  function reloadSelectionSoon() {
-    reloadWithToast();
-  }
-
-  function moveSelectionTo(ids, toList, position, undo) {
+  function moveSelectionTo(ids, toList, position, undo, origin) {
     var body = {
       task_ids: ids,
       action: 'move',
@@ -747,12 +743,11 @@
     const fail = () => {
       undo();
       toast('Could not move the selected tasks.');
+      return null;
     };
     return postBulk(body, body.column_id)
-      .then((res) => {
-        if (res === null || !res.ok) fail();
-        else reloadSelectionSoon();
-      }, fail);
+      .then((res) => (res === null || !res.ok ? fail() : res), fail)
+      .then((res) => res && BoardLive.enqueue(() => settleBulkMove(ids, body.column_id, body.swimlane_id, origin)));
   }
 
   function deleteSelection() {
@@ -765,25 +760,14 @@
     showConfirmDialog(title, message, 'Delete', () => deleteCards(cards));
   }
 
-  // Deletes each card, then reloads when every delete worked. Otherwise the cards whose delete
-  // worked leave the page and a toast names how many failed. A deleted card in a Done list makes
-  // the page reload, so the toast goes through the reload then.
+  // Deletes each card and takes the cards whose delete worked off the page. A toast names how many
+  // deletes failed.
   const deleteCards = (cards) => Promise.all(cards.map((card) => api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'DELETE')
     .then(drained)
     .catch(() => ({ ok: false })))).then((results) => {
     const failed = results.filter((res) => !res.ok).length;
-    if (!failed) {
-      reloadSelectionSoon();
-      return;
-    }
-    const message = 'Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.');
-    const deleted = cards.filter((card, i) => results[i].ok);
-    if (deleted.some((card) => card.closest('.task-list[data-done-column]'))) {
-      reloadWithToast(message);
-      return;
-    }
-    deleted.forEach((card) => removeBoardCard(card.dataset.taskId));
-    toast(message);
+    if (failed) toast('Could not delete ' + failed + (failed === 1 ? ' task.' : ' tasks.'));
+    return BoardLive.enqueue(() => Promise.all(cards.filter((card, i) => results[i].ok).map((card) => removeBoardCard(card.dataset.taskId))));
   });
 
   function postBulk(body, columnId) {
@@ -795,7 +779,7 @@
   }
 
   function refreshBulkCards(ids) {
-    ids.forEach(refreshBoardCard);
+    return Promise.all(ids.filter((id) => boardCardById(id)).map((id) => refreshBoardCard(id)));
   }
 
   function bulkColor(ids, colorId) {
@@ -951,8 +935,8 @@
 
   // Takes the card off the page and returns what it held: its column, totals and, for a list whose
   // date groups or order the server draws (a Done or sorted list), the cell to swap afterwards.
-  const leaveBoardCard = (card) => {
-    const list = card.closest('.task-list[data-column-id]');
+  const leaveBoardCard = (card, from) => {
+    const list = from || card.closest('.task-list[data-column-id]');
     card.remove();
     const drawn = list && (list.dataset.doneColumn || list.dataset.sorted);
     return {
@@ -1102,6 +1086,51 @@
         return BoardLive.idle().then(() => (dragged ? placeBoardCard(id, placement) : putBoardCard(id, html, placement)));
       });
     });
+  };
+
+  // Shows a bulk move the server accepted. Each card leaves its cell and its source column totals,
+  // then each target cell and each Done or sorted cell a card left swaps once, and the target column
+  // takes the totals of the swapped-in cards, which carry the server's overdue mark.
+  // A null `lane` keeps every card in its own lane, and a card whose target cell is not on the page
+  // is removed. `origin` names a dragged card and the list it came from, because Sortable already
+  // put that card in the target.
+  const settleBulkMove = (ids, column, lane, origin) => {
+    const cells = [];
+    const swapOnce = (cell) => {
+      if (!cells.some((seen) => seen.column === cell.column && seen.lane === cell.lane)) cells.push(cell);
+    };
+    const removals = [];
+    const arrivals = [];
+    ids.forEach((id) => {
+      const card = boardCardById(id);
+      if (!card) return;
+      const from = origin && origin.card === card ? origin.list : card.closest('.task-list[data-column-id]');
+      const to = lane || (from ? from.dataset.swimlaneId : '');
+      if (!from || !cellList(column, to)) {
+        removals.push(removeBoardCard(id));
+        return;
+      }
+      const left = leaveBoardCard(card, from);
+      setSelection(selectedIds.filter((other) => other !== id));
+      if (left.column !== column) {
+        if (left.epic) {
+          countBoardCard(column, 0, 0, true);
+        } else {
+          applyColumnTotals(left.column, negateTotals(left.totals));
+          arrivals.push({ id, totals: left.totals });
+        }
+      }
+      if (left.cell) swapOnce(left.cell);
+      swapOnce({ column, lane: to });
+    });
+    refreshLaneCounts();
+    if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+    return Promise.all(removals)
+      .then(() => cells.reduce((chain, cell) => chain.then(() => swapCell(cell.column, cell.lane)), Promise.resolve()))
+      .then(() => arrivals.forEach(({ id, totals }) => {
+        const fresh = boardCardById(id);
+        applyColumnTotals(column, fresh ? cardTotals(fresh) : totals);
+      }));
   };
 
   // ---------- column drag reorder ----------
@@ -6929,12 +6958,14 @@
 
   function doMoveTask() {
     if (moveBulkIds && moveTargetColumnId) {
-      postBulk({ task_ids: moveBulkIds, action: 'move', column_id: moveTargetColumnId, swimlane_id: null }, moveTargetColumnId)
+      const ids = moveBulkIds;
+      const column = moveTargetColumnId;
+      postBulk({ task_ids: ids, action: 'move', column_id: column, swimlane_id: null }, column)
         .then(function (res) {
           document.getElementById('move-task-dialog').hidden = true;
-          if (!res) return;
-          if (!res.ok) { toast('Could not move the selected tasks.'); return; }
-          window.location.reload();
+          if (!res) return null;
+          if (!res.ok) { toast('Could not move the selected tasks.'); return null; }
+          return BoardLive.enqueue(() => settleBulkMove(ids, column, null, null));
         });
       return;
     }

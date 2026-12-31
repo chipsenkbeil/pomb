@@ -20,7 +20,10 @@ const withWip = (send) => send(false);
 const withForce = (body) => body;
 function showConfirmDialog(title, message, ok, onConfirm) { confirms.push([title, message, onConfirm]); }
 var refreshed = [];
-const refreshBoardCard = (id) => { refreshed.push(id); };
+const refreshBoardCard = (id) => { refreshed.push(id); return Promise.resolve(); };
+const settleBulkMove = () => Promise.resolve();
+const removeBoardCard = () => Promise.resolve();
+const BoardLive = { enqueue: (job) => Promise.resolve().then(job) };
 var document = {
   querySelectorAll: function (sel) { return sel === '.task-card' ? cards.map(function (c) { return c.el; }) : []; },
   querySelector: function (sel) {
@@ -38,6 +41,7 @@ const window = {
   location: { reload: () => { requests.push(['reload']); } },
 };
 eval(slice('  function reloadWithToast(', '  var taskDialogsInitialized'));
+const boardCardById = (id) => document.querySelector('.task-card[data-task-id="' + cssEscape(id) + '"]');
 eval(slice('  var selectedIds = [];', '  function initSelection'));
 
 function card(id, col, lane, index) {
@@ -164,7 +168,6 @@ confirms.length = 0;
 key('Delete');
 check('Delete with no selection asks nothing', confirms.length, 0);
 
-check('no other function shares the reload helper name', src.split('function reloadSelectionSoon(').length, 2);
 check('the selection is wired to the board', /initTaskSortable\(\);\n\s+initSelection\(\);/.test(src), true);
 check('a drop of a selected card posts the group', /var group = dragGroup;/.test(src), true);
 
