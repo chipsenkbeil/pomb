@@ -14274,6 +14274,74 @@ async fn a_restricted_token_should_keep_favourites_it_cannot_see() {
 }
 
 #[tokio::test]
+async fn a_restricted_token_should_hide_and_keep_a_favourite_on_a_joined_board() {
+    let (_dir, fx) = fixture();
+
+    // Favourite an own board, then hand it to another account that keeps us as a member
+    let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;
+    let joined = board["id"].as_str().expect("board id").to_string();
+    let favourites = |settings: &Value| settings["favorite_boards"].clone();
+    let (status, saved) = call(
+        &fx,
+        "PUT",
+        "/api/settings",
+        Some(json!({"favorite_boards": [joined, fx.board_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    fx.db.create_user("host").expect("user");
+    fx.db
+        .set_board_member(&joined, "host", BoardRole::Member)
+        .expect("invite");
+    fx.db
+        .change_board_owner(&joined, &fx.user_id, "host")
+        .expect("hand over");
+
+    // Limit a token to the other board
+    let (mut record, limited) =
+        new_api_token_record(&fx.user_id, "limited", AuthScope::Admin, None);
+    record.boards = BoardAccess::Only(BTreeSet::from([fx.board_id.clone()]));
+    fx.db.create_api_token(&record).expect("token");
+    let bearer = |method: &'static str, body: Option<Value>| {
+        let limited = limited.clone();
+        let fx = &fx;
+        async move {
+            let (status, text) = request(
+                fx,
+                As::Bearer(&limited),
+                method,
+                "/api/settings",
+                body,
+                true,
+            )
+            .await;
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+            )
+        }
+    };
+
+    // The token reads and saves only the favourite inside its set
+    let (status, read) = bearer("GET", None).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(favourites(&read), json!([fx.board_id]));
+    assert!(!read.to_string().contains(&joined), "{read}");
+
+    let (status, echoed) = bearer("PUT", Some(json!({"favorite_boards": [fx.board_id]}))).await;
+    assert_eq!(status, StatusCode::OK, "{echoed}");
+    assert_eq!(favourites(&echoed), json!([fx.board_id]));
+
+    // The owner session still reads both
+    let (_, owner) = call(&fx, "GET", "/api/settings", None).await;
+    assert_eq!(
+        favourites(&owner),
+        json!([fx.board_id, joined]),
+        "the account keeps the favourite the token cannot see"
+    );
+}
+
+#[tokio::test]
 async fn remembered_filter_should_follow_its_own_board() {
     let (_dir, fx) = fixture();
     let (_, board) = call(&fx, "POST", "/api/boards", Some(json!({"name": "Ops"}))).await;

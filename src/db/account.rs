@@ -1161,24 +1161,28 @@ impl AccountDb {
         Ok(role.is_some())
     }
 
-    /// Returns the ids among `boards` that name a board of the account outside the token's set,
-    /// which a handle with no set never has.
+    /// Returns the ids among `boards` that name a board the account owns or joined outside the
+    /// token's set, which a handle with no set never has.
     pub fn boards_outside_set(&self, boards: &[String]) -> DbResult<Vec<String>> {
         if !self.restricted() {
             return Ok(Vec::new());
         }
-        let owned: HashSet<String> = self
+        let txn = self
             .db
-            .owner_boards(&self.account)
-            .context("Failed to list the boards the account owns")?
-            .into_iter()
-            .map(|board| board.id)
-            .collect();
-        Ok(boards
-            .iter()
-            .filter(|id| owned.contains(*id) && !self.boards.allows(id))
-            .cloned()
-            .collect())
+            .read()
+            .context("Failed to begin a read transaction")?;
+        let mut outside = Vec::new();
+        for id in boards {
+            if self.boards.allows(id) {
+                continue;
+            }
+            let role =
+                role_in(&txn, &self.account, id).context("Failed to check the board role")?;
+            if role.is_some() {
+                outside.push(id.clone());
+            }
+        }
+        Ok(outside)
     }
 
     /// Returns the account's boards in the token's set, ordered by position (then id for

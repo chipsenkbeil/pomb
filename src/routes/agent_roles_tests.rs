@@ -1033,6 +1033,40 @@ async fn standard_roles_should_refuse_a_board_the_caller_lacks() {
 }
 
 #[tokio::test]
+async fn standard_roles_should_refuse_a_joined_board_outside_the_token_set() {
+    let fx = Fixture::new();
+
+    // Join a board the token does not hold
+    let joined = fx.boards[BOB].clone();
+    fx.db
+        .set_board_member(&joined, "alice", BoardRole::Member)
+        .expect("join");
+
+    // List it in the standard roles through a limited token
+    let narrow = restricted_bearer(&fx, &[&fx.boards[ALICE]]);
+    let body = json!({"boards": [fx.boards[ALICE], joined]});
+    let reply = call(
+        &fx.app,
+        "POST",
+        STANDARD_ROLES_URI,
+        &[("authorization", &narrow)],
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        (reply.status, reply.code.as_deref()),
+        (StatusCode::FORBIDDEN, Some("exceeds_grant")),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.to_string().contains(&joined), "{}", reply.body);
+
+    // The refusal wrote no role
+    let listed = fx.bearer(ALICE, "GET", "/api/v1/agent-roles", None).await;
+    assert_eq!(listed.body, json!([]));
+}
+
+#[tokio::test]
 async fn role_grant_should_be_idempotent() {
     let fx = Fixture::new();
     let role = fx.create(ALICE, "planner").await;
