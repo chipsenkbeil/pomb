@@ -51,21 +51,40 @@ check('last month wraps the year', range('last-month', new Date(2026, 0, 15)), [
 check('custom includes the last day', range('custom', wednesday, '2026-10-01', '2026-10-31'), ['2026-10-1', '2026-11-1']);
 check('custom with one end is open at the other', range('custom', wednesday, '', '2026-10-31'), [null, '2026-11-1']);
 
-const mount = (values, stored) => {
+const mount = (values, stored, refusal, existing = []) => {
   const els = {};
   const requested = [];
   const posts = [];
+  const saved = existing.slice();
+  const toasts = [];
+  const listeners = {};
   let gets = 0;
+  const toast = (message) => toasts.push(message);
+  const element = () => {
+    const children = [];
+    return {
+      children,
+      appendChild: (child) => children.push(child),
+      addEventListener() {},
+      setAttribute() {},
+    };
+  };
   const document = {
     getElementById: (id) => {
       if (!els[id]) {
         els[id] = {
-          value: values[id] || '', textContent: '', innerHTML: '', hidden: false, href: '', checked: false,
-          addEventListener() {}, setAttribute() {}, focus() {},
+          value: values[id] || '', textContent: '', hidden: false, href: '', checked: false,
+          children: [],
+          get innerHTML() { return this.children.length ? '<li>' : ''; },
+          set innerHTML(html) { this.children.length = 0; },
+          addEventListener: (type, fn) => { listeners[id + ':' + type] = fn; },
+          appendChild(child) { this.children.push(child); },
+          setAttribute() {}, focus() {},
         };
       }
       return els[id];
     },
+    createElement: element,
     querySelectorAll: () => [],
   };
   const apiJson = (path) => {
@@ -74,14 +93,16 @@ const mount = (values, stored) => {
   };
   const ReportTools = {
     importLegacyBookmarks: realTools.importLegacyBookmarks,
-    endpoint: () => '/bookmarks',
+    endpoint: realTools.endpoint,
     send: (method, path, body) => {
       if (method === 'POST') {
         posts.push(body);
+        if (refusal) return Promise.reject(new Error(refusal));
+        saved.push({ id: 'n' + saved.length, report: 'history', name: body.name, filters: body.filters, own: true });
         return Promise.resolve({});
       }
       gets += 1;
-      return Promise.resolve({ bookmarks: [] });
+      return Promise.resolve({ bookmarks: saved.slice() });
     },
   };
   const window = {
@@ -93,7 +114,13 @@ const mount = (values, stored) => {
   const settled = async () => {
     for (let i = 0; i < 100 && gets < 2; i++) await tick();
   };
-  return { requested, posts, settled };
+  const field = (id) => document.getElementById(id);
+  const save = async (name) => {
+    field('history-bookmark-name').value = name;
+    await listeners['history-bookmark-save:click']();
+  };
+  const listed = () => field('history-bookmarks-list').children.map((li) => li.children[0].textContent);
+  return { requested, posts, settled, field, save, listed, toasts };
 };
 const queryFor = (event, property, user, period, order) => mount({
   'history-event-filter': event, 'history-property-filter': property, 'history-user-filter': user,
@@ -313,6 +340,28 @@ testCase(async () => {
   check(name + ' shows the failure', elements['history-status'].textContent.indexOf('Could not load'), 0);
   await handlers['history-reload']();
   check(name + ' fills the feed again after a later success', elements['history-feed'].innerHTML !== '', true);
+});
+
+testCase(async () => {
+  const page = mount({}, undefined, 'The board holds 50 bookmarks.',
+    [{ id: 'e1', report: 'history', name: 'Earlier', filters: {}, own: true }]);
+  await page.settled();
+  await page.save('Weekly');
+  const label = importLabel('history_bookmark_save_should_keep_the_name_when_the_board_refuses_it');
+  check(label('posts the name'), page.posts.map((b) => b.name), ['Weekly']);
+  check(label('keeps the typed name'), page.field('history-bookmark-name').value, 'Weekly');
+  check(label('keeps the list as it was'), page.listed(), ['Earlier']);
+  check(label('toasts the refusal'), page.toasts, ['The board holds 50 bookmarks.']);
+});
+
+testCase(async () => {
+  const page = mount({});
+  await page.settled();
+  await page.save('Weekly');
+  const label = importLabel('history_bookmark_save_should_empty_the_name_and_list_the_bookmark');
+  check(label('empties the name field'), page.field('history-bookmark-name').value, '');
+  check(label('lists the new bookmark'), page.listed(), ['Weekly']);
+  check(label('shows no toast'), page.toasts, []);
 });
 
 cases.reduce((chain, fn) => chain.then(fn), Promise.resolve()).then(() => {

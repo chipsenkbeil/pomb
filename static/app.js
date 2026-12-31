@@ -18432,7 +18432,10 @@
       },
       create(body) {
         return this.post(body).then(() => this.load())
-          .catch((err) => { toast(err.message || 'Could not save the bookmark.'); });
+          .then(() => true, (err) => {
+            toast(err.message || 'Could not save the bookmark.');
+            return false;
+          });
       },
       remove(id) {
         return ReportTools.send('DELETE', ReportTools.endpoint(boardId, id)).then(() => this.load())
@@ -18472,11 +18475,11 @@
       save() {
         const input = qs('history-bookmark-name');
         const name = input.value.trim();
-        if (!name) { input.focus(); return; }
+        if (!name) { input.focus(); return Promise.resolve(); }
         const filters = {};
         FILTER_FIELDS.forEach((id) => { filters[id] = qs(id).value; });
-        input.value = '';
-        this.create({ report: 'history', name: name, filters: filters });
+        return this.create({ report: 'history', name: name, filters: filters })
+          .then((saved) => { if (saved) input.value = ''; });
       },
       apply(bookmark) {
         FILTER_FIELDS.forEach((id) => {
