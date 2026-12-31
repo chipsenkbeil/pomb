@@ -175,6 +175,40 @@ Good: pin on the ci targets, note "aarch64 not tested", file a blocked card
 Bad:  hold the pin and ask the owner for a machine ci lacks
 ```
 
+### T-X10. Run tests in Linux containers by default, and run a platform VM job only for code specific to that platform
+
+A Linux container costs little and a VM costs a whole machine, so a job on any
+operating system other than Linux that needs a VM (FreeBSD, NetBSD, Windows,
+macOS or another) runs only when the change can behave differently there.
+
+A change is platform-specific when it touches code that is conditionally
+compiled for a target or calls a platform API, reads a platform path, or exists
+to support that platform. A pipeline starts a VM job for any non-Linux
+operating system on a change to those paths and on the nightly run, never on
+every change or every landing. A suite that stays on a VM carries its reason
+next to it in the pipeline file.
+
+In Rust, these count as platform-specific:
+
+- `cfg` and `cfg_attr` on items, fields, variants and modules, over
+  `target_os`, `target_family`, `target_arch`, `target_env`, `target_vendor`,
+  `target_abi`, `target_endian`, `target_pointer_width`, `target_feature`,
+  `unix` and `windows`, alone or in `all` and `any`.
+- The `cfg!` macro in an expression.
+- A `#[path]` module that a `cfg` selects.
+- A target-specific dependency in `Cargo.toml`, such as
+  `[target.'cfg(windows)'.dependencies]`.
+- A custom cfg that `build.rs` sets.
+- A runtime check of `std::env::consts::OS`.
+- Runtime CPU feature detection such as `is_x86_feature_detected!`.
+
+Review
+
+```text
+Good: test on a Linux container, start the macOS job when a macOS path changed
+Bad:  start the macOS job after every landing
+```
+
 ## Rust
 
 ### T-R1. Put unit tests at the bottom of the file
