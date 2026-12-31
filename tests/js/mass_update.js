@@ -1,6 +1,6 @@
 const { check, finish } = require('./support/check.js');
-const { isoDate, previewCell } = require('../../static/pure.js');
-const { block } = require('./support/slice.js');
+const { isoDate, previewCell, CARD_KIND } = require('../../static/pure.js');
+const { block, slice } = require('./support/slice.js');
 const prelude = require('./support/report_prelude.js');
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
 const { fn } = prelude.extractors(src);
@@ -12,7 +12,7 @@ eval(fn('  function periodToRange(preset'));
 const dateMatchesFrom = src.indexOf('    DUE_CHOICE: Object.freeze({');
 const dateMatchesEnd = src.indexOf('\n    },\n', src.indexOf('    dateMatches: function (value, dueAt, dueDone, at) {')) + '\n    },\n'.length;
 if (dateMatchesFrom < 0 || dateMatchesEnd < dateMatchesFrom) throw new Error('dateMatches not found');
-const BoardChrome = eval('({' + src.slice(dateMatchesFrom, dateMatchesEnd) + '})');
+const dueChrome = eval('({' + src.slice(dateMatchesFrom, dateMatchesEnd) + '})');
 const withForceFrom = src.indexOf('  const withForce = ') + '  const withForce = '.length;
 const withForce = eval(src.slice(withForceFrom, src.indexOf(';\n', withForceFrom)));
 const massUpdateSrc = block('  var MassUpdate = (function () {', '\n  })();');
@@ -50,25 +50,44 @@ const makeEl = (tag) => {
   return el;
 };
 
-const makeCard = (id, columnId, extra) => {
-  const list = { dataset: { columnId } };
+const lists = {};
+
+const listFor = (columnId, swimlaneId) => {
+  const key = columnId + '/' + swimlaneId;
+  if (!lists[key]) {
+    const list = { dataset: { columnId, swimlaneId }, cards: [], querySelectorAll: () => list.cards };
+    lists[key] = list;
+  }
+  return lists[key];
+};
+
+const makeCard = (id, columnId, extra, swimlaneId = 'l1') => {
+  const list = listFor(columnId, swimlaneId);
   const dataset = Object.assign({ taskId: id, taskName: 'Card ' + id, colorValue: 'red', labels: '[]' }, extra);
-  return { dataset, closest: () => list };
+  const card = { dataset, closest: () => list };
+  list.cards.push(card);
+  return card;
 };
 
 const fixtureCards = () => [
   makeCard('a', 'c1', { labels: '["bug"]', dueAt: dueOn(-10), dueDone: '0' }),
-  makeCard('b', 'c1', { colorValue: 'blue', labels: '["ui"]' }),
+  makeCard('b', 'c1', { colorValue: 'blue', labels: '["ui"]' }, 'l2'),
   makeCard('c', 'c2', { groupDay: dayStr(0) }),
   makeCard('d', 'c2', { colorValue: 'green', groupDay: dayStr(-40) }),
   makeCard('e', 'c3', { colorValue: 'blue', labels: '["bug","ui"]', dueAt: dueOn(30), dueDone: '0' }),
 ];
 
-const load = (withWip = (send) => send(false)) => {
+const zeroTotals = () => ({ count: 0, minutes: 0, overdue: 0 });
+const flushTicks = () => new Promise((resolve) => { setImmediate(resolve); });
+
+const load = (withWip = (send) => send(false), options = {}) => {
   const els = {};
   const sections = {};
   STEP_NAMES.forEach((name) => { sections[name] = makeEl('section'); });
+  Object.keys(lists).forEach((key) => { delete lists[key]; });
   const cards = fixtureCards();
+  if (options.epic) cards.push(makeCard('epic1', 'c1', { kind: 'epic', colorValue: 'gold' }));
+  for (let i = 0; i < (options.extra || 0); i += 1) cards.push(makeCard('x' + i, 'c1', { colorValue: 'gold' }));
   const headers = [
     { dataset: { columnId: 'c1', columnName: 'Todo', isDone: '0' } },
     { dataset: { columnId: 'c2', columnName: 'Done', isDone: '1' } },
@@ -84,6 +103,7 @@ const load = (withWip = (send) => send(false)) => {
     },
     querySelectorAll: (sel) => {
       if (sel === '.task-card') return cards;
+      if (sel === '.task-card[data-kind="epic"]') return cards.filter((card) => card.dataset.kind === 'epic');
       if (sel === '#column-headers-row .columnHeader') return headers;
       if (sel.indexOf('#board-colors') === 0) return swatches;
       return [];
@@ -100,21 +120,51 @@ const load = (withWip = (send) => send(false)) => {
   const boardNameFor = () => 'Board';
   const confirms = [];
   const showConfirmDialog = (...args) => { confirms.push(args); };
-  const window = { location: { reload() {} } };
+  const log = { reloads: 0, idleReloads: 0, holds: 0, released: 0, refreshes: [], swaps: [], totals: [], funnels: 0, marks: 0 };
+  const window = { location: { reload() { log.reloads += 1; } } };
+  const hooks = { refresh: () => Promise.resolve(), swap: () => {} };
+  const BoardLive = {
+    hold() {
+      log.holds += 1;
+      return () => { log.released += 1; };
+    },
+    reloadWhenIdle() { log.idleReloads += 1; },
+  };
+  const BoardChrome = Object.assign({}, dueChrome, {
+    syncEpicFunnels() { log.funnels += 1; },
+    refreshMarks() { log.marks += 1; },
+  });
+  const RelationPhrases = { phrase: (kind) => kind };
+  const boardCardById = (id) => cards.find((card) => card.dataset.taskId === id) || null;
+  const cellList = (column, lane) => lists[column + '/' + lane] || null;
+  const cardTotals = (card) => {
+    if (card.dataset.kind === 'epic') return zeroTotals();
+    return { count: 1, minutes: parseInt(card.dataset.estimateMinutes, 10) || 0, overdue: card.dataset.overdue === '1' ? 1 : 0 };
+  };
+  const refreshBulkCards = (ids, onTotals) => {
+    log.refreshes.push(ids.slice());
+    return hooks.refresh(ids, onTotals);
+  };
+  const swapCell = (column, lane) => {
+    log.swaps.push([column, lane]);
+    hooks.swap(column, lane);
+    return Promise.resolve();
+  };
+  const applyColumnTotals = (column, delta) => { log.totals.push([column, delta.count, delta.minutes, delta.overdue]); };
   eval(fn('  function cssEscape(s) {'));
   const mu = eval('(function () {' + massUpdateSrc + '\n return MassUpdate; })()');
   const byId = (id) => document.getElementById(id);
   const click = (id) => byId(id).handlers.click();
   const rows = () => byId('mu-list').children.map((row) => row.children[0]);
   const rowIds = () => rows().map((box) => box.dataset.taskId);
-  const flush = () => new Promise((resolve) => { setImmediate(resolve); });
+  const flush = flushTicks;
   const respondWith = (index, res) => pending[index](res);
   const respond = (index, tasks) => respondWith(index, {
     ok: true,
     text: () => Promise.resolve(JSON.stringify({ tasks })),
   });
   mu.open();
-  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections, confirms };
+  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections, confirms, log, hooks, open: mu.open };
 };
 
 const filtered = (setup) => {
@@ -126,6 +176,43 @@ const filtered = (setup) => {
 
 let current = '';
 const verify = (name, got, want) => check(current + ' ' + name, got, want);
+
+const FILLS = {
+  color: (p) => { p.byId('mu-set-color').value = 'k2'; },
+  labels: (p) => { p.byId('mu-labels-add').value = 'fresh'; },
+  subtasks: (p) => {
+    p.byId('mu-sub-name').value = 'Write it';
+    p.click('mu-sub-add');
+  },
+  due_dates: (p) => { p.byId('mu-dd-date').value = dayStr(5); },
+  relations: (p) => {
+    p.byId('mu-rel-kind').value = 'blocks';
+    p.byId('mu-rel-target').value = 'c';
+    p.click('mu-rel-add');
+  },
+  delete: () => {},
+};
+
+const startApply = async (page, action, fill = FILLS[action]) => {
+  page.click('mu-next');
+  page.click('mu-next');
+  page.byId('mu-action').value = action;
+  fill(page);
+  page.click('mu-next');
+  page.respond(page.calls.length - 1, []);
+  await page.flush();
+  page.click('mu-apply');
+  page.confirms[page.confirms.length - 1][3]();
+};
+
+const applyAccepted = async (page, action, fill) => {
+  await startApply(page, action, fill);
+  page.respond(page.calls.length - 1, []);
+  await page.flush();
+};
+
+const blueCards = (page) => { page.byId('mu-color').value = 'blue'; };
+const reloadCounts = (page) => [page.log.reloads, page.log.idleReloads];
 
 const tests = {
   mass_update_should_list_every_card_with_no_filter: () => {
@@ -416,6 +503,226 @@ const tests = {
     verify('back on action', page.sections.action.hidden, false);
     verify('error', page.byId('mu-error').textContent, 'Choose a column to move the tasks to.');
     verify('nothing sent', page.calls.length, 0);
+  },
+
+  mass_update_should_refresh_the_cards_after_a_colour_apply: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'color');
+    verify('refreshed', page.log.refreshes, [['b', 'e']]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+    verify('swaps', page.log.swaps, []);
+  },
+
+  mass_update_should_update_the_column_totals_after_a_due_date_apply: async () => {
+    const page = load();
+    page.hooks.refresh = (ids, onTotals) => {
+      onTotals('c1', { count: 0, minutes: 0, overdue: -1 });
+      onTotals('c3', { count: 0, minutes: 0, overdue: 1 });
+      return Promise.resolve();
+    };
+    await applyAccepted(page, 'due_dates');
+    verify('refreshed', page.log.refreshes, [['a', 'b', 'c', 'd', 'e']]);
+    verify('totals', page.log.totals, [['c1', 0, 0, -1], ['c3', 0, 0, 1]]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_refresh_the_link_targets_after_a_relations_apply: async () => {
+    const page = load(undefined, { epic: true });
+    blueCards(page);
+    await applyAccepted(page, 'relations');
+    verify('request', page.calls[1].body.add_links, [{ kind: 'blocks', target_id: 'c' }]);
+    verify('picked, targets and epics', page.log.refreshes, [['b', 'e', 'c', 'epic1']]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_refresh_the_cards_after_a_labels_apply: async () => {
+    const page = load();
+    page.byId('mu-label').value = 'bug';
+    await applyAccepted(page, 'labels');
+    verify('refreshed', page.log.refreshes, [['a', 'e']]);
+    verify('marks', page.log.marks, 1);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_refresh_the_cards_after_a_subtasks_apply: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'subtasks');
+    verify('request', page.calls[1].body.add_subtasks, ['Write it']);
+    verify('refreshed', page.log.refreshes, [['b', 'e']]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_keep_the_dialog_and_reload_nothing_when_the_apply_is_refused: async () => {
+    const page = load();
+    blueCards(page);
+    await startApply(page, 'color');
+    page.respondWith(1, { ok: false, text: () => Promise.resolve(JSON.stringify({ message: 'Nope' })) });
+    await page.flush();
+    verify('error', page.byId('mu-error').textContent, 'Nope');
+    verify('dialog', page.byId('mass-update-dialog').hidden, false);
+    verify('on action', page.sections.action.hidden, false);
+    verify('nothing refreshed', page.log.refreshes, []);
+    verify('reloads', reloadCounts(page), [0, 0]);
+    verify('hold released', [page.log.holds, page.log.released], [1, 1]);
+  },
+
+  mass_update_should_close_the_dialog_and_reset_after_a_successful_apply: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'color');
+    verify('dialog', page.byId('mass-update-dialog').hidden, true);
+    page.click('mu-apply');
+    verify('no request left to apply', page.confirms.length, 1);
+    page.open();
+    blueCards(page);
+    await startApply(page, 'color');
+    verify('applies again', page.confirms.length, 2);
+  },
+
+  mass_update_should_hold_board_live_while_the_patch_runs: async () => {
+    const page = load();
+    blueCards(page);
+    let finish = null;
+    page.hooks.refresh = () => new Promise((resolve) => { finish = resolve; });
+    await startApply(page, 'color');
+    verify('held while posting', [page.log.holds, page.log.released], [1, 0]);
+    page.respond(1, []);
+    await page.flush();
+    verify('held while patching', [page.log.holds, page.log.released], [1, 0]);
+    finish();
+    await page.flush();
+    verify('released after the patch', [page.log.holds, page.log.released], [1, 1]);
+  },
+
+  mass_update_should_reload_when_idle_when_the_patch_throws: async () => {
+    const page = load();
+    blueCards(page);
+    page.hooks.refresh = () => Promise.reject(new Error('patch failed'));
+    await applyAccepted(page, 'color');
+    verify('reloads', reloadCounts(page), [0, 1]);
+    verify('no error shown', page.byId('mu-error').textContent, '');
+    verify('dialog', page.byId('mass-update-dialog').hidden, true);
+    verify('hold released', [page.log.holds, page.log.released], [1, 1]);
+  },
+
+  mass_update_should_reload_when_idle_after_a_delete: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'delete');
+    verify('reloads', reloadCounts(page), [0, 1]);
+    verify('nothing refreshed', page.log.refreshes, []);
+  },
+
+  mass_update_should_cap_the_refreshes_in_flight: async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const seen = [];
+    const waiting = [];
+    const boardCardById = () => ({});
+    const refreshBoardCard = (id, onTotals) => {
+      seen.push([id, onTotals]);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise((resolve) => { waiting.push(() => { inFlight -= 1; resolve(); }); });
+    };
+    const refreshBulkCards = eval('(function () {' + slice('  function refreshBulkCards', '  function bulkColor') + '\n return refreshBulkCards; })()');
+    const ids = Array.from({ length: 10 }, (unused, i) => 'id' + i);
+    const onTotals = () => {};
+    const done = refreshBulkCards(ids, onTotals);
+    await flushTicks();
+    verify('first wave', [seen.length, peak], [6, 6]);
+    while (waiting.length) {
+      waiting.shift()();
+      await flushTicks();
+    }
+    await done;
+    verify('every id refreshed', seen.map((entry) => entry[0]), ids);
+    verify('peak', peak, 6);
+    verify('totals handed on', seen.every((entry) => entry[1] === onTotals), true);
+  },
+
+  mass_update_should_swap_the_touched_cells_above_the_threshold: async () => {
+    const page = load(undefined, { extra: 50 });
+    await applyAccepted(page, 'color');
+    verify('no card refresh', page.log.refreshes, []);
+    verify('one swap per cell', page.log.swaps, [['c1', 'l1'], ['c1', 'l2'], ['c2', 'l1'], ['c3', 'l1']]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_refresh_the_cards_at_exactly_the_threshold: async () => {
+    const page = load(undefined, { extra: 45 });
+    await applyAccepted(page, 'color');
+    verify('refreshed once', page.log.refreshes.length, 1);
+    verify('no swaps', page.log.swaps, []);
+  },
+
+  mass_update_should_swap_the_cells_one_task_above_the_threshold: async () => {
+    const page = load(undefined, { extra: 46 });
+    await applyAccepted(page, 'color');
+    verify('no card refresh', page.log.refreshes, []);
+    verify('swapped', page.log.swaps.length, 4);
+  },
+
+  mass_update_should_refresh_the_targets_of_removed_relations: async () => {
+    const page = load();
+    blueCards(page);
+    const removeLink = (p) => {
+      p.byId('mu-rel-remove').options = [{ value: JSON.stringify({ kind: 'blocks', target_id: 'd' }), selected: true }];
+    };
+    await applyAccepted(page, 'relations', removeLink);
+    verify('request', page.calls[1].body.remove_links, [{ kind: 'blocks', target_id: 'd' }]);
+    verify('picked and removed targets', page.log.refreshes, [['b', 'e', 'd']]);
+  },
+
+  mass_update_should_release_the_hold_and_keep_the_dialog_when_the_post_fails: async () => {
+    let sends = 0;
+    const page = load((send) => (++sends === 1 ? send(false) : Promise.reject(new Error('offline'))));
+    blueCards(page);
+    await startApply(page, 'color');
+    await page.flush();
+    verify('error', page.byId('mu-error').textContent, 'Could not apply the update.');
+    verify('dialog', page.byId('mass-update-dialog').hidden, false);
+    verify('hold released', [page.log.holds, page.log.released], [1, 1]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_sync_funnels_and_marks_once: async () => {
+    const page = load();
+    page.hooks.refresh = (ids, onTotals) => {
+      ids.forEach(() => onTotals('c1', zeroTotals()));
+      return Promise.resolve();
+    };
+    await applyAccepted(page, 'color');
+    verify('funnels', page.log.funnels, 1);
+    verify('marks', page.log.marks, 1);
+  },
+
+  mass_update_should_apply_the_column_totals_once_per_column: async () => {
+    const page = load();
+    page.hooks.refresh = (ids, onTotals) => {
+      onTotals('c1', { count: 0, minutes: 10, overdue: -1 });
+      onTotals('c1', { count: 0, minutes: 5, overdue: 0 });
+      onTotals('c1', { count: 0, minutes: 0, overdue: -1 });
+      onTotals('c2', { count: 0, minutes: 0, overdue: 1 });
+      onTotals('c2', { count: 0, minutes: -5, overdue: 1 });
+      return Promise.resolve();
+    };
+    await applyAccepted(page, 'due_dates');
+    verify('one call per column', page.log.totals, [['c1', 0, 15, -2], ['c2', 0, -5, 2]]);
+  },
+
+  mass_update_should_apply_the_swapped_cell_totals_above_the_threshold: async () => {
+    const page = load(undefined, { extra: 50 });
+    page.hooks.swap = (column, lane) => {
+      if (column === 'c3' && lane === 'l1') {
+        lists['c3/l1'].cards[0].dataset.overdue = '1';
+        lists['c3/l1'].cards[0].dataset.estimateMinutes = '30';
+      }
+    };
+    await applyAccepted(page, 'color');
+    verify('totals', page.log.totals, [['c1', 0, 0, 0], ['c2', 0, 0, 0], ['c3', 0, 30, 1]]);
   },
 };
 

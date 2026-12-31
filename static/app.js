@@ -778,8 +778,14 @@
     ).then((res) => res && drained(res));
   }
 
-  function refreshBulkCards(ids) {
-    return Promise.all(ids.filter((id) => boardCardById(id)).map((id) => refreshBoardCard(id)));
+  // Refreshes the cards of `ids` that are on the page, with at most six fetches in flight. With
+  // `onTotals`, each card hands its change in column totals to it instead of applying them.
+  function refreshBulkCards(ids, onTotals) {
+    const inFlight = 6;
+    const queue = ids.filter((id) => boardCardById(id));
+    let next = 0;
+    const worker = () => (next < queue.length ? refreshBoardCard(queue[next++], onTotals).then(worker) : Promise.resolve());
+    return Promise.all(Array.from({ length: Math.min(inFlight, queue.length) }, worker));
   }
 
   function bulkColor(ids, colorId) {
@@ -865,8 +871,9 @@
 
   // once a session logs its time, the card shows the server's new
   // total (only a discard reverts to the old one).
-  function refreshBoardCard(taskId) {
+  function refreshBoardCard(taskId, onTotals) {
     if (!taskId) return Promise.resolve();
+    const settleTotals = typeof onTotals === 'function' ? onTotals : applyColumnTotals;
     return fetch('/api/tasks/' + encodeURIComponent(taskId) + '/card', { headers: { 'Accept': 'text/html' }, credentials: 'same-origin' })
       .then(function (res) { return res.ok ? res.text() : null; })
       .then(function (html) {
@@ -889,7 +896,7 @@
         if (window.BoardChrome && BoardChrome.isFiltering && BoardChrome.isFiltering()) BoardChrome.applyFilter();
         const after = cardTotals(fresh);
         if (list) {
-          applyColumnTotals(list.dataset.columnId, {
+          settleTotals(list.dataset.columnId, {
             count: after.count - before.count,
             minutes: after.minutes - before.minutes,
             overdue: after.overdue - before.overdue,
@@ -24131,6 +24138,7 @@
     var request = null;
     var previewSeq = 0;
     var applying = false;
+    const SWAP_ABOVE_TASKS = 50;
     var targetColumns = [];
 
     function byId(id) { return document.getElementById(id); }
@@ -24640,20 +24648,92 @@
       var verb = deleting ? 'Delete tasks' : 'Apply updates';
       showConfirmDialog(verb, message, verb, function () {
         applying = true;
-        postBulkRequest(request).then(function (res) {
+        var sent = request;
+        var release = BoardLive.hold();
+        postBulkRequest(sent).then(function (res) {
           applying = false;
-          if (res.ok) {
-            window.location.reload();
+          if (!res.ok) {
+            release();
+            show(2);
+            if (!res.declined) showError(res.message || 'The update was refused, so nothing changed.');
             return;
           }
-          show(2);
-          if (!res.declined) showError(res.message || 'The update was refused, so nothing changed.');
-        }).catch(function () {
+          request = null;
+          byId('mass-update-dialog').hidden = true;
+          applyBulkPatch(sent).then(release);
+        }, function () {
           applying = false;
+          release();
           showError('Could not apply the update.');
         });
       }, deleting ? undefined : 'btn-success');
     }
+
+    const addTotals = (sums, column, delta) => {
+      const sum = sums[column] || (sums[column] = { count: 0, minutes: 0, overdue: 0 });
+      sum.count += delta.count;
+      sum.minutes += delta.minutes;
+      sum.overdue += delta.overdue;
+    };
+
+    const patchedIds = (sent) => {
+      const ids = sent.task_ids.slice();
+      (sent.add_links || []).concat(sent.remove_links || []).forEach((link) => ids.push(link.target_id));
+      document.querySelectorAll('.task-card[data-kind="' + CARD_KIND.EPIC + '"]').forEach((card) => ids.push(card.dataset.taskId));
+      return ids.filter((id, index) => ids.indexOf(id) === index);
+    };
+
+    const cellTotals = (cell) => {
+      const list = cellList(cell.column, cell.lane);
+      const sums = { cell: { count: 0, minutes: 0, overdue: 0 } };
+      Array.prototype.forEach.call(list ? list.querySelectorAll('.task-card') : [], (card) => addTotals(sums, 'cell', cardTotals(card)));
+      return sums.cell;
+    };
+
+    const swapTouchedCells = (ids, sums) => {
+      const cells = [];
+      ids.forEach((id) => {
+        const card = boardCardById(id);
+        const list = card && card.closest('.task-list[data-column-id]');
+        if (!list) return;
+        const cell = { column: list.dataset.columnId, lane: list.dataset.swimlaneId };
+        if (!cells.some((seen) => seen.column === cell.column && seen.lane === cell.lane)) cells.push(cell);
+      });
+      return cells.reduce((chain, cell) => chain.then(() => {
+        const before = cellTotals(cell);
+        return swapCell(cell.column, cell.lane).then(() => {
+          const after = cellTotals(cell);
+          addTotals(sums, cell.column, {
+            count: after.count - before.count,
+            minutes: after.minutes - before.minutes,
+            overdue: after.overdue - before.overdue,
+          });
+        });
+      }), Promise.resolve());
+    };
+
+    const patchBoard = (sent) => {
+      const ids = patchedIds(sent);
+      const sums = {};
+      const work = sent.task_ids.length > SWAP_ABOVE_TASKS
+        ? swapTouchedCells(ids, sums)
+        : refreshBulkCards(ids, (column, delta) => addTotals(sums, column, delta));
+      return work.then(() => {
+        Object.keys(sums).forEach((column) => applyColumnTotals(column, sums[column]));
+        BoardChrome.syncEpicFunnels();
+        BoardChrome.refreshMarks();
+      });
+    };
+
+    // Shows an accepted update on the page. A move or delete reloads until the board patches them,
+    // and a patch that throws reloads too, because the server has written the change by then.
+    const applyBulkPatch = (sent) => {
+      if (sent.action === 'move' || sent.action === 'delete') {
+        BoardLive.reloadWhenIdle();
+        return Promise.resolve();
+      }
+      return Promise.resolve().then(() => patchBoard(sent)).catch(() => BoardLive.reloadWhenIdle());
+    };
 
     function show(index) {
       step = index;

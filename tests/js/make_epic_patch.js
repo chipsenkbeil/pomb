@@ -8,7 +8,7 @@ const response = (ok, body) => ({ ok, text: () => Promise.resolve(body), json: (
 
 const patchSrc = [
   block('  function cardEstimateMinutes(card) {'),
-  block('  function refreshBoardCard(taskId) {'),
+  block('  function refreshBoardCard(taskId, onTotals) {'),
   slice('  function formatColumnHours', '  const refreshGroupCounts'),
   block('  function syncWarningLine(th, warn, overdue) {'),
   slice('  const cardTotals', '  const fragmentPlacement'),

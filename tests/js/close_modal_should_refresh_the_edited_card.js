@@ -18,7 +18,7 @@ const modalSrc = [
 
 const totalsSrc = [
   block('  function cardEstimateMinutes(card) {'),
-  slice('  function refreshBoardCard(taskId) {', '  const boardCardById'),
+  slice('  function refreshBoardCard(taskId, onTotals) {', '  const boardCardById'),
   slice('  function formatColumnHours', '  const refreshGroupCounts'),
   block('  function syncWarningLine(th, warn, overdue) {'),
   slice('  const cardTotals', '  const fragmentPlacement'),
@@ -370,6 +370,26 @@ const run = async () => {
   w.closeModal();
   await settle();
   check('closing after a live refresh keeps the header delta', [w.headers.c1.dataset.estimateMinutes, w.reloads, w.idleReloads], ['160', 0, 0]);
+
+  w = makeWorld();
+  w.headers.c1 = makeHeader({ count: 3, minutes: 100, overdue: 0 });
+  w.cards.A = makeCard('A', 'c1', 30);
+  w.next.A = makeCard('A', 'c1', 90);
+  const handed = [];
+  w.refreshBoardCard('A', (column, delta) => { handed.push([column, delta]); });
+  await settle();
+  check('a refresh with an onTotals hands the delta to it and leaves the header alone',
+    [handed, w.headers.c1.dataset.estimateMinutes],
+    [[['c1', { count: 0, minutes: 60, overdue: 0 }]], '100']);
+
+  w = makeWorld();
+  w.headers.c1 = makeHeader({ count: 3, minutes: 100, overdue: 0 });
+  w.cards.A = makeCard('A', 'c1', 30);
+  w.next.A = makeCard('A', 'c1', 90);
+  w.refreshBoardCard('A', 1);
+  await settle();
+  check('a refresh whose second argument is a forEach index still applies the totals itself',
+    [w.headers.c1.dataset.estimateMinutes, w.idleReloads], ['160', 0]);
 
   w = makeWorld();
   openWith(w, 'A', false);
