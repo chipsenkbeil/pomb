@@ -23752,7 +23752,9 @@
       if (!hits.length) {
         var note = document.createElement('p');
         note.className = 'finder-note';
-        note.textContent = 'No matching cards.';
+        note.textContent = truncated
+          ? 'The search stopped before it read every card. Keep typing to narrow it.'
+          : 'No matching cards.';
         this.list.appendChild(note);
         this.index = -1;
         this.preview.textContent = '';

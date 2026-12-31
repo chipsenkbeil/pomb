@@ -838,6 +838,65 @@ async fn bare_id_word_should_find_its_card_when_the_deadline_has_passed() {
 }
 
 #[tokio::test]
+async fn id_filter_should_find_its_card_on_a_later_board_when_the_deadline_has_passed() {
+    let Seeded { fx, plans, ops } = seeded().await;
+
+    // Put many cards on the first board and the target on the later one
+    let plan_columns = fx.db.list_columns(&plans).expect("columns");
+    let ops_columns = fx.db.list_columns(&ops).expect("columns");
+    for count in 0..20 {
+        fx.task(json!({"column_id": plan_columns[0].id, "name": format!("Filler {count}")}))
+            .await;
+    }
+    let id = fx
+        .task(json!({"column_id": ops_columns[0].id, "name": "Quiet card"}))
+        .await;
+
+    // Search with the budget already spent
+    let account = fx.db.account(&fx.admin);
+    for query in [
+        format!("id:{}", &id[..8]),
+        format!("board:Ops id:{}", &id[..8]),
+        format!("board:Ops id:{} Quiet", &id[..8]),
+    ] {
+        let terms = Query::parse(&query).expect("a query");
+        let page = run_search(&account, &terms, 25, 0, Duration::ZERO)
+            .ok()
+            .expect("a page");
+        let found: Vec<&str> = page.items.iter().map(|hit| hit.task_id.as_str()).collect();
+        assert_eq!(found, [id.as_str()], "{query}");
+        assert!(!page.truncated, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn id_filter_should_keep_every_other_filter_when_the_deadline_has_passed() {
+    let Seeded { fx, plans, .. } = seeded().await;
+
+    // Make an open card on Plans that each query below excludes
+    let columns = fx.db.list_columns(&plans).expect("columns");
+    let id = fx
+        .task(json!({"column_id": columns[0].id, "name": "Quiet card"}))
+        .await;
+
+    // Search with the budget already spent
+    let account = fx.db.account(&fx.admin);
+    for query in [
+        format!("id:{} is:done", &id[..8]),
+        format!("id:{} board:Ops", &id[..8]),
+        format!("id:{} -board:Plans", &id[..8]),
+        format!("id:{} Loud", &id[..8]),
+    ] {
+        let terms = Query::parse(&query).expect("a query");
+        let page = run_search(&account, &terms, 25, 0, Duration::ZERO)
+            .ok()
+            .expect("a page");
+        assert!(page.items.is_empty(), "{query}");
+        assert!(!page.truncated, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn bare_id_word_should_rank_its_card_first_among_text_matches() {
     let Seeded { fx, plans, ops } = seeded().await;
     let plan_columns = fx.db.list_columns(&plans).expect("columns");

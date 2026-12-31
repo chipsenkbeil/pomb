@@ -1322,9 +1322,25 @@ impl Query {
         Ok(())
     }
 
-    /// Returns whether a bare hex word of the query starts the card `id`.
+    /// Returns whether a positive `id:` term limits the query to the cards whose id it starts.
+    #[must_use]
+    pub fn has_id_filter(&self) -> bool {
+        self.conditions
+            .iter()
+            .any(|condition| !condition.negated && matches!(condition.filter, Filter::Id(_)))
+    }
+
+    /// Returns whether the card `id` is one the query reads by id alone: a positive `id:` term
+    /// starts it, or with no such term, a bare hex word does.
     #[must_use]
     pub fn names_card(&self, id: &str) -> bool {
+        if self.has_id_filter() {
+            let folded = fold_str(id);
+            return self.conditions.iter().any(|condition| {
+                !condition.negated
+                    && matches!(&condition.filter, Filter::Id(wanted) if folded.starts_with(wanted.as_str()))
+            });
+        }
         !self.narrowed
             && self
                 .words

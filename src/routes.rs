@@ -10266,10 +10266,11 @@ fn run_search(
     };
     let terms = claimed.as_ref().unwrap_or(terms);
     let mut named = HashSet::new();
-    if claimed.is_some() {
+    let by_id = terms.has_id_filter();
+    if claimed.is_some() || by_id {
         truncated = collect_named_cards(account, &boards, terms, &inbound, &mut hits, &mut named)?;
     }
-    'boards: for board in &boards {
+    'boards: for board in boards.iter().filter(|_| !by_id) {
         let Some(snapshot) = account.search_snapshot(&board.id).map_err(AppError::from)? else {
             continue;
         };
@@ -10352,9 +10353,10 @@ fn note_assignee(
     Ok(())
 }
 
-/// Adds to `hits` every card whose id a bare hex word of `terms` starts, and its id to `named`.
-/// The text scan of one such card gets a fresh budget, so the card is found however much of the
-/// search budget the id reads spent. Returns `true` when a card's text ran out of that budget.
+/// Adds to `hits` every card whose id a positive `id:` term of `terms` starts, or with no such
+/// term a bare hex word does, and its id to `named`. The text scan of one such card gets a fresh
+/// budget, so the card is found however much of the search budget the id reads spent. Returns
+/// `true` when a card's text ran out of that budget.
 fn collect_named_cards(
     account: &AccountDb,
     boards: &[BoardRow],
