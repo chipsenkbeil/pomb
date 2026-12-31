@@ -18,7 +18,7 @@ const modalSrc = [
 
 const totalsSrc = [
   block('  function cardEstimateMinutes(card) {'),
-  slice('  function refreshBoardCard(taskId, onTotals) {', '  const boardCardById'),
+  slice('  function refreshBoardCard(taskId, onTotals, strict) {', '  const boardCardById'),
   slice('  function formatColumnHours', '  const refreshGroupCounts'),
   block('  function syncWarningLine(th, warn, overdue) {'),
   slice('  const cardTotals', '  const fragmentPlacement'),

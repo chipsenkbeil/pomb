@@ -1,5 +1,5 @@
 const { check, finish } = require('./support/check.js');
-const { isoDate, previewCell, CARD_KIND } = require('../../static/pure.js');
+const { isoDate, previewCell, CARD_KIND, BULK_ACT } =require('../../static/pure.js');
 const { block, slice } = require('./support/slice.js');
 const prelude = require('./support/report_prelude.js');
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
@@ -133,12 +133,15 @@ const load = (withWip = (send) => send(false), options = {}) => {
   const showConfirmDialog = (...args) => { confirms.push(args); };
   const log = {
     reloads: 0, idleReloads: 0, holds: 0, released: 0, refreshes: [], swaps: [], totals: [], funnels: 0, marks: 0,
-    selections: [], refolds: 0, laneCounts: 0, removed: [],
+    strict: [], selections: [], anchors: [], refolds: 0, laneCounts: 0, removed: [],
   };
   let selectedIds = cards.map((card) => card.dataset.taskId).concat('off-page');
-  const setSelection = (ids) => {
+  let selectionAnchor = options.anchor || null;
+  const setSelection = (ids, anchor) => {
     selectedIds = ids;
+    if (anchor !== undefined) selectionAnchor = anchor;
     log.selections.push(ids.slice());
+    log.anchors.push(anchor);
   };
   const refreshLaneCounts = () => { log.laneCounts += 1; };
   const cardEstimateMinutes = (card) => parseInt(card.dataset.estimateMinutes, 10) || 0;
@@ -147,7 +150,9 @@ const load = (withWip = (send) => send(false), options = {}) => {
     return Promise.resolve();
   };
   const window = { location: { reload() { log.reloads += 1; } } };
-  const hooks = { refresh: () => Promise.resolve(), swap: () => {}, columns: [] };
+  const hooks = { refresh: () => Promise.resolve(), swap: () => {}, columns: [], timerTask: null };
+  const TimerUI = { get state() { return hooks.timerTask ? { taskId: hooks.timerTask, phase: 'work' } : { taskId: null, phase: 'idle' }; } };
+  window.TimerUI = TimerUI;
   const BoardLive = {
     hold() {
       log.holds += 1;
@@ -167,8 +172,9 @@ const load = (withWip = (send) => send(false), options = {}) => {
     if (card.dataset.kind === 'epic') return zeroTotals();
     return { count: 1, minutes: parseInt(card.dataset.estimateMinutes, 10) || 0, overdue: card.dataset.overdue === '1' ? 1 : 0 };
   };
-  const refreshBulkCards = (ids, onTotals) => {
+  const refreshBulkCards = (ids, onTotals, strict) => {
     log.refreshes.push(ids.slice());
+    log.strict.push(strict === true);
     return hooks.refresh(ids, onTotals);
   };
   const swapCell = (column, lane) => {
@@ -193,7 +199,7 @@ const load = (withWip = (send) => send(false), options = {}) => {
     text: () => Promise.resolve(JSON.stringify({ tasks })),
   });
   mu.open();
-  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections, confirms, log, hooks, cards, open: mu.open };
+  return { byId, click, rows, rowIds, flush, respond, respondWith, calls, sections, confirms, log, hooks, cards, anchor: () => selectionAnchor, open: mu.open };
 };
 
 const filtered = (setup) => {
@@ -248,6 +254,7 @@ const sizeCards = (page, sizes) => Object.keys(sizes).forEach((id) => {
 });
 const arrive = (id, column, lane, minutes, overdue) => makeCard(id, column, { estimateMinutes: String(minutes), overdue: overdue ? '1' : '0' }, lane);
 const removedIds = (page) => page.cards.filter((card) => card.removed).map((card) => card.dataset.taskId);
+const linkCards = (page, ids) => ids.forEach((id) => { page.cards.find((card) => card.dataset.taskId === id).links = true; });
 const blueCards = (page) => { page.byId('mu-color').value = 'blue'; };
 const reloadCounts = (page) => [page.log.reloads, page.log.idleReloads];
 
@@ -644,22 +651,14 @@ const tests = {
     verify('hold released', [page.log.holds, page.log.released], [1, 1]);
   },
 
-  mass_update_should_reload_when_idle_after_a_delete: async () => {
-    const page = load();
-    blueCards(page);
-    await applyAccepted(page, 'delete');
-    verify('reloads', reloadCounts(page), [0, 1]);
-    verify('nothing refreshed', page.log.refreshes, []);
-  },
-
   mass_update_should_cap_the_refreshes_in_flight: async () => {
     let inFlight = 0;
     let peak = 0;
     const seen = [];
     const waiting = [];
     const boardCardById = () => ({});
-    const refreshBoardCard = (id, onTotals) => {
-      seen.push([id, onTotals]);
+    const refreshBoardCard = (id, onTotals, strict) => {
+      seen.push([id, onTotals, strict]);
       inFlight += 1;
       peak = Math.max(peak, inFlight);
       return new Promise((resolve) => { waiting.push(() => { inFlight -= 1; resolve(); }); });
@@ -667,7 +666,7 @@ const tests = {
     const refreshBulkCards = eval('(function () {' + slice('  function refreshBulkCards', '  function bulkColor') + '\n return refreshBulkCards; })()');
     const ids = Array.from({ length: 10 }, (unused, i) => 'id' + i);
     const onTotals = () => {};
-    const done = refreshBulkCards(ids, onTotals);
+    const done = refreshBulkCards(ids, onTotals, true);
     await flushTicks();
     verify('first wave', [seen.length, peak], [6, 6]);
     while (waiting.length) {
@@ -678,6 +677,21 @@ const tests = {
     verify('every id refreshed', seen.map((entry) => entry[0]), ids);
     verify('peak', peak, 6);
     verify('totals handed on', seen.every((entry) => entry[1] === onTotals), true);
+    verify('strict handed on', seen.every((entry) => entry[2] === true), true);
+  },
+
+  mass_update_should_reject_a_strict_card_refresh_that_cannot_fetch_the_card: async () => {
+    let fetch = () => Promise.resolve({ ok: false });
+    const document = { querySelector: () => null };
+    const cssEscape = (s) => s;
+    const applyColumnTotals = () => {};
+    const refreshBoardCard = eval('(function () {' + slice('  function refreshBoardCard(', '  // A saved entry') + '\n return refreshBoardCard; })()');
+    const outcome = (strict) => refreshBoardCard('t1', undefined, strict).then(() => 'resolved', () => 'rejected');
+    verify('refused answer, strict', await outcome(true), 'rejected');
+    verify('refused answer, lenient', await outcome(false), 'resolved');
+    fetch = () => Promise.reject(new Error('offline'));
+    verify('network error, strict', await outcome(true), 'rejected');
+    verify('network error, lenient', await outcome(false), 'resolved');
   },
 
   mass_update_should_swap_the_touched_cells_above_the_threshold: async () => {
@@ -906,6 +920,154 @@ const tests = {
     await startApply(declined, 'move', moveTo('c3'));
     await declined.flush();
     verify('declined at the wip prompt', untouched(declined), [[], [], 0, [], [], 0, [0, 0]]);
+  },
+
+  mass_update_should_remove_the_deleted_cards: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'delete');
+    verify('removed', removedIds(page), ['b', 'e']);
+    verify('one selection write', page.log.selections, [['a', 'c', 'd', 'off-page']]);
+    verify('one refold', page.log.refolds, 1);
+    verify('one lane recount', page.log.laneCounts, 1);
+    verify('no per-card removal', page.log.removed, []);
+  },
+
+  mass_update_should_drop_deleted_ids_that_are_off_the_page_from_the_selection: async () => {
+    const page = load();
+    await startApply(page, 'delete');
+    page.cards[0].remove();
+    page.respond(page.calls.length - 1, []);
+    await page.flush();
+    verify('one selection write without any deleted id', page.log.selections, [['off-page']]);
+  },
+
+  mass_update_should_pass_a_null_anchor_when_the_anchor_card_is_deleted: async () => {
+    const deleted = load(undefined, { anchor: 'b' });
+    blueCards(deleted);
+    await applyAccepted(deleted, 'delete');
+    verify('anchor passed', deleted.log.anchors, [null]);
+    verify('anchor cleared', deleted.anchor(), null);
+    const kept = load(undefined, { anchor: 'a' });
+    blueCards(kept);
+    await applyAccepted(kept, 'delete');
+    verify('anchor left alone', kept.log.anchors, [undefined]);
+    verify('anchor kept', kept.anchor(), 'a');
+  },
+
+  mass_update_should_apply_the_column_totals_once_per_column_after_a_delete: async () => {
+    const page = load();
+    sizeCards(page, { a: [10, true], b: [20], c: [5], d: [7], e: [3] });
+    await applyAccepted(page, 'delete');
+    verify('one call per column', page.log.totals, [['c1', -2, -30, -1], ['c2', -2, -12, 0], ['c3', -1, -3, 0]]);
+    verify('no per-card removal', page.log.removed, []);
+  },
+
+  mass_update_should_leave_epics_out_of_the_delete_totals: async () => {
+    const page = load(undefined, { epic: true });
+    sizeCards(page, { a: [10, true], b: [20], epic1: [99, true] });
+    await applyAccepted(page, 'delete');
+    verify('removed with the epic', removedIds(page).indexOf('epic1') !== -1, true);
+    verify('totals without the epic', page.log.totals, [['c1', -2, -30, -1], ['c2', -2, 0, 0], ['c3', -1, 0, 0]]);
+  },
+
+  mass_update_should_swap_the_old_done_cell_after_a_delete: async () => {
+    const page = load();
+    page.byId('mu-columns').options[1].selected = true;
+    await applyAccepted(page, 'delete');
+    verify('removed', removedIds(page), ['c', 'd']);
+    verify('swapped once', page.log.swaps, [['c2', 'l1']]);
+    const plain = load();
+    blueCards(plain);
+    await applyAccepted(plain, 'delete');
+    verify('no swap for plain cells', plain.log.swaps, []);
+  },
+
+  mass_update_should_refresh_the_link_cards_after_a_delete: async () => {
+    const page = load();
+    blueCards(page);
+    linkCards(page, ['a', 'b', 'd']);
+    await applyAccepted(page, 'delete');
+    verify('link cards still on the page', page.log.refreshes[0], ['a', 'd']);
+    verify('a failed fetch rejects the refresh', page.log.strict, [true, true]);
+  },
+
+  mass_update_should_refresh_the_epic_parents_after_a_delete: async () => {
+    const page = load(undefined, { epic: true });
+    blueCards(page);
+    linkCards(page, ['a']);
+    await applyAccepted(page, 'delete');
+    verify('links then epics', page.log.refreshes, [['a'], ['epic1']]);
+    verify('reloads', reloadCounts(page), [0, 0]);
+  },
+
+  mass_update_should_sync_funnels_and_marks_once_after_a_delete: async () => {
+    const page = load();
+    linkCards(page, ['a', 'c']);
+    await applyAccepted(page, 'delete');
+    verify('funnels', page.log.funnels, 1);
+    verify('marks', page.log.marks, 1);
+  },
+
+  mass_update_should_reload_when_idle_after_deleting_the_timed_card: async () => {
+    const timed = load();
+    blueCards(timed);
+    timed.hooks.timerTask = 'e';
+    await applyAccepted(timed, 'delete');
+    verify('removed', removedIds(timed), ['b', 'e']);
+    verify('reloads', reloadCounts(timed), [0, 1]);
+    const other = load();
+    blueCards(other);
+    other.hooks.timerTask = 'a';
+    await applyAccepted(other, 'delete');
+    verify('a timer on a kept card reloads nothing', reloadCounts(other), [0, 0]);
+  },
+
+  mass_update_should_reload_when_idle_after_deleting_an_epic: async () => {
+    const page = load(undefined, { epic: true });
+    await applyAccepted(page, 'delete');
+    verify('removed with the epic', removedIds(page).indexOf('epic1') !== -1, true);
+    verify('reloads', reloadCounts(page), [0, 1]);
+  },
+
+  mass_update_should_not_reload_after_a_delete: async () => {
+    const page = load();
+    blueCards(page);
+    await applyAccepted(page, 'delete');
+    verify('removed', removedIds(page), ['b', 'e']);
+    verify('reloads', reloadCounts(page), [0, 0]);
+    verify('hold released', [page.log.holds, page.log.released], [1, 1]);
+  },
+
+  mass_update_should_reload_when_idle_when_a_swap_or_link_refresh_fails: async () => {
+    const swapping = load();
+    swapping.byId('mu-columns').options[1].selected = true;
+    swapping.hooks.swap = () => { throw new Error('cell failed'); };
+    await applyAccepted(swapping, 'delete');
+    verify('removed before the swap failed', removedIds(swapping), ['c', 'd']);
+    verify('a failing swap reloads once', reloadCounts(swapping), [0, 1]);
+    const linking = load();
+    blueCards(linking);
+    linkCards(linking, ['a']);
+    linking.hooks.refresh = () => Promise.reject(new Error('refresh failed'));
+    await applyAccepted(linking, 'delete');
+    verify('removed before the refresh failed', removedIds(linking), ['b', 'e']);
+    verify('a failing link refresh reloads once', reloadCounts(linking), [0, 1]);
+  },
+
+  mass_update_should_patch_nothing_when_the_delete_is_refused: async () => {
+    const page = load();
+    await startApply(page, 'delete');
+    page.respondWith(1, { ok: false, text: () => Promise.resolve(JSON.stringify({ message: 'Nope' })) });
+    await page.flush();
+    verify('removed', removedIds(page), []);
+    verify('selection', page.log.selections, []);
+    verify('refolds', page.log.refolds, 0);
+    verify('swaps', page.log.swaps, []);
+    verify('refreshes', page.log.refreshes, []);
+    verify('totals', page.log.totals, []);
+    verify('funnels', page.log.funnels, 0);
+    verify('reloads', reloadCounts(page), [0, 0]);
   },
 };
 

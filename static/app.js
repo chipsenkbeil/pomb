@@ -794,12 +794,13 @@
   }
 
   // Refreshes the cards of `ids` that are on the page, with at most six fetches in flight. With
-  // `onTotals`, each card hands its change in column totals to it instead of applying them.
-  function refreshBulkCards(ids, onTotals) {
+  // `onTotals`, each card hands its change in column totals to it instead of applying them. With
+  // `strict`, a card that cannot be fetched rejects the whole refresh.
+  function refreshBulkCards(ids, onTotals, strict) {
     const inFlight = 6;
     const queue = ids.filter((id) => boardCardById(id));
     let next = 0;
-    const worker = () => (next < queue.length ? refreshBoardCard(queue[next++], onTotals).then(worker) : Promise.resolve());
+    const worker = () => (next < queue.length ? refreshBoardCard(queue[next++], onTotals, strict).then(worker) : Promise.resolve());
     return Promise.all(Array.from({ length: Math.min(inFlight, queue.length) }, worker));
   }
 
@@ -886,13 +887,14 @@
 
   // once a session logs its time, the card shows the server's new
   // total (only a discard reverts to the old one).
-  function refreshBoardCard(taskId, onTotals) {
+  function refreshBoardCard(taskId, onTotals, strict) {
     if (!taskId) return Promise.resolve();
     const settleTotals = typeof onTotals === 'function' ? onTotals : applyColumnTotals;
     return fetch('/api/tasks/' + encodeURIComponent(taskId) + '/card', { headers: { 'Accept': 'text/html' }, credentials: 'same-origin' })
       .then(function (res) { return res.ok ? res.text() : null; })
       .then(function (html) {
         var card = document.querySelector('.task-card[data-task-id="' + cssEscape(taskId) + '"]');
+        if (!html && strict) throw new Error('card not fetched');
         if (!html || !card) return;
         var holder = document.createElement('div');
         holder.innerHTML = html;
@@ -918,7 +920,11 @@
           });
         }
       })
-      .catch(function () { /* the next board load shows the total */ });
+      .catch((error) => {
+        if (strict) throw error;
+
+        /* the next board load shows the total */
+      });
   }
 
   // A saved entry changes the time of its old and new task only,
@@ -24883,8 +24889,10 @@
 
     // Takes the cards of `ids` off the page in one batch, with one selection write and one refold,
     // and adds what they held to `sums` as a negative change per column. It returns the Done or
-    // sorted cells the cards left, which the caller swaps, and applies no column totals itself.
-    const removeBulkBatch = (ids, sums) => {
+    // sorted cells the cards left, which the caller swaps, and applies no column totals itself. For a
+    // delete (`deleted`) the selection also drops every id, a card off the page included, and the
+    // anchor when its card went.
+    const removeBulkBatch = (ids, sums, deleted) => {
       const cells = [];
       const gone = [];
       ids.forEach((id) => {
@@ -24895,8 +24903,10 @@
         addTotals(sums, left.column, negateTotals(left.totals));
         if (left.cell) addCell(cells, left.cell);
       });
-      if (!gone.length) return cells;
-      setSelection(selectedIds.filter((other) => gone.indexOf(other) === -1));
+      const dropped = deleted ? ids : gone;
+      if (!dropped.length) return cells;
+      const anchor = deleted && dropped.indexOf(selectionAnchor) !== -1 ? null : undefined;
+      setSelection(selectedIds.filter((other) => dropped.indexOf(other) === -1), anchor);
       refreshLaneCounts();
       BoardChrome.refold();
       return cells;
@@ -24904,13 +24914,13 @@
 
     // Refreshes every card that shows relation links, then the epics, because a move into or out of a
     // Done column or one that clears blockers changes which cards are blocked. Epics that show
-    // links refresh with the first batch.
-    const refreshLinkedCards = (sums) => {
+    // links refresh with the first batch. With `strict`, a card that cannot be fetched rejects.
+    const refreshLinkedCards = (sums, strict) => {
       const onTotals = (column, delta) => addTotals(sums, column, delta);
       const linked = Array.from(document.querySelectorAll('.card-ico-links'), (icon) => icon.closest('.task-card').dataset.taskId);
       const epics = Array.from(document.querySelectorAll('.task-card[data-kind="' + CARD_KIND.EPIC + '"]'), (card) => card.dataset.taskId)
         .filter((id) => linked.indexOf(id) === -1);
-      return refreshBulkCards(linked, onTotals).then(() => refreshBulkCards(epics, onTotals));
+      return refreshBulkCards(linked, onTotals, strict).then(() => refreshBulkCards(epics, onTotals, strict));
     };
 
     // Shows an accepted move on the page. A card that changed column leaves in one batch, a card whose
@@ -24942,14 +24952,28 @@
         .then(() => finishPatch(sums));
     };
 
-    // Shows an accepted update on the page. A delete reloads until the board patches it, and a patch
-    // that throws reloads too, because the server has written the change by then.
+    // Shows an accepted delete on the page. The cards leave in one batch, a Done cell they left swaps,
+    // and the cards that show links refresh, since a delete removes the links of the cards it took.
+    // The timer bar and an epic's children are not patched, so a batch that held the timed card or an
+    // epic reloads when the board is idle.
+    const patchDelete = (sent) => {
+      const timed = window.TimerUI && TimerUI.state && TimerUI.state.taskId ? String(TimerUI.state.taskId) : null;
+      const reload = sent.task_ids.some((id) => {
+        const card = boardCardById(id);
+        return String(id) === timed || (!!card && card.dataset.kind === CARD_KIND.EPIC);
+      });
+      const sums = {};
+      return swapCells(removeBulkBatch(sent.task_ids, sums, true), sums)
+        .then(() => refreshLinkedCards(sums, true))
+        .then(() => finishPatch(sums))
+        .then(() => { if (reload) BoardLive.reloadWhenIdle(); });
+    };
+
+    // Shows an accepted update on the page. A patch that throws reloads when idle, because the server
+    // has written the change by then.
     const applyBulkPatch = (sent) => {
-      if (sent.action === 'delete') {
-        BoardLive.reloadWhenIdle();
-        return Promise.resolve();
-      }
-      const patch = sent.action === 'move' ? patchMove : patchBoard;
+      const patches = { [BULK_ACT.MOVE]: patchMove, [BULK_ACT.DELETE]: patchDelete };
+      const patch = patches[sent.action] || patchBoard;
       return Promise.resolve().then(() => patch(sent)).catch(() => BoardLive.reloadWhenIdle());
     };
 
