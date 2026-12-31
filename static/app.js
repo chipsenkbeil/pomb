@@ -16316,7 +16316,7 @@
       return (Math.round(v * 10) / 10) + ' days';
     }
 
-    function taskDots(data, tasks, x, y) {
+    function taskDots(data, tasks, x, y, left, right) {
       var n = data.starts.length;
       var from = data.starts[0].getTime();
       var span = n * WEEK_MS;
@@ -16332,8 +16332,14 @@
       });
       Object.keys(groups).forEach((key) => {
         const group = groups[key];
+        if (group.length < 2) return;
+        const gaps = group.length - 1;
+        const step = Math.min(DOT_SPREAD_PX, (right - left) / gaps);
+        const width = gaps * step;
+        const mid = group.reduce((sum, p) => sum + p.cx, 0) / group.length;
+        const first = Math.min(right - width, Math.max(left, mid - width / 2));
         group.forEach((p, i) => {
-          p.cx += (i - (group.length - 1) / 2) * DOT_SPREAD_PX;
+          p.cx = first + i * step;
         });
       });
       placed.forEach((p) => {
@@ -16442,7 +16448,7 @@
             ' avg, week of ' + escapeHtml(ReportChart.longDate(data.starts[k])) +
             ' (' + data.avg[k].n + (data.avg[k].n === 1 ? ' task' : ' tasks') + ')</title></circle>';
         }
-        svg += taskDots(data, tasks, x, y);
+        svg += taskDots(data, tasks, x, y, padL, W - padR);
       }
       svg += '</svg>';
       return svg;

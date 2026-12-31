@@ -156,19 +156,34 @@ const hideChecks = (name, chart, points) => {
   check('a dot counts the days of the span', attr(cycleDots[0], 'data-days'), '18 days');
   check('a dot starts at the From point', attr(cycleDots[0], 'data-from'), ReportChart.longDate(new Date(daysAgo(20, 9))));
 
-  const twin = await boot('cycle', {
-    completed: 2, weeks: weeks(18, 2), lines: [],
-    tasks: [
-      { id: 'a1', name: 'First', from_at: daysAgo(20, 9), to_at: daysAgo(2, 9), span: 18 },
-      { id: 'a2', name: 'Second', from_at: daysAgo(20, 9), to_at: daysAgo(2, 9), span: 18 },
-    ],
-  }, 'cycle-lead-chart');
+  const fixedTo = new Date(2026, 9, 5).toISOString();
+  const beforeWeeks = new Date(2026, 8, 1).toISOString();
+  const afterWeeks = new Date(2027, 0, 1).toISOString();
+  const pairAt = (to) => [
+    { id: 'a1', name: 'First', from_at: beforeWeeks, to_at: to, span: 18 },
+    { id: 'a2', name: 'Second', from_at: beforeWeeks, to_at: to, span: 18 },
+  ];
+  const dotXs = async (tasks, weekRows) => {
+    const page = await boot('cycle', { completed: tasks.length, weeks: weekRows || weeks(18, tasks.length), lines: [], tasks }, 'cycle-lead-chart');
+    return dots(page.chart.innerHTML).map((d) => attr(d, 'cx'));
+  };
+  const twin = await boot('cycle', { completed: 2, weeks: weeks(18, 2), lines: [], tasks: pairAt(fixedTo) }, 'cycle-lead-chart');
   const twinDots = dots(twin.chart.innerHTML);
   const twinX = twinDots.map((d) => +attr(d, 'cx'));
   check('overlapping_task_dots_should_spread_apart', [twinDots.length, +(twinX[1] - twinX[0]).toFixed(1),
     attr(twinDots[0], 'cy') === attr(twinDots[1], 'cy'), attr(twinDots[0], 'data-task-id'), attr(twinDots[1], 'data-task-id')],
   [2, 7, true, 'a1', 'a2']);
-  check('a pair of dots stays centred on the point a lone dot takes', +((twinX[0] + twinX[1]) / 2).toFixed(1), +attr(cycleDots[0], 'cx'));
+  check('a pair of dots clear of both edges keeps its place, centred on the point of 4 weeks in',
+    twinX, [237.8, 244.8]);
+  check('a pair at the left edge moves inward as a whole', await dotXs(pairAt(beforeWeeks)), ['52.0', '59.0']);
+  check('a pair at the right edge moves inward as a whole', await dotXs(pairAt(afterWeeks)), ['613.0', '620.0']);
+  const crowd = [];
+  for (let c = 0; c < 100; c++) crowd.push({ id: 'c' + c, name: 'Crowd ' + c, from_at: beforeWeeks, to_at: fixedTo, span: 18 });
+  const crowdX = (await dotXs(crowd)).map(Number);
+  check('a row of 100 spans the plot from edge to edge in even steps',
+    [crowdX[0], crowdX[99], crowdX.every((v, k) => k === 0 || Math.abs(v - crowdX[k - 1] - 568 / 99) < 0.11)], [52, 620, true]);
+  check('a pair on a one-week report spreads 7 px around the plot centre',
+    await dotXs(pairAt(fixedTo), [{ start: isoDate(week[0]), span: 18, n: 2 }]), ['332.5', '339.5']);
 
   check('the cycle chart has no crosshair, its tooltip follows the dots', [/chart-crosshair/.test(cycHtml()), cyc.chart.tip()], [false, null]);
 
