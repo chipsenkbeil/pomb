@@ -10,7 +10,7 @@ use tokio::runtime::Handle;
 use tower::ServiceExt as _;
 
 use super::server::{passkey_mode, unthrottled_limits};
-use super::test_support::{Reply, TEST_TODO_COLUMN, call, held_disk};
+use super::test_support::{Reply, TEST_TODO_COLUMN, call, call_form, held_disk};
 use super::{
     MAX_AVATAR_BYTES, ROUTE_ACCESS, RouteClass, Writes, is_slow, router, written_without_hidden,
 };
@@ -18,8 +18,8 @@ use crate::auth::{auth_middleware, new_api_token_record};
 use crate::db::support::{set_task_due, with_disk, with_limits};
 use crate::db::{AccountDb, Db, GrabRequest, NewTimeEntry};
 use crate::models::{
-    AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode, OwnerHolder,
-    Settings, TimeFormat,
+    AccountId, Actor, AuthScope, AvatarKind, BoardAccess, EntryKind, InstanceMode,
+    MAX_LONG_BREAK_EVERY, MAX_TIMER_MINUTES, OwnerHolder, Settings, TimeFormat,
 };
 use crate::permissions::Permission;
 use crate::{AppState, BODY_LIMIT_BYTES};
@@ -358,6 +358,93 @@ async fn hints_should_not_carry_to_another_account() {
     let settings = fx.db.settings(&other).expect("settings");
     assert!(settings.dismissed_hints.is_empty());
     assert!(settings.full_name.is_empty());
+}
+
+#[tokio::test]
+async fn put_settings_should_clamp_the_timer_lengths() {
+    let fx = Fixture::new();
+
+    // Read the reasons the account starts with
+    let kept = fx.send("GET", "/api/settings", None).await.body["interrupt_reasons"].clone();
+
+    // Send every length out of range and an empty reasons list
+    let clamped = fx
+        .send(
+            "PUT",
+            "/api/settings",
+            Some(json!({
+                "pomodoro_minutes": 0,
+                "short_break_minutes": MAX_TIMER_MINUTES + 1,
+                "long_break_minutes": 25,
+                "long_break_every": MAX_LONG_BREAK_EVERY + 1,
+                "interrupt_reasons": ["  ", ""],
+            })),
+        )
+        .await;
+    assert_eq!(clamped.body["pomodoro_minutes"], 1);
+    assert_eq!(clamped.body["short_break_minutes"], MAX_TIMER_MINUTES);
+    assert_eq!(clamped.body["long_break_minutes"], 25);
+    assert_eq!(clamped.body["long_break_every"], MAX_LONG_BREAK_EVERY);
+    assert_eq!(clamped.body["interrupt_reasons"], kept);
+
+    // Send a break count below the floor
+    let low = fx
+        .send(
+            "PUT",
+            "/api/settings",
+            Some(json!({ "long_break_every": 0 })),
+        )
+        .await;
+    assert_eq!(low.body["long_break_every"], 1);
+}
+
+#[tokio::test]
+async fn settings_page_should_refuse_a_form_post() {
+    let fx = Fixture::new();
+
+    // Sign in as the browser and read the stored settings
+    let session = fx.db.create_session(&fx.admin, "").expect("session");
+    let cookie = format!("session={session}");
+    let before = fx.send("GET", "/api/settings", None).await.body;
+
+    // Post the form the Timer pane used to send
+    let reply = call_form(
+        &fx.app,
+        "/settings",
+        &[("cookie", &cookie)],
+        "pomodoro_minutes=99&interrupt_reasons=one",
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "{}",
+        reply.body
+    );
+
+    // Confirm the stored settings did not change
+    let after = fx.send("GET", "/api/settings", None).await.body;
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn settings_page_should_wire_the_timer_form_to_its_script() {
+    let fx = Fixture::new();
+    let page = fx.settings_page().await;
+    assert!(page.contains(r#"<form id="timer-form""#), "{page}");
+    for name in [
+        "pomodoro_minutes",
+        "short_break_minutes",
+        "long_break_minutes",
+        "long_break_every",
+        "interrupt_reasons",
+    ] {
+        assert!(page.contains(&format!(r#"name="{name}""#)), "{name}");
+    }
+    assert!(
+        include_str!("../../static/pages.js")
+            .contains("wireTimerForm(document.getElementById('timer-form'), jsonRequest, failed)")
+    );
 }
 
 /// The first bytes of a PNG, which is all the server reads of an image.

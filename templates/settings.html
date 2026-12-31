@@ -35,7 +35,6 @@
     </nav>
 {% endblock %}
 {% block shell_body %}
-  {% if saved %}<p class="settings-saved">Settings saved.</p>{% endif %}
   <div id="profile" class="settings-pane">
     <section class="settings-section">
       <h2>Profile</h2>
@@ -86,7 +85,7 @@
   </div>
 
   <div id="timer" class="settings-pane" hidden>
-  <form method="post" action="/settings" class="settings-form">
+  <form id="timer-form" class="settings-form">
     <div class="tk-tabs" role="tablist" aria-label="Timer sections" data-pane-tabs>
       <button type="button" class="tm-tab" role="tab" id="timer-tab-lengths" data-pane-tab="lengths" aria-controls="timer-panel-lengths" aria-selected="true">Lengths</button>
       <button type="button" class="tm-tab" role="tab" id="timer-tab-reasons" data-pane-tab="reasons" aria-controls="timer-panel-reasons" aria-selected="false" tabindex="-1">Interruption reasons</button>
@@ -125,6 +124,8 @@
 
     <div class="settings-savebar">
       <button type="submit" class="kf-btn kf-btn-success">Save settings</button>
+      <span id="timer-saved" class="settings-saved" hidden>Saved.</span>
+      <span id="timer-error" class="settings-hint" role="alert" hidden></span>
     </div>
   </form>
   </div>

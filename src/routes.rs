@@ -122,7 +122,7 @@ pub fn router(state: AppState) -> Router {
     let router = Router::new()
         .route("/", get(root))
         .route("/logout", post(logout))
-        .route("/settings", get(settings_page).post(settings_submit))
+        .route("/settings", get(settings_page))
         .route("/b/:board_id", get(board_page));
 
     // Board Export report page
@@ -1007,7 +1007,6 @@ const ROUTE_ACCESS: &[(Method, &str, Rc, Wr)] = {
         (Method::GET, "/", Rc::Account, Wr::No),
         (Method::POST, "/logout", Rc::Account, Wr::Exempt),
         (Method::GET, "/settings", Rc::Account, Wr::No),
-        (Method::POST, "/settings", Rc::Account, Wr::Grows),
         (Method::GET, "/b/:board_id", Rc::Board, Wr::No),
         (Method::GET, "/b/:board_id/export", Rc::Board, Wr::No),
         (Method::GET, "/b/:board_id/task-count", Rc::Board, Wr::No),
@@ -29498,7 +29497,6 @@ struct SettingsTemplate {
     settings: Settings,
     /// The events of the Notifications pane, grouped.
     notification_groups: Vec<NotificationGroup>,
-    saved: bool,
     tokens: Vec<ApiTokenListItem>,
     /// How many expired tokens the list leaves out.
     expired_tokens: usize,
@@ -30040,7 +30038,6 @@ async fn settings_page(
     account: AccountDb,
     instance: Option<InstanceDb>,
     Extension(user): Extension<AuthUser>,
-    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<SettingsTemplate, AppError> {
     require_cookie_auth(&user)?;
@@ -30127,7 +30124,6 @@ async fn settings_page(
         board_id: String::new(),
         notification_groups: NotificationGroup::all(&settings.muted_notifications),
         settings,
-        saved: query.contains_key("saved"),
         tokens,
         expired_tokens,
         passkeys,
@@ -30139,65 +30135,6 @@ async fn settings_page(
         admin_link,
         account_panes,
     })
-}
-
-#[derive(Deserialize)]
-struct SettingsForm {
-    /// Optional: absent when the /settings page no longer renders the
-    /// timer fields (they live in the Timer settings modal now).
-    pomodoro_minutes: Option<u32>,
-    short_break_minutes: Option<u32>,
-    long_break_minutes: Option<u32>,
-    long_break_every: Option<u32>,
-    notifications_enabled: Option<String>,
-    interrupt_reasons: Option<String>,
-}
-
-async fn settings_submit(
-    account: AccountDb,
-    Extension(_user): Extension<AuthUser>,
-    Form(form): Form<SettingsForm>,
-) -> Result<Response, AppError> {
-    let clamp_minutes = |value: u32, fallback: u32| {
-        if (1..=MAX_TIMER_MINUTES).contains(&value) {
-            value
-        } else {
-            fallback
-        }
-    };
-    let defaults = Settings::default();
-    let reasons: Vec<String> = form
-        .interrupt_reasons
-        .as_deref()
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    account
-        .update_settings_with(|settings| {
-            if let Some(v) = form.pomodoro_minutes {
-                settings.pomodoro_minutes = clamp_minutes(v, defaults.pomodoro_minutes);
-            }
-            if let Some(v) = form.short_break_minutes {
-                settings.short_break_minutes = clamp_minutes(v, defaults.short_break_minutes);
-            }
-            if let Some(v) = form.long_break_minutes {
-                settings.long_break_minutes = clamp_minutes(v, defaults.long_break_minutes);
-            }
-            if let Some(v) = form.long_break_every {
-                settings.long_break_every = v.clamp(1, MAX_LONG_BREAK_EVERY);
-            }
-            if let Some(v) = form.notifications_enabled.as_deref() {
-                settings.notifications_enabled = v == "on";
-            }
-            if !reasons.is_empty() {
-                settings.interrupt_reasons = reasons;
-            }
-        })
-        .map_err(AppError::from)?;
-    Ok(Redirect::to("/settings?saved=1").into_response())
 }
 
 /// Serves the settings as JSON for the timer JavaScript.

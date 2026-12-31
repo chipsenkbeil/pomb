@@ -1936,6 +1936,26 @@
     };
   }
 
+  function wireTimerForm(form, jsonRequest, failed) {
+    const saved = document.getElementById('timer-saved');
+    const error = document.getElementById('timer-error');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saved.hidden = true;
+      error.hidden = true;
+      const field = (name) => parseInt(form.elements[name].value, 10);
+      jsonRequest('PUT', '/api/settings', {
+        pomodoro_minutes: field('pomodoro_minutes'),
+        short_break_minutes: field('short_break_minutes'),
+        long_break_minutes: field('long_break_minutes'),
+        long_break_every: field('long_break_every'),
+        interrupt_reasons: form.elements.interrupt_reasons.value
+          .split('\n').map((line) => line.trim()).filter((line) => line !== ''),
+      }).then(() => { saved.hidden = false; })
+        .catch(failed(error, 'Could not save the timer settings: '));
+    });
+  }
+
   function wireExpiredTokens() {
     const button = document.getElementById('token-expired-toggle');
     if (!button) return;
@@ -2525,6 +2545,7 @@
     function failed(element, prefix) {
       return function (ex) { element.textContent = prefix + ex.message; element.hidden = false; };
     }
+    wireTimerForm(document.getElementById('timer-form'), jsonRequest, failed);
     function reloadBackups() {
       location.hash = PaneHash.hashFor('backups', Array.from(document.querySelectorAll('#backups [data-pane-tab]')));
       location.reload();
