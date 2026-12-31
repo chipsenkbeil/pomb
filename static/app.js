@@ -24424,7 +24424,9 @@
       }
       fetchJson('/api/boards/' + encodeURIComponent(boardIdValue) + '/columns').then(function (columns) {
         if (byId('mu-move-board').value !== boardIdValue) return;
-        targetColumns = columns || [];
+        targetColumns = (columns || []).map(function (other) {
+          return { id: other.id, name: other.name, done: other.is_done === true, clears: other.clears_blockers === true };
+        });
         fillMoveColumns(null);
       }).catch(function () { showError('Could not load the columns of that board.'); });
     }
@@ -24797,26 +24799,37 @@
       return sums.cell;
     };
 
+    const addCell = (cells, cell) => {
+      if (!cells.some((seen) => seen.column === cell.column && seen.lane === cell.lane)) cells.push(cell);
+    };
+
+    // Swaps each cell in turn and adds the change in its cell totals to `sums`.
+    const swapCells = (cells, sums) => cells.reduce((chain, cell) => chain.then(() => {
+      const before = cellTotals(cell);
+      return swapCell(cell.column, cell.lane).then(() => {
+        const after = cellTotals(cell);
+        addTotals(sums, cell.column, {
+          count: after.count - before.count,
+          minutes: after.minutes - before.minutes,
+          overdue: after.overdue - before.overdue,
+        });
+      });
+    }), Promise.resolve());
+
     const swapTouchedCells = (ids, sums) => {
       const cells = [];
       ids.forEach((id) => {
         const card = boardCardById(id);
         const list = card && card.closest('.task-list[data-column-id]');
-        if (!list) return;
-        const cell = { column: list.dataset.columnId, lane: list.dataset.swimlaneId };
-        if (!cells.some((seen) => seen.column === cell.column && seen.lane === cell.lane)) cells.push(cell);
+        if (list) addCell(cells, { column: list.dataset.columnId, lane: list.dataset.swimlaneId });
       });
-      return cells.reduce((chain, cell) => chain.then(() => {
-        const before = cellTotals(cell);
-        return swapCell(cell.column, cell.lane).then(() => {
-          const after = cellTotals(cell);
-          addTotals(sums, cell.column, {
-            count: after.count - before.count,
-            minutes: after.minutes - before.minutes,
-            overdue: after.overdue - before.overdue,
-          });
-        });
-      }), Promise.resolve());
+      return swapCells(cells, sums);
+    };
+
+    const finishPatch = (sums) => {
+      Object.keys(sums).forEach((column) => applyColumnTotals(column, sums[column]));
+      BoardChrome.syncEpicFunnels();
+      BoardChrome.refreshMarks();
     };
 
     const patchBoard = (sent) => {
@@ -24825,21 +24838,79 @@
       const work = sent.task_ids.length > SWAP_ABOVE_TASKS
         ? swapTouchedCells(ids, sums)
         : refreshBulkCards(ids, (column, delta) => addTotals(sums, column, delta));
-      return work.then(() => {
-        Object.keys(sums).forEach((column) => applyColumnTotals(column, sums[column]));
-        BoardChrome.syncEpicFunnels();
-        BoardChrome.refreshMarks();
-      });
+      return work.then(() => finishPatch(sums));
     };
 
-    // Shows an accepted update on the page. A move or delete reloads until the board patches them,
-    // and a patch that throws reloads too, because the server has written the change by then.
+    // Takes the cards of `ids` off the page in one batch, with one selection write and one refold,
+    // and adds what they held to `sums` as a negative change per column. It returns the Done or
+    // sorted cells the cards left, which the caller swaps, and applies no column totals itself.
+    const removeBulkBatch = (ids, sums) => {
+      const cells = [];
+      const gone = [];
+      ids.forEach((id) => {
+        const card = boardCardById(id);
+        if (!card) return;
+        const left = leaveBoardCard(card);
+        gone.push(id);
+        addTotals(sums, left.column, negateTotals(left.totals));
+        if (left.cell) addCell(cells, left.cell);
+      });
+      if (!gone.length) return cells;
+      setSelection(selectedIds.filter((other) => gone.indexOf(other) === -1));
+      refreshLaneCounts();
+      BoardChrome.refold();
+      return cells;
+    };
+
+    // Refreshes every card that shows relation links, then the epics, because a move into or out of a
+    // Done column or one that clears blockers changes which cards are blocked. Epics that show
+    // links refresh with the first batch.
+    const refreshLinkedCards = (sums) => {
+      const onTotals = (column, delta) => addTotals(sums, column, delta);
+      const linked = Array.from(document.querySelectorAll('.card-ico-links'), (icon) => icon.closest('.task-card').dataset.taskId);
+      const epics = Array.from(document.querySelectorAll('.task-card[data-kind="' + CARD_KIND.EPIC + '"]'), (card) => card.dataset.taskId)
+        .filter((id) => linked.indexOf(id) === -1);
+      return refreshBulkCards(linked, onTotals).then(() => refreshBulkCards(epics, onTotals));
+    };
+
+    // Shows an accepted move on the page. A card that changed column leaves in one batch, a card whose
+    // target cell is not on the page (another board) only leaves, and one cell per target column and
+    // lane over every picked card swaps in the server's order. The column totals apply once, from the
+    // cards that left and the cells that swapped.
+    const patchMove = (sent) => {
+      const column = sent.column_id;
+      const headers = Array.from(document.querySelectorAll('#column-headers-row .columnHeader'));
+      const settlesBlockers = (columnId) => headers.some((th) => th.dataset.columnId === columnId && (th.dataset.isDone === '1' || th.dataset.clearsBlockers === '1'));
+      const sums = {};
+      const cells = [];
+      const leaving = [];
+      let relink = false;
+      sent.task_ids.forEach((id) => {
+        const card = boardCardById(id);
+        const list = card && card.closest('.task-list[data-column-id]');
+        if (!list) return;
+        if (cellList(column, list.dataset.swimlaneId)) addCell(cells, { column, lane: list.dataset.swimlaneId });
+        if (list.dataset.columnId === column) return;
+        leaving.push(id);
+        if (settlesBlockers(list.dataset.columnId)) relink = true;
+      });
+      const elsewhere = targetColumns.some((other) => other.id === column && (other.done || other.clears));
+      if (leaving.length && (settlesBlockers(column) || elsewhere)) relink = true;
+      removeBulkBatch(leaving, sums).forEach((cell) => addCell(cells, cell));
+      return swapCells(cells, sums)
+        .then(() => (relink ? refreshLinkedCards(sums) : undefined))
+        .then(() => finishPatch(sums));
+    };
+
+    // Shows an accepted update on the page. A delete reloads until the board patches it, and a patch
+    // that throws reloads too, because the server has written the change by then.
     const applyBulkPatch = (sent) => {
-      if (sent.action === 'move' || sent.action === 'delete') {
+      if (sent.action === 'delete') {
         BoardLive.reloadWhenIdle();
         return Promise.resolve();
       }
-      return Promise.resolve().then(() => patchBoard(sent)).catch(() => BoardLive.reloadWhenIdle());
+      const patch = sent.action === 'move' ? patchMove : patchBoard;
+      return Promise.resolve().then(() => patch(sent)).catch(() => BoardLive.reloadWhenIdle());
     };
 
     function show(index) {
