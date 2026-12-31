@@ -284,7 +284,9 @@ impl Db {
 
     /// Gives the active account with handle `handle` the role `role` on board `board_id`, keeping
     /// the time it first joined when it holds a role there already. A viewer cannot run a timer,
-    /// so the account's timer on a task of the board stops.
+    /// so the account's timer on a task of the board stops. A fresh join drops the board from the
+    /// tokens and device requests of the account, so an id left from an earlier stay reaches
+    /// nothing. A role change of a current member prunes nothing.
     pub fn set_board_member(
         &self,
         board_id: &str,
@@ -321,9 +323,13 @@ impl Db {
             return Ok(MemberSet::IsOwner);
         }
         let key = member_key(board_id, &user.id);
-        let added_at = txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
-            .context("Failed to read the board member row")?
-            .map_or_else(|| Utc::now().timestamp(), |row| row.added_at);
+        let held = txn_read_one::<BoardMemberRow>(&txn, BOARD_MEMBERS, &key)
+            .context("Failed to read the board member row")?;
+        if held.is_none() {
+            txn_prune_token_sets(&txn, &user.id, board_id)
+                .context("Failed to prune the board from the token sets")?;
+        }
+        let added_at = held.map_or_else(|| Utc::now().timestamp(), |row| row.added_at);
         let row = BoardMemberRow {
             board_id: board_id.to_string(),
             account_id: user.id.clone(),
@@ -766,6 +772,57 @@ mod tests {
             .set_board_member(&fx.board, "bob", BoardRole::Member)
             .expect("rejoin");
         assert_eq!(boards_held(&fx, &ids), [kept.clone(), kept.clone(), kept]);
+    }
+
+    #[test]
+    fn re_adding_a_member_should_drop_the_board_from_its_old_tokens() {
+        let fx = fixture();
+
+        // Store tokens and a device request that name a board the friend holds no role on
+        let own = fx.db.create_board(&fx.friend, "Mine").expect("board");
+        let ids = store_tokens_and_device(&fx, &boards_of(&[&own, &fx.board]));
+
+        // Add the friend and check that only the owned board stays
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let kept = boards_of(&[&own]);
+        assert_eq!(boards_held(&fx, &ids), [kept.clone(), kept.clone(), kept]);
+    }
+
+    #[test]
+    fn set_board_member_should_keep_the_board_in_the_tokens_of_an_account_that_holds_it() {
+        let fx = fixture();
+
+        // Change the role of a current member and check that its tokens keep the board
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Member)
+            .expect("set");
+        let own = fx.db.create_board(&fx.friend, "Mine").expect("board");
+        let both = boards_of(&[&own, &fx.board]);
+        let ids = store_tokens_and_device(&fx, &both);
+        fx.db
+            .set_board_member(&fx.board, "bob", BoardRole::Viewer)
+            .expect("set");
+        assert_eq!(boards_held(&fx, &ids), [both.clone(), both.clone(), both]);
+
+        // Ask to add the owner and check that its token keeps the board
+        let (mut record, _) = new_api_token_record(&fx.owner, "agent", AuthScope::Read, None);
+        record.boards = boards_of(&[&fx.board]);
+        fx.db.create_api_token(&record).expect("token");
+        let outcome = fx
+            .db
+            .set_board_member(&fx.board, "alice", BoardRole::Member)
+            .expect("set");
+        assert!(matches!(outcome, MemberSet::IsOwner));
+        let held = {
+            let txn = fx.db.db.begin_read().expect("read");
+            read_in::<ApiTokenRecord>(&txn, API_TOKENS, &record.id)
+                .expect("read")
+                .expect("token")
+                .boards
+        };
+        assert_eq!(held, boards_of(&[&fx.board]));
     }
 
     #[test]
