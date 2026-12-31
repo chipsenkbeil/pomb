@@ -19,12 +19,25 @@ local LOGS_ARGUMENTS = table.concat({
     "exit 0",
 }, "\n")
 
+local SANDBOX = `{testkit.root}/.dev/standalone/__nixcheck_sandbox.sh`
+
+local function mktemp_dir(template: string): string
+    local out, code = os.capture({ "mktemp", "-d", template })
+    assert(code == 0, `mktemp {template} failed`)
+    return (out:gsub("\n$", ""))
+end
+
+local function var_tmp_dir(): string
+    return mktemp_dir("/var/tmp/pomb-nixcheck.XXXXXX")
+end
+
 local function nixcheck(
     target: string,
     unshare_body: string,
-    words: { string }?
+    words: { string }?,
+    dir: string?
 ): (string, number, string, string)
-    local root = testkit.project()
+    local root = testkit.project(dir)
     gitenv.git(root, "init", "-q")
     gitenv.git(root, "commit", "-q", "--allow-empty", "-m", "base")
     assert(fs.mkdir(`{root}/bin`, { parents = true }))
@@ -36,11 +49,30 @@ local function nixcheck(
     return out, code, err, root
 end
 
-test("dev nixcheck refuses a target directory under /var/tmp", function()
+test("dev nixcheck refuses a target directory under /var/tmp outside the checkout", function()
     local _, code, err = nixcheck("/var/tmp/pomb-nixcheck-target", "exit 0")
     eq(code, 1)
-    ok(err:find("under /var/tmp", 1, true), err)
+    ok(err:find("under /var/tmp outside the checkout", 1, true), err)
     ok(err:find("CARGO_TARGET_DIR", 1, true), err)
+end)
+
+test(
+    "dev nixcheck runs the sandbox for a checkout and its default target under /var/tmp",
+    function()
+        local base = var_tmp_dir()
+        local _, code, err = nixcheck("", SANDBOX_FAILS, nil, base)
+        assert(fs.remove(base, { recursive = true }))
+        eq(code, 5, err)
+    end
+)
+
+test("dev nixcheck refuses a target beside a checkout under /var/tmp", function()
+    local base = var_tmp_dir()
+    assert(fs.mkdir(`{base}/checkout`))
+    local _, code, err = nixcheck(`{base}/beside`, "exit 0", nil, `{base}/checkout`)
+    assert(fs.remove(base, { recursive = true }))
+    eq(code, 1)
+    ok(err:find("under /var/tmp outside the checkout", 1, true), err)
 end)
 
 test("dev nixcheck refuses /var/tmp reached through dot dot", function()
@@ -87,4 +119,117 @@ test("dev nixcheck passes a flag after the archive to the sandbox", function()
     eq(code, 0, err)
     local log = assert(fs.read(`{root}/unshare.log`))
     ok(log:find(" -j 1\n$"), log)
+end)
+
+local function trimmed_id(flag: string): string
+    local out = os.capture({ "id", flag })
+    return (out:gsub("\n$", ""))
+end
+
+local function unshared(argv: { string }): (number, string)
+    local errfile = assert(fs.mktemp({ prefix = "nixcheck-err" }))
+    local prefix = { "unshare", "--user", "--map-root-user", "--mount", "--net" }
+    for _, word in ipairs(argv) do
+        prefix[#prefix + 1] = word
+    end
+    local _, code = os.capture(prefix, { stderr = errfile })
+    local err = fs.read(errfile) or ""
+    fs.remove(errfile)
+    return code, err
+end
+
+local function run_sandbox(
+    checkout: string,
+    base: string,
+    parent: string
+): ({ string }, number, string)
+    assert(fs.write(`{base}/host-only-base`, "x"))
+    assert(fs.write(`{checkout}/marker`, "here"))
+    testkit.stub(
+        `{checkout}/nextest-stub`,
+        table.concat({
+            [[list() { ls -A "$2" 2>/dev/null | while read -r e; do echo "$1:$e"; done; }]],
+            "{",
+            [[echo "tmpdir=$TMPDIR"]],
+            [[echo "args=$*"]],
+            "list tmp /var/tmp",
+            `list base {base}`,
+            `list parent {parent}`,
+            `echo "marker=$(cat {checkout}/marker)"`,
+            "} >" .. checkout .. "/report",
+        }, "\n")
+    )
+    local uid = trimmed_id("-u")
+    local gid = trimmed_id("-g")
+    local code, err = unshared({
+        SANDBOX,
+        `{checkout}/archive`,
+        checkout,
+        uid,
+        gid,
+        `{checkout}/nextest-stub`,
+    })
+    local lines = {}
+    for line in (fs.read(`{checkout}/report`) or ""):gmatch("[^\n]+") do
+        lines[#lines + 1] = line
+    end
+    return lines, code, err
+end
+
+local function with_prefix(lines: { string }, prefix: string): { string }
+    local found = {}
+    for _, line in ipairs(lines) do
+        if line:sub(1, #prefix) == prefix then
+            found[#found + 1] = line
+        end
+    end
+    return found
+end
+
+local function without_tools(lines: { string }): { string }
+    local found = {}
+    for _, line in ipairs(with_prefix(lines, "tmp:")) do
+        if line:sub(1, 10) ~= "tmp:tools." then
+            found[#found + 1] = line
+        end
+    end
+    return found
+end
+
+test("the nixcheck sandbox keeps only the checkout of /var/tmp, at its own path", function()
+    local base = var_tmp_dir()
+    local checkout = `{base}/ci-run/repo`
+    assert(fs.mkdir(checkout, { parents = true }))
+    assert(fs.write(`{base}/ci-run/host-only-run`, "x"))
+    local lines, code, err = run_sandbox(checkout, base, `{base}/ci-run`)
+    assert(fs.remove(base, { recursive = true }))
+    eq(code, 0, err)
+    eq(with_prefix(lines, "tmpdir="), { "tmpdir=/var/tmp" })
+    eq(
+        with_prefix(lines, "args="),
+        { `args=nextest run --archive-file {checkout}/archive --workspace-remap {checkout}` }
+    )
+    eq(without_tools(lines), { `tmp:{base:match("[^/]+$")}` })
+    eq(with_prefix(lines, "base:"), { "base:ci-run" })
+    eq(with_prefix(lines, "parent:"), { "parent:repo" })
+    eq(with_prefix(lines, "marker="), { "marker=here" })
+end)
+
+test("the nixcheck sandbox gives a checkout outside /var/tmp an empty private /var/tmp", function()
+    local base = var_tmp_dir()
+    local checkout = mktemp_dir("/tmp/pomb-nixcheck.XXXXXX")
+    local lines, code, err = run_sandbox(checkout, base, checkout)
+    assert(fs.remove(base, { recursive = true }))
+    assert(fs.remove(checkout, { recursive = true }))
+    eq(code, 0, err)
+    eq(with_prefix(lines, "tmpdir="), { "tmpdir=/var/tmp" })
+    eq(without_tools(lines), {})
+    eq(with_prefix(lines, "base:"), {})
+    eq(with_prefix(lines, "marker="), { "marker=here" })
+end)
+
+test("the nixcheck sandbox refuses /var/tmp itself as the checkout", function()
+    local code, err = unshared({ SANDBOX, "/var/tmp/archive", "/var/tmp", "0", "0", "true" })
+    eq(code, 1, err)
+    ok(err:find("The checkout is /var/tmp itself", 1, true), err)
 end)

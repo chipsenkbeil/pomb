@@ -12,6 +12,10 @@ local function trimmed(out: string): string
     return (out:gsub("\n$", ""))
 end
 
+local function within(path: string, dir: string): boolean
+    return path == dir or path:sub(1, #dir + 1) == dir .. "/"
+end
+
 return command({
     summary = "Emulate the Nix build in user, mount and network namespaces, Linux only",
     long = [[
@@ -28,18 +32,28 @@ The archive is built with POMB_BUILD_SHA set. The real, sandboxed build is dev n
             else configured
         local archive = `{target}/nixcheck.tar.zst`
 
-        -- Refuse an archive under /var/tmp
+        -- Refuse an archive the sandbox hides, one under /var/tmp outside the checkout
         local out, code = os.capture({ "realpath", "-m", "--", archive }, { cwd = ctx.root })
         if code ~= 0 then
             command.note(`Cannot resolve {archive}.`)
             return 1
         end
         local resolved = trimmed(out)
-        if resolved == "/var/tmp" or resolved:sub(1, 9) == "/var/tmp/" then
-            command.note(
-                `{archive} is under /var/tmp, which the sandbox covers with a private mount. Point CARGO_TARGET_DIR elsewhere.`
-            )
-            return 1
+        if within(resolved, "/var/tmp") then
+            local checkout, root_code = os.capture({ "realpath", "-m", "--", ctx.root })
+            if root_code ~= 0 then
+                command.note(`Cannot resolve {ctx.root}.`)
+                return 1
+            end
+            if not within(resolved, trimmed(checkout)) then
+                command.note(
+                    `The archive {archive} is under /var/tmp outside the checkout, `
+                        .. "and the sandbox covers /var/tmp with a private mount that holds only "
+                        .. "the checkout. Point CARGO_TARGET_DIR inside the checkout or outside "
+                        .. "/var/tmp."
+                )
+                return 1
+            end
         end
 
         -- Check that user namespaces work here

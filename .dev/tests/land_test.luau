@@ -278,7 +278,6 @@ local function make_board(fix: Fixture)
     })
     local id = assert(added:match("added (%x+)"), added)
     fix.card = id:sub(1, 8)
-    board_dev(fix, { "board", "outcome", id, "--tick", "1", "--as", "verifier" })
     local found, card = board_card(fix)
     assert(found.backend:set_checks(card.card.id, { LINT, TEST }))
 end
@@ -443,6 +442,17 @@ local function candidate(
     git(fix.work, "commit", "-q", "-m", message)
     local sha = git(fix.work, "rev-parse", "HEAD")
     git(fix.work, "checkout", "-q", "main")
+    local ticker = `{fix.dir}/tick`
+    if fs.exists(ticker) then
+        git(ticker, "checkout", "-q", "--detach", sha)
+    else
+        git(fix.work, "worktree", "add", "-q", "--detach", ticker, sha)
+    end
+    local out, code = os.capture(
+        { runtime.exe, "board", "outcome", fix.card, "--tick", "1", "--as", "verifier" },
+        { cwd = ticker, env = widen(home_env(fix.dir)), stderr = "stdout" }
+    )
+    assert(code == 0, out)
     local rows: { check.Row } = {}
     for i, command in ipairs({ LINT, TEST }) do
         rows[i] = {
@@ -507,7 +517,7 @@ local STUB_TICK_SLEEP = table.concat({
     [[if [ "$n" -gt 1 ]; then echo $((n - 1)) >'@dir@/sleeps-until-tick'; fi]],
     [[if [ "$n" -eq 1 ]; then]],
     [[echo 0 >'@dir@/sleeps-until-tick']],
-    [['@dev@' board outcome '@card@' --tick 1 --as verifier]],
+    [[cd '@dir@/tick' && '@dev@' board outcome '@card@' --tick 1 --as verifier]],
     "fi",
     "",
 }, "\n")
