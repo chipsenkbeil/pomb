@@ -3241,7 +3241,9 @@
   const setLaneArchived = (id, archived, failure) => {
     api('/api/swimlanes/' + encodeURIComponent(id), 'PATCH', { archived })
       .then((res) => {
-        if (res.ok) return drained(res).then(() => window.location.reload());
+        if (res.ok) {
+          return drained(res).then(() => (archived ? patchArchivedLane(id) : window.location.reload()));
+        }
         return res.json().then((body) => (body && body.message) || failure, () => failure).then((message) => toast(message));
       })
       .catch(() => toast(failure));
@@ -3267,6 +3269,44 @@
       .find((el) => el.dataset.laneCollapsed !== '1');
     return open ? open.dataset.laneId : null;
   }
+
+  // an archived lane leaves every column total with its cards. The deltas are read in the tick of
+  // the removal, since the page can change while the PATCH is in flight. A lane holding an epic,
+  // an overdue strip or an open add-lane form reloads, as do a changed first open lane and a
+  // single lane left. A card knows its column only through its list.
+  const patchArchivedLane = (id) => {
+    const row = laneRow(id);
+    const span = document.querySelector('#lane-order [data-lane-id="' + cssEscape(id) + '"]');
+    const box = document.getElementById('archived-lanes');
+    if (!row || !span || !box || row.querySelector('.task-card-epic') || row.querySelector('.columnOverdue') ||
+      document.querySelector('#layout-swimlanes-list .layout-list-inline')) {
+      window.location.reload();
+      return;
+    }
+    const first = firstOpenLaneId();
+    const cards = Array.from(row.querySelectorAll('.task-card'));
+    const gone = new Set(cards.map((card) => card.dataset.taskId));
+    const drops = {};
+    cards.forEach((card) => {
+      const totals = cardTotals(card);
+      const list = card.closest('.task-list[data-column-id]');
+      const column = list ? list.dataset.columnId : '';
+      const drop = drops[column] || (drops[column] = { count: 0, minutes: 0, overdue: 0 });
+      drop.count -= totals.count;
+      drop.minutes -= totals.minutes;
+      drop.overdue -= totals.overdue;
+    });
+    removeLaneRow(id);
+    const archived = document.createElement('span');
+    archived.dataset.laneId = id;
+    archived.dataset.laneName = span.dataset.laneName;
+    archived.dataset.taskCount = String(cards.length);
+    box.appendChild(archived);
+    setSelection(selectedIds.filter((taskId) => !gone.has(taskId)), gone.has(selectionAnchor) ? null : undefined);
+    Object.keys(drops).forEach((column) => applyColumnTotals(column, drops[column]));
+    if (window.BoardChrome && BoardChrome.syncEpicFunnels) BoardChrome.syncEpicFunnels();
+    if (laneOrder().length < 2 || firstOpenLaneId() !== first) window.location.reload();
+  };
 
   const cardCount = (count) => (count === 1 ? '1 card' : count + ' cards');
 

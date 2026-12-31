@@ -34,20 +34,35 @@ const makeElement = (tag) => ({
   },
   appendChild(child) { this.children.push(child); },
   addEventListener(name, fn) { this.listeners[name] = fn; },
+  dataset: {},
 });
 const elements = {
   'archived-lanes-list': makeElement('ul'),
   'archived-lanes-note': makeElement('p'),
   'archived-lanes-dialog': makeElement('div'),
+  'archived-lanes': makeElement('div'),
 };
 let archivedData = [];
 const document = {
   getElementById: (id) => elements[id],
-  createElement: makeElement,
-  querySelectorAll: () => archivedData,
+  createElement: (tag) => ({ ...makeElement(tag), dataset: {} }),
+  querySelector: (selector) => (selector.startsWith('#lane-order [data-lane-id=') ? { dataset: { laneName: 'Ops' }, remove() {} } : null),
+  querySelectorAll: (selector) => (selector === '#archived-lanes [data-lane-id]' ? archivedData : []),
 };
 let laneMenuSwimlaneId = null;
 const hideFloatingMenus = () => {};
+let selectedIds = [];
+let selectionAnchor = null;
+const setSelection = (ids, anchor) => {
+  selectedIds = ids;
+  if (anchor !== undefined) selectionAnchor = anchor;
+};
+const applyColumnTotals = () => {};
+const cardTotals = () => ({ count: 0, minutes: 0, overdue: 0 });
+const cssEscape = (value) => value;
+const laneRow = () => ({ remove() {}, querySelector: () => null, querySelectorAll: () => [] });
+const BoardChrome = {};
+window.BoardChrome = BoardChrome;
 const { archiveSwimlane, openArchivedLanes } = eval('(() => {' +
   slice('  const setLaneArchived = ', '\n  function inlineLaneForm') +
   'return { archiveSwimlane, openArchivedLanes }; })()');
@@ -70,7 +85,7 @@ const run = async () => {
   confirms[0].onConfirm();
   await settle();
   check('confirmed archive PATCHes archived true', calls, [['/api/swimlanes/lane1', 'PATCH', { archived: true }]]);
-  check('confirmed archive reloads the board', reloads, 1);
+  check('confirmed archive patches the board without a reload', reloads, 0);
 
   calls.length = 0;
   laneMenuSwimlaneId = 'lane2';
@@ -80,7 +95,7 @@ const run = async () => {
   confirms[1].onConfirm();
   await settle();
   check('a refusal shows the API message', toasts, ['cannot archive the last unarchived swimlane on a board']);
-  check('a refusal does not reload', reloads, 1);
+  check('a refusal does not reload', reloads, 0);
 
   response = { ok: true, body: {} };
   calls.length = 0;
@@ -97,7 +112,7 @@ const run = async () => {
   list.children[0].children[1].listeners.click();
   await settle();
   check('Unarchive PATCHes archived false', calls, [['/api/swimlanes/lane3', 'PATCH', { archived: false }]]);
-  check('Unarchive reloads the board', reloads, 2);
+  check('lane_unarchive_should_reload', reloads, 1);
 
   archivedData = [];
   openArchivedLanes();
