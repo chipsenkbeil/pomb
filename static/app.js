@@ -372,7 +372,8 @@
     .then(() => declineMove(card, list, index));
 
   // An error before the server accepted the move puts the card back, and one after it shows the
-  // place the server holds, so neither reloads the page.
+  // place the server holds, so neither reloads the page. A Done or sorted drop that fails to place
+  // reloads the board once it is idle instead.
   const failMove = (card, list, index, accepted) => {
     if (accepted) {
       toast('Could not show the moved task. Refreshing it.');
@@ -384,18 +385,32 @@
     return null;
   };
 
+  // Places a dragged card whose drop crossed a Done or sorted list at the place the server draws.
+  // The column the card left loses its totals, overdue mark included, and the card comes off the
+  // page so the placement adds the fresh totals to the column it dropped on once, whatever the
+  // server counts as overdue there. A list the card left that the server draws too swaps its cell.
+  const settleDraggedCard = (card, fromList, to) => {
+    const from = fromList.dataset;
+    applyColumnTotals(from.columnId, negateTotals(cardTotals(card)));
+    card.remove();
+    const left = (from.doneColumn || from.sorted) && !(from.columnId === to.columnId && from.swimlaneId === to.swimlaneId);
+    const settled = settleMovedCard(card.dataset.taskId, to.columnId);
+    return left ? settled.then(() => BoardLive.enqueue(() => swapCell(from.columnId, from.swimlaneId))) : settled;
+  };
+
   // Settles a dragged card on the answer of its move request. Both column counts move right after
   // the server accepted, before the swap, so an error in the swap never skips or repeats them.
   const finishCardMove = (move, card, fromList, index, crossesDone) => {
     const estimate = cardEstimateMinutes(card);
     const fromCol = fromList.dataset.columnId;
-    const toCol = card.parentNode.dataset.columnId;
+    const to = { columnId: card.parentNode.dataset.columnId, swimlaneId: card.parentNode.dataset.swimlaneId };
+    const toCol = to.columnId;
     let accepted = false;
     return move.then((res) => {
       if (res === null) return declineMove(card, fromList, index);
       if (!res.ok) return refuseMove(res, card, fromList, index);
       accepted = true;
-      if (crossesDone) { window.location.reload(); return null; }
+      if (crossesDone) return settleDraggedCard(card, fromList, to);
       if (fromCol !== toCol && card.dataset.kind !== CARD_KIND.EPIC) {
         updateColumnCount(fromCol, -1, -estimate);
         updateColumnCount(toCol, 1, estimate);
@@ -1138,6 +1153,35 @@
         const fresh = boardCardById(id);
         applyColumnTotals(column, fresh ? cardTotals(fresh) : totals);
       }));
+  };
+
+  const columnOnPage = (columnId) => !!columnId && !!document.querySelector('.columnHeader[data-column-id="' + cssEscape(columnId) + '"]');
+
+  // Settles a card the page moved itself and the server accepted: it goes to its place when the
+  // column it moved to is on the page, and leaves the page when the move went to another board.
+  // The work queues behind the live events, so the echo of the write cannot place the card at the
+  // same time, and a failure reloads the board once it is idle.
+  const settleMovedCard = (id, columnId) => BoardLive.enqueue(() => (columnOnPage(columnId) ? placeBoardCard(id) : removeBoardCard(id)));
+
+  // The id of the card a create answers with, or an empty string when the answer holds no card.
+  const copiedCardId = (res) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = res.drainedText || '';
+    const card = holder.querySelector('.task-card');
+    return card ? card.dataset.taskId : '';
+  };
+
+  // Shows the copy a create answered with, or nothing when its column is on no page of this board.
+  // An answer with no card, or a place the page cannot patch, reloads the board once it is idle, and
+  // the placement queues behind the live events like settleMovedCard.
+  const placeCopiedCard = (res, columnId) => {
+    if (!columnOnPage(columnId)) return Promise.resolve();
+    const id = copiedCardId(res);
+    if (!id) {
+      BoardLive.reloadWhenIdle();
+      return Promise.resolve();
+    }
+    return BoardLive.enqueue(() => placeBoardCard(id));
   };
 
   // ---------- column drag reorder ----------
@@ -2237,16 +2281,19 @@
       document.getElementById('gd-input').focus();
     }
 
-    document.getElementById('gd-update').addEventListener('click', function () {
-      var date = document.getElementById('gd-input').value;
-      if (!groupingDateTaskId || !date) { toast('Pick a date.'); return; }
-      api('/api/tasks/' + encodeURIComponent(groupingDateTaskId), 'PATCH', { grouping_date: date })
-        .then(function (res) {
-          if (!res.ok) { toast('Could not save the grouping date.'); return; }
+    const saveGroupingDate = () => {
+      const date = document.getElementById('gd-input').value;
+      const id = groupingDateTaskId;
+      if (!id || !date) { toast('Pick a date.'); return Promise.resolve(); }
+      return api('/api/tasks/' + encodeURIComponent(id), 'PATCH', { grouping_date: date })
+        .then((res) => {
+          if (!res.ok) { toast('Could not save the grouping date.'); return null; }
           document.getElementById('grouping-date-dialog').hidden = true;
-          return drained(res).then(function () { window.location.reload(); });
+          return drained(res).then(() => BoardLive.enqueue(() => placeBoardCard(id)));
         });
-    });
+    };
+
+    document.getElementById('gd-update').addEventListener('click', saveGroupingDate);
 
     document.getElementById('grouping-date-dialog').addEventListener('click', function (e) {
       if (e.target === e.currentTarget) e.currentTarget.hidden = true;
@@ -2285,6 +2332,22 @@
       window.TimerUI.broadcastTimer();
     }
 
+    const menuMoveCard = (taskId, body) => moveWithWip(taskId, body)
+      .then((res) => res && drained(res))
+      .then((res) => {
+        if (!res) return null;
+        if (!res.ok) return toastRefusal(res, 'Could not move task.');
+        return settleMovedCard(taskId, body.column_id);
+      });
+
+    const menuCopyHere = (body) => withWip((force) => api('/api/tasks', 'POST', withForce(body, force)), 'Copy anyway', body.column_id)
+      .then((res) => res && drained(res))
+      .then((res) => {
+        if (!res) return null;
+        if (!res.ok) return toastRefusal(res, 'Could not copy task.');
+        return placeCopiedCard(res, body.column_id);
+      });
+
     const cardMenuBridge = {
       placeMenu,
       hideFloatingMenus,
@@ -2302,13 +2365,7 @@
           toast('Timer is not available on this page.');
         }
       },
-      move: (taskId, body) => moveWithWip(taskId, body)
-        .then((res) => res && drained(res))
-        .then((res) => {
-          if (!res) return;
-          if (res.ok) window.location.reload();
-          else toastRefusal(res, 'Could not move task.');
-        }),
+      move: menuMoveCard,
       moveAdvanced: (card) => openMoveDialog(card.dataset.taskId, card),
       recolor: (card, colorId, value, label) => api('/api/tasks/' + encodeURIComponent(card.dataset.taskId), 'PATCH', { color_id: colorId })
         .then((res) => {
@@ -2321,13 +2378,7 @@
           }
           if (label) card.title = label;
         }),
-      copyHere: (body) => withWip((force) => api('/api/tasks', 'POST', withForce(body, force)), 'Copy anyway', body.column_id)
-        .then((res) => res && drained(res))
-        .then((res) => {
-          if (!res) return;
-          if (res.ok) window.location.reload();
-          else toastRefusal(res, 'Could not copy task.');
-        }),
+      copyHere: menuCopyHere,
       groupingDate: (card, x, y) => openGroupingDateDialog(card, { x, y }),
       copyDialog: (card) => openCopyDialog(card.dataset.taskId),
       taskUrl: (card) => copyTaskUrl(card.dataset.taskId),
@@ -3605,7 +3656,8 @@
     moveWithWip(taskId, { column_id: doneColId, swimlane_id: swimlaneId, position: 0 })
       .then((res) => res && drained(res))
       .then(function (res) {
-        if (res && res.ok) window.location.reload();
+        if (res && res.ok) return settleMovedCard(taskId, doneColId);
+        return null;
       });
   }
 
@@ -6855,7 +6907,8 @@
         document.getElementById('copy-task-dialog').hidden = true;
         var message = 'Task was copied to column ' + columnName + '.';
         if (modalTaskId()) { modalDirty = true; toast(message); return; }
-        reloadWithToast(message);
+        toast(message);
+        return placeCopiedCard(res, copyBody.column_id);
       });
     }).catch(function () { toast('Could not copy task.'); }).then(function () { copyBtn.disabled = false; });
   }
@@ -6979,14 +7032,20 @@
     var id = moveTaskId;
     if (!id) return;
     if (!moveTargetColumnId) { toast('Could not move task.'); return; }
-    moveWithWip(id, { column_id: moveTargetColumnId, swimlane_id: moveSwimlaneId })
+    const column = moveTargetColumnId;
+    moveWithWip(id, { column_id: column, swimlane_id: moveSwimlaneId })
       .then((res) => res && drained(res))
       .then(function (res) {
         document.getElementById('move-task-dialog').hidden = true;
-        if (!res) return;
-        if (!res.ok) { toastRefusal(res, 'Could not move task.'); return; }
-        if (modalTaskId() === id) { modalDirty = true; markModalEdit(id, MODAL_EDIT.PLACE); closeModal(); }
-        else window.location.reload();
+        if (!res) return null;
+        if (!res.ok) return toastRefusal(res, 'Could not move task.');
+        if (modalTaskId() === id) {
+          modalDirty = true;
+          markModalEdit(id, MODAL_EDIT.PLACE);
+          closeModal();
+          return null;
+        }
+        return settleMovedCard(id, column);
       });
   }
 

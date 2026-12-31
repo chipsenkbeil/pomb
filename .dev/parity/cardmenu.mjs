@@ -12,7 +12,6 @@ const base = state.base;
 const board = state.boards.gm;
 const OPEN_TRIES = 40;
 const OPEN_POLL_MS = 250;
-const RELOAD_WAIT_MS = 15000;
 const LINK_HOLD_MS = 1500;
 const TAG_AFTER_LINK_MS = 2000;
 const LINK_ANSWER_WAIT_MS = 10000;
@@ -144,12 +143,11 @@ const openMenu = async (id) => {
 };
 const act = (name) => `#card-ctx-menu [data-card-act="${name}"]`;
 const markDocument = () => page.evaluate(() => { window.cardmenuMarker = true; });
-const reloading = async (selector) => {
+const placed = async (selector, ready) => {
   await markDocument();
   await page.click(selector);
-  await page.waitForFunction(() => !window.cardmenuMarker, null, { timeout: RELOAD_WAIT_MS });
-  await page.waitForLoadState('load');
-  await page.waitForSelector('.task-card');
+  const done = await until(ready);
+  check(Boolean(done) && (await page.evaluate(() => window.cardmenuMarker === true)), 'the card menu move shows in place, with no reload');
 };
 const openMove = async (id) => {
   await openMenu(id);
@@ -213,15 +211,18 @@ try {
   await api('POST', '/api/timer/stop', {});
 
   await openMove(cards.move.id);
-  await reloading('#card-ctx-submenu [data-card-sub="move-right"]');
+  await placed('#card-ctx-submenu [data-card-sub="move-right"]', () => page.$eval(cardSel(cards.move.id), (c) => c.closest('.task-list').dataset.columnId).then((col) => col === second.id, () => false));
   check((await task(cards.move.id)).column_id === second.id, 'Move right moves the card to the next column');
 
   await openMove(cards.advanced.id);
-  await reloading('#card-ctx-submenu [data-card-sub="move-bottom"]');
+  await placed('#card-ctx-submenu [data-card-sub="move-bottom"]', async () => {
+    const ids = await listIds(cards.advanced.id).catch(() => []);
+    return ids.length > 1 && ids[ids.length - 1] === cards.advanced.id;
+  });
   const bottom = await listIds(cards.advanced.id);
   check(bottom[bottom.length - 1] === cards.advanced.id, 'Move to bottom puts the card last in its list');
   await openMove(cards.advanced.id);
-  await reloading('#card-ctx-submenu [data-card-sub="move-top"]');
+  await placed('#card-ctx-submenu [data-card-sub="move-top"]', async () => (await listIds(cards.advanced.id).catch(() => []))[0] === cards.advanced.id);
   check((await listIds(cards.advanced.id))[0] === cards.advanced.id, 'Move to top puts the card first in its list');
 
   await openMove(cards.advanced.id);
@@ -373,8 +374,8 @@ try {
   check(Boolean(refused) && linkRequests === linksBefore && (await tagOf(cards.refuse.id)) === null && !(await epicByName('Cardmenu refused epic')), 'a refused new epic toasts Could not create the epic and links the card to nothing');
 
   await openMenu(cards.copy.id);
-  await reloading(act('copy-here'));
   const copyName = `${cards.copy.name} (copy)`;
+  await placed(act('copy-here'), () => page.$(`.task-card[data-task-name="${copyName}"]`));
   const copyId = await page.$eval(`.task-card[data-task-name="${copyName}"]`, (c) => c.dataset.taskId).catch(() => null);
   if (copyId) created.push(copyId);
   check(Boolean(copyId), 'Copy here adds a copy of the card');
@@ -421,7 +422,7 @@ try {
   await page.click('#card-ctx-submenu [data-card-sub="move-right"]');
   await page.waitForSelector('#wip-dialog:not([hidden])');
   check((await page.textContent('#wip-title')).includes('is full'), 'Move right into a full column shows the WIP dialog');
-  await reloading('#wip-force');
+  await placed('#wip-force', () => page.$eval(cardSel(cards.wip.id), (c) => c.closest('.task-list').dataset.columnId).then((col) => col === second.id, () => false));
   check((await task(cards.wip.id)).column_id === second.id, 'Move anyway moves the card past the limit');
 } finally {
   await api('PATCH', `/api/columns/${second.id}`, { wip_limit: null });

@@ -7,7 +7,8 @@ const secText = slice('var CARD_SEC_DEFAULTS', 'function refreshCardSecStates');
 
 const names = [
   'window', 'document', 'localStorage', 'CARD_KIND', 'cardEstimateMinutes', 'toast', 'toastRefusal',
-  'refreshBoardCard', 'paintSelection', 'updateColumnCount', 'refreshLaneCounts',
+  'refreshBoardCard', 'paintSelection', 'updateColumnCount', 'refreshLaneCounts', 'settleMovedCard', 'swapCell',
+  'BoardLive', 'applyColumnTotals', 'cardTotals', 'negateTotals',
 ];
 const build = new Function(...names, secText + '\n' + moveText + '\nreturn finishCardMove;');
 
@@ -34,11 +35,12 @@ function hiddenOf(card) {
 }
 
 async function drag({ stored = {}, html = 'fresh', fresh = null, doneTarget = false, toColumn = 'c1' }) {
-  const state = { reloads: 0, counts: [], replacedWith: null, moves: 0 };
+  const state = { reloads: 0, counts: [], replacedWith: null, moves: 0, settled: [] };
   const store = { ...stored };
   const card = {
     dataset: { taskId: 't1', kind: '' },
     replaceWith: (f) => { state.replacedWith = f; },
+    remove: () => { state.removed = true; },
   };
   const list = (columnId) => ({
     dataset: { columnId },
@@ -66,7 +68,9 @@ async function drag({ stored = {}, html = 'fresh', fresh = null, doneTarget = fa
   };
   const noop = () => {};
   const finishCardMove = build(window, document, localStorage, CARD_KIND, () => 0, noop, noop, noop, noop,
-    (col, n) => { state.counts.push([col, n]); }, noop);
+    (col, n) => { state.counts.push([col, n]); }, noop,
+    (id, column) => { state.settled.push([id, column]); return Promise.resolve(); }, noop,
+    { enqueue: (job) => Promise.resolve().then(job) }, noop, () => ({ count: 1, minutes: 0, overdue: 0 }), (totals) => totals);
   const result = await finishCardMove(moveWithWip(), card, fromList, 0, doneTarget);
   return { state, card, result };
 }
@@ -146,10 +150,12 @@ const key = (id) => 'pomb.cardsec.' + id;
       doneTarget: true,
       stored: { [key('t1')]: JSON.stringify({ description: true }) },
     });
-    check('drag_swap_should_reload_without_section_state_for_a_done_crossing: the board reloads once', state.reloads, 1);
-    check('drag_swap_should_reload_without_section_state_for_a_done_crossing: the card is not swapped',
+    check('drag_swap_should_place_a_done_crossing_without_a_reload: the board does not reload', state.reloads, 0);
+    check('drag_swap_should_place_a_done_crossing_without_a_reload: the placement helper takes the card',
+      state.settled, [['t1', 'c1']]);
+    check('drag_swap_should_place_a_done_crossing_without_a_reload: the card is not swapped by the drag',
       state.replacedWith, null);
-    check('drag_swap_should_reload_without_section_state_for_a_done_crossing: no section state applied',
+    check('drag_swap_should_place_a_done_crossing_without_a_reload: no section state applied',
       hiddenOf(fresh), DEFAULT_HIDDEN);
   }
   finish();

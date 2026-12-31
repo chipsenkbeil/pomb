@@ -12,6 +12,21 @@ const refreshed = [];
 let swapError = null;
 const updateColumnCount = (column, delta, minutes) => { counts.push([column, delta, minutes]); };
 const refreshBoardCard = (id) => { refreshed.push(id); };
+const settled = [];
+const swapped = [];
+const totalsApplied = [];
+const settleMovedCard = (id, column) => {
+  settled.push([id, column]);
+  return Promise.resolve();
+};
+const swapCell = (column, lane) => {
+  swapped.push([column, lane]);
+  return Promise.resolve();
+};
+const applyColumnTotals = (column, totals) => { totalsApplied.push([column, totals]); };
+const BoardLive = { enqueue: (job) => Promise.resolve().then(job) };
+const { cardTotals, negateTotals } = eval('(function () {'
+  + slice('  const cardTotals', '  const fragmentPlacement') + '\nreturn { cardTotals, negateTotals }; })()');
 const refreshLaneCounts = () => {};
 const paintSelection = () => {};
 const cardEstimateMinutes = (card) => parseInt(card.dataset.estimateMinutes, 10) || 0;
@@ -40,12 +55,15 @@ const setup = () => {
   shown.length = 0;
   counts.length = 0;
   refreshed.length = 0;
+  settled.length = 0;
+  swapped.length = 0;
+  totalsApplied.length = 0;
   reloads = 0;
   swapError = null;
   const other = { dataset: { taskId: 'o' } };
   const fromList = makeList('c1', [other]);
   const toList = makeList('c2', []);
-  const card = { dataset: { taskId: 't1', estimateMinutes: '30' }, parentNode: toList, replaceWith: () => {} };
+  const card = { dataset: { taskId: 't1', estimateMinutes: '30' }, parentNode: toList, replaceWith: () => {}, remove() { this.removed = true; } };
   toList.order.push(card);
   return { card, fromList, ids: () => fromList.order.map((el) => el.dataset.taskId) };
 };
@@ -102,7 +120,59 @@ const answer = (status, body) => ({ ok: status >= 200 && status < 300, status, t
 
   s = setup();
   await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
-  check('finish_card_move_should_reload_when_the_move_crosses_done', [reloads, counts, shown], [1, [], []]);
+  check('finish_card_move_should_place_a_card_crossing_a_done_column', [reloads, counts, settled, swapped, shown],
+    [0, [], [['t1', 'c2']], [], []]);
+  check('finish_card_move_should_take_the_totals_off_the_column_a_card_left_for_done', [totalsApplied, s.card.removed],
+    [[['c1', { count: -1, minutes: -30, overdue: 0 }]], true]);
+
+  s = setup();
+  s.card.dataset.overdue = '1';
+  await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_take_the_overdue_mark_off_the_column_a_card_left_for_done', totalsApplied,
+    [['c1', { count: -1, minutes: -30, overdue: -1 }]]);
+
+  s = setup();
+  s.card.dataset.kind = CARD_KIND.EPIC;
+  await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_take_no_totals_off_the_column_an_epic_left_for_done', [totalsApplied, settled],
+    [[['c1', { count: 0, minutes: 0, overdue: 0 }]], [['t1', 'c2']]]);
+
+  s = setup();
+  s.fromList.dataset.columnId = 'c2';
+  await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_take_the_totals_off_the_column_when_the_lane_changes', totalsApplied,
+    [['c2', { count: -1, minutes: -30, overdue: 0 }]]);
+
+  s = setup();
+  s.fromList.dataset.doneColumn = '1';
+  s.fromList.dataset.swimlaneId = 'l1';
+  await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_swap_the_done_cell_the_card_left', [reloads, settled, swapped],
+    [0, [['t1', 'c2']], [['c1', 'l1']]]);
+
+  s = setup();
+  s.fromList.dataset.sorted = '1';
+  s.fromList.dataset.columnId = 'c2';
+  s.fromList.dataset.swimlaneId = 'l1';
+  s.card.parentNode.dataset.swimlaneId = 'l1';
+  await finishCardMove(Promise.resolve(answer(200, '<div></div>')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_leave_the_cell_alone_when_the_card_stays_in_it', [settled, swapped], [[['t1', 'c2']], []]);
+
+  s = setup();
+  s.fromList.dataset.doneColumn = '1';
+  await finishCardMove(Promise.resolve(answer(409, 'column is full')), s.card, s.fromList, 0, true);
+  check('finish_card_move_should_put_the_card_back_when_a_done_crossing_is_refused',
+    [s.ids(), shown, reloads, counts, totalsApplied, settled, swapped, s.card.removed === true],
+    [['t1', 'o'], [['Could not move task.', 'column is full']], 0, [], [], [], [], false]);
+
+  s = setup();
+  const target = s.card.parentNode;
+  const settling = finishCardMove(new Promise((resolve) => { setTimeout(() => resolve(answer(200, '<div></div>')), 0); }),
+    s.card, s.fromList, 0, true);
+  s.card.parentNode = null;
+  await settling;
+  check('finish_card_move_should_read_the_target_before_the_answer_arrives', [settled, shown, target.dataset.columnId],
+    [[['t1', 'c2']], [], 'c2']);
 
   const dropped = async ({ group = null, fromDone = false, toDone = false, sorted = false }) => {
     const calls = { finish: [], selection: [] };
@@ -137,7 +207,7 @@ const answer = (status, body) => ({ ok: status >= 200 && status < 300, status, t
     drop = await dropped(options);
     crossings.push(drop.calls.finish[0][3]);
   }
-  check('card_drag_should_reload_only_for_a_done_or_sorted_drop', crossings, [false, true, true, true]);
+  check('card_drag_should_flag_only_a_done_or_sorted_drop_as_crossing', crossings, [false, true, true, true]);
 
   finish();
 })();
