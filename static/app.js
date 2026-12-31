@@ -3186,21 +3186,55 @@
       });
   }
 
+  // the row of a lane, from its first cell.
+  function laneRow(id) {
+    const cell = document.querySelector('td.board-cell[data-swimlane-id="' + cssEscape(id) + '"]');
+    return cell ? cell.closest('tr') : null;
+  }
+
+  // the server counts Task cards only and moves every card of a deleted
+  // lane, epics included, to the lane above, so the dialog follows the task
+  // cards the row shows and the patch needs a row with no card at all.
   function deleteSwimlane(id) {
-    var lanes = laneOrder();
-    var lane = lanes.find(function (l) { return l.id === id; });
+    const lanes = laneOrder();
+    const lane = lanes.find((l) => l.id === id);
     if (!lane) return;
     if (lanes.length < 2) {
       toast('A board needs at least one swimlane.');
       return;
     }
-    if (lane.count > 0) {
+    const row = laneRow(id);
+    if (row && row.querySelectorAll('.task-card:not(.task-card-epic)').length > 0) {
       confirmMergeAll();
       return;
     }
+    if (lane.count > 0) {
+      window.location.reload();
+      return;
+    }
+    const failure = 'Could not delete swimlane.';
+    const answered = (res) => {
+      if (!res.ok) return toastRefusal(res, failure);
+      const left = laneRow(id);
+      const first = firstOpenLaneId();
+      if (!left || left.querySelector('.task-card') || document.querySelector('#layout-swimlanes-list .layout-list-inline')) {
+        window.location.reload();
+        return null;
+      }
+      removeLaneRow(id);
+      if (laneOrder().length < 2 || firstOpenLaneId() !== first) window.location.reload();
+      return null;
+    };
     showConfirmDialog('Delete swimlane',
-      'Are you sure you want to delete the swimlane ' + lane.name + '?', 'Delete', function () {
-        reloadAfter(api('/api/swimlanes/' + encodeURIComponent(id), 'DELETE'), 'Could not delete swimlane.');
+      'Are you sure you want to delete the swimlane ' + lane.name + '?', 'Delete', () => {
+        const now = laneRow(id);
+        if (!now || now.querySelectorAll('.task-card:not(.task-card-epic)').length > 0) {
+          window.location.reload();
+          return;
+        }
+        api('/api/swimlanes/' + encodeURIComponent(id), 'DELETE').then(drained)
+          .then(answered)
+          .catch(() => toast(failure));
       });
   }
 
@@ -3212,6 +3246,20 @@
       })
       .catch(() => toast(failure));
   };
+
+  // take a lane off the page: its row, its lane order span and its layout
+  // list item, which skips the inline name forms and the hidden first item.
+  // The layout dialog stays open.
+  function removeLaneRow(id) {
+    const row = laneRow(id);
+    if (row) row.remove();
+    const order = document.querySelector('#lane-order [data-lane-id="' + cssEscape(id) + '"]');
+    if (order) order.remove();
+    const list = document.getElementById('layout-swimlanes-list');
+    const item = list && layoutLaneItems(list).find((li) => li.dataset.swimlaneId === id);
+    if (item) item.remove();
+    if (window.BoardChrome && BoardChrome.refold) BoardChrome.refold();
+  }
 
   // the first lane whose row is open, where the overdue strips of the columns sit.
   function firstOpenLaneId() {
