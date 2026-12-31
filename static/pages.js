@@ -409,7 +409,13 @@
           }
         });
       });
-      copyBoard.addEventListener('change', function () { copyName.value = copyNameFor(); });
+      let filledName = '';
+      copyBoard.addEventListener('change', () => {
+        if (!copyName.value.trim() || copyName.value === filledName) {
+          filledName = copyNameFor();
+          copyName.value = filledName;
+        }
+      });
     }
     var selected = document.getElementById('nb-selected');
     function showSelected() {

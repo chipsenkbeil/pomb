@@ -117,6 +117,25 @@ check('Enter on a board name creates nothing', window.location.href, '');
 elements['nb-copy-radio'].checked = true;
 layoutHandlers.forEach((handler) => handler());
 check('picking a copy takes the name typed so far', elements['nb-copy-name'].value, '\u{1F600}'.repeat(100));
+elements['nb-copy-board'].options = [{ textContent: 'Alpha' }, { textContent: 'Beta' }];
+const pickCopy = (index) => {
+  elements['nb-copy-board'].selectedIndex = index;
+  elements['nb-copy-board'].change();
+};
+pickCopy(1);
+check('picking another board to copy keeps the name typed on the name step',
+  elements['nb-copy-name'].value, '\u{1F600}'.repeat(100));
+elements['nb-copy-name'].value = 'My own';
+pickCopy(0);
+check('picking another board to copy keeps a name typed into the copy name',
+  elements['nb-copy-name'].value, 'My own');
+elements['nb-copy-name'].value = ' ';
+pickCopy(1);
+check('picking another board to copy fills a blank copy name from that board',
+  elements['nb-copy-name'].value, 'Beta copy');
+pickCopy(0);
+check('picking another board to copy replaces a name the page filled',
+  elements['nb-copy-name'].value, 'Alpha copy');
 elements['nb-copy-name'].value = '  ';
 click('nb-next');
 check('Next refuses an empty copy name', elements['nb-error'].textContent, 'Name of copy is required.');
