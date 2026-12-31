@@ -21,7 +21,6 @@ local root = project.root()
 local log = `{logs}/{gate}.log`
 local ran, code = drain.run({
     gate = gate,
-    log = log,
     say = function(text: string)
         os.stdout:write(text)
         os.stdout:flush()

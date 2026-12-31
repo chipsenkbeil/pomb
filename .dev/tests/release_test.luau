@@ -53,7 +53,7 @@ local STUB_DEV = table.concat({
     [[[ -z "$HIDE_REMOTE" ] || [ ! -d '@dir@/remote.git' ] || mv '@dir@/remote.git' '@dir@/remote.away']],
     [[[ -z "$SLOW" ] || { echo "start $1" >>'@dir@/events.log'; sleep 1; echo "end $1" >>'@dir@/events.log'; }]],
     [[[ "$1" != "$FAIL_GATE" ] || exit 1]],
-    [[[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { echo 'Error: the hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci hub drain off`.'; exit 1; }]],
+    [[[ "$1" != "$DRAIN_GATE" ] || [ "$(grep -c "^$1\$" '@dir@/gates.log')" -gt "${DRAIN_TIMES:-1}" ] || { if [ -n "$DRAIN_CODE" ]; then echo 'Error: the hub is draining since 1m ago by agent:ci: deploy.'; exit "$DRAIN_CODE"; fi; echo 'Error: the hub is closed for a deploy.'; exit 12; }]],
     [[touch '@dir@/runs.jsonl']],
     [[[ -z "$GATE_WAIT" ] || { g=$1; case "$g" in lint) st=queued;; nixcheck) st=waiting;; test) st=launching;; *) st=running;; esac; printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"%s"}\n' "$g" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" "$st" >>"$RUNS"; echo "start $g" >>"$EVENTS"; if [ "$GATE_WAIT" = ignore ]; then trap '' TERM; echo $$ >"$EVENTS.pid.$g"; while [ ! -e "$EVENTS.done" ]; do sleep 0.2; done; exit 0; fi; sleep 60 & pid=$!; trap 'trap "" TERM; echo "end $g" >>"$EVENTS"; kill $pid; exit 143' TERM; wait $pid; }]],
     [[printf '{"run":"run-%s","repo":"%s-0123","source":"local@%s","kind":"run","created_by":"%s","status":"passed"}\n' "$1" "$(basename "$PWD")" "$(git rev-parse HEAD | cut -c1-12)" "$DEV_AGENT" >>'@dir@/runs.jsonl']],
@@ -535,6 +535,20 @@ test("release should abort on a plain gate failure without retry", function()
         RELEASE,
         { FAIL_GATE = "test", POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
     )
+    ok(code ~= 0)
+    ok(err:find("dev --remote test did not pass", 1, true), err)
+    eq(gates(fix), ALL_GATES)
+    done(fix)
+end)
+
+test("release should abort a gate that prints the drain text with another exit code", function()
+    local fix = fixture("0.5.85", "0.5.85", 1)
+    local _, code, err = release(fix, RELEASE, {
+        DRAIN_GATE = "test",
+        DRAIN_CODE = "1",
+        POMB_DRAIN_INTERVAL = "1",
+        POMB_DRAIN_BOUND = "5",
+    })
     ok(code ~= 0)
     ok(err:find("dev --remote test did not pass", 1, true), err)
     eq(gates(fix), ALL_GATES)

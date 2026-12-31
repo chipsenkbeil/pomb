@@ -99,8 +99,8 @@ local STUB_DEV = table.concat({
     [[if [ -e '@dir@/ci-down' ]; then echo 'ci: cannot reach the hub' >&2; exit 1; fi]],
     [[if [ -e '@dir@/drain-'"$1" ] && [ "$(cat '@dir@/drain-'"$1")" -gt 0 ]; then]],
     [[echo $(($(cat '@dir@/drain-'"$1") - 1)) >'@dir@/drain-'"$1"]],
-    [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'The hub is draining since 1m ago by agent:ci: deploy. Running jobs finish and nothing new starts until `ci hub drain off`.'; fi]],
-    "exit 1",
+    [[if [ -e '@dir@/drain-text' ]; then cat '@dir@/drain-text'; else echo 'error: the hub is closed for a deploy.'; fi]],
+    [[exit "$(cat '@dir@/drain-code' 2>/dev/null || echo 12)"]],
     "fi",
     [[if [ "$1" = lint ] && [ -e '@dir@/lock-on-lint' ]; then]],
     [[printf 'batch=9 pid=%s\n' "$(cat '@dir@/lock-on-lint')" >'@dir@/work/.dev/release.lock']],
@@ -2427,6 +2427,24 @@ test("land should retry a gate refused by a target drain", function()
     )
     eq_list(lines(fix, "calls"), { "lint", "lint", "test" })
     eq(#lines(fix, "pushes"), 1)
+    done(fix)
+end)
+
+test("land should abort a gate that prints the drain text with another exit code", function()
+    local fix = fixture()
+    local cand = candidate(fix, { ["feature.txt"] = "feature" }, "add feature")
+    stub(fix, "sleep", STUB_SLEEP)
+    assert(fs.write(`{fix.dir}/drain-lint`, "1"))
+    assert(fs.write(`{fix.dir}/drain-code`, "1"))
+    assert(
+        fs.write(`{fix.dir}/drain-text`, "The hub is draining since 1m ago by agent:ci: deploy.\n")
+    )
+    local env = { POMB_DRAIN_INTERVAL = "1", POMB_DRAIN_BOUND = "5" }
+    local _, code, err = land(fix, cand, env)
+    ok(code ~= 0)
+    ok(err:find("The dev --remote lint gate did not pass", 1, true), err)
+    eq_list(lines(fix, "calls"), { "lint" })
+    eq(#lines(fix, "pushes"), 0)
     done(fix)
 end)
 

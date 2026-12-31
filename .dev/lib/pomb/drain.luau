@@ -1,11 +1,10 @@
 --!strict
 local os = require("@dev/os")
-local fs = require("@dev/fs")
 local json = require("@dev/json")
 
 local M = {}
 
-local DRAIN_TEXT = "is draining since"
+local DRAINING_EXIT = 12
 local INTERVAL_SECS = 60
 local BOUND_SECS = 3600
 
@@ -17,16 +16,10 @@ local function positive_env(name: string, default: number): number
     return default
 end
 
-local function drained(log: string): boolean
-    return (fs.read(log) or ""):find(DRAIN_TEXT, 1, true) ~= nil
-end
-
 export type RunOpts = {
     ---gate name for the wait message
     gate: string,
-    ---path of the gate log
-    log: string,
-    ---runs the gate and returns its output and exit code
+    ---runs the gate and returns its output and exit code, 12 when ci refused it for a drain
     run: () -> (string?, number?),
     ---prints a progress line
     say: (text: string) -> (),
@@ -35,7 +28,7 @@ export type RunOpts = {
 ---Run a gate, and run it again after each wait while it fails with a drain.
 ---POMB_DRAIN_INTERVAL sets the seconds between runs.
 ---POMB_DRAIN_BOUND sets the seconds a drain may last.
----@param opts the gate, its log and the run and say callbacks
+---@param opts the gate and the run and say callbacks
 ---@return ran output of the last run, nil when the drain outlasted the bound
 ---@return code exit code of the last run, or the bound in seconds when ran is nil
 function M.run(opts: RunOpts): (string?, number?)
@@ -43,7 +36,7 @@ function M.run(opts: RunOpts): (string?, number?)
     local bound = positive_env("POMB_DRAIN_BOUND", BOUND_SECS)
     local ran, code = opts.run()
     local waited = 0
-    while code ~= 0 and drained(opts.log) do
+    while code == DRAINING_EXIT do
         if waited >= bound then
             return nil, bound
         end

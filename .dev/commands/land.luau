@@ -819,7 +819,6 @@ local function gates(opts: GatesOpts)
         local err_log = `{logs}/{gate}.err`
         local ran, code = drain.run({
             gate = gate,
-            log = log,
             say = say,
             run = function(): (string?, number?)
                 return os.capture({ "dev", "-l", helper(root, "gate"), wt, gate, log, "bounded" }, {

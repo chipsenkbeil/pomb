@@ -5,7 +5,8 @@
 ---Usage: dev -l gate.luau <worktree> <command> <log> [bounded].
 ---Exactly one new ci run must appear whose source is local@ plus the first 12 characters of
 ---the worktree's HEAD and, when DEV_AGENT is set, whose creator is that agent, and it must
----have passed.
+---have passed. A refusal by ci's draining exit 12 with no new run exits 12, which the drain retry
+---reads.
 local command = require("@dev/command")
 local os = require("@dev/os")
 local fs = require("@dev/fs")
@@ -13,6 +14,7 @@ local ciruns = require("@lib/pomb/ciruns")
 local vcs = require("@lib/pomb/vcs")
 
 local JOB_TIMEOUT_SECS = 1200
+local DRAINING_EXIT = 12
 
 local words: { string } = { ... }
 
@@ -56,6 +58,10 @@ for _, row in ipairs(ciruns.list(wt, source, agent)) do
     if not known[row.run] then
         fresh[#fresh + 1] = row
     end
+end
+if status == DRAINING_EXIT and #fresh == 0 then
+    fail("The command dev --remote ", gate, " was refused by the ci hub in ", wt, ".")
+    return DRAINING_EXIT
 end
 if status ~= 0 then
     local started = fresh[1]

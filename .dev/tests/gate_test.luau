@@ -199,6 +199,18 @@ test("gate refuses when dev fails", function()
     ok(err:find("The command dev --remote lint failed in", 1, true), err)
 end)
 
+test("gate exits 12 when ci refuses the run for a drain and starts none", function()
+    local _, code, err = gate({ before = {}, after = {}, dev_exit = 12 })
+    eq(code, 12, err)
+    ok(err:find("was refused by the ci hub", 1, true), err)
+end)
+
+test("gate fails with its run when dev exits 12 after ci started one", function()
+    local _, code, err = gate({ before = {}, after = { row("aaaaaa", "failed") }, dev_exit = 12 })
+    eq(code, 1, err)
+    ok(err:find("and its ci run aaaaaa is failed.", 1, true), err)
+end)
+
 test("gate names the new run when dev fails", function()
     local _, code, err = gate({ before = {}, after = { row("aaaaaa", "failed") }, dev_exit = 1 })
     ok(code ~= 0)
