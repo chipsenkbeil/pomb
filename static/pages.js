@@ -1596,10 +1596,6 @@
       const parts = hash.replace(/^#/, '').split('/');
       return parts.length === 2 && parts[0] === pane && ids.includes(parts[1]) ? parts[1] : null;
     },
-    hashFor: (pane, tabs) => {
-      const chosen = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
-      return chosen ? `${pane}/${chosen.dataset.paneTab}` : pane;
-    },
   };
 
   const RoleForm = {
@@ -2114,12 +2110,15 @@
     document.getElementById('time-zone-value').textContent =
       Intl.DateTimeFormat().resolvedOptions().timeZone;
     var dateTimeError = document.getElementById('date-time-error');
-    document.querySelectorAll('[data-open-dialog]').forEach(function (button) {
-      button.addEventListener('click', function () {
-        dateTimeError.hidden = true;
-        document.getElementById(button.dataset.openDialog).hidden = false;
+    const bindDialogOpeners = (root) => {
+      root.querySelectorAll('[data-open-dialog]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          dateTimeError.hidden = true;
+          document.getElementById(button.dataset.openDialog).hidden = false;
+        });
       });
-    });
+    };
+    bindDialogOpeners(document);
     var showTips = document.getElementById('show-tips');
     showTips.addEventListener('change', function () {
       fetch('/api/settings', {
@@ -2147,7 +2146,9 @@
           body: JSON.stringify(patch),
         }).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
-          location.reload();
+          form.closest('.dlg-overlay').hidden = true;
+          const rebind = (element) => bindDialogOpeners(element);
+          return swapFromPage('/settings', presentIds(['time-format-value', 'week-start-value', 'account-btn']), rebind);
         }).catch(function (ex) {
           form.closest('.dlg-overlay').hidden = true;
           dateTimeError.textContent = 'Could not save the setting: ' + ex.message;
@@ -2178,7 +2179,10 @@
       avatarError.hidden = false;
     }
     function avatarSaved(r) {
-      if (r.ok) return location.reload();
+      if (r.ok) {
+        avatarDialog.hidden = true;
+        return swapFromPage('/settings', presentIds(['avatar-preview', 'account-btn']), () => {});
+      }
       return r.json().catch(function () { return {}; }).then(function (body) {
         throw new Error(body.message || ('HTTP ' + r.status));
       });
@@ -2485,7 +2489,44 @@
     const rolesPane = document.getElementById('agent-roles');
     if (rolesPane) wireAgentRoles(rolesPane, rolesDeps);
     var passkeyError = document.getElementById('passkey-error');
-    function reloadPasskeys() { location.hash = 'passkeys'; location.reload(); }
+    const bindPasskeyRemove = (root) => {
+      root.querySelectorAll('.passkey-remove').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          document.getElementById('confirm-title').textContent = 'Remove passkey';
+          document.getElementById('confirm-message').textContent =
+            'Remove passkey "' + btn.dataset.name + '"? It will no longer sign you in.';
+          var okBtn = document.getElementById('confirm-ok');
+          var fresh = okBtn.cloneNode(true);
+          fresh.textContent = 'Remove';
+          okBtn.parentNode.replaceChild(fresh, okBtn);
+          fresh.addEventListener('click', function () {
+            document.getElementById('confirm-dialog').hidden = true;
+            window.pombPasskey.attempt(passkeyError, 'Could not remove passkey: ', function () {
+              return window.pombPasskey.remove(btn.dataset.id).then(swapPasskeys);
+            }, false);
+          });
+          document.getElementById('confirm-dialog').hidden = false;
+          fresh.focus();
+        });
+      });
+    };
+    const bindSessionRevoke = (root) => {
+      root.querySelectorAll('.session-revoke').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var result = document.getElementById('session-revoke-result');
+          jsonRequest('DELETE', '/api/v1/auth/sessions/' + encodeURIComponent(btn.dataset.id))
+            .then(function () { btn.closest('tr').remove(); })
+            .catch(failed(result, 'Could not revoke the session: '));
+        });
+      });
+    };
+    const swapPasskeys = () => {
+      const rebind = (element, id) => {
+        if (id === 'passkey-list') bindPasskeyRemove(element);
+        else bindSessionRevoke(element);
+      };
+      return swapFromPage('/settings', presentIds(['passkey-list', 'sessions-table']), rebind);
+    };
     var passkeyForm = document.getElementById('passkey-add-form');
     if (passkeyForm) {
       passkeyForm.addEventListener('submit', function (e) {
@@ -2493,37 +2534,13 @@
         var finish = { name: document.getElementById('passkey-name').value.trim() };
         window.pombPasskey.attempt(passkeyError, 'Could not add passkey: ', function () {
           return window.pombPasskey.register('/api/v1/auth/passkeys/options', '/api/v1/auth/passkeys', {}, finish)
-            .then(reloadPasskeys);
+            .then(swapPasskeys)
+            .then(() => { document.getElementById('passkey-name').value = ''; });
         });
       });
     }
-    document.querySelectorAll('.passkey-remove').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        document.getElementById('confirm-title').textContent = 'Remove passkey';
-        document.getElementById('confirm-message').textContent =
-          'Remove passkey "' + btn.dataset.name + '"? It will no longer sign you in.';
-        var okBtn = document.getElementById('confirm-ok');
-        var fresh = okBtn.cloneNode(true);
-        fresh.textContent = 'Remove';
-        okBtn.parentNode.replaceChild(fresh, okBtn);
-        fresh.addEventListener('click', function () {
-          document.getElementById('confirm-dialog').hidden = true;
-          window.pombPasskey.attempt(passkeyError, 'Could not remove passkey: ', function () {
-            return window.pombPasskey.remove(btn.dataset.id).then(reloadPasskeys);
-          }, false);
-        });
-        document.getElementById('confirm-dialog').hidden = false;
-        fresh.focus();
-      });
-    });
-    document.querySelectorAll('.session-revoke').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var result = document.getElementById('session-revoke-result');
-        jsonRequest('DELETE', '/api/v1/auth/sessions/' + encodeURIComponent(btn.dataset.id))
-          .then(function () { btn.closest('tr').remove(); })
-          .catch(failed(result, 'Could not revoke the session: '));
-      });
-    });
+    bindPasskeyRemove(document);
+    bindSessionRevoke(document);
     var signOutOthers = document.getElementById('sign-out-others');
     if (signOutOthers) {
       signOutOthers.addEventListener('click', function () {
@@ -2552,62 +2569,72 @@
       return function (ex) { element.textContent = prefix + ex.message; element.hidden = false; };
     }
     wireTimerForm(document.getElementById('timer-form'), jsonRequest, failed);
-    function reloadBackups() {
-      location.hash = PaneHash.hashFor('backups', Array.from(document.querySelectorAll('#backups [data-pane-tab]')));
-      location.reload();
-    }
+    const backupError = document.getElementById('backup-error');
+    const backupSaved = document.getElementById('backup-saved');
+    const bindUnnamedRemove = (root) => {
+      root.querySelectorAll('#unnamed-remove').forEach(function (unnamedRemove) {
+        unnamedRemove.addEventListener('click', function () {
+          var button = this;
+          var unnamedBox = document.getElementById('unnamed-files');
+          document.getElementById('confirm-title').textContent = 'Remove unnamed files';
+          document.getElementById('confirm-message').textContent =
+            'Delete ' + unnamedBox.dataset.count + ' attachment files (' + unnamedBox.dataset.size +
+            ') that no task names? This cannot be undone.';
+          var okBtn = document.getElementById('confirm-ok');
+          okBtn.textContent = 'Remove';
+          var fresh = okBtn.cloneNode(true);
+          okBtn.parentNode.replaceChild(fresh, okBtn);
+          fresh.addEventListener('click', function () {
+            document.getElementById('confirm-dialog').hidden = true;
+            button.disabled = true;
+            backupSaved.hidden = true;
+            backupError.hidden = true;
+            jsonRequest('DELETE', '/api/v1/backups/unnamed-files')
+              .then(swapBackups)
+              .catch(function (ex) { button.disabled = false; failed(backupError, 'Could not remove the files: ')(ex); });
+          });
+          document.getElementById('confirm-dialog').hidden = false;
+          fresh.focus();
+        });
+      });
+    };
+    const swapBackups = () => {
+      const rebind = (element) => bindUnnamedRemove(element);
+      return swapFromPage('/settings', presentIds(['backup-last', 'backup-list', 'unnamed-files']), rebind);
+    };
     var backupForm = document.getElementById('backup-settings-form');
     if (backupForm) {
-      var backupError = document.getElementById('backup-error');
       backupForm.addEventListener('submit', function (e) {
         e.preventDefault();
+        backupSaved.hidden = true;
         backupError.hidden = true;
         jsonRequest('PUT', '/api/v1/backups/settings', {
           enabled: document.getElementById('backup-enabled').checked,
           interval_hours: parseInt(document.getElementById('backup-interval').value, 10),
           keep: parseInt(document.getElementById('backup-keep').value, 10),
-        }).then(reloadBackups).catch(failed(backupError, 'Could not save backup settings: '));
+        }).then(() => { backupSaved.hidden = false; })
+          .catch(failed(backupError, 'Could not save backup settings: '));
       });
       document.getElementById('backup-now').addEventListener('click', function () {
         var button = this;
         button.disabled = true;
+        backupSaved.hidden = true;
         backupError.hidden = true;
         jsonRequest('POST', '/api/v1/backups')
-          .then(reloadBackups)
+          .then(swapBackups)
+          .then(() => { button.disabled = false; })
           .catch(function (ex) { button.disabled = false; failed(backupError, 'Could not back up: ')(ex); });
       });
     }
-    var unnamedRemove = document.getElementById('unnamed-remove');
-    if (unnamedRemove) {
-      var unnamedBox = document.getElementById('unnamed-files');
-      unnamedRemove.addEventListener('click', function () {
-        var button = this;
-        document.getElementById('confirm-title').textContent = 'Remove unnamed files';
-        document.getElementById('confirm-message').textContent =
-          'Delete ' + unnamedBox.dataset.count + ' attachment files (' + unnamedBox.dataset.size +
-          ') that no task names? This cannot be undone.';
-        var okBtn = document.getElementById('confirm-ok');
-        okBtn.textContent = 'Remove';
-        var fresh = okBtn.cloneNode(true);
-        okBtn.parentNode.replaceChild(fresh, okBtn);
-        fresh.addEventListener('click', function () {
-          document.getElementById('confirm-dialog').hidden = true;
-          button.disabled = true;
-          backupError.hidden = true;
-          jsonRequest('DELETE', '/api/v1/backups/unnamed-files')
-            .then(reloadBackups)
-            .catch(function (ex) { button.disabled = false; failed(backupError, 'Could not remove the files: ')(ex); });
-        });
-        document.getElementById('confirm-dialog').hidden = false;
-        fresh.focus();
-      });
-    }
+    bindUnnamedRemove(document);
     var storageForm = document.getElementById('storage-form');
     if (storageForm) {
       var storageError = document.getElementById('storage-error');
+      const storageSaved = document.getElementById('storage-saved');
       storageForm.addEventListener('submit', function (e) {
         e.preventDefault();
         storageError.hidden = true;
+        storageSaved.hidden = true;
         var max = storageForm.dataset.maxDatabaseMib;
         const rate = (id) => parseInt(document.getElementById(id).value, 10);
         jsonRequest('PUT', '/api/v1/admin/settings', {
@@ -2624,7 +2651,7 @@
             max_attachment_mib: parseInt(document.getElementById('storage-max-attachment').value, 10),
           },
           send_floor_kib: rate('storage-send-floor'),
-        }).then(function () { location.hash = 'storage'; location.reload(); })
+        }).then(() => { storageSaved.hidden = false; })
           .catch(failed(storageError, 'Could not save storage settings: '));
       });
     }

@@ -3491,29 +3491,34 @@ async fn roles_page_should_show_no_drift_line_for_a_role_holding_its_template() 
     assert!(!pane.contains("role-drift") && !pane.contains("role-add-missing"));
 }
 
-const SWAPPED_PAGE_IDS: [&str; 2] = ["token-list", "agent-roles"];
+const SWAPPED_PAGE_ID_LISTS: [&[&str]; 5] = [
+    &["token-list", "agent-roles"],
+    &["passkey-list", "sessions-table"],
+    &["backup-last", "backup-list", "unnamed-files"],
+    &["time-format-value", "week-start-value", "account-btn"],
+    &["avatar-preview", "account-btn"],
+];
 
 #[tokio::test]
 async fn swapped_page_ids_should_each_render_once() {
     let fx = Fixture::new();
     fx.create(ALICE, "planner").await;
     let html = settings_html(&fx).await;
-    for id in SWAPPED_PAGE_IDS {
+    for id in SWAPPED_PAGE_ID_LISTS.iter().copied().flatten() {
         assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
     }
 }
 
 #[test]
 fn swapped_page_ids_should_match_the_ids_the_settings_script_swaps() {
-    let listed: Vec<String> = SWAPPED_PAGE_IDS
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect();
-    let call = format!("presentIds([{}])", listed.join(", "));
-    assert!(
-        include_str!("../../static/pages.js").contains(&call),
-        "{call}"
-    );
+    for ids in SWAPPED_PAGE_ID_LISTS {
+        let listed: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+        let call = format!("presentIds([{}])", listed.join(", "));
+        assert!(
+            include_str!("../../static/pages.js").contains(&call),
+            "{call}"
+        );
+    }
 }
 
 #[tokio::test]

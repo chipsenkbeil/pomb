@@ -76,13 +76,7 @@ invalid.fn({ target: field('b') });
 check('pane_invalid_should_show_the_panel_holding_the_invalid_field', [formVisible(), formSelected()], [['b'], ['b']]);
 
 const hashSuite = 'pane_hash_should';
-const hashTabs = ['schedule', 'last', 'kept'].map((id, i) => ({
-  dataset: { paneTab: id },
-  getAttribute: () => (i === 1 ? 'true' : 'false'),
-}));
-const hashIds = hashTabs.map((tab) => tab.dataset.paneTab);
-check(`${hashSuite} name the selected sub-tab`, PaneHash.hashFor('backups', hashTabs), 'backups/last');
-check(`${hashSuite} name only the pane when no sub-tab is selected`, PaneHash.hashFor('backups', []), 'backups');
+const hashIds = ['schedule', 'last', 'kept'];
 check(`${hashSuite} read a known sub-tab from the hash`, PaneHash.sub('#backups/kept', 'backups', hashIds), 'kept');
 check(`${hashSuite} read a known sub-tab from a hash with no leading sign`, PaneHash.sub('backups/last', 'backups', hashIds), 'last');
 check(`${hashSuite} ignore an unknown sub-tab`, PaneHash.sub('#backups/nope', 'backups', hashIds), null);
