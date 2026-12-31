@@ -727,8 +727,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/inbound/:address", post(inbound::receive_inbound_mail))
         .route("/setup", get(setup_page));
 
-    // Both builds serve static assets through one handler, which reads them from disk in debug builds
-    // so edits show without a rebuild
+    // Both builds serve static assets through one handler, which reads them from disk in debug
+    // builds so edits show without a rebuild
     // Release embeds them, so it needs no `./static` directory next to the binary
     let router = router.route("/static/*path", get(serve_embedded_static));
 
@@ -2107,8 +2107,9 @@ async fn refuse_public_writes_when_full(
 #[folder = "static/"]
 struct EmbeddedStatic;
 
-/// Serves one static asset, answering 404 before the lookup for a backslash or an empty, dot or dot-dot
-/// part, to keep the debug disk lookup from following a requested symlink out of the folder.
+/// Serves one static asset, answering 404 before the lookup for a backslash or an empty, dot or
+/// dot-dot part, to keep the debug disk lookup from following a requested symlink out of the
+/// folder.
 async fn serve_embedded_static(Path(path): Path<String>, headers: HeaderMap) -> Response {
     use axum::http::header::IF_NONE_MATCH;
 
@@ -2130,8 +2131,8 @@ async fn serve_embedded_static(Path(path): Path<String>, headers: HeaderMap) -> 
     }
 }
 
-/// Answers a static asset with an `ETag` from its hash and `no-cache`, so a browser revalidates and gets
-/// a 304 with no body while the file is unchanged.
+/// Answers a static asset with an `ETag` from its hash and `no-cache`, so a browser revalidates and
+/// gets a 304 with no body while the file is unchanged.
 fn static_response(
     path: &str,
     data: Vec<u8>,
@@ -4519,8 +4520,8 @@ impl TaskView {
         .map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string())
     }
 
-    /// Returns whether a `blocked_by` target is not yet in the Done column, or is an epic in one with
-    /// an open child.
+    /// Returns whether a `blocked_by` target is not yet in the Done column, or is an epic in
+    /// one with an open child.
     fn blocked(&self) -> bool {
         self.readiness == Readiness::Blocked
     }
@@ -6447,7 +6448,8 @@ struct ModalTemplate {
     custom_css: String,
     /// The role the signed-in account holds on the task's board.
     role: BoardRole,
-    /// Whether the task is an epic, which the modal tabs as Description, Cards, Acceptance, Comments, Relations, Files and History.
+    /// Whether the task is an epic, which the modal tabs as Description, Cards, Acceptance,
+    /// Comments, Relations, Files and History.
     is_epic: bool,
     /// Whether the epic is closed, by someone closing it or by a move into a Done column.
     closed: bool,
@@ -9814,8 +9816,8 @@ struct CreateTaskInput {
     /// How the due date repeats, dropped without a due date. See the repeat schedule under Due
     /// dates in the Tasks section.
     due_repeat: Option<RepeatSchedule>,
-    /// First day of the task's timeline as `YYYY-MM-DD`. Needs `timeline_end`. Absent, null or blank
-    /// means no timeline.
+    /// First day of the task's timeline as `YYYY-MM-DD`. Needs `timeline_end`. Absent, null or
+    /// blank means no timeline.
     timeline_start: Option<String>,
     /// Last day of the task's timeline as `YYYY-MM-DD`, not before `timeline_start`. Needs
     /// `timeline_start`. Absent, null or blank means no timeline.
@@ -9840,8 +9842,8 @@ struct CreateTaskInput {
     force: bool,
 }
 
-/// Lists tasks with their board and `column_entered_at`, optionally for one board, one page at a time.
-/// Feeds the manual-time / edit-entry task autocomplete.
+/// Lists tasks with their board and `column_entered_at`, optionally for one board, one page at a
+/// time. Feeds the manual-time / edit-entry task autocomplete.
 #[utoipa::path(
     get,
     path = "/api/tasks",
@@ -10462,8 +10464,8 @@ fn create_target_column(db: &AccountDb, input: &CreateTaskInput) -> Result<Owned
 }
 
 /// Creates a task. Bearer callers, and any caller sending `Accept: application/json`, receive the
-/// created task's detail as a 201 JSON body. With `kind` `epic` the task is an epic, and `column_id`
-/// may be left out when `board_id` is given.
+/// created task's detail as a 201 JSON body. With `kind` `epic` the task is an epic, and
+/// `column_id` may be left out when `board_id` is given.
 ///
 /// A create that would put the task past its column's limit or its limit group's follows the
 /// board's `limit_mode`. On `warn`, the default, the task is made and the answer holds
@@ -12327,10 +12329,10 @@ impl ImportBook {
 /// the board lacks, whose due date does not parse, whose estimate or points are refused, or whose
 /// column's rules refuse the task is skipped with its 1-based `row` number and a `reason`, and the
 /// other rows still import. A row's `subtasks` set the task's subtasks, and a subtask name past
-/// its cap or too many subtasks skip the row. Rows past 500 are skipped with the reason `over the row limit`. The
-/// tasks are made in one write that follows the board's task quota and writes none of them when it
-/// refuses. An import ignores WIP limits and puts every task at the bottom of its cell, so the
-/// order of the file holds.
+/// its cap or too many subtasks skip the row. Rows past 500 are skipped with the reason `over the
+/// row limit`. The tasks are made in one write that follows the board's task quota and writes none
+/// of them when it refuses. An import ignores WIP limits and puts every task at the bottom of its
+/// cell, so the order of the file holds.
 #[utoipa::path(
     post,
     path = "/api/boards/{id}/import",
@@ -12548,14 +12550,14 @@ struct BulkWipWarning {
 }
 
 /// Changes several tasks of one board in one request. The change is all or nothing: when any task
-/// cannot change, none does. `color`, `labels`, `subtasks` and `due_dates` write one history event per changed field on every task. `move` keeps the order of
-/// `task_ids`, logs the same history event a single move does, stamps and clears the Done time
-/// like it, and refuses with 409 `wip_limit_reached` when a task would pass the target column's or
-/// limit group's WIP limit on a board whose limit mode is `refuse`, unless `force` is true. On
-/// `warn` the tasks move and `wip_warnings` lists each task that went over a limit, with its
-/// `task_id`, the `kind` of limit (`column` or `group`), what it held when that task moved and the
-/// limit. `relations` removes and adds task
-/// links as the link endpoints do, and `delete` moves the tasks to the recycle bin as
+/// cannot change, none does. `color`, `labels`, `subtasks` and `due_dates` write one history event
+/// per changed field on every task. `move` keeps the order of `task_ids`, logs the same history
+/// event a single move does, stamps and clears the Done time like it, and refuses with 409
+/// `wip_limit_reached` when a task would pass the target column's or limit group's WIP limit on a
+/// board whose limit mode is `refuse`, unless `force` is true. On `warn` the tasks move and
+/// `wip_warnings` lists each task that went over a limit, with its `task_id`, the `kind` of limit
+/// (`column` or `group`), what it held when that task moved and the limit. `relations` removes and
+/// adds task links as the link endpoints do, and `delete` moves the tasks to the recycle bin as
 /// `DELETE /api/tasks/{id}` does. Every changed task queues the webhook events a single change
 /// queues.
 /// With `dry_run` the request runs every check and write of a real one, commits nothing and lists
@@ -14153,7 +14155,9 @@ struct CreateLinkInput {
     target_id: String,
 }
 
-/// Links a task to another task. Asking again for an existing link returns it unchanged. Two tasks hold one relation at a time, so a `blocked_by`, `blocks` or `related` link is refused while another exists between them, in either direction; delete it first to change the type.
+/// Links a task to another task. Asking again for an existing link returns it unchanged. Two tasks
+/// hold one relation at a time, so a `blocked_by`, `blocks` or `related` link is refused while
+/// another exists between them, in either direction; delete it first to change the type.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/links",
@@ -16226,22 +16230,22 @@ struct CreateCommentInput {
     author: Option<String>,
     /// Optional free-form tag, e.g. "agent", "oracle", "review", "system";
     /// at most 64 characters. Blank means untagged. A comment with a `question` has kind
-    /// `question`, and any other kind is refused. A comment of kind `question` without a `question` is refused too.
-    /// A comment with a `proposal` has kind `proposal`, and any other kind is refused, as is
-    /// kind `proposal` without a `proposal`. The kinds `ai_chat`, `ai_failed` and `ai_note` belong
-    /// to the server, and a request that sets one gets 400. The kind `ai_request` asks for an AI
-    /// review of the card, and only the browser session of the admin account starts one: any API
-    /// token gets 403, a member account gets an `ai_failed` comment that says only the admin asks,
-    /// and the kind is refused with 400 while the server runs with AI off. The review runs after
-    /// the response, one at a time on the whole instance, and ends as a `proposal` comment or an
-    /// `ai_failed` comment by Pomb AI. The kind `chat` is a message in the Chat tab of the card
-    /// page, which lists the comments of kind `chat` and `ai_chat` in order. A `chat` message from
-    /// the browser session of the admin account, while the server runs with AI on, starts a reply
-    /// job under the limits of a review: the reply is a comment of kind `ai_chat` by Pomb AI, at
-    /// most 5000 bytes with no URL, or an `ai_failed` comment gives the reason, and any change the
-    /// reply suggests arrives as a separate `proposal` comment. A `chat` message from an API token
-    /// or a member account, or while AI is off, is stored and starts no job. The kind `ai_chat` is
-    /// written by the server only.
+    /// `question`, and any other kind is refused. A comment of kind `question` without a `question`
+    /// is refused too. A comment with a `proposal` has kind `proposal`, and any other kind is
+    /// refused, as is kind `proposal` without a `proposal`. The kinds `ai_chat`, `ai_failed` and
+    /// `ai_note` belong to the server, and a request that sets one gets 400. The kind `ai_request`
+    /// asks for an AI review of the card, and only the browser session of the admin account starts
+    /// one: any API token gets 403, a member account gets an `ai_failed` comment that says only the
+    /// admin asks, and the kind is refused with 400 while the server runs with AI off. The review
+    /// runs after the response, one at a time on the whole instance, and ends as a `proposal`
+    /// comment or an `ai_failed` comment by Pomb AI. The kind `chat` is a message in the Chat tab
+    /// of the card page, which lists the comments of kind `chat` and `ai_chat` in order. A `chat`
+    /// message from the browser session of the admin account, while the server runs with AI on,
+    /// starts a reply job under the limits of a review: the reply is a comment of kind `ai_chat` by
+    /// Pomb AI, at most 5000 bytes with no URL, or an `ai_failed` comment gives the reason, and any
+    /// change the reply suggests arrives as a separate `proposal` comment. A `chat` message from an
+    /// API token or a member account, or while AI is off, is stored and starts no job. The kind
+    /// `ai_chat` is written by the server only.
     kind: Option<String>,
     /// Makes the comment an AI review proposal, which only the browser session may post: any API
     /// token gets 403. The server stores it as the owner's comment, with no AI badge, and a
@@ -18007,8 +18011,8 @@ struct AttachmentListing {
 /// `created_at`. A link has its
 /// address in `url`. Any other row has `file_url`, the address that downloads it, and an image has
 /// `image_url` too, the address that shows it inline. With `base64=true` each PNG, JPEG, WebP or
-/// GIF of at most 2 MiB also has `data_base64`, its bytes as standard base64, while the images before
-/// it add up to at most 8 MiB. A token limited
+/// GIF of at most 2 MiB also has `data_base64`, its bytes as standard base64, while the images
+/// before it add up to at most 8 MiB. A token limited
 /// to some boards gets 404 for a task on any other board.
 #[utoipa::path(
     get,
@@ -19513,8 +19517,8 @@ fn logged_start(text: Option<&str>, now: DateTime<Utc>) -> Result<String, AppErr
     Ok(started_at.to_rfc3339())
 }
 
-/// Logs minutes on a task and returns the task's refreshed time entries, newest first. Browser-session
-/// callers get the HTML fragment unless they send `Accept: application/json`.
+/// Logs minutes on a task and returns the task's refreshed time entries, newest first.
+/// Browser-session callers get the HTML fragment unless they send `Accept: application/json`.
 #[utoipa::path(
     post,
     path = "/api/tasks/{id}/time",
@@ -21119,8 +21123,8 @@ struct UpdateColumnInput {
 
 /// Renames a column, sets or clears its WIP limit, flips its done flag, flips whether its cards
 /// clear the cards they block, makes it or stops it being the board's gate pending column, sets or
-/// clears its stage, makes it or stops it being the board's Blocked column, and updates its description, collapsed state, the calling account's watch and
-/// settings bag.
+/// clears its stage, makes it or stops it being the board's Blocked column, and updates its
+/// description, collapsed state, the calling account's watch and settings bag.
 #[utoipa::path(
     patch,
     path = "/api/columns/{id}",
@@ -21333,7 +21337,8 @@ async fn create_swimlane(
 #[derive(Deserialize, ToSchema)]
 struct UpdateSwimlaneInput {
     name: Option<String>,
-    /// Text the board shows as a tooltip on the swimlane's header, at most 500 characters. An empty string clears it.
+    /// Text the board shows as a tooltip on the swimlane's header, at most 500 characters. An empty
+    /// string clears it.
     description: Option<String>,
     /// Replaces the swimlane's WIP limits, at most one per column, each of at least 1 task. A
     /// cell holding more tasks than its limit is flagged on the board. An empty list clears
@@ -22261,7 +22266,8 @@ async fn board_archive(
 // 5. `GET /api/calendar-feed/:token` is unauthenticated since calendar clients lack cookies
 // 6. An unknown token is a 404
 // 7. `DELETE .../calendar-feeds/:feed_id` revokes that feed's token at once, leaving the others
-// 8. The payload is minimal: no comments, history, members or user data, and no ids beyond the stable UID
+// 8. The payload is minimal: no comments, history, members or user data, and no ids beyond the
+//    stable UID
 // 9. Headers: `text/calendar`, `X-Robots-Tag: noindex`, private caching so pollers spare the DB
 
 /// Generates a fresh calendar-feed bearer token.
@@ -25182,8 +25188,8 @@ struct CreateBoardInput {
     /// limits, swimlanes and due time. A copy and a template are exclusive.
     copy_board_id: Option<String>,
     /// With `copy_board_id`, also copies the first 200 tasks of the board in board order. Needs
-    /// the `tasks.read` permission, and `copy_board_id` itself needs `boards.read`. The copy is not a backup: comments, history, attachments, time
-    /// and links stay behind.
+    /// the `tasks.read` permission, and `copy_board_id` itself needs `boards.read`. The copy is not
+    /// a backup: comments, history, attachments, time and links stay behind.
     #[serde(default)]
     copy_tasks: bool,
     /// With `copy_tasks` or a template, true creates the board even when a column ends over its
@@ -26803,7 +26809,8 @@ struct RenameLabelInput {
 /// the time entries of both, in the highlights and the added labels, and in the locked labels
 /// and label move rules of the column rules. The label in the path is URL-encoded. A task that
 /// carries both names keeps one. A name the board already uses is refused rather than merged, and
-/// so are `needs:human`, `needs:lead` and `needs:planner`, which Pomb itself reads. Needs `labels.manage`, which the lead and admin presets hold.
+/// so are `needs:human`, `needs:lead` and `needs:planner`, which Pomb itself reads. Needs
+/// `labels.manage`, which the lead and admin presets hold.
 #[utoipa::path(
     patch,
     path = "/api/boards/{id}/labels/{label}",
@@ -28329,7 +28336,8 @@ async fn dashboard_settings_page(
 struct BoardSettingsTemplate {
     board_id: String,
     board_name: String,
-    /// "general" | "layout" | "colors" | "task" | "advanced" | "fields" | "rules" | "labels" | "api" | "webhook" | "email"
+    /// "general" | "layout" | "colors" | "task" | "advanced" | "fields" | "rules" | "labels" |
+    /// "api" | "webhook" | "email"
     tab: String,
     colors: Vec<ColorView>,
     /// Other boards, for the Colors tab's "Copy from board" dialog.
@@ -29187,9 +29195,9 @@ struct CreateColorInput {
 }
 
 /// Adds a color slot for a standard value, or a custom color when `hex` is given. Errors with 400
-/// when the value is unknown or the board already has a slot for it, when the board holds ten custom
-/// colors, or when the hex has a low contrast to black and gray text, in which case the message
-/// ends with a lighter hex to send instead.
+/// when the value is unknown or the board already has a slot for it, when the board holds ten
+/// custom colors, or when the hex has a low contrast to black and gray text, in which case the
+/// message ends with a lighter hex to send instead.
 #[utoipa::path(
     post,
     path = "/api/boards/{id}/colors",
@@ -30957,8 +30965,8 @@ struct CreateTokenInput {
     /// template. With none of `scopes`, `preset` and `permissions` it holds the whole template.
     role_id: Option<String>,
     /// The most hours a child of this token may live, from 1 to 8. Defaults to 1, or to the
-    /// maker's own when an opted-in token makes this one, which may not send more than its own (400).
-    /// It is fixed at creation (a token edit changes only the name).
+    /// maker's own when an opted-in token makes this one, which may not send more than its own
+    /// (400). It is fixed at creation (a token edit changes only the name).
     child_lifetime_hours: Option<i64>,
     /// Whether the token may create root tokens and approve device pairings over Bearer. Needs
     /// the all grant. Only the browser sets it: a Bearer request that sends true is 403
@@ -31081,8 +31089,8 @@ struct DeviceGrantInput {
     /// case. Required.
     #[schema(value_type = String, required = true)]
     name: Option<String>,
-    /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin". Send exactly
-    /// one of `preset` and `role`.
+    /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin". Send
+    /// exactly one of `preset` and `role`.
     preset: Option<String>,
     /// The name of a standard role: "planner", "implementer", "reviewer", "verifier", "release"
     /// or "lead". Requests that role's permissions.
@@ -31101,8 +31109,8 @@ struct DeviceAuthInput {
     /// characters. Required.
     #[schema(value_type = String, required = true)]
     client_name: Option<String>,
-    /// Non-empty subset of ["read", "work", "provision", "admin"], of which the highest is requested.
-    /// Send exactly one of `scopes`, `preset`, `permissions` and `role`.
+    /// Non-empty subset of ["read", "work", "provision", "admin"], of which the highest is
+    /// requested. Send exactly one of `scopes`, `preset`, `permissions` and `role`.
     scopes: Option<Vec<String>>,
     /// A preset from `GET /api/v1/auth/permissions`: "read", "work", "lead" or "admin".
     preset: Option<String>,
@@ -34446,7 +34454,8 @@ async fn version_info(State(state): State<AppState>) -> Json<VersionInfo> {
 #[derive(serde::Serialize, ToSchema)]
 struct TimerStatusView {
     active: bool,
-    /// 'idle' when no timer is running, otherwise the mode string (e.g. 'pomodoro', 'stopwatch', 'short_break').
+    /// 'idle' when no timer is running, otherwise the mode string (e.g. 'pomodoro', 'stopwatch',
+    /// 'short_break').
     phase: String,
     mode: Option<String>,
     mode_title: Option<String>,
@@ -34777,7 +34786,8 @@ async fn timer_stop(
     )?;
 
     // Custom "why did you stop?" reasons are never inserted here
-    // Only the Interruptions tab's "Add reason" button adds one, since auto-add on stop is unverified, and "Task done" is never a reason
+    // Only the Interruptions tab's "Add reason" button adds one, since auto-add on stop is
+    // unverified, and "Task done" is never a reason
 
     Ok(Json(TimerStopResult {
         discarded: logged.is_none(),
@@ -34894,7 +34904,8 @@ fn record_timer_session(
         return Ok(None);
     }
 
-    // A timed session completes once server elapsed time reaches its duration, even if retired later
+    // A timed session completes once server elapsed time reaches its duration, even if retired
+    // later
     // The pomodoro waits at 00:00 for "Take break", and an early `completed` claim is ignored
     let completed = match timer.duration_secs {
         Some(duration) => elapsed + COMPLETION_GRACE_SECS >= duration as i64,
@@ -35226,9 +35237,10 @@ struct UnreadView {
 /// Lists the signed-in account's notifications, newest first.
 ///
 /// A notification says that someone else changed something the account follows. A task it
-/// watches got a comment, moved or was deleted. A column was renamed or deleted, or a board was deleted. Only changes made with an API
-/// token notify, and the account's own changes in the browser never do. An account sees only its
-/// own notifications, and keeps its newest 500. Needs `notifications.read`.
+/// watches got a comment, moved or was deleted. A column was renamed or deleted, or a board was
+/// deleted. Only changes made with an API token notify, and the account's own changes in the
+/// browser never do. An account sees only its own notifications, and keeps its newest 500. Needs
+/// `notifications.read`.
 #[utoipa::path(
     get,
     path = "/api/notifications",
@@ -41324,7 +41336,8 @@ mod tests {
         assert!(pages_seen > 0 && inits_seen > 0 && calls_seen > 0);
     }
 
-    /// The task modal over a report page needs the board's edit-entry, error, toast and picker hosts.
+    /// The task modal over a report page needs the board's edit-entry, error, toast and picker
+    /// hosts.
     #[tokio::test]
     async fn report_pages_should_carry_the_task_modal_host() {
         let (_dir, fx) = kf221_fixture();
@@ -41343,7 +41356,8 @@ mod tests {
         }
     }
 
-    /// Every page that mounts the bookmark drawer needs one toast host to show its gone-link message.
+    /// Every page that mounts the bookmark drawer needs one toast host to show its gone-link
+    /// message.
     #[tokio::test]
     async fn bookmark_drawer_pages_should_carry_one_toast_host() {
         let (_dir, fx) = kf221_fixture();
@@ -43708,7 +43722,8 @@ mod tests {
         assert!(board.contains("card-ico-attach"), "{board}");
     }
 
-    /// An image attachment row shows a thumbnail of its file that opens the preview, and any other row keeps the file icon.
+    /// An image attachment row shows a thumbnail of its file that opens the preview, and any other
+    /// row keeps the file icon.
     #[tokio::test]
     async fn modal_should_show_image_attachment_thumbnail() {
         let (_dir, fx) = kf221_fixture();

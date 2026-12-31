@@ -622,8 +622,8 @@ fn pomodoro_template_should_seed_pomodori_colors() {
     assert_eq!(blank_colors[1].label, "Green");
 }
 
-/// The raw `create_board` path seeds the Simple task board palette: eight colors on, Brown and White
-/// off, Yellow the lone default.
+/// The raw `create_board` path seeds the Simple task board palette: eight colors on, Brown and
+/// White off, Yellow the lone default.
 #[test]
 fn create_board_should_seed_the_simple_board_palette() {
     let (_dir, db) = test_db();

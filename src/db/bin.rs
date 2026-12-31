@@ -499,8 +499,8 @@ fn unbin_in(txn: &WriteTxn<'_>, row: &BinRow) -> DbResult<()> {
 impl Db {
     /// Moves a task, its time entries and its attachments into the recycle bin and takes it off
     /// the board, off every link to or from it and off the timer when it runs on it. Nothing is
-    /// deleted: the task and its files stay until it is restored or [`crate::models::BIN_RETENTION_DAYS`] pass.
-    /// Returns `false` when the task is unknown.
+    /// deleted: the task and its files stay until it is restored or
+    /// [`crate::models::BIN_RETENTION_DAYS`] pass. Returns `false` when the task is unknown.
     pub fn delete_task(&self, id: &str, actor: Actor<'_>) -> DbResult<bool> {
         let txn = self
             .db
@@ -854,9 +854,9 @@ impl Db {
         self.purge_bin_where(|_, row| Ok(row.board_id == board_id))
     }
 
-    /// Deletes for good the deleted tasks that waited [`crate::models::BIN_RETENTION_DAYS`] in the bin, when
-    /// the cleanup has not run for a day before `now`. Returns how many it deleted, [`None`]
-    /// when it was not due.
+    /// Deletes for good the deleted tasks that waited [`crate::models::BIN_RETENTION_DAYS`] in the
+    /// bin, when the cleanup has not run for a day before `now`. Returns how many it deleted,
+    /// [`None`] when it was not due.
     pub fn purge_bin(&self, now: i64) -> DbResult<Option<u64>> {
         let last: Option<i64> = read_one(&self.db, SETTINGS, BIN_PURGE_KEY)
             .context("Failed to read the bin cleanup time")?;

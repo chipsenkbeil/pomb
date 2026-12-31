@@ -371,8 +371,8 @@ impl Db {
     /// the account it belongs to, with the role's id and current name and the next `agent-N` label
     /// from the role's counter, and returns it as stored. It runs the checks of
     /// [`Db::create_issued_root_token`] in the same write, and returns the refusal, storing
-    /// nothing, when that account holds no such role or one of them fails. A failed store leaves the
-    /// counter where it was.
+    /// nothing, when that account holds no such role or one of them fails. A failed store leaves
+    /// the counter where it was.
     ///
     /// # Errors
     ///
@@ -506,8 +506,8 @@ impl Db {
     /// Creates each standard role `account` lacks a keyed role for, from [`STANDARD_ROLES`], leaves
     /// every role it holds as it is, and grants every board in `boards` to all six, in one
     /// transaction. A custom role that holds a standard name stays as it is, and the keyed role is
-    /// named with " (standard)" added. Returns [`None`], storing nothing, when a board is gone or no
-    /// longer owned by `account`, as read inside the write transaction. A role count past
+    /// named with " (standard)" added. Returns [`None`], storing nothing, when a board is gone or
+    /// no longer owned by `account`, as read inside the write transaction. A role count past
     /// [`MAX_AGENT_ROLES_PER_ACCOUNT`] is refused with [`QuotaExceeded`].
     pub fn ensure_standard_roles(
         &self,

@@ -3331,8 +3331,8 @@ impl AccountDb {
         self.db.receive_attachment()
     }
 
-    /// Opens the file of one of a task's attachments and returns it with its length, or [`None`] when
-    /// the task holds no such attachment or no file holds it.
+    /// Opens the file of one of a task's attachments and returns it with its length, or [`None`]
+    /// when the task holds no such attachment or no file holds it.
     pub fn open_attachment(
         &self,
         task: &OwnedTask,
@@ -3996,8 +3996,8 @@ impl AccountDb {
     }
 
     /// Mints and stores a root API token that the opted-in token `maker` made, returning its record
-    /// and the raw token. The token never outlives `maker`. Its child lifetime is `lifetime`, or the
-    /// one `maker` holds when that is `None`, and never more than `maker` holds.
+    /// and the raw token. The token never outlives `maker`. Its child lifetime is `lifetime`, or
+    /// the one `maker` holds when that is `None`, and never more than `maker` holds.
     ///
     /// # Errors
     ///

@@ -236,7 +236,8 @@ impl Numbering {
     }
 
     /// Returns the number a numbering takes after a prefix change: `next`, or a restart at 1 when
-    /// `next` is past [`MAX_NUMBERING_NUMBER`], resumed after `highest` as [`Self::resume_at`] does.
+    /// `next` is past [`MAX_NUMBERING_NUMBER`], resumed after `highest` as [`Self::resume_at`]
+    /// does.
     ///
     /// # Errors
     ///
@@ -4475,7 +4476,8 @@ impl BoardEventRow {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {
-    /// The account was made a member of a task. Nothing makes one now, and a stored one still reads.
+    /// The account was made a member of a task. Nothing makes one now, and a stored one still
+    /// reads.
     TaskAssigned,
     /// A comment was added to a task the account follows.
     CommentAdded,
@@ -5915,9 +5917,10 @@ pub struct Settings {
     #[serde(default)]
     pub favorite_boards: Vec<String>,
     /// Keys of the task dialog sidebar folds the account set: `panel` for the whole sidebar, so
-    /// the description fills the dialog, `details`, `claim`, `edit-fields`, `metadata`, and `fields:`
-    /// followed by the field group name for a custom field group, and `children-done` for hiding
-    /// the done children in the Children tab. Empty for rows written before the field existed.
+    /// the description fills the dialog, `details`, `claim`, `edit-fields`, `metadata`, and
+    /// `fields:` followed by the field group name for a custom field group, and `children-done`
+    /// for hiding the done children in the Children tab. Empty for rows written before the field
+    /// existed.
     #[serde(default)]
     pub modal_folded_groups: Vec<String>,
     /// Notification kinds the account turned off, so none of them is recorded for it.

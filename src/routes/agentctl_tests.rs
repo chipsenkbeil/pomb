@@ -17024,7 +17024,8 @@ async fn only_a_token_should_issue_children() {
     assert_eq!(token_count(&fx), before);
 }
 
-/// Builds a fixture whose mint bucket never refills, so every mint a test makes counts against the burst.
+/// Builds a fixture whose mint bucket never refills, so every mint a test makes counts against the
+/// burst.
 fn frozen_mint_fixture() -> (tempfile::TempDir, Fixture) {
     let (dir, mut fx) = fixture();
     let start = std::time::Instant::now();

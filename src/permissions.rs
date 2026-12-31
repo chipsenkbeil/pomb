@@ -281,7 +281,8 @@ pub const STANDARD_BASE: &[Permission] = &[
     Permission::CommentsWrite,
 ];
 
-/// The six standard roles, from the planner who shapes a card to the lead who runs the board's cards.
+/// The six standard roles, from the planner who shapes a card to the lead who runs the board's
+/// cards.
 pub const STANDARD_ROLES: &[StandardRole] = &[
     StandardRole {
         key: StandardKey::Planner,

@@ -2305,7 +2305,8 @@ fn apply_quota(quota: Option<Quota>, response: &mut Response) {
     }
 }
 
-/// Builds the 429 for a refused request with the `X-RateLimit-*` headers of the bucket that refused.
+/// Builds the 429 for a refused request with the `X-RateLimit-*` headers of the bucket that
+/// refused.
 fn limited_response(refusal: Refusal, quota: Quota) -> Response {
     let mut response = rate_limited_response(refusal);
     quota.apply(&mut response);

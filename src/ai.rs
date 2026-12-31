@@ -288,7 +288,8 @@ fn accepted(response: Result<Response<Body>, ureq::Error>) -> Result<Response<Bo
 }
 
 impl AiClient {
-    /// Returns the client for `url`, or none when no URL is set, which leaves no way to make a call.
+    /// Returns the client for `url`, or none when no URL is set, which leaves no way to make a
+    /// call.
     ///
     /// # Errors
     ///

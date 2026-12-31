@@ -735,8 +735,8 @@ impl Db {
 
     /// Deletes `account` and every row it owns in one transaction: its boards with everything in
     /// them, attachment data, templates, time entries, tokens, device requests, sessions,
-    /// passkeys, recovery code, invites, settings, timer, last-seen time and handle. The admin's account is
-    /// refused while other accounts exist.
+    /// passkeys, recovery code, invites, settings, timer, last-seen time and handle. The admin's
+    /// account is refused while other accounts exist.
     pub fn delete_account(&self, account: &AccountId) -> DbResult<AccountDeleteOutcome> {
         let txn = self
             .db

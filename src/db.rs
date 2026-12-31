@@ -797,7 +797,8 @@ pub struct MoveGuards<'a> {
     /// Refuses a move into another column that already holds its
     /// `wip_limit` of tasks.
     pub enforce_wip: bool,
-    /// Tasks of the same batch still waiting to move, which the target cell does not count as siblings.
+    /// Tasks of the same batch still waiting to move, which the target cell does not count as
+    /// siblings.
     pub batch: &'a [String],
     /// Whether to skip the refusal of an epic with an open child moving into a WIP-limited or
     /// Done column, and to leave the epic's closed flag alone.
@@ -896,7 +897,8 @@ pub enum ChangeOutcome<E> {
 /// Typed outcome for [`Db::delete_tasks_logged`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BulkDeleted {
-    /// Every task went to the recycle bin and the write committed or, for a discarding write, ended.
+    /// Every task went to the recycle bin and the write committed or, for a discarding write,
+    /// ended.
     Deleted,
     /// When a task is missing, and no task was deleted.
     NotFound,
@@ -3747,7 +3749,8 @@ const DEVICES_BY_ACCOUNT: MultimapTableDefinition<'_, &str, &str> =
 const TOKEN_IDS_BY_HASH: TableDefinition<'_, &str, &str> =
     TableDefinition::new("token_ids_by_hash");
 /// `account id|lowercased token name` -> id of each token that holds the name, in [`API_TOKENS`] or
-/// [`SUSPENDED_TOKENS`]. Tokens a device approval made can share a name, so a name can have several.
+/// [`SUSPENDED_TOKENS`]. Tokens a device approval made can share a name, so a name can have
+/// several.
 const TOKEN_IDS_BY_NAME: MultimapTableDefinition<'_, &str, &str> =
     MultimapTableDefinition::new("token_ids_by_name");
 /// Last four characters of an API token still under a salted hash -> id of each such token. A
@@ -9737,8 +9740,8 @@ impl Db {
 
     /// Inserts every built-in board template that has no built-in row with
     /// its name yet, and rewrites a stored built-in whose snapshot differs
-    /// from the shipped one, refreshing its description too; returns the id of the requested template
-    /// (idempotent).
+    /// from the shipped one, refreshing its description too; returns the id of the requested
+    /// template (idempotent).
     fn ensure_builtin_templates(&self, want: &str) -> DbResult<String> {
         let builtins: Vec<BuiltinTemplateSpec> = vec![
             (
@@ -10184,7 +10187,8 @@ impl Db {
     /// nothing, when that token is gone, expired or not opted in, or `record` holds a permission or
     /// a board it lacks, or `lifetime` is above the child lifetime of that token. The record takes
     /// that token's child lifetime when `lifetime` is `None`. The token counts toward the account's
-    /// token cap like one made in the browser, and another token's name is refused as for any token.
+    /// token cap like one made in the browser, and another token's name is refused as for any
+    /// token.
     ///
     /// # Errors
     ///
@@ -12261,8 +12265,8 @@ impl Db {
 
     /// Checks the hex of a custom color and returns it as lowercase `#rrggbb`.
     ///
-    /// A hex with a low contrast to black and gray text is refused with the message the board shows,
-    /// which ends with a lighter hex to use instead.
+    /// A hex with a low contrast to black and gray text is refused with the message the board
+    /// shows, which ends with a lighter hex to use instead.
     pub fn validate_custom_hex(hex: &str) -> Result<String, String> {
         let hex = normalize_hex(hex).ok_or_else(|| format!("not a hex color: {hex}"))?;
         let contrast = text_contrast(&hex).unwrap_or(f64::MAX);
@@ -12731,7 +12735,8 @@ impl Db {
             })
             .collect();
 
-        // A template keeps task content and layout (columns and swimlanes by name and position), never per-instance state like history or comments
+        // A template keeps task content and layout (columns and swimlanes by name and position),
+        // never per-instance state like history or comments
         // Columns are also captured by position, since names can repeat
         let column_order: Vec<ColumnRow> = self
             .list_columns(board_id)
@@ -16095,7 +16100,8 @@ impl Db {
 
     /// Refuses, with [`QuotaExceeded`], an upload of `bytes` to task `task_id` that would leave
     /// the task past its attachment count or its owner past the stored-bytes quota, before any
-    /// byte is received. It reads only, so a concurrent write can still be refused after the upload.
+    /// byte is received. It reads only, so a concurrent write can still be refused after the
+    /// upload.
     pub fn check_attachment_room(&self, task_id: &str, name: &str, bytes: u64) -> DbResult<()> {
         let txn = self
             .db
@@ -16128,8 +16134,8 @@ impl Db {
         self.files.receive()
     }
 
-    /// Opens the file of an attachment and returns it with its length, or [`None`] when no file holds
-    /// it. Returns an error for an id the server did not generate.
+    /// Opens the file of an attachment and returns it with its length, or [`None`] when no file
+    /// holds it. Returns an error for an id the server did not generate.
     pub fn open_attachment(&self, attachment_id: &str) -> DbResult<Option<(File, u64)>> {
         self.files.open_file(attachment_id)
     }
@@ -16622,8 +16628,8 @@ impl Db {
 
     /// Runs `f` on each of `ids` in one write transaction and stores every row with `updated_at`
     /// stamped. The first task `f` refuses ends the run with its error and writes nothing, and a
-    /// missing task does the same. With `Commit::Discard` the run ends without a commit even when every
-    /// task changed, so it checks and writes nothing.
+    /// missing task does the same. With `Commit::Discard` the run ends without a commit even when
+    /// every task changed, so it checks and writes nothing.
     pub fn apply_tasks_change<E, F>(
         &self,
         ids: &[String],
@@ -22061,8 +22067,8 @@ mod schema_version_tests {
         assert_eq!(first.1, rows_of(&path, DEVICE_AUTHS));
     }
 
-    /// A version-92 file holding a lead-role token, a token at the lead preset, a token short of one
-    /// lead permission, and an admin token, all without `links.delete`, plus its path and keys.
+    /// A version-92 file holding a lead-role token, a token at the lead preset, a token short of
+    /// one lead permission, and an admin token, all without `links.delete`, plus its path and keys.
     fn version_92_file_without_links_delete() -> (tempfile::TempDir, String, [String; 4]) {
         let (dir, path) = temp_path();
         let account = AccountId::ownerless();

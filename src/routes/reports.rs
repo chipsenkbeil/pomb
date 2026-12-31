@@ -233,8 +233,8 @@ pub(crate) struct ReportParams {
     /// For `throughput`, keeps the tasks one holder owns: `u:USER_ID`, `a:AGENT_NAME`, or
     /// `unassigned` for the tasks nobody owns.
     owner: Option<String>,
-    /// For `throughput`, `cumulative-flow`, `burndown`, `due-date` and `cycle-lead`, keeps the tasks
-    /// that carry these labels, as a JSON array of label names such as `["bug","ui"]`.
+    /// For `throughput`, `cumulative-flow`, `burndown`, `due-date` and `cycle-lead`, keeps the
+    /// tasks that carry these labels, as a JSON array of label names such as `["bug","ui"]`.
     labels: Option<String>,
     /// How `labels` match, for the reports that read it: `and` (the default) keeps a task that
     /// carries every label and `or` keeps one that carries any.

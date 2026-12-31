@@ -360,7 +360,34 @@ return function(lint: lintset.Lint, ctx: Ctx)
         end
     end
 
-    -- Refuse dev require names, inline scripts and C build tools
+    -- Fail each full-line Rust comment wider than the limit, counting characters
+    local function check_comment_width()
+        local name = "comment width"
+        lint:step(name)
+        for _, file in ipairs(lint:files({ "*.rs" })) do
+            local text = fs.read(fs.join(root, file))
+            if text then
+                local number = 0
+                for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                    number += 1
+                    local words = line:match("^%s*//[/!]?(.*)$")
+                    local _, count = (words or ""):gsub("%S+", "")
+                    if count > 1 then
+                        if (utf8.len(line) or #line) > lintset.COMMENT_COLUMNS then
+                            lint:fail(
+                                name,
+                                `{file}:{number}: comment wider than {lintset.COMMENT_COLUMNS} `
+                                    .. "columns, wrap it"
+                            )
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Refuse wide Rust comments, dev require names, inline scripts and C build tools
+    check_comment_width()
     check_dev_require_names()
     check_inline_scripts()
     check_c_build_tools()

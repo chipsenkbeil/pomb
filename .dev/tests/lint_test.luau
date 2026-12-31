@@ -202,6 +202,39 @@ test("lint passes a dev_os binding and a comment or string that names devos", fu
     ok(not err:find("dev require names", 1, true), err)
 end)
 
+local function comment_of(lead: string, chars: number): string
+    local fill = chars - (utf8.len(lead) or #lead) - 2
+    return `{lead}{string.rep("x", fill)} y`
+end
+
+test("lint fails a Rust comment line wider than 100 columns", function()
+    local root = testkit.project()
+    local exact = comment_of("// ", 100)
+    local wide = comment_of("    /// ", 101)
+    put(root, "src/wide.rs", table.concat({ exact, wide, "" }, "\n"))
+    local _, code, err = lint({}, nil, root)
+    eq(code, 1, err)
+    ok(err:find("These checks failed:.*comment width"), err)
+    ok(err:find("src/wide.rs:2: comment wider than 100 columns, wrap it", 1, true), err)
+    ok(not err:find("src/wide.rs:1:", 1, true), err)
+end)
+
+test("lint counts a multibyte Rust comment line of 100 characters as within the limit", function()
+    local root = testkit.project()
+    local line = comment_of("// \u{2026}", 100)
+    ok(#line > 100, "the fixture line must run past 100 bytes")
+    put(root, "src/ellipsis.rs", table.concat({ line, "" }, "\n"))
+    local _, _, err = lint({}, nil, root)
+    ok(not err:find("comment width", 1, true), err)
+end)
+
+test("lint passes a one-word Rust comment line past the limit", function()
+    local root = testkit.project()
+    put(root, "src/url.rs", table.concat({ `// https://{string.rep("a", 109)}`, "" }, "\n"))
+    local _, _, err = lint({}, nil, root)
+    ok(not err:find("comment width", 1, true), err)
+end)
+
 test("lint fails the wasm stamp when the stamp is missing", function()
     local root = stamped("0.2.129")
     assert(fs.remove(`{root}/{wasmstamp.STAMP}`))

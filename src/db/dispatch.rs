@@ -247,8 +247,8 @@ impl Db {
         Ok(())
     }
 
-    /// Records one more failed try of event `key` and makes `retry_at` its next try time. A missing event
-    /// stays missing.
+    /// Records one more failed try of event `key` and makes `retry_at` its next try time. A missing
+    /// event stays missing.
     pub fn retry_delivery(&self, key: &str, retry_at: DateTime<Utc>) -> DbResult<()> {
         let txn = self
             .db

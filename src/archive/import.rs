@@ -220,7 +220,8 @@ pub fn read_board(
     read_within(gzipped, importer, spool, limits)
 }
 
-/// Reads an archive like [`read_board`], under the caps on the unpacked size and the file count that `limits` gives.
+/// Reads an archive like [`read_board`], under the caps on the unpacked size and the file count
+/// that `limits` gives.
 fn read_within(
     gzipped: impl Read,
     importer: &Importer<'_>,

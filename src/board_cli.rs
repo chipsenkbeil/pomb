@@ -116,7 +116,8 @@ pub struct BoardArgs {
     pub json: bool,
 
     /// Whether to read the API token from the first line of stdin, trimmed, in place of
-    /// `POMB_API_TOKEN`, which is then never read. A stdin that is a terminal, empty, blank or not UTF-8 is refused.
+    /// `POMB_API_TOKEN`, which is then never read. A stdin that is a terminal, empty, blank or not
+    /// UTF-8 is refused.
     #[arg(long, global = true)]
     pub token_stdin: bool,
 
